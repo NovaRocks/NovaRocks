@@ -29,13 +29,10 @@ use crate::{
     cancellation::{
         CancellationRequestOutcome, CancellationSuccessSealOutcome, DeadlineBinding, WorkDeadline,
     },
-    observation::{
-        ControlIntents, ObligationKey, ObligationRecord, OwnerState, RootLifecycleSnapshot,
-    },
-    queue::FairQueue,
+    observation::{ObligationKey, ObligationRecord, OwnerState, RootLifecycleSnapshot},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
@@ -62,13 +59,6 @@ pub enum WorkClass {
 }
 
 impl WorkClass {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Query,
-        Self::MaterializedView,
-        Self::TableMaintenance,
-        Self::Management,
-    ];
-
     /// Work that can initiate warehouse computation shares the one query
     /// concurrency queue. Management requests retain their own protocol
     /// semantics and never consume this slot.
@@ -102,49 +92,18 @@ impl WorkRequest {
     }
 }
 
-/// Bounds on one process's governance metadata and policy admission.
-/// Byte limits here bound retained queue declarations, not physical memory.
-#[derive(Clone, Debug)]
+/// The coordinator's default resource group counts statements only.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkloadConfig {
-    pub root_limit: usize,
-    pub business_limit: usize,
-    /// Concurrent logical queries admitted by the warehouse. This is separate
-    /// from the legacy protocol-business limit while production callers move
-    /// to `begin_query_root`.
     pub query_concurrency_limit: usize,
-    pub preparation_limit: usize,
-    pub execution_limit: usize,
-    pub executions_per_root: usize,
     pub waiting_limit: usize,
-    pub waiting_bytes: u64,
-    /// Bound one capacity wait without changing the logical work's deadline.
-    pub capacity_wait_timeout: Duration,
-    pub unknown_creates_limit: usize,
-    /// Includes parent, child and unresolved orphan records.
-    pub scope_records_limit: usize,
-    /// Includes running work, unknown creates and external completions.
-    pub obligation_records_limit: usize,
-    pub control_inflight_limit: usize,
-    pub control_ready_limit: usize,
 }
 
 impl Default for WorkloadConfig {
     fn default() -> Self {
         Self {
-            root_limit: 256,
-            business_limit: 256,
-            query_concurrency_limit: 256,
-            preparation_limit: 16,
-            execution_limit: 64,
-            executions_per_root: 4,
-            waiting_limit: 1024,
-            waiting_bytes: 64 * 1024 * 1024,
-            capacity_wait_timeout: Duration::from_secs(30),
-            unknown_creates_limit: 4096,
-            scope_records_limit: 8192,
-            obligation_records_limit: 8192,
-            control_inflight_limit: 16,
-            control_ready_limit: 256,
+            query_concurrency_limit: 1000,
+            waiting_limit: 5000,
         }
     }
 }
@@ -152,48 +111,22 @@ impl Default for WorkloadConfig {
 impl WorkloadConfig {
     pub fn validate(&self) -> Result<(), WorkError> {
         for (name, value) in [
-            ("root_limit", self.root_limit),
-            ("business_limit", self.business_limit),
             ("query_concurrency_limit", self.query_concurrency_limit),
-            ("preparation_limit", self.preparation_limit),
-            ("execution_limit", self.execution_limit),
-            ("executions_per_root", self.executions_per_root),
             ("waiting_limit", self.waiting_limit),
-            ("unknown_creates_limit", self.unknown_creates_limit),
-            ("scope_records_limit", self.scope_records_limit),
-            ("obligation_records_limit", self.obligation_records_limit),
-            ("control_inflight_limit", self.control_inflight_limit),
-            ("control_ready_limit", self.control_ready_limit),
         ] {
-            if value == 0 {
+            if !(1..=i32::MAX as usize).contains(&value) {
                 return Err(WorkError::InvalidConfig(name));
             }
-        }
-        if self.waiting_bytes == 0 || self.waiting_bytes > isize::MAX as u64 {
-            return Err(WorkError::InvalidConfig("waiting_bytes"));
-        }
-        if self.capacity_wait_timeout.is_zero()
-            || self.capacity_wait_timeout > Duration::from_secs(30)
-        {
-            return Err(WorkError::InvalidConfig("capacity_wait_timeout"));
-        }
-        if self.business_limit > self.root_limit || self.root_limit > self.scope_records_limit {
-            return Err(WorkError::InvalidConfig("business/root/scope limits"));
-        }
-        if self.unknown_creates_limit > self.obligation_records_limit {
-            return Err(WorkError::InvalidConfig(
-                "unknown_creates_limit exceeds obligation_records_limit",
-            ));
         }
         Ok(())
     }
 }
 
 pub(crate) struct Node {
+    pub(crate) mounted: bool,
     pub(crate) result_usage: Arc<crate::result_window::retained_bytes::Usage>,
     pub(crate) internal_result_bytes:
         std::sync::Weak<crate::result_window::retained_bytes::RetainedBytes>,
-    pub(crate) root_domains: Option<crate::joint_admission::ledger::root_domains::RootDomains>,
     pub parent: Option<WorkId>,
     pub root: WorkId,
     pub class: WorkClass,
@@ -206,7 +139,6 @@ pub(crate) struct Node {
     pub query_admitted: bool,
     pub stages: BTreeSet<Stage>,
     pub pending_admissions: usize,
-    pub root_executions: usize,
     pub obligations: BTreeMap<ObligationKey, ObligationRecord>,
     pub resource_holders: usize,
     pub resource_waiters: usize,
@@ -219,12 +151,8 @@ pub(crate) struct Node {
     /// Recorded separately from the live permit so history can retain the
     /// original statement's group and queue times after the root exits.
     pub statement_admission: Option<crate::StatementAdmission>,
-    pub control_pending: ControlIntents,
     pub cancellation_signalled: bool,
     cancellation_notification: cancellation_delivery::Notification,
-    pub terminal_cancel_settled: bool,
-    pub control_queued: bool,
-    pub control_inflight: bool,
 }
 
 impl Node {
@@ -232,7 +160,6 @@ impl Node {
         Self {
             result_usage: Arc::default(),
             internal_result_bytes: std::sync::Weak::new(),
-            root_domains: None,
             parent,
             root,
             class,
@@ -245,7 +172,6 @@ impl Node {
             query_admitted: false,
             stages: BTreeSet::new(),
             pending_admissions: 0,
-            root_executions: 0,
             obligations: BTreeMap::new(),
             resource_holders: 0,
             resource_waiters: 0,
@@ -254,12 +180,9 @@ impl Node {
             result_windows: crate::ResultCapacitySnapshot::default(),
             pending_query: false,
             statement_admission: None,
-            control_pending: ControlIntents::empty(),
+            mounted: false,
             cancellation_signalled: false,
             cancellation_notification: cancellation_delivery::Notification::Idle,
-            terminal_cancel_settled: false,
-            control_queued: false,
-            control_inflight: false,
         }
     }
 
@@ -276,9 +199,7 @@ impl Node {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(crate) internal_cpu_factory:
-        Option<crate::joint_admission::InternalResultClosedFactoryDescriptor>,
-    pub(crate) joint: Option<crate::joint_admission::ledger::JointLedger>,
+    pub(crate) roles: BTreeSet<usize>,
     pub(crate) cancellations: CancellationStorage,
     pub root_admission_closed: bool,
     pub closed: bool,
@@ -292,19 +213,11 @@ pub(crate) struct State {
     pub execution: usize,
     pub requests: BTreeMap<u64, PendingAdmission>,
     pub resource_waiters: BTreeSet<(WorkId, ResourceClass)>,
-    pub preparation_queue: FairQueue,
-    pub execution_queue: FairQueue,
     /// Monotonic request IDs order statements by enqueue, not root creation.
     pub query_queue: BTreeSet<u64>,
-    pub waiting_bytes: u64,
-    pub unknown_creates: usize,
     pub obligations: usize,
     pub obligation_endings: crate::ObligationEndSnapshot,
-    pub control_ready: VecDeque<WorkId>,
-    pub control_waiting: BTreeSet<WorkId>,
-    pub control_inflight: usize,
     pub root_lifecycle: RootLifecycleSnapshot,
-    pub control_cursor: Option<WorkId>,
     pub data_reserved: u64,
     pub data_used: u64,
     pub control_reserved: u64,
@@ -313,8 +226,7 @@ pub(crate) struct State {
     pub(crate) result_usage: Arc<crate::result_window::retained_bytes::Usage>,
     pub result_windows: crate::ResultCapacitySnapshot,
     pub peak_waiting: usize,
-    pub peak_waiting_records: usize,
-    pub peak_waiting_bytes: u64,
+    pub peak_queued_queries: usize,
     pub progress_revision: u64,
 }
 
@@ -330,16 +242,6 @@ impl State {
         deadline: DeadlineBinding,
     ) -> Result<SlotId, WorkError> {
         let slot = self.cancellations.take_root(class, id, deadline)?;
-        if let Some(claim) = self.cancellations.slots[slot.0].claim
-            && let Err(error) = self
-                .joint
-                .as_mut()
-                .unwrap()
-                .activate_control_slot(slot, claim, class)
-        {
-            self.cancellations.retire(slot);
-            return Err(error);
-        }
         Ok(slot)
     }
 
@@ -350,80 +252,8 @@ impl State {
         id: WorkId,
         deadline: Option<Instant>,
     ) -> Result<SlotId, WorkError> {
-        if self.cancellations.fixed {
-            let original = &self.cancellations.slots[parent.0];
-            if original.class != class {
-                return Err(WorkError::Conflict);
-            }
-            if !self
-                .joint
-                .as_ref()
-                .unwrap()
-                .control_is_empty(original.claim.unwrap())
-            {
-                // Bound parents use request_child and its original installed receipt.
-                return Err(WorkError::NotReady);
-            }
-        }
         let slot = self.cancellations.take_child(parent, class, id, deadline)?;
-        if let Some(claim) = self.cancellations.slots[slot.0].claim
-            && let Err(error) = self
-                .joint
-                .as_mut()
-                .unwrap()
-                .activate_control_slot(slot, claim, class)
-        {
-            self.cancellations.retire(slot);
-            return Err(error);
-        }
         Ok(slot)
-    }
-
-    /// Publish only the exact slot already committed by the original proof.
-    /// Every fallible preflight precedes registration of the cancellation edge.
-    pub(crate) fn install_bound_child(
-        &mut self,
-        inner: &Arc<Inner>,
-        parent: WorkId,
-        slot: SlotId,
-        deadline: Option<Instant>,
-    ) -> Result<WorkOwner, WorkError> {
-        let node = self.nodes.get(&parent).ok_or(WorkError::Released)?;
-        node.check(&self.cancellations)?;
-        let root = node.root;
-        let class = node.class;
-        let parent_slot = node.cancellation;
-        let children = node
-            .children
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        if self.nodes.len() >= inner.config.scope_records_limit {
-            return Err(WorkError::Capacity("scope records"));
-        }
-        let id = WorkId(self.next_id()?);
-        self.cancellations
-            .install_granted_child(slot, parent_slot, id, deadline)?;
-        self.nodes
-            .insert(id, Node::new(Some(parent), root, class, slot));
-        self.nodes.get_mut(&parent).unwrap().children = children;
-        Ok(WorkOwner {
-            scope: Some(WorkScope {
-                inner: Arc::clone(inner),
-                id,
-            }),
-        })
-    }
-
-    pub(crate) fn waiting_records(&self) -> usize {
-        self.requests
-            .values()
-            .filter(|request| matches!(request.kind, crate::admission::AdmissionKind::Stage(_)))
-            .count()
-            + self.resource_waiters.len()
-    }
-
-    pub(crate) fn record_waiting_peak(&mut self) {
-        self.peak_waiting_records = self.peak_waiting_records.max(self.waiting_records());
     }
 
     pub(crate) fn advance_progress_revision(&mut self) {
@@ -432,10 +262,6 @@ impl State {
 
     pub(crate) fn is_drained(&self) -> bool {
         self.closed
-            && self
-                .joint
-                .as_ref()
-                .is_none_or(|ledger| ledger.is_drained(&self.cancellations))
             && self.cancellations.drained()
             && self.nodes.is_empty()
             && self.roots == 0
@@ -445,12 +271,7 @@ impl State {
             && self.execution == 0
             && self.requests.is_empty()
             && self.resource_waiters.is_empty()
-            && self.waiting_bytes == 0
-            && self.unknown_creates == 0
             && self.obligations == 0
-            && self.control_ready.is_empty()
-            && self.control_waiting.is_empty()
-            && self.control_inflight == 0
             && self.data_reserved == 0
             && self.data_used == 0
             && self.control_reserved == 0
@@ -479,23 +300,12 @@ impl State {
                 || !node.obligations.is_empty()
                 || node.resource_holders != 0
                 || node.resource_waiters != 0
-                || !node.control_pending.is_empty()
-                || node.control_queued
-                || node.control_inflight
+                || node.mounted
                 || !node.cancellation_notification.is_idle()
-                || self.cancellations.slots[node.cancellation.0]
-                    .polls
-                    .iter()
-                    .any(|role| role.phase == crate::role_poll::PollPhase::Mounted)
             {
                 return;
             }
-            let mut node = self.nodes.remove(&id).unwrap();
-            if let Some(domains) = node.root_domains.take() {
-                let slot = &mut self.cancellations.slots[node.cancellation.0];
-                assert!(slot.retired_root_domains.is_none());
-                slot.retired_root_domains = Some(domains);
-            }
+            let node = self.nodes.remove(&id).unwrap();
             self.cancellations.retire(node.cancellation);
             if let Some(parent) = node.parent {
                 self.nodes.get_mut(&parent).unwrap().children -= 1;
@@ -589,7 +399,6 @@ impl Inner {
             let mut state = self.state.lock().unwrap();
             let result = f(&mut state);
             crate::admission::dispatch(&mut state, &self.config);
-            crate::observation::fill_control(&mut state, &self.config);
             state.advance_progress_revision();
             result
         };
@@ -687,27 +496,8 @@ pub struct WorkloadProgressRevision {
     reclaim_generation: u64,
 }
 
-/// Notification for facts already committed in the original authority.
-/// Carry it out of every receiving lock before calling notify. It owns no
-/// capacity or completion right; Drop does not roll back or release anything.
-#[must_use = "Notify committed progress after releasing the receiving owner's locks"]
-pub struct WorkloadProgressNotification {
-    inner: Arc<Inner>,
-}
-
-impl WorkloadProgressNotification {
-    pub(crate) fn new(inner: Arc<Inner>) -> Self {
-        Self { inner }
-    }
-
-    pub fn notify(self) {
-        self.inner.notify_reclaim_progress();
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkloadProgress {
-    ControlReady(WorkloadProgressRevision),
     StateChanged(WorkloadProgressRevision),
     Drained(WorkloadProgressRevision),
 }
@@ -715,9 +505,7 @@ pub enum WorkloadProgress {
 impl WorkloadProgress {
     pub fn revision(self) -> WorkloadProgressRevision {
         match self {
-            Self::ControlReady(revision)
-            | Self::StateChanged(revision)
-            | Self::Drained(revision) => revision,
+            Self::StateChanged(revision) | Self::Drained(revision) => revision,
         }
     }
 }
@@ -805,15 +593,6 @@ fn install_root_window(
             if !state.ready {
                 return Err(WorkError::NotReady);
             }
-            if state.roots >= inner.config.root_limit {
-                return Err(WorkError::Capacity("root responsibilities"));
-            }
-            if state.businesses >= inner.config.business_limit {
-                return Err(WorkError::Capacity("business admission"));
-            }
-            if state.nodes.len() >= inner.config.scope_records_limit {
-                return Err(WorkError::Capacity("scope records"));
-            }
             let id = WorkId(state.next_id()?);
             let cancellation = state.take_root_cancellation(
                 class,
@@ -898,12 +677,6 @@ fn install_warehouse_root(
             }
             if !state.ready {
                 return Err(WorkError::NotReady);
-            }
-            // Registering an unpolled request already retains a real scope.
-            // Bound that responsibility before minting its identity, while
-            // leaving computation concurrency to the original warehouse queue.
-            if state.nodes.len() >= inner.config.scope_records_limit {
-                return Err(WorkError::Capacity("scope records"));
             }
             let id = WorkId(state.next_id()?);
             let cancellation = state.take_root_cancellation(class, id, deadline)?;
@@ -1151,14 +924,6 @@ impl WorkloadControl {
             if state.root_admission_is_closed() {
                 return Err(WorkError::Closed);
             }
-            if state
-                .cancellations
-                .slots
-                .iter()
-                .any(|slot| slot.polls.iter().any(|role| !role.is_installed()))
-            {
-                return Err(WorkError::NotReady);
-            }
             state.ready = true;
             Ok(())
         })
@@ -1229,10 +994,6 @@ impl WorkloadControl {
                 let revision = self.inner.capture_progress(&state);
                 if state.is_drained() {
                     Some(WorkloadProgress::Drained(revision))
-                } else if !state.control_ready.is_empty()
-                    && state.control_inflight < self.inner.config.control_inflight_limit
-                {
-                    Some(WorkloadProgress::ControlReady(revision))
                 } else if revision != after {
                     Some(WorkloadProgress::StateChanged(revision))
                 } else if crate::admission::has_pending_wakes(&state) {
@@ -1299,12 +1060,6 @@ pub struct WorkScope {
 }
 
 impl WorkScope {
-    /// Observe only whether this original owner installed its responsibility
-    /// service. This grants no source, resource or permission to start work.
-    pub fn has_responsibility_service(&self) -> bool {
-        self.inner.state.lock().unwrap().joint.is_some()
-    }
-
     pub fn id(&self) -> WorkId {
         self.id
     }
@@ -1350,9 +1105,6 @@ impl WorkScope {
                     request.unwrap_or_else(|| WorkRequest::new(parent.class)),
                 )
             };
-            if state.nodes.len() >= self.inner.config.scope_records_limit {
-                return Err(WorkError::Capacity("scope records"));
-            }
             // Mint the original identity before registering any cancellation
             // edge. State serializes this sequence with child publication.
             let id = WorkId(state.next_id()?);
@@ -1476,52 +1228,20 @@ impl WorkOwner {
         Ok(self)
     }
 
-    pub fn complete(self) {
-        self.complete_with_terminal_cancel_settled(false);
-    }
-
-    /// Records responsibility completion after the matching cancellation
-    /// delivery has reached its terminal boundary.
-    ///
-    /// This is narrower than [`Self::complete`]: ordinary completion retains
-    /// a pending cancellation notification until its dispatcher settles it.
-    /// A logical-execution owner may use this only after it has observed the
-    /// real attempt/output/resource terminal condition that makes a pending
-    /// Cancel notification obsolete.
+    /// Record completion after the caller has settled its actual cancellation work.
     pub fn complete_after_terminal_cancel_settled(self) {
-        self.complete_with_terminal_cancel_settled(true);
+        self.complete();
     }
 
-    fn complete_with_terminal_cancel_settled(mut self, terminal_cancel_settled: bool) {
+    pub fn complete(mut self) {
         let scope = self.scope.take().unwrap();
         scope.inner.update(|state| {
-            let (is_root, class, remove_ready_control, remove_waiting_control) = {
+            let (is_root, class) = {
                 let node = state.nodes.get_mut(&scope.id).unwrap();
                 node.completed = true;
                 node.owner = OwnerState::Completed;
-                if terminal_cancel_settled {
-                    node.terminal_cancel_settled = true;
-                    node.control_pending.remove(crate::ControlIntent::Cancel);
-                }
-                let remove_waiting_control =
-                    terminal_cancel_settled && node.control_pending.is_empty();
-                let remove_ready_control = remove_waiting_control && node.control_queued;
-                if remove_ready_control {
-                    node.control_queued = false;
-                }
-                (
-                    node.parent.is_none(),
-                    node.class,
-                    remove_ready_control,
-                    remove_waiting_control,
-                )
+                (node.parent.is_none(), node.class)
             };
-            if remove_waiting_control {
-                state.control_waiting.remove(&scope.id);
-            }
-            if remove_ready_control {
-                state.control_ready.retain(|id| *id != scope.id);
-            }
             if is_root && state.root_admission_is_closed() {
                 state
                     .root_lifecycle
@@ -1609,7 +1329,6 @@ impl WorkCancellationRequester {
             self.inner.update(|state| {
                 let node = state.nodes.get_mut(&self.id).ok_or(WorkError::Released)?;
                 node.cancellation_signalled = true;
-                crate::observation::queue_control(state, self.id, crate::ControlIntent::Cancel)?;
                 Ok(())
             })?;
         }
@@ -1643,12 +1362,6 @@ impl Drop for WorkOwner {
                     node.owner = OwnerState::Orphaned;
                     if cancellation_outcome != CancellationRequestOutcome::SuccessSealed {
                         node.cancellation_signalled = true;
-                        crate::observation::queue_control(
-                            state,
-                            scope.id,
-                            crate::ControlIntent::Cancel,
-                        )
-                        .unwrap();
                     }
                 }
             });
@@ -1677,79 +1390,6 @@ impl QueryConcurrencyPermit {
             .is_some_and(|held| held.id == scope.id && Arc::ptr_eq(&held.inner, &scope.inner))
     }
 
-    /// Move one existing warehouse grant between two original root owners.
-    /// Both source and receiver remain unchanged on refusal. No queue entry,
-    /// grant or concurrency gap is created; callbacks belong to the caller
-    /// after every receiving slot and lock has been settled.
-    pub fn handoff_in(
-        source: &mut Option<Self>,
-        expected_source: &WorkScope,
-        receiver: &WorkOwner,
-        destination: &mut Option<Self>,
-    ) -> Result<WorkloadProgressNotification, WorkError> {
-        if destination.is_some() {
-            return Err(WorkError::Conflict);
-        }
-        let original = source.as_ref().ok_or(WorkError::Released)?;
-        if !original.is_for_scope(expected_source) {
-            return Err(WorkError::Conflict);
-        }
-        let receiving_scope = receiver.scope();
-        if expected_source.id == receiving_scope.id
-            || !Arc::ptr_eq(&expected_source.inner, &receiving_scope.inner)
-        {
-            return Err(WorkError::Conflict);
-        }
-        let inner = Arc::clone(&expected_source.inner);
-        let mut retired_view = None;
-        inner.update_facts_silent(|state| {
-            if state.closed {
-                return Err(WorkError::Closed);
-            }
-            let sending = state
-                .nodes
-                .get(&expected_source.id)
-                .ok_or(WorkError::Released)?;
-            sending.check(&state.cancellations)?;
-            let receiving = state
-                .nodes
-                .get(&receiving_scope.id)
-                .ok_or(WorkError::Released)?;
-            receiving.check(&state.cancellations)?;
-            if sending.parent.is_some()
-                || sending.root != expected_source.id
-                || !sending.class.uses_warehouse_concurrency()
-                || !sending.query_admitted
-                || sending.pending_query
-                || receiving.parent.is_some()
-                || receiving.root != receiving_scope.id
-                || !receiving.class.uses_warehouse_concurrency()
-                || receiving.query_admitted
-                || receiving.pending_query
-                || state.admitted_queries == 0
-            {
-                return Err(WorkError::Conflict);
-            }
-            state
-                .nodes
-                .get_mut(&expected_source.id)
-                .unwrap()
-                .query_admitted = false;
-            state
-                .nodes
-                .get_mut(&receiving_scope.id)
-                .unwrap()
-                .query_admitted = true;
-            // The global count is intentionally untouched.
-            let mut original = source.take().expect("validated original query grant");
-            retired_view = original.scope.replace(receiving_scope);
-            *destination = Some(original);
-            Ok(())
-        })?;
-        drop(retired_view);
-        Ok(WorkloadProgressNotification::new(inner))
-    }
-
     pub fn release(self) {
         drop(self);
     }
@@ -1759,6 +1399,11 @@ impl Drop for QueryConcurrencyPermit {
     fn drop(&mut self) {
         if let Some(scope) = self.scope.take() {
             scope.inner.update(|state| {
+                state.nodes[&scope.id]
+                    .statement_admission
+                    .as_ref()
+                    .expect("granted statement")
+                    .record_release();
                 state.nodes.get_mut(&scope.id).unwrap().query_admitted = false;
                 state.admitted_queries -= 1;
                 state.collect(scope.id);
@@ -1952,8 +1597,8 @@ mod tests {
     }
 
     #[test]
-    fn deferred_no_deadline_is_final_and_a_stopped_fixed_root_cannot_be_armed() {
-        let (control, _joint, _driver) = fixed_control_storage_tests::prototype_profile(4, 1, 1, 1);
+    fn deferred_no_deadline_is_final_and_a_stopped_root_cannot_be_armed() {
+        let control = controller();
         let admission = control.root_admission();
         let completed = admission
             .begin_query_root_with_deferred_deadline()
@@ -1995,103 +1640,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn query_handoff_has_no_gap_and_only_the_receiving_root_releases_the_grant() {
-        let control = single_query_controller();
-        let sql = control
-            .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let job = control
-            .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let next = control
-            .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let source_scope = sql.owner.scope();
-        let mut source = Some(source_scope.admit_query().unwrap().await.unwrap());
-        let mut target = None;
-        let mut pending = Box::pin(next.owner.scope().admit_query().unwrap());
-        let wake = Waker::from(Arc::new(InspectWake(Arc::clone(&source_scope.inner))));
-        let mut cx = Context::from_waker(&wake);
-        assert!(pending.as_mut().poll(&mut cx).is_pending());
-        let notice =
-            QueryConcurrencyPermit::handoff_in(&mut source, &source_scope, &job.owner, &mut target)
-                .unwrap();
-        assert!(source.is_none());
-        assert!(target.as_ref().unwrap().is_for_scope(&job.owner.scope()));
-        assert_eq!(control.observation().snapshot().admitted_queries, 1);
-        assert!(pending.as_mut().poll(&mut cx).is_pending());
-        notice.notify();
-        sql.owner.complete_after_terminal_cancel_settled();
-        assert_eq!(control.observation().snapshot().admitted_queries, 1);
-        assert!(pending.as_mut().poll(&mut cx).is_pending());
-        drop(target.take());
-        let next_permit = pending.await.unwrap();
-        assert_eq!(control.observation().snapshot().admitted_queries, 1);
-        drop(next_permit);
-        job.owner.complete_after_terminal_cancel_settled();
-        next.owner.complete_after_terminal_cancel_settled();
-        assert_eq!(control.observation().snapshot().admitted_queries, 0);
-    }
-
-    #[tokio::test]
-    async fn query_handoff_foreign_or_cancelled_receiver_preserves_both_slots() {
+    async fn original_permit_survives_child_retirement_and_cannot_be_used_for_a_foreign_root() {
         let control = single_query_controller();
         let other = single_query_controller();
         let sql = control
             .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let other_root = other
-            .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
         let foreign = other
             .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let job = control
+        let next = control
             .begin_warehouse_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        assert_eq!(foreign.owner.scope().id(), job.owner.scope().id());
         let scope = sql.owner.scope();
-        let mut source = Some(scope.admit_query().unwrap().await.unwrap());
-        let mut destination = Some(foreign.owner.scope().admit_query().unwrap().await.unwrap());
+        let original = scope.admit_query().unwrap().await.unwrap();
+        let child = scope.child_inherited().unwrap();
         assert!(matches!(
-            QueryConcurrencyPermit::handoff_in(&mut source, &scope, &job.owner, &mut destination),
+            child.scope().admit_query(),
             Err(WorkError::Conflict)
         ));
-        assert!(source.as_ref().unwrap().is_for_scope(&scope));
-        assert!(
-            destination
-                .as_ref()
-                .unwrap()
-                .is_for_scope(&foreign.owner.scope())
-        );
-        assert_eq!(control.observation().snapshot().admitted_queries, 1);
-        assert_eq!(other.observation().snapshot().admitted_queries, 1);
-        drop(destination.take());
-        assert!(matches!(
-            QueryConcurrencyPermit::handoff_in(
-                &mut source,
-                &scope,
-                &foreign.owner,
-                &mut destination
-            ),
-            Err(WorkError::Conflict)
-        ));
-        assert!(source.as_ref().unwrap().is_for_scope(&scope));
-        assert!(destination.is_none());
-        assert_eq!(control.observation().snapshot().admitted_queries, 1);
-        assert_eq!(other.observation().snapshot().admitted_queries, 0);
-        job.owner.cancel(CancellationReason::Requested);
-        assert!(matches!(
-            QueryConcurrencyPermit::handoff_in(&mut source, &scope, &job.owner, &mut destination),
-            Err(WorkError::Cancelled(CancellationReason::Requested))
-        ));
-        assert!(source.as_ref().unwrap().is_for_scope(&scope));
-        assert!(destination.is_none());
-        drop(source);
-        sql.owner.complete_after_terminal_cancel_settled();
-        job.owner.complete_after_terminal_cancel_settled();
-        foreign.owner.complete_after_terminal_cancel_settled();
-        other_root.owner.complete_after_terminal_cancel_settled();
+        assert!(!original.is_for_scope(&foreign.owner.scope()));
+        assert!(!original.is_for_scope(&next.owner.scope()));
+        let mut pending = Box::pin(next.owner.scope().admit_query().unwrap());
+        let wake = Waker::from(Arc::new(InspectWake(Arc::clone(&scope.inner))));
+        let mut cx = Context::from_waker(&wake);
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        child.complete();
+        assert!(original.is_for_scope(&scope));
+        assert_eq!(control.snapshot().admitted_queries, 1);
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        sql.owner.complete();
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        drop(original);
+        let permit = pending.await.unwrap();
+        assert!(permit.is_for_scope(&next.owner.scope()));
+        drop(permit);
+        next.owner.complete();
+        foreign.owner.complete();
+        assert_eq!(control.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -2184,15 +1770,11 @@ mod tests {
         control.expire_deadlines();
 
         assert!(control.next_deadline().is_none());
-        assert!(
-            control.next_control().is_none(),
-            "completed work has no owner left to deliver a later deadline control"
-        );
         work.business.release();
     }
 
     #[test]
-    fn late_request_cannot_requeue_terminally_settled_cancel() {
+    fn late_request_preserves_the_original_reason_after_settlement() {
         let control = controller();
         let work = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -2204,32 +1786,14 @@ mod tests {
             .expect("request cancellation");
         work.owner.complete_after_terminal_cancel_settled();
         assert_eq!(control.snapshot().root_responsibilities, 1);
-        assert!(control.next_control().is_none());
 
         requester
             .request(CancellationReason::Requested)
             .expect("late request retains the first cancellation reason");
-        scope
-            .request_control(crate::ControlIntent::Cancel)
-            .expect("late direct control request is harmless");
-        assert!(control.next_control().is_none());
-        work.business.release();
-        assert_eq!(control.snapshot().root_responsibilities, 0);
-    }
-
-    #[test]
-    fn dropped_inflight_cancel_cannot_requeue_after_terminal_settlement() {
-        let control = controller();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("admit root work");
-        work.owner.cancel(CancellationReason::DeadlineExceeded);
-        let permit = control.next_control().expect("dispatch cancel control");
-        assert!(permit.intents().contains(crate::ControlIntent::Cancel));
-
-        work.owner.complete_after_terminal_cancel_settled();
-        drop(permit);
-        assert!(control.next_control().is_none());
+        assert_eq!(
+            scope.cancellation().unwrap().reason(),
+            Some(CancellationReason::DeadlineExceeded)
+        );
         work.business.release();
         assert_eq!(control.snapshot().root_responsibilities, 0);
     }
@@ -2285,12 +1849,6 @@ mod tests {
             .owner;
         control.close_root_admission();
         assert_eq!(control.mark_ready(), Err(WorkError::Closed));
-        assert!(matches!(
-            control.configure_responsibility(crate::joint_admission::ResponsibilityConfig {
-                work_per_turn: std::num::NonZeroUsize::new(1).unwrap(),
-            }),
-            Err(WorkError::Conflict)
-        ));
         assert!(control.snapshot().admission_closed);
         assert!(!control.inner.state.lock().unwrap().closed);
         control.close_admission();
@@ -2717,9 +2275,6 @@ mod tests {
         work.owner.complete();
     }
 }
-
-#[cfg(test)]
-pub(crate) mod fixed_control_storage_tests;
 
 #[cfg(test)]
 mod root_publication_tests;

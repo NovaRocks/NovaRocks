@@ -134,7 +134,6 @@ impl RootWireFixture {
             ),
             root,
             parts,
-            None,
         );
         let created = Self::send(&original, OperationIntent::CreateTask(create)).await;
         assert!(matches!(created.payload(), AckPayload::Create(receipt)
@@ -206,11 +205,8 @@ impl RootWireFixture {
             governed,
         } = original;
         drop((sink, acks));
-        governed.drive();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        governed.drive();
         let apply = runtime.drain_original_apply_until(deadline).await;
-        governed.drive();
         let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;
         let peer_exit = loopback.settle().await;
         drop((runtime, loopback));

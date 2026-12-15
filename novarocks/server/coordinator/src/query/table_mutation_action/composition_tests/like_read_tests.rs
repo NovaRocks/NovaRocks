@@ -134,7 +134,6 @@ async fn drop_borrowed_wait_during_capture(fixture: &mut Fixture, read: &mut Lik
     tokio::time::timeout(
         WAIT,
         poll_fn(|cx| {
-            drive(&mut fixture.driver);
             {
                 let mut borrowed = pin!(poll_fn(|cx| poll_read(fixture, read, cx)));
                 assert!(
@@ -168,9 +167,7 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
     let metadata = tokio::time::timeout(
         WAIT,
         poll_fn(|cx| {
-            drive(&mut fixture.driver);
             let result = poll_read(&mut fixture, &mut read, cx);
-            drive(&mut fixture.driver);
             assert!(read.local_health_failure().is_none());
             if result.is_pending() {
                 cx.waker().wake_by_ref();
@@ -262,9 +259,7 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
     let metadata = tokio::time::timeout(
         WAIT,
         poll_fn(|cx| {
-            drive(&mut fixture.driver);
             let result = poll_read(&mut fixture, &mut read, cx);
-            drive(&mut fixture.driver);
             if result.is_pending() {
                 cx.waker().wake_by_ref();
             }
@@ -347,9 +342,7 @@ async fn real_like_capture_settles_original_cpu_and_io_after_root_cancellation()
     tokio::time::timeout(
         WAIT,
         poll_fn(|cx| {
-            drive(&mut fixture.driver);
             let closed = read.poll_close(cx);
-            drive(&mut fixture.driver);
             assert!(read.local_health_failure().is_none());
             if closed.is_pending() {
                 cx.waker().wake_by_ref();

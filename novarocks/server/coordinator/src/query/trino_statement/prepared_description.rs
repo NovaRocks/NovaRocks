@@ -57,7 +57,7 @@ impl CoordinatorQuerySession {
             TrinoDescriptionKind::Input => StatementKind::DescribeInput,
             TrinoDescriptionKind::Output => StatementKind::DescribeOutput,
         };
-        let plan = CommandPlan::management(kind, StatementOutputShape::ResultSet);
+        let plan = CommandPlan::local(kind, StatementOutputShape::ResultSet);
         let result = match self
             .start_trino_command(
                 source.sql(),
@@ -492,6 +492,7 @@ async fn run_description(
         );
         let prepared = cpu
             .query_session_properties(QuerySessionPropertyCpuInput {
+                phase: super::super::session_property_computation::PropertyPhase::All,
                 source: source.clone(),
                 parameters: Some(job.parameters.clone()),
                 statement: super::super::query_session_action::QueryFamily::Read(Box::new(query)),

@@ -124,7 +124,7 @@ impl CoordinatorManagementSnapshot {
     ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 6,
+            schema_version: 7,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
@@ -1388,15 +1388,21 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 6);
+        assert_eq!(json["schema_version"], 7);
         let governance = &json["workload"]["governance"];
         assert!(governance.is_object());
-        assert!(governance.get("old_attempts").is_none());
+        for retired in [
+            "old_attempts",
+            "unknown_creates",
+            "control_ready",
+            "control_inflight",
+        ] {
+            assert!(governance.get(retired).is_none());
+        }
         for field in [
             "admitted_queries",
-            "waiting_records",
+            "queued_queries",
             "obligations",
-            "unknown_creates",
             "obligations_settled_with_evidence",
             "obligations_tracking_ended_remote_unknown",
         ] {

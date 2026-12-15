@@ -247,30 +247,7 @@ pub(crate) struct RpcTaskOperationSink {
     pub(super) acks: TaskAckIntakeHandle,
     pub(super) data_runtime: CoordinatorDataRuntime,
     pub(super) supervisor: crate::rpc::transport_supervisor::RpcTransportSupervisor,
-    pub(super) proposal_wait: proposal_wait::OriginalProposalWait,
-    pub(super) transport_waiter: std::mem::ManuallyDrop<RpcTransportWaiter>,
-    pub(super) authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
-}
-
-// The original registration position cannot be returned while its shared
-// notification F is still registered. No preparation owns an alias to this F.
-#[cfg(test)]
-impl Drop for RpcTaskOperationSink {
-    fn drop(&mut self) {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.proposal_wait.retire()));
-        // SAFETY: this Drop is the only release/take author. ManuallyDrop
-        // prevents field cleanup from releasing the registration on unwind.
-        match result {
-            Ok(()) => unsafe { std::mem::ManuallyDrop::drop(&mut self.transport_waiter) },
-            Err(cause) => {
-                let lease = unsafe { std::mem::ManuallyDrop::take(&mut self.transport_waiter) };
-                std::panic::resume_unwind(Box::new(proposal_wait::OriginalWaitExitFailure::new(
-                    cause, lease,
-                )));
-            }
-        }
-    }
+    pub(super) transport_waiter: RpcTransportWaiter,
 }
 
 #[cfg(test)]
@@ -290,7 +267,6 @@ impl RpcTaskOperationSink {
         transport: TransportBudget,
         acks: TaskAckIntakeHandle,
         data_runtime: CoordinatorDataRuntime,
-        authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
     ) -> Result<Self, RpcTaskTransportCreationError> {
         let supervisor = data_runtime.task_transport_supervisor().clone();
         if !supervisor.accepts_transport_budget(transport) {
@@ -303,9 +279,7 @@ impl RpcTaskOperationSink {
             acks,
             data_runtime,
             supervisor,
-            proposal_wait: proposal_wait::OriginalProposalWait::default(),
-            transport_waiter: std::mem::ManuallyDrop::new(transport_waiter),
-            authority,
+            transport_waiter,
         })
     }
 
@@ -352,7 +326,6 @@ impl TaskOperationSink for RpcTaskOperationSink {
     fn try_reserve_queue(
         &self,
         request: crate::task_execution::intent::TaskOperationQueueRequest,
-        preparation: &mut crate::task_execution::intent::TaskOperationQueuePreparation,
     ) -> TaskOperationQueueAdmission {
         let sizing = (|| -> Result<(), novarocks_workload_control::WorkError> {
             use novarocks_workload_control::WorkError;
@@ -386,17 +359,24 @@ impl TaskOperationSink for RpcTaskOperationSink {
         if let Err(error) = sizing {
             return TaskOperationQueueAdmission::Rejected(error);
         }
-        let result = self.reserve_paid_queue_in(request, preparation);
-        if matches!(
-            &result,
-            TaskOperationQueueAdmission::Rejected(novarocks_workload_control::WorkError::Conflict)
+        let lane = if request.requires_control_progress() {
+            RpcTransportLane::Control
+        } else {
+            RpcTransportLane::Ordinary
+        };
+        match self.supervisor.try_reserve_queue(
+            &self.transport_waiter,
+            request.worker_process_id(),
+            lane,
+            1,
+            request.queued_bytes(),
         ) {
-            tracing::warn!("RPC queued input source reported conflicting work facts");
+            Ok(permit) => TaskOperationQueueAdmission::Admitted(Box::new(permit)),
+            Err(RpcTransportBackpressure::Target) => TaskOperationQueueAdmission::TargetFull,
+            Err(RpcTransportBackpressure::Process) => TaskOperationQueueAdmission::ProcessFull,
         }
-        result
     }
-
-    fn try_submit(&self, mut batch: DispatchBatch) -> TaskOperationSubmit {
+    fn try_submit(&self, batch: DispatchBatch) -> TaskOperationSubmit {
         let backend = batch.backend();
         let Some(target) = self.targets.get(&backend) else {
             // The batch addresses a process this attempt never froze, so no
@@ -430,49 +410,25 @@ impl TaskOperationSink for RpcTaskOperationSink {
             drop(batch.commit_queue_permits());
             return TaskOperationSubmit::Accepted;
         }
-        let input = match action_input::RpcApplyInputPlan::from_operations(
-            batch.operations(),
-            self.transport,
-        ) {
-            Ok(input) => input,
-            Err(detail) => {
-                tracing::warn!(detail, "Apply input exceeds its original batch bound");
-                self.settle_batch_locally(
-                    &batch,
-                    OperationOutcome::ResourceExhausted,
-                    REFUSAL_OVER_BUDGET,
-                );
-                drop(batch.commit_queue_permits());
-                return TaskOperationSubmit::Accepted;
-            }
-        };
-        let encoding_plan =
-            match joint_action::original_run_encoding(batch.operations(), self.transport) {
-                Ok(plan) => plan,
-                Err(error) => return TaskOperationSubmit::AdmissionFailed { batch, error },
+        let items = batch.operations().len();
+        if items == 0 || items > self.transport.max_batch_items() {
+            self.settle_batch_locally(
+                &batch,
+                OperationOutcome::ResourceExhausted,
+                REFUSAL_OVER_BUDGET,
+            );
+            drop(batch.commit_queue_permits());
+            return TaskOperationSubmit::Accepted;
+        }
+        let Ok(active) = self.data_runtime.apply_send_port().enter() else {
+            return TaskOperationSubmit::Rejected {
+                batch,
+                reason: "Apply role closed".into(),
             };
-        let target = target.clone();
-        let joint_action = match self.admit_original_batch(&mut batch, &target.client) {
-            Ok(Some(action)) => action,
-            Ok(None) => return TaskOperationSubmit::Backpressured(batch),
-            Err(joint_action::RpcAdmissionFailure::Governance(error)) => {
-                if matches!(&error, novarocks_workload_control::WorkError::Conflict) {
-                    tracing::warn!("Action source reported conflicting work facts");
-                }
-                return TaskOperationSubmit::AdmissionFailed { batch, error };
-            }
-            Err(joint_action::RpcAdmissionFailure::Unsent(reason)) => {
-                return TaskOperationSubmit::Rejected { batch, reason };
-            }
         };
-        let joint_action::AcceptedBackendAction {
-            slot: original_slot,
-            publisher,
-            notifications,
-        } = joint_action;
-        let mut operations = Vec::with_capacity(input.items());
-        let mut sent = Vec::with_capacity(input.items());
-        let mut unencodable = Vec::with_capacity(input.items());
+        let mut operations = Vec::with_capacity(items);
+        let mut sent = Vec::with_capacity(items);
+        let mut unencodable = Vec::with_capacity(items);
         for intent in batch.operations() {
             let encoded = encode_operation(intent);
             match encoded {
@@ -506,7 +462,6 @@ impl TaskOperationSink for RpcTaskOperationSink {
         }
         if operations.is_empty() {
             settle_unencodable(self, unencodable);
-            drop(original_slot);
             drop(batch.commit_queue_permits());
             return TaskOperationSubmit::Accepted;
         }
@@ -534,28 +489,17 @@ impl TaskOperationSink for RpcTaskOperationSink {
                     );
                 }
                 settle_unencodable(self, unencodable);
-                drop(original_slot);
                 drop(batch.commit_queue_permits());
                 return TaskOperationSubmit::Accepted;
             }
         };
         let encoded_bytes: usize = requests.iter().map(EncodedMethodBatch::encoded_len).sum();
-        // A dispatcher batch is one exact method/deadline run. Recheck the
-        // borrowed invoice before Tonic can allocate its encoding buffer;
-        // malformed codec facts cannot turn an underestimated size into growth.
-        if requests.len() != 1
-            || novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
-                encoded_bytes,
-            ) != Some(encoding_plan)
-        {
+        if requests.len() != 1 {
             return TaskOperationSubmit::AdmissionFailed {
                 batch,
                 error: novarocks_workload_control::WorkError::Conflict,
             };
         }
-        original_slot
-            .shrink_encoding(encoded_bytes)
-            .expect("original paid encoding source remains installed");
         settle_unencodable(self, unencodable);
         observe_batch(batch.lane(), items, encoded_bytes);
         let batch_requires_control = batch.operations()[0].requires_control_progress();
@@ -569,24 +513,12 @@ impl TaskOperationSink for RpcTaskOperationSink {
         // A submission never blocks on a round trip: the batch leaves on the
         // role's runtime and its receipts come back through the intake, which
         // is what lets the coordinator keep one serial runner.
-        let action_tail = publisher
-            .protocol_tail()
-            .expect("installed original Action tail");
-        let mut physical = original_slot
-            .take_rpc_physical()
-            .expect("original physical source transfers once to final commit");
-        let encoding_permit = physical
-            .encoding
-            .take()
-            .expect("same original encoding reservation");
         let response_max = client
             .method_message_limits(apply_method(batch_requires_control))
             .1;
         let send = ApplySend {
             client,
-            receipts: AcceptedOperationReceipts::new_canonical(acks, sent, publisher),
-            physical: physical.call.take(),
-            action_tail: Some(action_tail),
+            receipts: AcceptedOperationReceipts::new(acks, sent),
             reply_plan:
                 novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
                     items,
@@ -594,24 +526,11 @@ impl TaskOperationSink for RpcTaskOperationSink {
                 )
                 .expect("the same original reply layout was registered before admission"),
         };
-        let reservations = ApplyReservations::new(queue_permits, encoding_permit);
-        // The pure async constructor does not poll user code. Once committed,
-        // this SAME slot owns F, its receipts and both original reservations,
-        // including close races. Accepted reports ownership, not wire success.
-        match original_slot.commit(reservations, apply_operations(send, requests, submitted_at)) {
-            OriginalDisposition::Started => {}
-            OriginalDisposition::ClosedAndRetiring => {
-                tracing::debug!("Apply original retired after role close")
-            }
-            OriginalDisposition::SpawnUnjoinable => {
-                tracing::error!("Apply spawn unwound without an original join handle")
-            }
-        }
-        // The same original slot now owns the actual F and its physical
-        // source. A callback unwind cannot drop the only accepted authority.
-        for notification in notifications {
-            notification.notify()
-        }
+        self.data_runtime.handle().spawn(async move {
+            apply_operations(send, requests, submitted_at).await;
+            drop(queue_permits);
+            drop(active);
+        });
         TaskOperationSubmit::Accepted
     }
 }

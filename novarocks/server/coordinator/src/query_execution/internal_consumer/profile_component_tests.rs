@@ -146,25 +146,16 @@ impl OriginalProfileProgressTrace<'_> {
 
 async fn drive_original_profile_source<F: Future>(
     fixture: &mut crate::fixtures::CoordinatorFixture,
-    joint: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
     clock: &crate::task_execution::clock::ManualClock,
     advance_indexed_clock: bool,
     future: F,
 ) -> F::Output {
-    drive_original_profile_source_with_trace(
-        fixture,
-        joint,
-        clock,
-        advance_indexed_clock,
-        future,
-        None,
-    )
-    .await
+    drive_original_profile_source_with_trace(fixture, clock, advance_indexed_clock, future, None)
+        .await
 }
 
 async fn drive_original_profile_source_with_trace<F: Future>(
     fixture: &mut crate::fixtures::CoordinatorFixture,
-    joint: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
     clock: &crate::task_execution::clock::ManualClock,
     advance_indexed_clock: bool,
     future: F,
@@ -175,7 +166,6 @@ async fn drive_original_profile_source_with_trace<F: Future>(
     let mut future = Box::pin(future);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
             if let Poll::Ready(result) = futures::poll!(future.as_mut()) {
                 return result;
             }
@@ -245,7 +235,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         mut supervisor,
         client,
@@ -270,10 +259,9 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .unwrap();
     let (description, plan) = count_description();
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
-    let (mut logical, cohort, mut output) = install_original_recipe_with_diagnostics(
+    let (mut logical, mut output) = install_original_recipe_with_diagnostics(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut joint,
             process: &process,
             data: &data,
             clock: &clock,
@@ -301,7 +289,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .probe
         .credentials_requested
         .store(true, Ordering::Release);
-    let installed = fixture.activate_attempt(&logical, &mut joint, false).await;
+    let installed = fixture.activate_attempt(&logical, (), false).await;
     let graph = logical.probe.graph_capture.lock().unwrap().take().unwrap();
     let observer = logical
         .probe
@@ -321,7 +309,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     logical.probe.release_activation();
     let mut original = drive_original_profile_source(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         false,
         logical.ready.take().unwrap(),
@@ -369,7 +356,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     ));
     // Final AP starts diagnostic work only AFTER original Ready. Holding this
     // same real Source job cannot revoke Ready or consume the receiving offer.
-    drive_original_profile_source(&mut fixture, &mut joint, clock.as_ref(), false, async {
+    drive_original_profile_source(&mut fixture, clock.as_ref(), false, async {
         while !probe.entered.load(Ordering::SeqCst) {
             tokio::task::yield_now().await;
         }
@@ -397,16 +384,15 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
             .saturating_duration_since(clock.now()),
     );
     assert_eq!(clock.now(), token.diagnostic_deadline());
-    let first =
-        drive_original_profile_source(&mut fixture, &mut joint, clock.as_ref(), false, async {
-            loop {
-                if let Some(snapshot) = received.current_diagnostics().unwrap() {
-                    return snapshot;
-                }
-                tokio::task::yield_now().await;
+    let first = drive_original_profile_source(&mut fixture, clock.as_ref(), false, async {
+        loop {
+            if let Some(snapshot) = received.current_diagnostics().unwrap() {
+                return snapshot;
             }
-        })
-        .await;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(first.ready, token);
     assert_eq!(first.selected_at, token.diagnostic_deadline());
     assert_eq!(first.closure, ProfileDiagnosticClosure::ObservationDeadline);
@@ -431,7 +417,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         assert!(!*installed.fixture_exit.observe_actual_exit().borrow());
         release.send(()).unwrap();
     }
-    drive_original_profile_source(&mut fixture, &mut joint, clock.as_ref(), false, async {
+    drive_original_profile_source(&mut fixture, clock.as_ref(), false, async {
         while !probe.completed.load(Ordering::SeqCst) || !probe.exited.load(Ordering::SeqCst) {
             tokio::task::yield_now().await;
         }
@@ -456,7 +442,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     ));
     let receipt = drive_original_profile_source(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
@@ -484,10 +469,9 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     );
     drop((observer, first, after_actual_exit));
     assert_eq!(peer.single_root_result_progress(), (true, 1));
-    drop((receipt, exit, installed, logical, cohort, window, capacity));
+    drop((receipt, exit, installed, logical, window, capacity));
     drive_original_profile_source(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
@@ -503,13 +487,11 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .unwrap();
     drop(fixture);
     business.release();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     drop(scope);
     workload.close_admission();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     data.drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
         .await
@@ -539,13 +521,11 @@ struct IndependentProfileSource {
     fixture: crate::fixtures::CoordinatorFixture,
     process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
-    joint: novarocks_workload_control::joint_admission::JointProgressDriver,
     workload: novarocks_workload_control::WorkloadControl,
     supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     capacity: novarocks_workload_control::ResultCapacityHandle,
     logical: crate::fixtures::recipe::ActualLogicalCase,
     installed: Arc<crate::task_execution::host::install::InstalledAttemptHost>,
-    cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
     consumer: Arc<dyn InternalComputationConsumer>,
     scope: novarocks_workload_control::WorkScope,
@@ -575,7 +555,6 @@ impl IndependentProfileSource {
             mut fixture,
             process,
             clock,
-            mut joint,
             workload,
             supervisor,
             client,
@@ -599,10 +578,9 @@ impl IndependentProfileSource {
             .unwrap();
         let (description, plan) = count_description();
         let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
-        let (logical, cohort, output) = install_original_recipe(
+        let (logical, output) = install_original_recipe(
             OriginalRecipeContext {
                 fixture: &mut fixture,
-                joint: &mut joint,
                 process: &process,
                 data: &data,
                 clock: &clock,
@@ -630,7 +608,7 @@ impl IndependentProfileSource {
             .probe
             .credentials_requested
             .store(true, Ordering::Release);
-        let installed = fixture.activate_attempt(&logical, &mut joint, false).await;
+        let installed = fixture.activate_attempt(&logical, (), false).await;
         let graph = logical.probe.graph_capture.lock().unwrap().take().unwrap();
         let root = graph.root;
         let expected = graph.tasks.iter().map(|task| task.identity()).collect();
@@ -641,13 +619,11 @@ impl IndependentProfileSource {
             fixture,
             process,
             clock,
-            joint,
             workload,
             supervisor,
             capacity,
             logical,
             installed,
-            cohort,
             output,
             consumer,
             scope,
@@ -663,7 +639,6 @@ impl IndependentProfileSource {
         let ready = self.logical.ready.take().unwrap();
         drive_original_profile_source_with_trace(
             &mut self.fixture,
-            &mut self.joint,
             self.clock.as_ref(),
             false,
             ready,
@@ -690,7 +665,6 @@ impl IndependentProfileSource {
         drop((output, received, self.output, self.consumer));
         let receipt = drive_original_profile_source_with_trace(
             &mut self.fixture,
-            &mut self.joint,
             self.clock.as_ref(),
             true,
             std::future::poll_fn(|cx| exit.poll_exit(cx)),
@@ -712,13 +686,11 @@ impl IndependentProfileSource {
             exit,
             self.installed,
             self.logical,
-            self.cohort,
             self.window,
             self.capacity,
         ));
         drive_original_profile_source(
             &mut self.fixture,
-            &mut self.joint,
             self.clock.as_ref(),
             true,
             self.supervisor
@@ -736,9 +708,6 @@ impl IndependentProfileSource {
             .unwrap();
         drop(self.fixture);
         self.business.release();
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-            &mut self.joint,
-        );
         watchdog(
             "same independent WC Scope really released",
             self.scope.wait_released(),
@@ -746,9 +715,6 @@ impl IndependentProfileSource {
         .await;
         drop(self.scope);
         self.workload.close_admission();
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-            &mut self.joint,
-        );
         assert!(self.workload.shutdown().is_ok());
         self.data
             .drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))

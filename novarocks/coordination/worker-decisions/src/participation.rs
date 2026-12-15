@@ -3027,6 +3027,9 @@ impl LiveParticipationCore {
             .generation
             .next()
             .ok_or(CoreError::GenerationExhausted)?;
+        // Release has already sealed issuance and owns the pending seal
+        // ticket. A racing drain must not submit a second physical seal.
+        let seal_issued = self.state == ParticipationState::Releasing;
         self.state = ParticipationState::Aborting;
         self.closing = Some(Closing {
             cursor: None,
@@ -3042,7 +3045,8 @@ impl LiveParticipationCore {
                 generation: self.generation,
                 close: ParticipationClose::Abort(origin),
             });
-        step.effects.push(ParticipationEffect::SealRoot {
+        if !seal_issued {
+            step.effects.push(ParticipationEffect::SealRoot {
             participation: self.identity,
             generation: self.generation,
             reason: if origin.cause() == AbortCause::LeaseExpired {
@@ -3051,6 +3055,7 @@ impl LiveParticipationCore {
                 novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted
             },
         });
+        }
         step.effects.push(ParticipationEffect::ContinueClose {
             generation: self.generation,
         });

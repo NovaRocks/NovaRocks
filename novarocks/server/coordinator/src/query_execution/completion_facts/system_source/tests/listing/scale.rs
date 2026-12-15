@@ -177,7 +177,7 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         .unwrap()
         .declarations(&SystemTableBinding::System)
         .count();
-    let mut fixture = Fixture::new_in(
+    let fixture = Fixture::new_in(
         &provider,
         ResultWindowClass::Client,
         registry(rows - standard_rows, &padding),
@@ -205,19 +205,15 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
     let taken = ReadAccessSink::new();
     let completed = tokio::time::timeout(
         Duration::from_secs(30),
-        driven(
-            &fixture.control,
-            &mut fixture.driver,
-            driver.complete(
-                request(
-                    "SELECT table_name FROM system.information_schema.tables",
-                    SqlCompileIntent::Query,
-                    control.clone(),
-                ),
-                source.scope.capacity.scope(),
-                &taken,
-                cpu.as_ref(),
+        driver.complete(
+            request(
+                "SELECT table_name FROM system.information_schema.tables",
+                SqlCompileIntent::Query,
+                control.clone(),
             ),
+            source.scope.capacity.scope(),
+            &taken,
+            cpu.as_ref(),
         ),
     )
     .await
@@ -335,7 +331,7 @@ async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_act
 #[tokio::test]
 async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
     let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let mut fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
     let source = fixture.source();
     let declaration = match source.owners.system_relations().declare(
         &novarocks_sql::system_table::SystemTableBinding::System,
@@ -353,13 +349,7 @@ async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
         .stage_row(&values.map(crate::system_tables::SystemValueRef::from))
         .unwrap();
     assert!(matches!(staged, RowStage::Staged));
-    let snapshot = driven(
-        &fixture.control,
-        &mut fixture.driver,
-        source.finish_snapshot(),
-    )
-    .await
-    .unwrap();
+    let snapshot = source.finish_snapshot().await.unwrap();
     assert_eq!(snapshot.batches.len(), 1);
     let names = snapshot.batches[0]
         .column(0)

@@ -129,11 +129,7 @@ async fn run_arrival_order(order: &[CompletionEvent], publish: bool, cut: Contro
 
 struct TypedWriteCustody {
     root: novarocks_workload_control::RootWork,
-    payload: novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-    computation: Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
     retired: novarocks_workload_control::WorkRetirementObserver,
-    driver: novarocks_workload_control::joint_admission::JointProgressDriver,
-    progress: novarocks_workload_control::DeadlineExpiryHandle,
 }
 
 // Whole unresolved originals stay together on assertion unwind. No asynchronous
@@ -201,13 +197,9 @@ struct ActualWriteRun {
     process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedWriteCustody>,
-    final_driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     workload: Option<novarocks_workload_control::WorkloadControl>,
     supervisor: Option<novarocks_query::coordination::LogicalExecutionSupervisor>,
     capacity: novarocks_workload_control::ResultCapacityHandle,
-    cohort: Option<
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
-    >,
     output: Option<WriteComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -248,7 +240,6 @@ enum OriginalWriteReceipt {
 }
 impl ActualWriteRun {
     async fn round(&mut self) {
-        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         self.fixture
             .as_mut()
             .unwrap()
@@ -375,11 +366,7 @@ impl ActualWriteRun {
             self.fixture
                 .as_mut()
                 .unwrap()
-                .activate_attempt(
-                    self.logical.as_ref().unwrap(),
-                    &mut self.typed.as_mut().unwrap().driver,
-                    false,
-                )
+                .activate_attempt(self.logical.as_ref().unwrap(), (), false)
                 .await,
         );
         let logical = self.logical.as_ref().unwrap();
@@ -530,7 +517,7 @@ impl ActualWriteRun {
                 })
                 .collect::<Vec<_>>(),
         );
-        assert_eq!(self.capacity.snapshot().held_positions, [0, 0, 1, 0]);
+        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         let end = novarocks_execution_types::root_result::RootResultEnd {
             sequence: NonZeroU64::new(2).unwrap(),
             output_rows: 2,
@@ -653,7 +640,7 @@ impl ActualWriteRun {
                                 .unwrap(),
                             0
                         );
-                        assert_eq!(self.capacity.snapshot().held_positions, [0, 0, 1, 0]);
+                        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
                     }
                     if cut == ControlCut::AfterReady {
                         assert!(end_received && writers_succeeded && summary_succeeded);
@@ -746,11 +733,7 @@ impl ActualWriteRun {
                         .abort,
                     0
                 );
-                assert_eq!(
-                    self.capacity.snapshot().held_positions,
-                    [0, 0, 1, 0],
-                    "the SAME original cap-one computation waits for all proofs"
-                );
+                assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
             }
         }
         self.wait_receipt(OriginalWriteReceipt::Result).await;
@@ -1007,7 +990,12 @@ impl ActualWriteRun {
                 self.drive_retirement_round().await;
             }
         }
-        assert_eq!(self.capacity.snapshot().held_positions, [0; 4]);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.binding.as_ref().unwrap().result_activities_exited(),
+        )
+        .await
+        .unwrap();
         drop(self.receiving.take());
         // Do not poll a completed Ready future again during actual retirement.
         drop(self.logical.as_mut().unwrap().ready.take());
@@ -1158,14 +1146,12 @@ impl ActualWriteRun {
         drop(self.output.take());
         drop(self.custody.take());
         drop(self.binding.take());
-        drop(self.cohort.take());
         drop(self.requester.take());
         drop(self.session.take());
         drop(self.session_fixture.take());
         drop(self.credential_context.take());
         drop(self.storage.take());
         drop(self.credentials.take());
-        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         assert!(self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         self.cpu_owner
             .shutdown_until(Instant::now() + wait)
@@ -1186,44 +1172,15 @@ impl ActualWriteRun {
         self.process.close_original_host_registration_for_fixture();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
-        let TypedWriteCustody {
-            root,
-            payload,
-            driver,
-            progress,
-            ..
-        } = self.typed.take().unwrap();
-        self.final_driver = Some(driver);
-        drop(payload);
+        let TypedWriteCustody { root, .. } = self.typed.take().unwrap();
         let scope = root.owner.scope();
         root.owner.complete();
         root.business.release();
-        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
-        tokio::time::timeout(wait, async {
-            let released = scope.wait_released();
-            tokio::pin!(released);
-            loop {
-                match self.final_driver.as_mut().unwrap().step() {
-                    novarocks_workload_control::joint_admission::JointProgress::More => {
-                        tokio::select! {
-                            result = released.as_mut() => break result,
-                            _ = tokio::task::yield_now() => {}
-                        }
-                    }
-                    novarocks_workload_control::joint_admission::JointProgress::Idle(revision) => {
-                        tokio::select! {
-                            result = released.as_mut() => break result,
-                            _ = progress.wait_state_change(revision) => {}
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(wait, scope.wait_released())
+            .await
+            .unwrap();
         drop(scope);
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);
@@ -1244,7 +1201,6 @@ impl ActualWriteRun {
             .unwrap();
     }
     async fn drive_retirement_round(&mut self) -> crate::fixtures::ProgressObservation {
-        crate::fixtures::recipe::drive_typed(&mut self.typed.as_mut().unwrap().driver);
         let actual = self
             .fixture
             .as_mut()
@@ -1287,7 +1243,6 @@ async fn run_arrival_order_with_summary_source(
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         supervisor,
         client,
@@ -1302,26 +1257,13 @@ async fn run_arrival_order_with_summary_source(
         Duration::from_secs(1),
         Duration::from_secs(5),
     );
-    let body =
-        crate::query_execution::write_result::tests::component_write_body(commit_fragment_bytes());
-    let (root, payload, stage, computation, retired) =
-        admit_write_originals(&workload, &mut joint, body.len());
+    let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
     let stage_scope = stage.scope();
     let requester = stage.cancellation_requester();
-    let mut typed = TypedWriteCustody {
-        root,
-        payload,
-        computation: Some(computation),
-        retired,
-        driver: joint,
-        progress: workload.deadline_expiry_handle(),
-    };
-    let binding = QueryResultCapacityBinding::from_internal_payload(
-        &typed.root.owner.scope(),
-        &stage_scope,
-        &typed.payload,
-    )
-    .unwrap();
+    let typed = TypedWriteCustody { root, retired };
+    let binding =
+        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
+            .unwrap();
     let initial = InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
     let credentials = initial.credentials();
     let context = initial
@@ -1393,7 +1335,6 @@ async fn run_arrival_order_with_summary_source(
         DecodedConsumerRuntime {
             #[cfg(novarocks_dev_controls)]
             observation: None,
-            computation: typed.computation.take(),
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
             runtime: data.clone(),
@@ -1405,10 +1346,9 @@ async fn run_arrival_order_with_summary_source(
     )
     .unwrap();
     let custody = output.cpu_custody();
-    let (logical, cohort, output) = install_original_recipe_with_initial(
+    let (logical, output) = install_original_recipe_with_initial(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut typed.driver,
             process: &process,
             data: &data,
             clock: &clock,
@@ -1435,11 +1375,9 @@ async fn run_arrival_order_with_summary_source(
         process,
         clock,
         typed: Some(typed),
-        final_driver: None,
         workload: Some(workload),
         supervisor: Some(supervisor),
         capacity,
-        cohort: Some(cohort),
         output: Some(output),
         custody: Some(custody),
         binding: Some(binding),
@@ -1470,100 +1408,6 @@ async fn run_arrival_order_with_summary_source(
         .complete(order, publish, cut, independent_summary_source)
         .await;
     drop(original.0.take());
-}
-
-fn admit_write_originals(
-    control: &novarocks_workload_control::WorkloadControl,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    body_bytes: usize,
-) -> (
-    novarocks_workload_control::RootWork,
-    novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-    novarocks_workload_control::WorkOwner,
-    novarocks_workload_control::joint_admission::InternalComputationGrant,
-    novarocks_workload_control::WorkRetirementObserver,
-) {
-    use novarocks_workload_control::{WorkClass, WorkRequest, joint_admission as joint};
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let scope = root.owner.scope();
-    let domains = scope.prepare_root_domains().unwrap();
-    let source = domains
-        .initial_payload_source(&scope, joint::JointLane::Custody)
-        .unwrap();
-    let mut proposal = match source
-        .try_begin(
-            NonZeroU64::new(std::mem::size_of::<TypedWriteCustody>() as u64).unwrap(),
-            NonZeroU64::new(u64::try_from(body_bytes).unwrap()).unwrap(),
-        )
-        .unwrap()
-    {
-        joint::JointTryBegin::Started(proposal) => proposal,
-        joint::JointTryBegin::Full(_) => {
-            panic!("fresh original write Root has no outstanding constructor")
-        }
-    };
-    proposal
-        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
-        .unwrap();
-    let mut initial = proposal.submit().unwrap();
-    crate::fixtures::recipe::drive_typed(driver);
-    let mut payload = None;
-    match initial.poll_install_in(
-        &mut std::task::Context::from_waker(std::task::Waker::noop()),
-        &scope,
-        &mut payload,
-    ) {
-        Poll::Ready(Ok(notice)) => notice.notify(),
-        _ => panic!("same original write Root source must install"),
-    }
-    drop(initial);
-    crate::fixtures::recipe::drive_typed(driver);
-    let payload = payload.unwrap();
-    let mut pending = scope.request_joint_child().unwrap();
-    crate::fixtures::recipe::drive_typed(driver);
-    let mut ready = match std::pin::Pin::new(&mut pending)
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => ready,
-        _ => panic!("same paid write child reply must complete"),
-    };
-    let mut stage = None;
-    ready
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_child_in(&scope, &mut stage)
-        .unwrap()
-        .notify();
-    drop((ready, pending));
-    crate::fixtures::recipe::drive_typed(driver);
-    let stage = stage.unwrap();
-    let retired = stage.retirement_observer().unwrap();
-    let mut proposal = payload
-        .root_stage_source(&scope, &stage)
-        .unwrap()
-        .begin(0, joint::JointLane::Foreground)
-        .unwrap();
-    proposal.end_payload().unwrap();
-    proposal.end_stage().unwrap();
-    let mut admission = proposal.submit().unwrap();
-    crate::fixtures::recipe::drive_typed(driver);
-    let mut ready = match std::pin::Pin::new(&mut admission)
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => ready,
-        _ => panic!("same cap-one write CPU position must be available"),
-    };
-    let mut computation = None;
-    ready
-        .install_in(&scope, &payload, &stage, &mut computation)
-        .unwrap()
-        .notify();
-    drop((ready, admission));
-    crate::fixtures::recipe::drive_typed(driver);
-    (root, payload, stage, computation.unwrap(), retired)
 }
 
 async fn run_case(fail_writer: bool) {

@@ -27,10 +27,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 mod workload;
-pub use workload::{
-    CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig,
-    CoordinatorWorkloadCapacityProfile,
-};
+pub use workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
 
 pub(crate) mod application;
 pub use application::{

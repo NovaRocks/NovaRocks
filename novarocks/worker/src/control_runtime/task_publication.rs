@@ -23,7 +23,7 @@ use super::actors::{WorkerAction, WorkerActor};
 use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_types::{AcceptedTaskConclusion, RetainedTaskSource};
+use novarocks_execution_types::AcceptedTaskConclusion;
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -41,7 +41,7 @@ pub(crate) struct TaskPublicationRefusal {
     pub error: TaskPublicationError,
     pub projection: Option<Arc<TaskProjection>>,
     pub conclusion: Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>>,
-    pub source: Option<RetainedTaskSource<ExecutionFailure>>,
+    pub source: Option<ExecutionFailure>,
 }
 impl std::fmt::Debug for TaskPublicationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

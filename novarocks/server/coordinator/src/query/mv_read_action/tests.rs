@@ -31,36 +31,12 @@ use novarocks_state_store_sqlite::{
     SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
 };
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
+    ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
-
-async fn with_original_driver<F: std::future::Future>(
-    control: &WorkloadControl,
-    driver: &mut JointProgressDriver,
-    future: F,
-) -> F::Output {
-    tokio::pin!(future);
-    loop {
-        match driver.step() {
-            JointProgress::More => tokio::task::yield_now().await,
-            JointProgress::Idle(revision) => {
-                tokio::select! {
-                    biased;
-                    result = &mut future => return result,
-                    // A pending original can itself record progress. Give its
-                    // forwarder and the original timeout a scheduler turn.
-                    _ = control.wait_progress(revision) => tokio::task::yield_now().await,
-                }
-            }
-        }
-    }
-}
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -70,7 +46,6 @@ struct Fixture {
     ordinary: StateStoreExecutor,
     cpu: InternalResultCpuOwner,
     control: WorkloadControl,
-    driver: JointProgressDriver,
     root: RootWork,
     local: Option<ResultWindowGrant>,
     state: Option<State>,
@@ -156,22 +131,11 @@ impl Fixture {
             entrance.clone(),
         ));
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 8,
-            business_limit: 8,
             query_concurrency_limit: 8,
-            scope_records_limit: 8,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(8, &[]))
-            .unwrap();
 
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -212,18 +176,14 @@ impl Fixture {
         .unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| {
-                    let ready = io.poll_progress(&root.owner, cx).unwrap();
-                    if ready {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                let ready = io.poll_progress(&root.owner, cx).unwrap();
+                if ready {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
         )
         .await
         .unwrap();
@@ -334,7 +294,6 @@ impl Fixture {
             ordinary,
             cpu,
             control,
-            driver,
             root,
             local: Some(local),
             state: Some(state),
@@ -342,31 +301,21 @@ impl Fixture {
     }
     async fn business(&mut self) -> Result<StatementActionValue, QueryServiceError> {
         let state = self.state.as_mut().unwrap();
-        let driver = &mut self.driver;
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &self.control,
-                driver,
-                std::future::poll_fn(|cx| {
-                    state.wake.0.register(cx.waker());
-                    state.poll_prepared(cx)
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                state.wake.0.register(cx.waker());
+                state.poll_prepared(cx)
+            }),
         )
         .await
         .expect("actual QB1 SS and closed CPU authors must make progress")
     }
     async fn close(mut self, cancelled: bool) {
         let state = self.state.as_mut().unwrap();
-        let driver = &mut self.driver;
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &self.control,
-                driver,
-                std::future::poll_fn(|cx| state.poll_close(cx)),
-            ),
+            std::future::poll_fn(|cx| state.poll_close(cx)),
         )
         .await
         .expect("same original SS/CPU/MIO close")
@@ -415,7 +364,6 @@ impl Fixture {
         drop(original);
         drop(closing);
         drop(self.host);
-        drop(self.driver);
         drop(self.control);
         self.cpu
             .shutdown_until(Instant::now() + Duration::from_secs(5))

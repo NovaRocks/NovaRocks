@@ -467,22 +467,6 @@ impl ConnectorWriteSession {
         &self,
         segment: SessionDecodedWriteSegment,
     ) -> Result<AcceptedWriteSegment, ConnectorError> {
-        let (accepted, notification) = self.accept_interpreted_in(segment)?;
-        if let Some(notification) = notification {
-            notification.notify();
-        }
-        Ok(accepted)
-    }
-    fn accept_interpreted_in(
-        &self,
-        segment: SessionDecodedWriteSegment,
-    ) -> Result<
-        (
-            AcceptedWriteSegment,
-            Option<novarocks_workload_control::WorkloadProgressNotification>,
-        ),
-        ConnectorError,
-    > {
         // Keep the original decision lock through the pure receiving cut.
         // A concurrent abort cannot pass between the check and payload move.
         let _terminal = self.receiving_terminal_guard()?;
@@ -498,19 +482,7 @@ impl ConnectorWriteSession {
         let registration = production.current.as_ref();
         match (segment.production_execution, registration) {
             (Some((execution, plan)), Some(original))
-                if execution == original.execution && plan == original.plan =>
-            {
-                original
-                    .grant
-                    .as_ref()
-                    .ok_or_else(|| {
-                        production::production_error(
-                            "original production registration is incomplete",
-                        )
-                    })?
-                    .check_receive()
-                    .map_err(production::production_work_error)?;
-            }
+                if execution == original.execution && plan == original.plan => {}
             (None, None) => {} // Non-producing pure/legacy relation fixture; writer ingress never uses this path.
             _ => {
                 return Err(production::production_error(
@@ -614,31 +586,14 @@ impl ConnectorWriteSession {
                     .expect("fixture's original byte author"),
             )?;
         }
-        let notification = if let Some(original) = production.current.as_ref() {
-            Some(
-                original
-                    .grant
-                    .as_ref()
-                    .unwrap()
-                    .receive_in()
-                    .map_err(production::production_work_error)?,
-            )
-        } else {
-            None
-        };
         let confirmation = catch_unwind(AssertUnwindSafe(|| {
             control.confirm_write_received(self.plan.commit_session(), &query)
         }));
         if !matches!(confirmation, Ok(Ok(()))) {
-            // Even when the Workload receipt has arrived, retain current
-            // production until the Provider confirms. Abort cannot infer
-            // complete inventory from the Workload's receipt alone.
+            // Preserve the pending attempt until the Provider confirms receipt.
             drop(accumulated);
             drop(production);
             drop(_terminal);
-            if let Some(notification) = notification {
-                notification.notify();
-            }
             return match confirmation {
                 Ok(Err(error)) => Err(error),
                 Err(panic) => resume_unwind(panic),
@@ -655,23 +610,16 @@ impl ConnectorWriteSession {
         accumulated.statistics_property_bytes = next_property_bytes;
         accumulated.statistics_identities.extend(observed);
         accumulated.statistics.extend(statistics);
-        let received = production.current.take();
-        drop(accumulated);
-        drop(production);
-        drop(_terminal);
-        // A typed production handle has no release-on-Drop behavior. Its
-        // known canonical record/metadata remains charged until disposition.
-        drop(received);
-        Ok((
-            AcceptedWriteSegment {
-                origin: Arc::clone(&self.decode_origin),
-                row_count,
-                delete_verification,
-                #[cfg(test)]
-                empty,
-            },
-            notification,
-        ))
+        if production.current.take().is_some() {
+            production.received = true;
+        }
+        Ok(AcceptedWriteSegment {
+            origin: Arc::clone(&self.decode_origin),
+            row_count,
+            delete_verification,
+            #[cfg(test)]
+            empty,
+        })
     }
 }
 

@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Same paid WC cohort/child and actual credentialed subscription work.
+//! Original child scope and actual credentialed subscription work.
 //! Legacy per-RPC child tables/reapers are deliberately not reconstructed.
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::{
-    BackendSourceCohort, tests as wc,
-};
+use crate::query_execution::backend_execution_adapter::child_tests as wc;
 use crate::task_execution::{
     blocking_io::{ConnectorBlockingIoAdmission, ConnectorBlockingIoResponsibility},
     host::{
@@ -44,10 +42,7 @@ use novarocks_rpc_codec::operation::RevisionStatusSubscription;
 use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkError, WorkRequest};
 use std::{
     future::poll_fn,
-    sync::{
-        Weak,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::Notify};
@@ -139,9 +134,7 @@ struct Case {
     f: Option<Fixture>,
     control: Option<novarocks_workload_control::WorkloadControl>,
     root: Option<novarocks_workload_control::RootWork>,
-    driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
-    cohort: Option<BackendSourceCohort>,
     source: Option<Arc<SubscriptionSource<Recorder>>>,
     window: Option<novarocks_workload_control::ResultWindowGrant>,
     scan: Option<ConnectorBlockingIoResponsibility>,
@@ -165,22 +158,16 @@ impl Drop for Retained {
     }
 }
 impl Case {
-    fn prepare_retained(count: usize) -> Retained {
-        let (control, mut driver, capacity) = wc::fixture();
+    fn prepare_retained() -> Retained {
+        let (control, capacity) = wc::fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let parent = root.owner.scope();
-        wc::bind(&parent, &mut driver);
-        let cohort = wc::cohort(&parent, count, &mut driver);
-        wc::drive(&mut driver);
         Retained(Some(Box::new(Self {
             f: Some(Fixture::new(8, 4)),
             control: Some(control),
             root: Some(root),
-            driver: Some(driver),
             capacity: Some(capacity),
-            cohort: Some(cohort),
             source: None,
             window: None,
             scan: None,
@@ -321,7 +308,6 @@ impl Case {
         let child = source.scope().unwrap();
         source.close_new_jobs();
         source.close_after_jobs().unwrap();
-        wc::drive(self.driver.as_mut().unwrap());
         tokio::time::timeout(Duration::from_secs(2), child.wait_released())
             .await
             .unwrap();
@@ -332,16 +318,9 @@ impl Case {
             self.scan.take(),
             self.scan_admission.take(),
             self.window.take(),
-            self.cohort.take(),
             self.capacity.take(),
         ));
-        wc::drive(self.driver.as_mut().unwrap());
-        let driver = self.driver.take().unwrap();
-        wc::finish(
-            self.control.take().unwrap(),
-            self.root.take().unwrap(),
-            driver,
-        );
+        wc::finish(self.control.take().unwrap(), self.root.take().unwrap());
         self.f.take().unwrap().finish();
     }
 }
@@ -361,113 +340,31 @@ async fn polled(probe: &Probe, deadline: Instant) {
     .unwrap();
 }
 
-struct StableReceiverWake {
-    receiver: Mutex<Option<Weak<SubscriptionSource<Recorder>>>>,
-    observation: novarocks_workload_control::WorkloadObservationHandle,
-    parent: novarocks_workload_control::WorkId,
-    cohort: BackendSourceCohort,
-    calls: AtomicUsize,
-}
-impl StableReceiverWake {
-    fn inspect(&self) {
-        let source = self
-            .receiver
-            .try_lock()
-            .expect("receiver unlocked before same notification")
-            .as_ref()
-            .unwrap()
-            .upgrade()
-            .unwrap();
-        let child = source.scope().unwrap();
-        let snapshot = self.observation.snapshot();
-        let actual = snapshot
-            .scopes
-            .iter()
-            .find(|row| row.id == child.id())
-            .unwrap();
-        assert_eq!(actual.parent, Some(self.parent));
-        assert_eq!(actual.class, WorkClass::Query);
-        assert_eq!(
-            self.cohort.remaining(),
-            0,
-            "cohort lock released before original notification"
-        );
-        self.calls.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl std::task::Wake for StableReceiverWake {
-    fn wake(self: Arc<Self>) {
-        self.inspect();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.inspect();
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bound_parent_subscription_starts_after_same_child_receipt_with_other_builders_live() {
-    let mut retained = Case::prepare_retained(1);
+async fn original_subscription_installs_child_before_opening() {
+    let mut retained = Case::prepare_retained();
     let c = retained.0.as_mut().unwrap();
     let parent = c.root.as_ref().unwrap().owner.scope();
-    assert_eq!(parent.child_inherited().err(), Some(WorkError::NotReady));
-    let builders = [
-        parent.begin_control_binding().unwrap(),
-        parent.begin_control_binding().unwrap(),
-    ];
-    assert_eq!(
-        c.control.as_ref().unwrap().snapshot().scopes.len(),
-        1,
-        "prepaid cohort is not a live installed Source"
+    let control = c.control.as_ref().unwrap();
+    assert_eq!(control.snapshot().scopes.len(), 1);
+    c.source = Some(
+        SubscriptionSource::from_parent(
+            c.f.as_ref().unwrap().key.participation,
+            &parent,
+            c.f.as_ref().unwrap().input.clone(),
+        )
+        .unwrap(),
     );
-    let wake = Arc::new(StableReceiverWake {
-        receiver: Mutex::new(None),
-        observation: c.control.as_ref().unwrap().observation(),
-        parent: parent.id(),
-        cohort: c.cohort.as_ref().unwrap().clone(),
-        calls: AtomicUsize::new(0),
-    });
-    let progress = c.control.as_ref().unwrap().deadline_expiry_handle();
-    let revision = c.control.as_ref().unwrap().progress_revision();
-    let mut changed = Box::pin(progress.wait_state_change(revision));
-    let waker = std::task::Waker::from(wake.clone());
-    assert!(
-        changed
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
-    let mut original_owner = None;
-    let notice = c
-        .cohort
-        .as_ref()
-        .unwrap()
-        .take_child_in(&parent, &mut original_owner)
-        .unwrap();
-    c.source = Some(SubscriptionSource::from_owner(
-        c.f.as_ref().unwrap().key.participation,
-        original_owner.take().unwrap(),
-        c.f.as_ref().unwrap().input.clone(),
-    ));
-    *wake.receiver.lock().unwrap() = Some(Arc::downgrade(c.source.as_ref().unwrap()));
-    assert_eq!(
-        wake.calls.load(Ordering::SeqCst),
-        0,
-        "committed original receipt is not its notice"
-    );
-    notice.notify();
-    assert!(wake.calls.load(Ordering::SeqCst) > 0);
-    assert!(
-        changed
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_ready()
-    );
-    drop((changed, builders));
     let child = c.source.as_ref().unwrap().scope().unwrap();
-    assert!(
-        child.check().is_ok(),
-        "other builders cannot revoke the installed child"
-    );
+    let snapshot = control.snapshot();
+    let actual = snapshot
+        .scopes
+        .iter()
+        .find(|row| row.id == child.id())
+        .unwrap();
+    assert_eq!(actual.parent, Some(parent.id()));
+    assert_eq!(actual.class, WorkClass::Query);
+    child.check().unwrap();
     let probe = Arc::new(Probe::default());
     let deadline = Instant::now() + Duration::from_secs(3);
     c.start(0, 2, probe.clone(), true);
@@ -479,14 +376,14 @@ async fn bound_parent_subscription_starts_after_same_child_receipt_with_other_bu
         1,
         "actual same opening F destructor exited"
     );
-    drop((wake, child, parent));
+    drop((child, parent));
     c.finish().await;
     drop(retained.0.take());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scan_and_original_subscription_consume_same_cohort_with_other_control_builders_live() {
-    let mut retained = Case::prepare_retained(2);
+async fn scan_and_original_subscription_hold_distinct_children() {
+    let mut retained = Case::prepare_retained();
     let c = retained.0.as_mut().unwrap();
     let parent = c.root.as_ref().unwrap().owner.scope();
     c.window = Some(
@@ -497,46 +394,23 @@ async fn scan_and_original_subscription_consume_same_cohort_with_other_control_b
             .unwrap(),
     );
     let alias = c.window.as_ref().unwrap().retain_alias();
-    c.scan_admission = Some(
-        ConnectorBlockingIoResponsibility::request_from_cohort(
-            &parent,
-            &alias,
-            c.cohort.as_ref().unwrap().clone(),
-        )
-        .unwrap(),
-    );
-    assert_eq!(
-        c.cohort.as_ref().unwrap().remaining(),
-        2,
-        "original scan constructor is metadata-only"
-    );
-    c.scan = Some(c.scan_admission.as_mut().unwrap().ready().await.unwrap());
-    assert_eq!(c.cohort.as_ref().unwrap().remaining(), 1);
-    let builders = [
-        parent.begin_control_binding().unwrap(),
-        parent.begin_control_binding().unwrap(),
-    ];
+    c.scan_admission = Some(ConnectorBlockingIoResponsibility::request(&parent, &alias).unwrap());
+    c.scan = Some(c.scan_admission.as_mut().unwrap().take().unwrap());
     c.source = Some(
-        SubscriptionSource::from_cohort(
+        SubscriptionSource::from_parent(
             c.f.as_ref().unwrap().key.participation,
             &parent,
-            c.cohort.as_ref().unwrap(),
             c.f.as_ref().unwrap().input.clone(),
         )
         .unwrap(),
     );
-    assert_eq!(
-        c.cohort.as_ref().unwrap().remaining(),
-        0,
-        "same cohort pays scan plus stable Source once each"
-    );
+    assert_eq!(c.control.as_ref().unwrap().snapshot().scopes.len(), 3);
     let child = c.source.as_ref().unwrap().scope().unwrap();
     let probe = Arc::new(Probe::default());
     let deadline = Instant::now() + Duration::from_secs(3);
     c.start(0, 2, probe.clone(), false);
     polled(&probe, deadline).await;
     drop(c.scan.take());
-    wc::drive(c.driver.as_mut().unwrap());
     assert!(
         child.check().is_ok(),
         "scan exit cannot retire another original Source"
@@ -555,7 +429,7 @@ async fn scan_and_original_subscription_consume_same_cohort_with_other_control_b
         child.check().is_ok(),
         "generation exit still does not close the stable Source"
     );
-    drop((builders, alias, child, parent));
+    drop((alias, child, parent));
     c.finish().await;
     drop(retained.0.take());
 }

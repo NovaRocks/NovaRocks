@@ -1887,13 +1887,7 @@ pub(crate) enum TaskIoHostJob {
         ),
         runtime: novarocks_control_runtime::actor_turn::ActorRuntime<WorkerActor>,
         ticket: std::mem::ManuallyDrop<EffectTicket<WorkerAction>>,
-        source: Box<
-            std::mem::ManuallyDrop<
-                novarocks_execution_types::RetainedTaskSource<
-                    novarocks_execution::runtime::task::ExecutionFailure,
-                >,
-            >,
-        >,
+        source: Box<std::mem::ManuallyDrop<novarocks_execution::runtime::task::ExecutionFailure>>,
         pending: Arc<dyn crate::task_port::TaskPendingNotice>,
     },
     Domain(super::requests::domain::DomainHostJob),

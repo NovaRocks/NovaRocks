@@ -281,13 +281,7 @@ fn computation_capacity(
     stage: &WorkScope,
 ) -> Result<QueryResultCapacityBinding, WorkError> {
     let capacity = execution.result_capacity().ok_or(WorkError::NotReady)?;
-    if !capacity.is_root_backed_internal()
-        || !capacity.window_alias().is_for_scope(stage)
-        || capacity
-            .window_alias()
-            .internal_manifest_binding()?
-            .is_none()
-    {
+    if !capacity.is_root_backed_internal() || !capacity.window_alias().is_for_scope(stage) {
         return Err(WorkError::Conflict);
     }
     stage.check()?;
@@ -769,7 +763,7 @@ mod tests {
 
     #[test]
     fn statistics_preparation_rejects_a_legacy_window_without_the_original_computation() {
-        use crate::task_execution::blocking_io::tests::{admitted, settle_control};
+        use crate::task_execution::blocking_io::tests::admitted;
         use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
         let (control, root, window) = admitted();
         let stage = root.owner.scope();
@@ -799,7 +793,6 @@ mod tests {
         drop(window);
         root.owner.complete();
         root.business.release();
-        settle_control(&control);
         control.close_admission();
         assert!(control.shutdown().is_ok());
     }

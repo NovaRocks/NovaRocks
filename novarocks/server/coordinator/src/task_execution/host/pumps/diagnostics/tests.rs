@@ -596,7 +596,6 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
 #[cfg(novarocks_dev_controls)]
 async fn drive_original_diagnostic_fixture<F: std::future::Future>(
     fixture: &mut crate::fixtures::CoordinatorFixture,
-    joint: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
     clock: &crate::task_execution::clock::ManualClock,
     advance: bool,
     original: F,
@@ -605,7 +604,6 @@ async fn drive_original_diagnostic_fixture<F: std::future::Future>(
     let mut original = Box::pin(original);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
         if let std::task::Poll::Ready(value) = futures::poll!(original.as_mut()) {
             return value;
         }
@@ -752,7 +750,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         mut supervisor,
         client,
@@ -777,10 +774,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         .unwrap();
     let (description, plan) = count_description();
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
-    let (mut logical, cohort, mut output) = install_original_recipe(
+    let (mut logical, mut output) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut joint,
             process: &process,
             data: &data,
             clock: &clock,
@@ -809,7 +805,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         .profile_capture_requested
         .store(true, Ordering::Release);
     *logical.probe.profile_transport.lock().unwrap() = Some(transport.clone());
-    let installed = fixture.activate_attempt(&logical, &mut joint, false).await;
+    let installed = fixture.activate_attempt(&logical, (), false).await;
     let graph = logical
         .probe
         .graph_capture
@@ -862,7 +858,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     logical.probe.release_activation();
     let mut receiving = drive_original_diagnostic_fixture(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         false,
         logical.ready.take().unwrap(),
@@ -1548,7 +1543,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     drop((received, receiving));
     let receipt = drive_original_diagnostic_fixture(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
@@ -1557,12 +1551,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     .unwrap();
     assert!(*installed.fixture_exit.observe_actual_exit().borrow());
     assert_eq!(peer.single_root_result_progress(), (true, 1));
-    drop((
-        receipt, exit, installed, logical, output, cohort, window, capacity,
-    ));
+    drop((receipt, exit, installed, logical, output, window, capacity));
     drive_original_diagnostic_fixture(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(Instant::now() + Duration::from_secs(5)),
@@ -1574,13 +1565,11 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     fixture.finish().await;
     drop(fixture);
     original_business.release();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), original_scope.wait_released())
         .await
         .unwrap();
     drop(original_scope);
     workload.close_admission();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     let until = Instant::now() + Duration::from_secs(5);
     data.drain_original_apply_until(until).await.unwrap();

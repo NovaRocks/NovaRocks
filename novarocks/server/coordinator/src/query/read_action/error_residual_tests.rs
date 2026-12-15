@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
-    drive, finish, fixture,
-};
+use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
 use crate::state_store::executor::StateStoreExecutor;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::api::ReservedExecutionIdentity;
@@ -244,7 +242,7 @@ impl LogicalExecutionLauncher for NoLaunch {
 
 #[tokio::test(flavor = "current_thread")]
 async fn read_error_hands_same_idle_original_to_residual_only_after_actual_footer() {
-    let (control, mut driver, capacity) = fixture();
+    let (control, capacity) = fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -298,7 +296,6 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
                 &mut Context::from_waker(Waker::noop()),
             )
             .unwrap();
-        drive(&mut driver);
         if bootstrap_ready {
             break;
         }
@@ -335,7 +332,7 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let alias = grant.retain_alias();
-    let stage = StatementStageAdmission::new(scope.clone(), 0)
+    let stage = StatementStageAdmission::new(scope.clone())
         .with_client_window(&alias)
         .unwrap();
     drop((grant, alias));
@@ -423,10 +420,7 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
     footer_gate.release();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        std::future::poll_fn(|cx| {
-            drive(&mut driver);
-            action.poll_action(&mut owner, cx)
-        }),
+        std::future::poll_fn(|cx| action.poll_action(&mut owner, cx)),
     )
     .await
     .expect("the actual footer must wake business error delivery");
@@ -507,6 +501,5 @@ async fn read_error_hands_same_idle_original_to_residual_only_after_actual_foote
             owner: work.take().unwrap(),
             business: root.business,
         },
-        driver,
     );
 }

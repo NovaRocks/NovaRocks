@@ -24,7 +24,6 @@ use crate::fixtures::recipe::{
     count_description, install_original_recipe_with_diagnostics,
     prepare_original_recipe_process_with_budgets,
 };
-use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
 use crate::query_execution::internal_consumer::profile::{
     ProfileComputationOutput, ReadyProfileComputation,
     profile_computation_consumer_with_handoff_for_fixture,
@@ -38,7 +37,7 @@ use novarocks_query::{
 };
 use novarocks_workload_control::{
     BusinessPermit, ResultCapacityHandle, ResultWindowClass, ResultWindowGrant, WorkClass,
-    WorkRequest, WorkScope, WorkloadControl, joint_admission::JointProgressDriver,
+    WorkRequest, WorkScope, WorkloadControl,
 };
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -65,14 +64,12 @@ struct HandoffCase {
     logical: Option<ActualLogicalCase>,
     process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
-    joint: JointProgressDriver,
     workload: Option<WorkloadControl>,
     supervisor: Option<LogicalExecutionSupervisor>,
     scope: WorkScope,
     business: Option<BusinessPermit>,
     capacity: ResultCapacityHandle,
     window: Option<ResultWindowGrant>,
-    cohort: Option<BackendSourceCohort>,
     output: Option<ProfileComputationOutput>,
     receiving: Option<ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
@@ -98,7 +95,6 @@ impl HandoffCase {
             mut fixture,
             process,
             clock,
-            mut joint,
             workload,
             supervisor,
             client,
@@ -126,10 +122,9 @@ impl HandoffCase {
             profile_computation_consumer_with_handoff_for_fixture(&description, plan, &mut pair)
                 .unwrap();
         assert!(pair.is_none());
-        let (logical, cohort, output) = install_original_recipe_with_diagnostics(
+        let (logical, output) = install_original_recipe_with_diagnostics(
             OriginalRecipeContext {
                 fixture: &mut fixture,
-                joint: &mut joint,
                 process: &process,
                 data: &data,
                 clock: &clock,
@@ -167,14 +162,12 @@ impl HandoffCase {
             logical: Some(logical),
             process,
             clock,
-            joint,
             workload: Some(workload),
             supervisor: Some(supervisor),
             scope,
             business: Some(root.business),
             capacity,
             window: Some(window),
-            cohort: Some(cohort),
             output: Some(output),
             receiving: None,
             ready: None,
@@ -194,7 +187,7 @@ impl HandoffCase {
         let probe = self.logical.as_ref().unwrap().probe.clone();
         let activation = self.fixture.as_mut().unwrap().activate_attempt(
             self.logical.as_ref().unwrap(),
-            &mut self.joint,
+            (),
             false,
         );
         tokio::pin!(activation);
@@ -286,7 +279,6 @@ impl HandoffCase {
         logical.probe.release_activation();
     }
     async fn round(&mut self) {
-        crate::fixtures::recipe::drive_typed(&mut self.joint);
         self.fixture
             .as_mut()
             .unwrap()
@@ -525,7 +517,6 @@ impl HandoffCase {
         drop(self.output.take());
         drop(self.installed.take());
         drop(self.logical.take());
-        drop(self.cohort.take());
         drop(self.window.take());
         assert_eq!(self.capacity.snapshot().held_positions, [0; 4]);
         let mut supervisor = self.supervisor.take().unwrap();
@@ -544,32 +535,10 @@ impl HandoffCase {
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         self.business.take().unwrap().release();
-        crate::fixtures::recipe::drive_typed(&mut self.joint);
-        let progress = self.workload.as_ref().unwrap().deadline_expiry_handle();
-        tokio::time::timeout(wait, async {
-            let released = self.scope.wait_released();
-            tokio::pin!(released);
-            loop {
-                match self.joint.step() {
-                    novarocks_workload_control::joint_admission::JointProgress::More => {
-                        tokio::select! {
-                            result = released.as_mut() => break result,
-                            _ = tokio::task::yield_now() => {}
-                        }
-                    }
-                    novarocks_workload_control::joint_admission::JointProgress::Idle(revision) => {
-                        tokio::select! {
-                            result = released.as_mut() => break result,
-                            _ = progress.wait_state_change(revision) => {}
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(wait, self.scope.wait_released())
+            .await
+            .unwrap();
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::recipe::drive_typed(&mut self.joint);
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);

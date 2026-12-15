@@ -29,14 +29,11 @@ use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcCl
 use novarocks_native_adapter::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 
 mod catalog_manifest;
+#[cfg(test)]
 mod cold_dial;
 mod dispatch;
 
 pub(crate) use catalog_manifest::fetch_catalog_manifest_page;
-#[cfg(test)]
-pub(crate) use cold_dial::RpcDialAttempt;
-pub(crate) use cold_dial::{RpcChannelSource, RpcDialHandoff};
-
 /// One best-effort response from a Backend catalog reachability prune.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogPruneSendOutcome {
@@ -1451,13 +1448,14 @@ mod routing_tests {
                 peer,
                 runtime.clone(),
             );
-            // Hold both elected producers before their first IO.
-            let leader = client
-                .prepare_channel_source(RpcMethod::ApplyTaskOperations)
-                .unwrap();
-            let gate = client
-                .prepare_channel_source(RpcMethod::ApplyTaskOperations)
-                .unwrap();
+            let key = client.channel_key(RpcMethod::ApplyTaskOperations).unwrap();
+            let elect = || {
+                runtime
+                    .begin_dial(runtime.select_slot(&key).unwrap())
+                    .unwrap()
+            };
+            let leader = elect();
+            let gate = elect();
             let mut follower = Box::pin(client.grpc_with_channel_error(RpcMethod::PruneCatalogs));
             assert!(
                 std::future::poll_fn(|cx| std::task::Poll::Ready(

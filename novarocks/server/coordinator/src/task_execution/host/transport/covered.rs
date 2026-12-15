@@ -32,7 +32,6 @@ use crate::{
         membership::FrozenMember,
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     rpc::{data_runtime::CoordinatorDataRuntime, transport::Client},
     task_execution::host::{
         RetirementScan,
@@ -86,7 +85,6 @@ pub(crate) struct FrozenSubscriptionStageInputs<'a> {
     pub(crate) backends: &'a Arc<[WorkerProcessDescriptor]>,
     pub(crate) data: &'a CoordinatorDataRuntime,
     pub(crate) scope: &'a WorkScope,
-    pub(crate) cohort: &'a BackendSourceCohort,
     pub(crate) execution: QueryExecutionId,
 }
 
@@ -211,14 +209,12 @@ pub(crate) fn stage_subscription_endpoints(
             owner: None,
         });
         let entry = staged.entries.last_mut().expect("original staged receiver");
-        original
-            .cohort
-            .take_child_in(original.scope, &mut entry.owner)
-            .map_err(|original| SubscriptionEndpointError::Source {
+        entry.owner = Some(original.scope.child_inherited().map_err(|original| {
+            SubscriptionEndpointError::Source {
                 participation,
                 original: SubscriptionSourceError::Work(original),
-            })?
-            .notify();
+            }
+        })?);
     }
     Ok(staged)
 }

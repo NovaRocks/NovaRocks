@@ -158,6 +158,28 @@ async fn result_lane_stream_position_follows_the_response_body_to_its_exit() {
     drop(response);
     assert_eq!(lane.available_streams(), limit);
 
+    // A delivered DATA slice can outlive the response body.
+    let response = tokio::time::timeout(WATCHDOG, lane.ready().await.unwrap().call(request()))
+        .await
+        .unwrap()
+        .unwrap();
+    let frames = bodies.recv().await.unwrap();
+    frames.send(Ok(Bytes::from_static(b"alias"))).unwrap();
+    let mut body = response.into_body();
+    let alias = next_frame(&mut body)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap()
+        .slice(1..);
+    drop(body);
+    assert_eq!(&alias[..], b"lias");
+    assert_eq!(lane.available_streams(), limit - 1);
+    drop(alias);
+    assert_eq!(lane.available_streams(), limit);
+    drop(frames);
+
     // Clones share the connection's positions.
     let clone = lane.clone();
     let response = tokio::time::timeout(WATCHDOG, lane.ready().await.unwrap().call(request()))

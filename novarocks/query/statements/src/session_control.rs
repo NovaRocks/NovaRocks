@@ -28,7 +28,7 @@ mod background_source;
 mod statement_action;
 pub use background_source::{
     BackgroundActionCustody, BackgroundActionReady, BackgroundActionReceipt,
-    BackgroundActionResultView, BackgroundActionSourceGeometry, GovernedBackgroundAction,
+    BackgroundActionResultView, GovernedBackgroundAction,
 };
 pub(crate) use statement_action::StatementProgressCursor;
 pub use statement_action::{
@@ -36,7 +36,6 @@ pub use statement_action::{
     StatementActionAttempt, StatementActionFailure, StatementActionReady, StatementActionReceipt,
     StatementActionValue, StatementActionWaitError, StatementActionWaiter,
     StatementCommandCompletion, StatementCommandRowCount, StatementCompletionProjection,
-    StatementProgressGeometry,
 };
 #[doc(hidden)]
 pub use statement_action::{StatementActionSource, StatementProgressSlot};
@@ -53,7 +52,7 @@ use crate::query_control::{
     ManagementCancellationRequest,
 };
 use novarocks_workload_control::{
-    BusinessPermit, CancellationReason, CancellationView, PendingQueryRoot, QueryConcurrencyPermit,
+    CancellationReason, CancellationView, PendingQueryRoot, QueryConcurrencyPermit,
     ResultClosingCut, ResultWindowAlias, ResultWindowClass, ResultWindowGrant, RootAdmissionHandle,
     WorkCancellationRequestOutcome, WorkClass, WorkError, WorkOwner, WorkRequest, WorkScope,
     WorkSuccessSealer,
@@ -275,7 +274,6 @@ pub enum QueryControlError {
     UnknownSession,
     StaleSession,
     StatementBusy,
-    StatementActionCapacity,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -391,7 +389,6 @@ pub trait QueryControlPort: Send + Sync + 'static {
     fn attach_statement_progress(
         &self,
         _slot: &Arc<StatementProgressSlot>,
-        _source_slots: std::num::NonZeroUsize,
     ) -> Result<(), QueryControlError> {
         Err(QueryControlError::UnknownSession)
     }
@@ -409,7 +406,7 @@ pub trait QueryControlPort: Send + Sync + 'static {
     fn next_statement_action(
         &self,
         _after: Option<usize>,
-    ) -> Option<(usize, Option<Arc<StatementActionSource>>)> {
+    ) -> Option<(usize, Arc<StatementActionSource>)> {
         None
     }
     fn retire_statement_action_source(&self, _source: &Arc<StatementActionSource>) -> bool {
@@ -709,6 +706,7 @@ impl QueryControlService {
 
     /// Admit one query business responsibility and bind the active statement
     /// generation to that same workload cancellation authority.
+    #[cfg(test)]
     pub fn begin_governed_query_statement(
         &self,
         session: SessionToken,
@@ -799,6 +797,11 @@ impl QueryControlService {
             };
             Ok::<_, WorkError>((queue_original_query(&scope, window)?, retention))
         })();
+        if let Some(admission) = scope.statement_admission()
+            && let Some(lifecycle) = self.port.client_query_lifecycle()
+        {
+            lifecycle.record_admission(registration.token(), admission);
+        }
         let (queue, retention) = match admitted {
             Ok(value) => value,
             Err(error) => {
@@ -909,13 +912,14 @@ impl QueryControlService {
             registration,
             scope: root.owner.scope(),
             execution_owner: Some(root.owner),
+            #[cfg(test)]
             business: None,
             query_concurrency: None,
             result_window: None,
             session_query_admission: None,
             accepted_delivery_cut: None,
             timeout_ms,
-            control_start_pending: false,
+            control_start_pending: true,
             success_visibility_sealed: false,
             finished: false,
         }
@@ -924,6 +928,7 @@ impl QueryControlService {
     /// Admit one protocol-visible statement under its actual workload class.
     /// The returned owner remains the sole holder of the statement generation,
     /// business permit, cancellation authority, and final protocol outcome.
+    #[cfg(test)]
     pub fn begin_governed_statement(
         &self,
         session: SessionToken,
@@ -946,6 +951,7 @@ impl QueryControlService {
 
     /// Acquire declared result custody with nonqueued business admission.
     /// Internal statement custody does not take a computation position.
+    #[cfg(test)]
     pub fn begin_governed_statement_with_result(
         &self,
         session: SessionToken,
@@ -967,6 +973,7 @@ impl QueryControlService {
         )
     }
 
+    #[cfg(test)]
     fn begin_nonqueued(
         &self,
         session: SessionToken,
@@ -1374,8 +1381,14 @@ impl<'a> GovernedActionContext<'a> {
             .bind_deferred_root_timeout(Instant::now(), timeout)
             .map_err(SessionQueryAdmissionError::BindDeadline)?;
         slots.queue_started = true;
-        queue_original_query(self.scope, Some(slots.class))
-            .map_err(SessionQueryAdmissionError::Queue)
+        let result = queue_original_query(self.scope, Some(slots.class));
+        if let Some(admission) = self.scope.statement_admission()
+            && let Some(visibility) = &self.visibility
+            && let Some(lifecycle) = visibility.service.port().client_query_lifecycle()
+        {
+            lifecycle.record_admission(visibility.token, admission);
+        }
+        result.map_err(SessionQueryAdmissionError::Queue)
     }
 
     /// Accept ownership only from this Action's original Root admission.
@@ -1425,23 +1438,6 @@ impl<'a> GovernedActionContext<'a> {
         Ok(())
     }
 
-    /// A synchronous handoff from this exact SQL source after its active
-    /// preparation has actually exited. A plain observer/context has no grant.
-    pub fn handoff_query_permit_in(
-        &mut self,
-        receiver: &WorkOwner,
-        destination: &mut Option<QueryConcurrencyPermit>,
-    ) -> Result<novarocks_workload_control::WorkloadProgressNotification, WorkError> {
-        QueryConcurrencyPermit::handoff_in(
-            self.query_permit
-                .as_deref_mut()
-                .ok_or(WorkError::NotReady)?,
-            self.scope,
-            receiver,
-            destination,
-        )
-    }
-
     pub fn scope(&self) -> &WorkScope {
         self.scope
     }
@@ -1486,7 +1482,8 @@ pub struct GovernedQueryStatementOwner {
     registration: GovernedStatementRegistration,
     scope: WorkScope,
     execution_owner: Option<WorkOwner>,
-    business: Option<BusinessPermit>,
+    #[cfg(test)]
+    business: Option<novarocks_workload_control::BusinessPermit>,
     query_concurrency: Option<QueryConcurrencyPermit>,
     /// The original result policy. Root data retention carries the configured
     /// byte budget without occupying the later computation's position.
@@ -1661,6 +1658,7 @@ impl GovernedQueryStatementOwner {
         {
             lifecycle.retain_until_settlement(self.registration.token(), permit);
         }
+        #[cfg(test)]
         self.business.take();
     }
 

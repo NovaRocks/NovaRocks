@@ -147,12 +147,17 @@ impl SessionPropertyRegistry {
         Ok(ResolvedSqlSessionProperty { declaration, scope })
     }
 
+    /// Only this system property can change the original queue deadline.
+    pub fn determines_statement_deadline(property: &ast::SessionProperty) -> bool {
+        matches!(sql_parts(&property.name).as_slice(), [name] if name == "query_max_run_time")
+    }
+
     /// Evaluate every value against the one original session and apply the
     /// complete list to a statement-local state. There are no protocol effects.
-    pub fn prepare_query_session(
+    pub fn prepare_query_session<'a>(
         &self,
         source: &str,
-        properties: &[ast::SessionProperty],
+        properties: impl IntoIterator<Item = &'a ast::SessionProperty>,
         original: &SessionSqlState,
         catalogs: &dyn SessionCatalogPropertyPort,
         control: &dyn PureCompileControl,

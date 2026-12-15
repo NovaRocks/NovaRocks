@@ -162,7 +162,16 @@ impl SessionPropertyCpuInput {
         }
     }
 }
+#[derive(Clone, Copy)]
+pub(super) enum PropertyPhase {
+    Deadline,
+    Admitted,
+    // DESCRIBE already has its own statement permit.
+    All,
+}
+
 pub(crate) struct QuerySessionPropertyCpuInput {
+    pub(super) phase: PropertyPhase,
     pub(crate) source: Arc<str>,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     pub(super) statement: super::query_session_action::QueryFamily,
@@ -194,7 +203,18 @@ impl QuerySessionPropertyCpuInput {
         };
         let state = self.registry.prepare_query_session(
             &self.source,
-            &query.session_properties,
+            query
+                .session_properties
+                .iter()
+                .filter(|property| match self.phase {
+                    PropertyPhase::Deadline => {
+                        SessionPropertyRegistry::determines_statement_deadline(property)
+                    }
+                    PropertyPhase::Admitted => {
+                        !SessionPropertyRegistry::determines_statement_deadline(property)
+                    }
+                    PropertyPhase::All => true,
+                }),
             &self.original,
             self.catalogs.as_ref(),
             &self.context.control,
@@ -236,6 +256,8 @@ impl QueryContextsCpuInput {
 }
 
 struct QueryContextsEnvironment {
+    registry: Arc<SessionPropertyRegistry>,
+    catalogs: novarocks_query::sql::catalog::SessionCatalogService,
     source: Arc<str>,
     compiler: super::compiler::CoordinatorQueryCompiler,
     interpreter: Arc<crate::RequiredConstantInterpreter>,
@@ -300,14 +322,22 @@ pub(super) fn complete_prepared_context(
 /// statement through the required CPU and retains the original queue wait.
 pub(super) struct QuerySessionPreparation {
     source: Arc<crate::query_execution::completion_facts::CoordinatorPlanningCpuSource>,
-    input: Option<QuerySessionPreparationInput>,
+    environment: QueryContextsEnvironment,
+    phase: PreparationPhase,
     computation: Option<QuerySessionComputation>,
-    contexts: Option<QueryContextsEnvironment>,
-    context_computation: Option<QuerySessionComputation>,
     effective: Option<PreparedQuerySession>,
     admission: Option<novarocks_query::session_control::SessionQueryAdmission>,
     grant: Option<novarocks_query::session_control::QueuedQueryGrant>,
     health: Option<novarocks_query::api::StatementBackendHealthFailure>,
+}
+
+#[derive(Clone, Copy)]
+enum PreparationPhase {
+    Deadline,
+    Queue,
+    Properties,
+    Contexts,
+    Ready,
 }
 
 pub(super) struct QuerySessionPreparationInput {
@@ -340,11 +370,21 @@ impl QuerySessionPreparation {
     ) -> Self {
         Self {
             source,
-            input: Some(input),
+            environment: QueryContextsEnvironment {
+                source: input.source,
+                compiler: input.compiler,
+                interpreter: input.interpreter,
+                registry: input.registry,
+                catalogs: input.catalogs,
+                statement_time: input.statement_time,
+            },
+            phase: PreparationPhase::Deadline,
             computation: None,
-            contexts: None,
-            context_computation: None,
-            effective: None,
+            effective: Some(PreparedQuerySession {
+                statement: input.statement,
+                parameters: input.parameters,
+                state: input.original,
+            }),
             admission: None,
             grant: None,
             health: None,
@@ -371,20 +411,62 @@ impl QuerySessionPreparation {
         if self.local_health_failure().is_some() {
             return Poll::Pending;
         }
-        if let Some(input) = self.input.take() {
-            if input.parameters.as_ref().is_some_and(|parameters| {
-                !parameters.is_description()
-                    && !parameters
-                        .contextual_needs(input.statement.query())
-                        .is_empty()
-            }) {
-                self.contexts = Some(QueryContextsEnvironment {
-                    source: input.source.clone(),
-                    compiler: input.compiler.clone(),
-                    interpreter: input.interpreter.clone(),
-                    statement_time: input.statement_time,
-                });
+        use PreparationPhase::*;
+        loop {
+            if let Some(computation) = &mut self.computation {
+                let effective = match computation.as_mut().poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(health)) => {
+                        self.health = Some(health);
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Ok(value)) => value,
+                };
+                drop(self.computation.take());
+                self.effective = Some(effective?);
             }
+            let prepared = self.effective.as_ref().expect("the original query input");
+            let properties = &prepared.statement.query().session_properties;
+            let phase = match self.phase {
+                Deadline => {
+                    self.phase = Queue;
+                    if !properties
+                        .iter()
+                        .any(SessionPropertyRegistry::determines_statement_deadline)
+                    {
+                        continue;
+                    }
+                    Some(PropertyPhase::Deadline)
+                }
+                Queue => {
+                    std::task::ready!(self.poll_admission(owner, cx))?;
+                    self.phase = Properties;
+                    continue;
+                }
+                Properties => {
+                    self.phase = Contexts;
+                    if properties
+                        .iter()
+                        .all(SessionPropertyRegistry::determines_statement_deadline)
+                    {
+                        continue;
+                    }
+                    Some(PropertyPhase::Admitted)
+                }
+                Contexts => {
+                    self.phase = Ready;
+                    if !prepared.parameters.as_ref().is_some_and(|parameters| {
+                        !parameters.is_description()
+                            && !parameters
+                                .contextual_needs(prepared.statement.query())
+                                .is_empty()
+                    }) {
+                        continue;
+                    }
+                    None
+                }
+                Ready => return Poll::Ready(Ok(self.effective.take().expect("prepared query"))),
+            };
             let cancellation =
                 QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
             if let Some(reason) = cancellation.reason() {
@@ -392,11 +474,9 @@ impl QuerySessionPreparation {
             }
             let window = owner
                 .result_window_alias()
-                .filter(|alias| {
-                    alias.is_root_backed_internal() && alias.is_for_scope(owner.scope())
-                })
+                .filter(|alias| alias.is_for_scope(owner.scope()))
                 .ok_or_else(|| {
-                    super::internal_error("query session CPU lacks its original root retention")
+                    super::internal_error("query session CPU lacks its original retention")
                 })?;
             let control = SqlCompileControl::new(
                 owner
@@ -405,90 +485,48 @@ impl QuerySessionPreparation {
                     .map(tokio::time::Instant::into_std),
                 crate::query_execution::planning::sql_cancellation_observation(cancellation),
             );
-            let context = input.compiler.property_cpu_context(
-                input.original.current_database().to_owned(),
-                input.original.statement_sql_semantics(input.statement_time),
-                input.interpreter,
-                control,
-                owner.scope().clone(),
-                window,
-            );
-            let cpu_input = QuerySessionPropertyCpuInput {
-                source: input.source,
-                parameters: input.parameters,
-                statement: input.statement,
-                original: input.original,
-                registry: input.registry,
-                catalogs: input.catalogs,
-                context,
-            };
-            let source = Arc::clone(&self.source);
-            self.computation = Some(Box::pin(async move {
-                source.query_session_properties(cpu_input).await
-            }));
-        }
-        if let Some(computation) = &mut self.computation {
-            let effective = match computation.as_mut().poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(health)) => {
-                    self.health = Some(health);
-                    return Poll::Pending;
-                }
-                Poll::Ready(Ok(value)) => value,
-            };
-            drop(self.computation.take());
-            self.effective = Some(effective?);
-        }
-        if let Some(environment) = self.contexts.take() {
-            // Context parameters still belong to the original preparation.
-            let prepared = self
-                .effective
-                .take()
-                .expect("prepared session for bound contexts");
-            let window = owner.result_window_alias().ok_or_else(|| {
-                super::internal_error("Prepared context CPU lacks its original retention")
-            })?;
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
-            let control = SqlCompileControl::new(
-                owner
-                    .cancellation()
-                    .deadline()
-                    .map(tokio::time::Instant::into_std),
-                crate::query_execution::planning::sql_cancellation_observation(cancellation),
-            );
+            let environment = &self.environment;
             let context = environment.compiler.property_cpu_context(
                 prepared.state.current_database().to_owned(),
                 prepared
                     .state
                     .statement_sql_semantics(environment.statement_time),
-                environment.interpreter,
+                environment.interpreter.clone(),
                 control,
                 owner.scope().clone(),
                 window,
             );
-            let input = QueryContextsCpuInput {
-                source: environment.source,
-                prepared,
-                context,
-            };
+            let prepared = self.effective.take().expect("original CPU input");
             let source = self.source.clone();
-            self.context_computation =
-                Some(Box::pin(async move { source.query_contexts(input).await }));
+            self.computation = Some(if let Some(phase) = phase {
+                let input = QuerySessionPropertyCpuInput {
+                    phase,
+                    source: environment.source.clone(),
+                    parameters: prepared.parameters,
+                    statement: prepared.statement,
+                    original: prepared.state,
+                    registry: environment.registry.clone(),
+                    catalogs: environment.catalogs.clone(),
+                    context,
+                };
+                Box::pin(async move { source.query_session_properties(input).await })
+            } else {
+                let input = QueryContextsCpuInput {
+                    source: environment.source.clone(),
+                    prepared,
+                    context,
+                };
+                Box::pin(async move { source.query_contexts(input).await })
+            });
         }
-        if let Some(computation) = self.context_computation.as_mut() {
-            match computation.as_mut().poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(health)) => {
-                    self.health = Some(health);
-                    return Poll::Pending;
-                }
-                Poll::Ready(Ok(result)) => {
-                    drop(self.context_computation.take());
-                    self.effective = Some(result?);
-                }
-            }
-        }
+    }
+
+    fn poll_admission(
+        &mut self,
+        owner: &mut novarocks_query::session_control::GovernedActionContext<'_>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), QueryServiceError>> {
+        use std::task::Poll;
         if self.admission.is_none() {
             let execution = self
                 .effective
@@ -521,10 +559,7 @@ impl QuerySessionPreparation {
             drop(self.grant.take());
             return Poll::Ready(Err(session_query_work_error(owner, error)));
         }
-        Poll::Ready(Ok(self
-            .effective
-            .take()
-            .expect("the original queued query input")))
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -540,6 +575,14 @@ fn session_query_work_error(
         if let Some(reason) = view.reason() {
             return novarocks_query::session_outcome::cancellation_error(reason);
         }
+    }
+    if matches!(
+        error,
+        novarocks_workload_control::WorkError::QueryQueueFull(_)
+    ) {
+        return novarocks_query::session_outcome::governed_statement_begin_error(
+            novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(error),
+        );
     }
     super::statement_computation::statement_work_error(error)
 }

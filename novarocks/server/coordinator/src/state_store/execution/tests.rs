@@ -20,11 +20,10 @@ use crate::state_store::executor::StateStoreExecutor;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_state_store::StateStoreProviderId;
 use novarocks_workload_control::{
-    CancellationReason, ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
+    CancellationReason, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     sync::{Condvar, atomic::AtomicUsize, mpsc},
     task::Wake as TaskWake,
     time::Duration,
@@ -453,24 +452,9 @@ async fn post_claim_stop_withdraws_before_publication_and_wakes_only_restored_bo
 #[tokio::test(flavor = "current_thread")]
 async fn accepted_root_cancel_interrupts_once_but_keeps_original_until_actual_exit() {
     let (mut workers, executor) = worker();
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 4,
-        business_limit: 4,
-        scope_records_limit: 4,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let (_responsibility, _driver) = control
-        .configure_responsibility(
-            novarocks_workload_control::joint_admission::ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(1).unwrap(),
-            },
-        )
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(4, &[]))
-        .unwrap();
+    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Management))
@@ -612,8 +596,8 @@ fn temporary_spawn_error() -> std::io::Error {
 #[cfg(novarocks_dev_controls)]
 #[tokio::test]
 async fn spawn_refusal_returns_unpublished_begin_and_commit_with_original_cause() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
-    let (control, driver, _) = cohort::fixture();
+    use crate::query_execution::backend_execution_adapter::child_tests as cohort;
+    let (control, _) = cohort::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -665,7 +649,7 @@ async fn spawn_refusal_returns_unpublished_begin_and_commit_with_original_cause(
     }
     closed(&mut owner).await;
     drop(owner);
-    cohort::finish(control, root, driver);
+    cohort::finish(control, root);
     shutdown(&mut workers).await;
 }
 
@@ -1590,24 +1574,9 @@ async fn read_request_uses_independent_transaction_time_but_absolute_context_nev
 #[tokio::test(flavor = "current_thread")]
 async fn root_read_requests_keep_independent_limits_and_cancel_waits_for_actual_footer() {
     let (mut workers, executor) = worker();
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 4,
-        business_limit: 4,
-        scope_records_limit: 4,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let (_responsibility, _driver) = control
-        .configure_responsibility(
-            novarocks_workload_control::joint_admission::ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(1).unwrap(),
-            },
-        )
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(4, &[]))
-        .unwrap();
+    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1745,9 +1714,7 @@ async fn bootstrap_read_owner_cannot_export_business_write_requests() {
 // not infer a publication verdict or synthesize a settlement grant.
 fn admitted_metadata(
     root: &novarocks_workload_control::WorkOwner,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
 ) -> Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission> {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
     let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(
         root, vec![novarocks_resource_api::SharedDependency::LocalHost],
     ).unwrap();
@@ -1758,23 +1725,22 @@ fn admitted_metadata(
         {
             return io;
         }
-        drive(driver);
     }
     panic!("original metadata payload did not become ready");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_footer() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
+    use crate::query_execution::backend_execution_adapter::child_tests as cohort;
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
         ConnectorStopOwner,
     };
-    let (control, mut driver, _) = cohort::fixture();
+    let (control, _) = cohort::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let io = admitted_metadata(&root.owner, &mut driver);
+    let io = admitted_metadata(&root.owner);
     let (mut workers, executor) = worker();
     let instance = InstanceScope::new();
     let policy = novarocks_state_store_runtime::StateStoreRunPolicy::default();
@@ -1939,13 +1905,13 @@ async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_foot
         "wrapper cannot retain the Port"
     );
     drop((requests, ordinary, read, write, io));
-    cohort::finish(control, root, driver);
+    cohort::finish(control, root);
     shutdown(&mut workers).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
+    use crate::query_execution::backend_execution_adapter::child_tests as cohort;
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
     };
@@ -1958,11 +1924,11 @@ async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
             self.0.fetch_add(1, Ordering::AcqRel);
         }
     }
-    let (control, mut driver, _) = cohort::fixture();
+    let (control, _) = cohort::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let io = admitted_metadata(&root.owner, &mut driver);
+    let io = admitted_metadata(&root.owner);
     let (mut workers, executor) = worker();
     let instance = InstanceScope::new();
     let mut owner = StateStoreOriginalOwner::for_root(
@@ -2038,6 +2004,6 @@ async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
     assert!(refused.is_none());
     drop(owner);
     drop((requests, request, io));
-    cohort::finish(control, root, driver);
+    cohort::finish(control, root);
     shutdown(&mut workers).await;
 }

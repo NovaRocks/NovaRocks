@@ -42,7 +42,7 @@ use novarocks_coordinator::{
     ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
     CoordinatorManagementConfig, CoordinatorQueryControlTimeouts, CoordinatorServingConfig,
-    CoordinatorWorkloadCapacityConfig, CoordinatorWorkloadCapacityProfile,
+    CoordinatorWorkloadCapacityProfile,
 };
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_fs::{
@@ -838,46 +838,13 @@ struct ComposedTaskExecutionBudgets {
     transport: CoordinatorTaskTransportBudget,
 }
 
-fn compose_coordinator_capacity_config(
-    runtime: &crate::app_config::RuntimeConfig,
-) -> anyhow::Result<CoordinatorWorkloadCapacityConfig> {
-    let input = &runtime.coordinator_workload;
-    CoordinatorWorkloadCapacityConfig::try_new(
-        input.scope_records_limit,
-        NonZeroUsize::new(input.joint_progress_turn_budget)
-            .ok_or_else(|| anyhow!("coordinator responsibility turn budget must be nonzero"))?,
-        Duration::from_millis(input.retired_backing_recheck_ms),
-    )
-    .context("construct coordinator workload runtime configuration")
-}
-
 fn compose_coordinator_workload_policy(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<WorkloadConfig> {
     let input = &runtime.coordinator_workload;
-    let scope_limit = compose_coordinator_capacity_config(runtime)?.scope_limit();
     let workload = WorkloadConfig {
-        // These generic bookkeeping ceilings protect finite in-process state.
-        // Coordinator compute roots use `query_concurrency_limit` below as their
-        // single operational queue; these do not form a second FE workload
-        // admission policy.
-        root_limit: scope_limit,
-        business_limit: scope_limit,
         query_concurrency_limit: input.concurrency_limit,
-        preparation_limit: scope_limit,
-        execution_limit: scope_limit,
-        executions_per_root: scope_limit,
         waiting_limit: input.waiting_limit,
-        // Query admission has no retained-byte declaration. Keep the generic
-        // stage-accounting invariant valid without exposing a second FE query
-        // capacity knob.
-        waiting_bytes: 1,
-        capacity_wait_timeout: Duration::from_millis(input.capacity_wait_timeout_ms),
-        unknown_creates_limit: input.unknown_creates_limit,
-        scope_records_limit: scope_limit,
-        obligation_records_limit: input.obligation_records_limit,
-        control_inflight_limit: input.control_inflight_limit,
-        control_ready_limit: input.control_ready_limit,
     };
     workload
         .validate()
@@ -932,9 +899,7 @@ fn compose_coordinator_workload_runtime(
         NonZeroUsize::new(runtime.actual_exec_threads())
             .ok_or_else(|| anyhow!("coordinator CPU worker count must be nonzero"))?,
     );
-    let capacity_inputs =
-        CoordinatorCapacityInputs::try_new(compose_coordinator_capacity_config(runtime)?, cpu)
-            .context("construct unvalidated coordinator RPC capacity inputs")?;
+    let capacity_inputs = CoordinatorCapacityInputs::new(cpu);
     Ok((supervisor, workload, capacity_inputs))
 }
 
@@ -1174,12 +1139,12 @@ mod tests {
             CoordinatorTaskTransportBudget::DEFAULT.into_codec(),
         )
         .unwrap();
-        let ordinary = windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes;
+        let ordinary = windows.ordinary_queued_max_bytes;
         byte_starved.runtime.task_query_backend_max_queued_bytes = ordinary;
         byte_starved.runtime.task_backend_max_queued_bytes = ordinary - 1;
         assert!(
             compose_task_execution_budgets(&byte_starved).is_err(),
-            "the process byte bound must retain queued and encoded forms of the ordinary batch"
+            "the process byte bound must retain the original queued batch"
         );
 
         let mut item_starved = crate::app_config::NovaRocksConfig::default();
@@ -1263,7 +1228,6 @@ mod tests {
             CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, transport).unwrap();
         assert_eq!(profile.inputs().cpu_capacity().worker_threads().get(), 1);
         assert_eq!(profile.inputs().cpu_capacity().queue_capacity().get(), 1);
-        assert_eq!(profile.policy().scope_limit(), 8192);
         assert_eq!(transport.max_backend_queued_bytes(), 512 * 1024 * 1024);
     }
 
@@ -1273,10 +1237,8 @@ mod tests {
         config.runtime.mem_limit = "1G".to_string();
         let (_, workload, inputs) = compose_coordinator_workload_runtime(&config.runtime)
             .expect("explicit coordinator workload fields compose");
-        assert_eq!(workload.query_concurrency_limit, 256);
-        assert_eq!(workload.execution_limit, workload.scope_records_limit);
-        assert_eq!(inputs.policy().scope_limit(), 8192);
-        assert_eq!(inputs.policy().scope_limit(), workload.scope_records_limit);
+        assert_eq!(workload.query_concurrency_limit, 1000);
+        assert_eq!(workload.waiting_limit, 5000);
         assert_eq!(
             inputs.cpu_capacity().worker_threads().get(),
             config.runtime.actual_exec_threads()
@@ -1313,16 +1275,5 @@ mod coordinator_runtime_policy_tests {
                 .query_concurrency_limit,
             257
         );
-    }
-    #[test]
-    fn global_scope_inventory_reaches_the_original_workload() {
-        let mut runtime = crate::app_config::RuntimeConfig::default();
-        runtime.coordinator_workload.scope_records_limit = 5000;
-        let (_, workload, inputs) = compose_coordinator_workload_runtime(&runtime).unwrap();
-        assert_eq!(workload.scope_records_limit, 5000);
-        assert_eq!(workload.root_limit, 5000);
-        assert_eq!(inputs.policy().scope_limit(), 5000);
-        runtime.coordinator_workload.scope_records_limit = 0;
-        assert!(compose_coordinator_workload_runtime(&runtime).is_err());
     }
 }

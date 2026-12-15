@@ -21,21 +21,16 @@ use super::*;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoBacking, ConnectorBlockingIoSupervisor, ConnectorOperationJob,
 };
-use novarocks_workload_control::joint_admission::{JointProgressDriver, ResponsibilityConfig};
 use novarocks_workload_control::{
-    ControlStorageConfig, PollRoleSourceBacking, ResultCapacityHandle, ResultWindowAlias,
-    ResultWindowGrant, RootWork, WorkloadConfig, WorkloadControl,
+    ResultCapacityHandle, ResultWindowAlias, ResultWindowGrant, RootWork, WorkloadControl,
 };
 
 struct AliasCase {
     control: Option<WorkloadControl>,
     root: Option<RootWork>,
-    driver: Option<JointProgressDriver>,
     capacity: Option<ResultCapacityHandle>,
     window: Option<ResultWindowGrant>,
     alias: Option<ResultWindowAlias>,
-    old_cohort: Option<BackendSourceCohort>,
-    next_cohort: Option<BackendSourceCohort>,
     admission: Option<ConnectorBlockingIoAdmission>,
     source: Option<ConnectorBlockingIoResponsibility>,
     backing: Option<ConnectorBlockingIoBacking>,
@@ -72,40 +67,17 @@ fn finish_original_capture(
 }
 
 async fn actual_last_backing_scope_cut(deadline: Instant) {
-    // The fixed control inventory and live WorkScope limit are both two:
-    // Root + original source. A new positive cohort is not a live child.
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 1,
-        business_limit: 1,
-        query_concurrency_limit: 1,
-        scope_records_limit: 2,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let (_, mut driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    control.configure_control_storage(ControlStorageConfig::new(2, &[]).with_process_source_backing(
-        PollRoleSourceBacking::from_layouts(&crate::query_execution::backend_execution_adapter::source_cohort::process_source_backing_layouts().unwrap(), &[]).unwrap())).unwrap();
-    let capacity = control.result_handles();
-    control.mark_ready().unwrap();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let parent = root.owner.scope();
-    wc::bind(&parent, &mut driver);
     let window = capacity
         .try_acquire(&parent, ResultWindowClass::Client)
         .unwrap();
     let alias = window.retain_alias();
-    let cohort = wc::cohort(&parent, 1, &mut driver);
-    let mut admission =
-        ConnectorBlockingIoResponsibility::request_from_cohort(&parent, &alias, cohort.clone())
-            .unwrap();
-    let source = admission.ready().await.unwrap();
+    let mut admission = ConnectorBlockingIoResponsibility::request(&parent, &alias).unwrap();
+    let source = admission.take().unwrap();
     let old_scope = source.scope().unwrap();
     let backing = source.retain_backing();
     let supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
@@ -118,12 +90,9 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
     let mut retained = RetainedAlias(Some(Box::new(AliasCase {
         control: Some(control),
         root: Some(root),
-        driver: Some(driver),
         capacity: Some(capacity),
         window: Some(window),
         alias: Some(alias),
-        old_cohort: Some(cohort),
-        next_cohort: None,
         admission: Some(admission),
         source: Some(source),
         backing: Some(backing),
@@ -155,43 +124,20 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         old_scope.check().is_ok(),
         "completed work is not last backing destruction"
     );
-    // The original global inventory has two positions. A positive cohort
-    // already reserves one of them, so the real capacity refusal occurs at
-    // cohort admission while the old backing still owns that position.
-    assert!(matches!(
-        parent.try_request_source_cohort(std::num::NonZeroUsize::MIN),
-        Err(WorkError::Capacity("fixed control slots"))
-    ));
-    assert!(c.next_cohort.is_none() && c.next_owner.is_none());
+    c.next_owner = Some(parent.child_inherited().unwrap());
+    let next_scope = c.next_owner.as_ref().unwrap().scope();
+    assert_ne!(next_scope.id(), old_scope.id());
+    old_scope.check().unwrap();
     drop(c.backing.take());
-    wc::drive(c.driver.as_mut().unwrap());
     tokio::time::timeout_at(deadline.into(), old_scope.wait_released())
         .await
         .unwrap();
     assert!(matches!(old_scope.check(), Err(WorkError::Released)));
-    // Exactly one new admission AFTER the original authority reports release,
-    // matching the original reserve-after-release boundary. The failed
-    // admission above did not grant any positive cohort or child position.
-    c.next_cohort = Some(wc::cohort(&parent, 1, c.driver.as_mut().unwrap()));
-    assert_eq!(c.next_cohort.as_ref().unwrap().remaining(), 1);
-    c.next_cohort
-        .as_ref()
-        .unwrap()
-        .take_child_in(&parent, &mut c.next_owner)
-        .unwrap()
-        .notify();
-    let next_scope = c.next_owner.as_ref().unwrap().scope();
-    assert!(next_scope.check().is_ok());
-    drop(c.old_cohort.take());
-    assert!(
-        next_scope.check().is_ok(),
-        "old exhausted cohort Drop cannot cancel a current original child"
-    );
+    next_scope.check().unwrap();
     c.next_owner
         .take()
         .unwrap()
         .complete_after_terminal_cancel_settled();
-    wc::drive(c.driver.as_mut().unwrap());
     tokio::time::timeout_at(deadline.into(), next_scope.wait_released())
         .await
         .unwrap();
@@ -205,7 +151,6 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         c.physical.take(),
         c.supervisor.take(),
         c.admission.take(),
-        c.next_cohort.take(),
         c.alias.take(),
         c.window.take(),
         c.capacity.take(),
@@ -213,12 +158,7 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         old_scope,
         parent,
     ));
-    wc::drive(c.driver.as_mut().unwrap());
-    wc::finish(
-        c.control.take().unwrap(),
-        c.root.take().unwrap(),
-        c.driver.take().unwrap(),
-    );
+    wc::finish(c.control.take().unwrap(), c.root.take().unwrap());
     drop(retained.0.take());
 }
 
@@ -226,14 +166,13 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
 async fn stale_lease_drop_cannot_abort_recycled_original_position() {
     let deadline = Instant::now() + Duration::from_secs(2);
     actual_last_backing_scope_cut(deadline).await;
-    let mut retained = Case::prepare_retained(1);
+    let mut retained = Case::prepare_retained();
     let c = retained.0.as_mut().unwrap();
     let parent = c.root.as_ref().unwrap().owner.scope();
     c.source = Some(
-        SubscriptionSource::from_cohort(
+        SubscriptionSource::from_parent(
             c.f.as_ref().unwrap().key.participation,
             &parent,
-            c.cohort.as_ref().unwrap(),
             c.f.as_ref().unwrap().input.clone(),
         )
         .unwrap(),
@@ -310,7 +249,6 @@ async fn stale_lease_drop_cannot_abort_recycled_original_position() {
             .unwrap(),
         &original
     ));
-    assert_eq!(c.cohort.as_ref().unwrap().remaining(), 0);
     c.source
         .as_ref()
         .unwrap()
@@ -329,14 +267,13 @@ async fn abandoned_owner_closes_projection_and_aborts_without_minting_join_succe
     // There is no current per-RPC facade/reaper Drop-close contract. The
     // actual Source owner explicitly fences new jobs; only its original
     // generation control closes an already-running RPC. Neither is an exit.
-    let mut retained = Case::prepare_retained(1);
+    let mut retained = Case::prepare_retained();
     let c = retained.0.as_mut().unwrap();
     let parent = c.root.as_ref().unwrap().owner.scope();
     c.source = Some(
-        SubscriptionSource::from_cohort(
+        SubscriptionSource::from_parent(
             c.f.as_ref().unwrap().key.participation,
             &parent,
-            c.cohort.as_ref().unwrap(),
             c.f.as_ref().unwrap().input.clone(),
         )
         .unwrap(),

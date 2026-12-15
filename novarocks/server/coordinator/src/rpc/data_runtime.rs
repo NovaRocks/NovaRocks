@@ -13,7 +13,7 @@ use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::RpcTrust;
 use tokio::runtime::Handle;
 
-use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
+use super::apply_send_owner::{ApplySendOwner, ApplySendPort};
 use super::transport::ChannelAcquisitionError;
 use super::transport_capacity::RpcTransportCapacity;
 #[cfg(test)]
@@ -272,37 +272,9 @@ pub(super) struct RpcDialReservation {
     leader: bool,
 }
 
-// A test-only, non-owning observer of the original election. It cannot
-// publish, retire, acquire a lane, or mint another cache/Work identity.
-#[cfg(test)]
-pub(super) struct RpcDialObservationForTest {
-    pub(super) slot: RpcChannelSlot,
-    generation: std::sync::Weak<DialGeneration>,
-}
-
-#[cfg(test)]
-impl RpcDialObservationForTest {
-    pub(super) fn matches(&self, reservation: &RpcDialReservation) -> bool {
-        self.slot == reservation.slot
-            && std::sync::Weak::ptr_eq(&self.generation, &Arc::downgrade(&reservation.generation))
-    }
-}
-
 impl RpcDialReservation {
-    #[cfg(test)]
-    pub(super) fn observe_for_test(&self) -> RpcDialObservationForTest {
-        RpcDialObservationForTest {
-            slot: self.slot.clone(),
-            generation: Arc::downgrade(&self.generation),
-        }
-    }
-
     pub(super) fn data_runtime(&self) -> &CoordinatorDataRuntime {
         &self.runtime
-    }
-
-    pub(super) fn lane(&self) -> CoordinatorRpcLane {
-        self.slot.key.lane
     }
 
     pub(crate) fn is_retired(&self) -> bool {
@@ -482,7 +454,6 @@ impl CoordinatorDataRuntime {
     ) -> Result<crate::workload::ProcessCapacitySources, novarocks_workload_control::WorkError>
     {
         Ok(crate::workload::ProcessCapacitySources {
-            apply_records: self.apply_send_port.installed_records()?,
             transport: self.transport_capacity.capacity_sources(),
         })
     }
@@ -509,11 +480,7 @@ impl CoordinatorDataRuntime {
             Arc::new(RpcTransportCapacity::from_transport(task_transport_budget)?);
         let channels = Arc::new(Mutex::new(ChannelPools::default()));
         let connector_blocking_io = ConnectorBlockingIoSupervisor::new(handle.clone());
-        let (original_apply_owner, apply_send_port) =
-            ApplySendOwner::new(handle.clone(), task_transport_budget)
-                // The existing constructor is Result<Self, String>; this boundary
-                // cannot preserve the typed TryReserveError. No RPC F exists yet.
-                .map_err(|_| "allocate Apply original process-item storage failed".to_owned())?;
+        let (original_apply_owner, apply_send_port) = ApplySendOwner::new();
         Ok(Self {
             handle,
             native_trust,
@@ -566,11 +533,8 @@ impl CoordinatorDataRuntime {
                 .expect("the legacy fixture transport budget is valid"),
         );
         runtime
-            .start_original_apply_reaper()
-            .expect("the test role starts its original Apply owner once");
-        runtime
             .open_shared_apply_bank()
-            .expect("the test role opens its Shared Apply bank once");
+            .expect("the test role opens its Shared Apply gate once");
         runtime
     }
 
@@ -639,27 +603,11 @@ impl CoordinatorDataRuntime {
     pub(crate) fn open_shared_apply_bank(&mut self) -> Result<(), String> {
         self.original_apply_owner
             .as_mut()
-            .ok_or_else(|| "Apply bank open requested through a capability projection".to_owned())?
+            .ok_or_else(|| "Apply gate open requested through a capability projection".to_owned())?
             .get_mut()
             .unwrap_or_else(|error| error.into_inner())
-            .open_shared_bank()
-            .map_err(|failure| failure.to_string())
+            .open()
     }
-
-    #[cfg(test)]
-    fn start_original_apply_reaper(&mut self) -> Result<(), String> {
-        let Some(owner) = self.original_apply_owner.as_mut() else {
-            return Err(
-                "Apply original start requested through a capability projection".to_owned(),
-            );
-        };
-        owner
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner())
-            .start_reaper()
-            .map_err(|failure| failure.to_string())
-    }
-
     pub(crate) fn apply_send_port(&self) -> &ApplySendPort {
         &self.apply_send_port
     }
@@ -677,20 +625,14 @@ impl CoordinatorDataRuntime {
         // carrying a mutex guard across await. Capability projections stay Sync.
         let owner = owner.get_mut().unwrap_or_else(|error| error.into_inner());
         // Host calls only after the original Abort/Release/heartbeat callers exit.
-        owner.request_abort();
-        let observation = owner.drain_until(deadline).await;
-        match observation {
-            DrainObservation::Complete => Ok(()),
-            failure => Err(format!("{failure}; {:?}", owner.failure_snapshot())),
-        }
+        owner.drain_until(deadline).await
     }
-
     pub(crate) fn original_apply_joined(&self) -> bool {
         self.original_apply_owner.as_ref().is_some_and(|owner| {
             owner
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .is_joined()
+                .is_drained()
         })
     }
 
@@ -1040,7 +982,7 @@ mod tests {
     #[tokio::test]
     async fn capacity_capture_uses_original_rpc_pools_without_legacy_transport_owners() {
         use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-        use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig};
+        use crate::workload::CoordinatorCapacityInputs;
         use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
         use novarocks_workload_control::{WorkError, WorkloadConfig, WorkloadControl};
         use std::{
@@ -1052,42 +994,18 @@ mod tests {
         let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
         let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(2).unwrap());
         let mut internal = InternalResultCpuOwner::try_new(config, &mut control.owner).unwrap();
-        let policy = |slots| {
-            CoordinatorWorkloadCapacityConfig::try_new(
-                slots,
-                NonZeroUsize::new(7).unwrap(),
-                Duration::from_millis(25),
-            )
-            .unwrap()
-        };
-        let inputs =
-            CoordinatorCapacityInputs::try_new(policy(workload.scope_records_limit), config)
-                .unwrap()
-                .with_sources(&data_runtime)
-                .unwrap();
-        let captured = inputs
-            .capture_sources(&workload, &internal.runtime())
-            .unwrap();
-        let wrong_pool = CoordinatorCapacityInputs::try_new(
-            policy(workload.scope_records_limit),
-            CoordinatorCpuExecutorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            ),
-        )
-        .unwrap();
-        let pool_refused = matches!(
-            wrong_pool.capture_sources(&workload, &internal.runtime()),
-            Err(WorkError::InvalidConfig(
-                "coordinator actual source configuration"
-            ))
-        );
-        let wrong_inventory = CoordinatorCapacityInputs::try_new(policy(4), config)
-            .unwrap()
+        let inputs = CoordinatorCapacityInputs::new(config)
             .with_sources(&data_runtime)
             .unwrap();
-        let inventory_refused = matches!(
-            wrong_inventory.capture_sources(&workload, &internal.runtime()),
+        inputs
+            .capture_sources(&workload, &internal.runtime())
+            .unwrap();
+        let wrong_pool = CoordinatorCapacityInputs::new(CoordinatorCpuExecutorConfig::new(
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        ));
+        let pool_refused = matches!(
+            wrong_pool.capture_sources(&workload, &internal.runtime()),
             Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration"
             ))
@@ -1101,19 +1019,12 @@ mod tests {
                 failure.error()
             )
         });
-        assert_eq!(captured.cpu_capacity, config);
-        assert_eq!(captured.internal_cpu.configured_capacity(), config);
         assert!(data_runtime.task_transport_supervisor.is_none());
         assert_eq!(
-            captured.rpc.unwrap().transport,
+            inputs.rpc.unwrap().transport,
             data_runtime.transport_capacity().capacity_sources()
         );
-        assert_eq!(
-            captured.rpc.unwrap().apply_records,
-            data_runtime.apply_send_port.installed_records().unwrap(),
-        );
         assert!(pool_refused);
-        assert!(inventory_refused);
     }
 
     #[test]

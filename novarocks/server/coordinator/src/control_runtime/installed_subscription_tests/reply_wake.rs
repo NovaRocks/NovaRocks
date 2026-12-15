@@ -106,9 +106,6 @@ struct Endpoint {
     window: Option<novarocks_workload_control::ResultWindowGrant>,
     logical: Option<ActualLogicalCase>,
     output: Option<ProfileComputationOutput>,
-    cohort: Option<
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
-    >,
     installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
     result: Option<Result<ExecutionOutputObligation, QueryExecutionError>>,
     exit: Option<LogicalExecutionExitReceipt>,
@@ -146,10 +143,9 @@ fn install_endpoint(
     let (description, plan) = count_description();
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
     original.output = Some(output);
-    let (logical, cohort, ()) = install_original_recipe(
+    let (logical, ()) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
-            joint: &mut bootstrap.joint,
             process: &bootstrap.process,
             data,
             clock: &bootstrap.clock,
@@ -173,7 +169,6 @@ fn install_endpoint(
         },
     );
     original.logical = Some(logical);
-    original.cohort = Some(cohort);
 }
 fn original_task_failure() -> TaskFailure {
     TaskFailure::new_in_phase(
@@ -299,12 +294,7 @@ async fn run() {
     let bootstrap = original.bootstrap.as_mut().unwrap();
     let logical = original.primary.logical.as_ref().unwrap();
     *logical.probe.read_close_gate.lock().unwrap() = Some(gate.clone());
-    original.primary.installed = Some(
-        bootstrap
-            .fixture
-            .activate_attempt(logical, &mut bootstrap.joint, false)
-            .await,
-    );
+    original.primary.installed = Some(bootstrap.fixture.activate_attempt(logical, (), false).await);
     let root = logical.probe.root.lock().unwrap().unwrap();
     assert_eq!(root.worker_process_id(), descriptor.process_id());
     let bound = logical.binding.bound().unwrap();
@@ -318,7 +308,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while !peer.single_root_first_reply_waiting()
                     || peer.subscription_requests().is_empty()
@@ -343,7 +332,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while original.wake.as_ref().unwrap().calls.load(Ordering::SeqCst) == 0 {
                     tokio::task::yield_now().await;
@@ -381,7 +369,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while !bootstrap.process.runtime.snapshot(lp_actor).unwrap().failed {
                     tokio::task::yield_now().await;
@@ -395,7 +382,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while !gate.entered() {
                     tokio::task::yield_now().await;
@@ -430,7 +416,6 @@ async fn run() {
     // ManualClock. Reuse the original idle/deadline driver, never renew it.
     let exit_result = drive_until_with_original_clock(
         &bootstrap.process,
-        &mut bootstrap.joint,
         std::future::poll_fn(|cx| {
             original
                 .primary
@@ -520,7 +505,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while bootstrap.process.host.contains_logical(lp_identity) {
                     tokio::task::yield_now().await;
@@ -583,12 +567,7 @@ async fn run() {
         sibling_descriptor.clone(),
     );
     let sibling = original.sibling.logical.as_ref().unwrap();
-    original.sibling.installed = Some(
-        bootstrap
-            .fixture
-            .activate_attempt(sibling, &mut bootstrap.joint, false)
-            .await,
-    );
+    original.sibling.installed = Some(bootstrap.fixture.activate_attempt(sibling, (), false).await);
     let sibling_root = sibling.probe.root.lock().unwrap().unwrap();
     assert_eq!(
         sibling_root.worker_process_id(),
@@ -606,7 +585,6 @@ async fn run() {
     original.sibling.result = Some(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             original
                 .sibling
                 .logical
@@ -634,7 +612,6 @@ async fn run() {
     original.sibling.exit = Some(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             std::future::poll_fn(|cx| {
                 original
                     .sibling
@@ -677,7 +654,6 @@ async fn run() {
     assert!(
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             async {
                 while bootstrap
                     .process

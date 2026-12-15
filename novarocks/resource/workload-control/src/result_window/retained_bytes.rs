@@ -23,7 +23,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Usage {
     total: Counter,
     categories: [Counter; 5],
@@ -38,7 +38,7 @@ enum DataKind {
     Response,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Counter {
     held: AtomicU64,
     peak: AtomicU64,
@@ -236,8 +236,7 @@ impl ResultWindowAlias {
     fn retained_bytes(&self) -> &Arc<RetainedBytes> {
         match &self.backing {
             AliasBacking::Window { holder, .. } => &holder.retained_bytes,
-            AliasBacking::InternalRoot { budget, .. }
-            | AliasBacking::RootRetention { budget, .. } => budget,
+            AliasBacking::RootRetention { budget, .. } => budget,
         }
     }
 

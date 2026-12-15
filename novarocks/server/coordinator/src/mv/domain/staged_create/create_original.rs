@@ -2059,7 +2059,7 @@ mod original_stage_tests {
     use super::*;
     use crate::mv::domain::test_admission::{AdmittingManagement, catalog_properties};
     use crate::query_execution::{
-        internal_consumer::domain_cpu::root_action_tests::{bind, root_control},
+        internal_consumer::domain_cpu::root_action_tests::root_control,
         internal_result_cpu::InternalResultCpuOwner,
         mv_assembly::refresh_preparation::io_gate::{
             MvRefreshPreparationIo, MvRefreshPreparationServices,
@@ -2078,10 +2078,7 @@ mod original_stage_tests {
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
     };
-    use novarocks_workload_control::{
-        WorkClass, WorkRequest, WorkloadControl,
-        joint_admission::{JointProgress, JointProgressDriver},
-    };
+    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         collections::BTreeMap,
         sync::atomic::AtomicUsize,
@@ -2115,26 +2112,10 @@ mod original_stage_tests {
             self.0.wake();
         }
     }
-    async fn with_driver<F: Future>(
-        control: &WorkloadControl,
-        driver: &mut JointProgressDriver,
-        future: F,
-    ) -> F::Output {
-        tokio::pin!(future);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                match driver.step() {
-                    JointProgress::More => tokio::task::yield_now().await,
-                    JointProgress::Idle(revision) => tokio::select! {
-                        biased;
-                        result = &mut future => return result,
-                        _ = control.wait_progress(revision) => {},
-                    },
-                }
-            }
-        })
-        .await
-        .expect("original CREATE stage/component watchdog")
+    async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .expect("original component watchdog")
     }
 
     struct RefusingStage {
@@ -2893,24 +2874,19 @@ mod original_stage_tests {
     async fn a_non_negative_stage_failure_retains_the_unbound_create_responsibility() {
         for mode in 0..4 {
             let mut cpu = InternalResultCpuOwner::try_new_for_test().unwrap();
-            let (control, _, mut driver) = root_control(&mut cpu);
+            let control = root_control(&mut cpu);
             let root = control
                 .try_begin_root(WorkRequest::new(WorkClass::Management))
                 .unwrap();
             let scope = root.owner.scope();
-            bind(&scope, &mut driver);
             let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-            with_driver(
-                &control,
-                &mut driver,
-                poll_fn(|cx| {
-                    if io.poll_progress(&root.owner, cx).unwrap() {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                }),
-            )
+            component_watchdog(poll_fn(|cx| {
+                if io.poll_progress(&root.owner, cx).unwrap() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }))
             .await;
             let capacity = io.root_capacity().unwrap();
             let window = capacity.try_window_alias().unwrap();
@@ -3071,14 +3047,10 @@ mod original_stage_tests {
             source.take_phase_result_in(&mut prepared).unwrap();
             assert!(prepared.unwrap().is_ok());
             let mut phase = source.stage();
-            with_driver(
-                &control,
-                &mut driver,
-                poll_fn(|cx| {
-                    wake.0.register(cx.waker());
-                    Pin::new(&mut phase).poll(cx)
-                }),
-            )
+            component_watchdog(poll_fn(|cx| {
+                wake.0.register(cx.waker());
+                Pin::new(&mut phase).poll(cx)
+            }))
             .await;
             drop(phase);
             let mut result = None;
@@ -3113,19 +3085,15 @@ mod original_stage_tests {
             }
             // Actual CPU/MIO exit is observable independently of the retained
             // unbound responsibility. Unknown is not a full-close proof.
-            with_driver(
-                &control,
-                &mut driver,
-                poll_fn(|cx| {
-                    wake.0.register(cx.waker());
-                    let _ = source.poll_closed(cx);
-                    if source.physical_exit_observed() {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                }),
-            )
+            component_watchdog(poll_fn(|cx| {
+                wake.0.register(cx.waker());
+                let _ = source.poll_closed(cx);
+                if source.physical_exit_observed() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }))
             .await;
             assert!(source.local_health_failure().is_none());
             drop(source);
@@ -3151,7 +3119,6 @@ mod original_stage_tests {
             drop(scope);
             root.owner.complete();
             root.business.release();
-            drop(driver);
             drop(control);
             cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
                 .await

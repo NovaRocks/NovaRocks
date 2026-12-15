@@ -95,6 +95,8 @@ use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 /// One value per process: nothing here is statement-scoped.
 #[derive(Clone)]
 pub(crate) struct CompletionFactOwners {
+    #[cfg(test)]
+    pub(crate) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
@@ -181,6 +183,8 @@ impl CompletionFactOwners {
             mv_readiness,
             state_store: None,
             required_constants,
+            #[cfg(test)]
+            catalog_requests: None,
             mv_storage_observation,
             view_read_functions: None,
             dispatch_executor,
@@ -448,6 +452,10 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         &self,
         needs: &[CatalogRelationNeed],
     ) -> Result<Vec<CatalogRelationFact>, novarocks_sql::compiler::SqlCompileError> {
+        #[cfg(test)]
+        if let Some(count) = &self.owners.catalog_requests {
+            count.fetch_add(needs.len(), std::sync::atomic::Ordering::SeqCst);
+        }
         let _round = self.resolving.lock().await;
         if self.scope.system_table_sources == SystemTableSourcePolicy::Mutation
             && needs.iter().any(|need| {

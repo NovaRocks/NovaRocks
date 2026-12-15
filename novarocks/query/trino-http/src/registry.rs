@@ -921,6 +921,20 @@ fn timed_envelope<'a>(
     update: Option<&'a str>,
     now: Instant,
 ) -> crate::envelope::Envelope<'a> {
+    let admission = entry.registration.as_ref().and_then(|r| r.admission());
+    // Keep the protocol clock from POST to first GET. The group queue
+    // duration is independent and available from the original query detail.
+    let start = *entry.started.lock().expect("query start clock");
+    let queued = start
+        .unwrap_or(now)
+        .saturating_duration_since(entry.created);
+    let state = if state == "RUNNING"
+        && admission.is_some_and(|a| a.queued_at().is_some() && a.dequeued_at().is_none())
+    {
+        "QUEUED"
+    } else {
+        state
+    };
     let mut value = envelope(
         entry.id.as_str(),
         &entry.base,
@@ -934,11 +948,6 @@ fn timed_envelope<'a>(
         .duration_since(entry.created)
         .as_millis()
         .min(u64::MAX as u128) as u64;
-    let start = *entry.started.lock().expect("query start clock");
-    let queued = start.map_or_else(
-        || now.duration_since(entry.created),
-        |start| start.duration_since(entry.created),
-    );
     value.stats.queued_time_millis = queued.as_millis().min(u64::MAX as u128) as u64;
     value
 }

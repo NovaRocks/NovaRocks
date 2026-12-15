@@ -25,10 +25,6 @@
 //! Client stream gates are per physical channel. Incoming streams are
 //! limited by HTTP/2 on the connection that serves them.
 
-mod request_custody;
-use request_custody::StreamCustody;
-pub use request_custody::{RpcRequestCustody, rpc_request_custody_layouts};
-
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -336,6 +332,11 @@ impl Drop for RpcLaneStreamPermit {
     }
 }
 
+enum StreamCustody {
+    Direct { _permit: RpcLaneStreamPermit },
+    Shared(Arc<RpcLaneStreamPermit>),
+}
+
 /// A response body that holds its stream position until its public exit:
 /// the end of stream, an error (including a reset), or this wrapper's drop.
 pub struct RpcLaneStreamBody {
@@ -371,21 +372,20 @@ impl RpcLaneStreamBody {
         permit: Option<RpcLaneStreamPermit>,
     ) -> BoxBody {
         match permit {
-            Some(permit) => Self::boxed_with_custody(
-                inner,
-                Some(StreamCustody::ServedExchange(Arc::new(permit))),
-            ),
+            Some(permit) => {
+                Self::boxed_with_custody(inner, Some(StreamCustody::Shared(Arc::new(permit))))
+            }
             None => inner,
         }
     }
 }
 
-struct ServedExchangeFrame {
+struct RetainedFrame {
     bytes: Bytes,
     _permit: Arc<RpcLaneStreamPermit>,
 }
 
-impl AsRef<[u8]> for ServedExchangeFrame {
+impl AsRef<[u8]> for RetainedFrame {
     fn as_ref(&self) -> &[u8] {
         self.bytes.as_ref()
     }
@@ -400,12 +400,17 @@ impl HttpBody for RpcLaneStreamBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let polled = Pin::new(self.inner.as_mut().expect("original response body")).poll_frame(cx);
-        if let Some(StreamCustody::ServedExchange(permit)) = &self.permit {
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            // An ended body holds no live stream. Outstanding DATA aliases
+            // and the other half of the call still own their own references.
+            drop(self.permit.take());
+        }
+        if let Some(StreamCustody::Shared(permit)) = &self.permit {
             return polled.map(|item| {
                 item.map(|frame| {
                     frame.map(|frame| {
                         frame.map_data(|bytes| {
-                            Bytes::from_owner(ServedExchangeFrame {
+                            Bytes::from_owner(RetainedFrame {
                                 bytes,
                                 _permit: Arc::clone(permit),
                             })
@@ -413,14 +418,6 @@ impl HttpBody for RpcLaneStreamBody {
                     })
                 })
             });
-        }
-        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
-            // Legacy observers retain their original public-body semantics.
-            // Paid calls retain the same source through actual inner Drop;
-            // outgoing Bytes aliases independently keep their same tail.
-            if matches!(self.permit, Some(StreamCustody::Direct { .. })) {
-                drop(self.permit.take());
-            }
         }
         polled
     }
@@ -677,7 +674,15 @@ impl RpcLaneChannel {
         };
         let mut permit = self.gate.permit_with_exit(reserved, outgoing_exit);
         permit.cache_use = self.cache_use.clone();
-        let permit = StreamCustody::install(permit, &mut request);
+        // Request DATA, the response future and response DATA share one
+        // physical stream. Submission alone cannot retire the stream.
+        let permit = Arc::new(permit);
+        let request_body = std::mem::replace(request.body_mut(), tonic::body::empty_body());
+        *request.body_mut() = RpcLaneStreamBody::boxed_with_custody(
+            request_body,
+            Some(StreamCustody::Shared(permit.clone())),
+        );
+        let permit = StreamCustody::Shared(permit);
         if let Err(error) = check(&mut request) {
             return Box::pin(async move { Err(error) });
         }
@@ -710,9 +715,7 @@ impl Future for RpcLaneResponseFuture {
                 ))
             }
             Poll::Ready(Err(error)) => {
-                if matches!(self.permit, Some(StreamCustody::Direct { .. })) {
-                    drop(self.permit.take());
-                }
+                drop(self.permit.take());
                 Poll::Ready(Err(error.into()))
             }
         }

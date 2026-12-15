@@ -164,7 +164,7 @@ mod count_handoff_tests {
         original: OriginalComputationStart,
     ) -> StatementComputation<OriginalCpuAssembly> {
         StatementComputation {
-            admission: StatementStageAdmission::new(scope, 0),
+            admission: StatementStageAdmission::new(scope,),
             initial: None,
             assembly: None,
             computation: None,
@@ -208,7 +208,6 @@ mod count_handoff_tests {
                 .control()
                 .try_begin_root(WorkRequest::new(WorkClass::Query))
                 .unwrap();
-            owner.bind_local_root(&root.owner).await;
             let scope = root.owner.scope();
             let gate = Arc::new(PreparationGate::default());
             release_on_exit.0.push(Arc::clone(&gate));

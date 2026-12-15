@@ -24,6 +24,10 @@ use novarocks_failure_types::{
 };
 use std::num::NonZeroU16;
 
+/// Public identity for the original statement group's queue rejection.
+pub const QUERY_QUEUE_FULL: FailureReason =
+    FailureReason::new(domain::WORKLOAD, NonZeroU16::new(15).unwrap());
+
 impl FailureProjection for WorkError {
     fn failure_fact(&self) -> FailureFact {
         let (class, code, observed_stop) = match self {
@@ -33,7 +37,9 @@ impl FailureProjection for WorkError {
             Self::Released => (FailureClass::Control, 4, true),
             Self::ForeignAuthority => (FailureClass::Invariant, 5, false),
             Self::Cancelled(_) => (FailureClass::Control, 6, true),
-            Self::QueryQueueFull(_) => (FailureClass::Resource, 15, false),
+            Self::QueryQueueFull(_) => {
+                return FailureFact::new(FailureClass::Resource, QUERY_QUEUE_FULL);
+            }
             Self::Capacity(_) => (FailureClass::Resource, 7, false),
             Self::CapacityWaitTimeout => (FailureClass::Resource, 8, false),
             Self::AlreadyAdmitted => (FailureClass::Invariant, 9, false),

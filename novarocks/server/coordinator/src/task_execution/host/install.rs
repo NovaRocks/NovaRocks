@@ -69,7 +69,6 @@ use novarocks_query::{
     api::{AttemptPreparationFailure, StatementBackendHealthFailure},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::{Arc, OnceLock},
@@ -125,7 +124,6 @@ pub(crate) struct InstallAttemptHost<'a> {
     pub(crate) prepared: PreparedManifestAttempt,
     pub(crate) establish: &'a mut EstablishMaterialPreparation,
     pub(crate) subscriptions: StagedSubscriptionEndpoints,
-    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) results: Arc<dyn TaskResultTransport>,
     pub(crate) profile: Option<TaskFinalInfoCollector>,
     pub(crate) dynamic: Option<Arc<DynamicFilterRecords>>,
@@ -163,7 +161,6 @@ impl InstallAttemptHost<'_> {
             prepared,
             establish,
             subscriptions,
-            authority,
             results,
             profile,
             dynamic,
@@ -463,7 +460,6 @@ impl InstallAttemptHost<'_> {
                 &subscriptions,
                 AttemptSendInputs {
                     ledger,
-                    authority: authority.clone(),
                     clock: clock.clone(),
                     observer: OBSERVER,
                     result_counts: geometry.send_results,
@@ -477,14 +473,7 @@ impl InstallAttemptHost<'_> {
             idle,
         };
         let mut admission = registered
-            .prepare_admission_source(
-                runtime,
-                work,
-                payer,
-                OBSERVER,
-                authority,
-                geometry.admission_results,
-            )
+            .prepare_admission_source(runtime, work, payer, OBSERVER, geometry.admission_results)
             .expect("prepaid original admission Source");
         #[cfg(test)]
         let fixture_admission_failures = admission.failure_records_for_fixture();

@@ -1406,6 +1406,9 @@ where
 }
 
 #[cfg(test)]
+pub(crate) use tests::with_statement_service;
+
+#[cfg(test)]
 mod tests {
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::num::NonZeroUsize;
@@ -1626,6 +1629,62 @@ mod tests {
             .await
             .expect("shutdown coordinator role products");
         host.shutdown().await.expect("host shutdown");
+    }
+
+    pub(crate) async fn with_statement_service(
+        limits: novarocks_workload_control::WorkloadConfig,
+        run: impl AsyncFnOnce(
+            crate::query::CoordinatorQueryService,
+            novarocks_workload_control::WorkloadObservationHandle,
+            fn(
+                &novarocks_query::session_control::QueryControlService,
+                &str,
+            ) -> StatementSessionRequest,
+        ),
+    ) {
+        let state_store = test_state_store_input("statement-admission");
+        let registry = test_state_store_registry();
+        let mut host_receiving_7 = None;
+        let mut host =
+            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+                &mut host_receiving_7,
+                Some(state_store),
+                &registry,
+                CoordinatorExecutionConfig::new_for_test(
+                    std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                    builtin_function_catalog(),
+                    crate::application::test_constant_policy(),
+                )
+                .with_statement_limits(limits),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await
+            .expect("open coordinator application host");
+        let (session_factory, mut products) = build_coordinator_query_session_factory(
+            &mut host,
+            Arc::new(
+                novarocks_query::system_tables::SystemTableRegistry::try_new([])
+                    .expect("sealed system table declarations"),
+            ),
+            Arc::new(UnavailableMvStorageObservationPort),
+        )
+        .await
+        .expect("build ready coordinator session factory");
+        run(
+            (*session_factory).clone(),
+            host.workload_observation(),
+            test_statement_request,
+        )
+        .await;
+        drop(session_factory);
+        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
+            .await
+            .unwrap();
+        host.shutdown().await.unwrap();
     }
 
     fn test_statement_request(

@@ -40,9 +40,7 @@ impl Drop for SourceCell {
 
 #[tokio::test]
 async fn context_survives_unpolled_root_loss_until_original_sender_exit() {
-    let roles =
-        [PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let bank = RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(&mut control, 0, run)
         .unwrap();
     let port = bank.ingress().unwrap();
@@ -71,7 +69,6 @@ async fn context_survives_unpolled_root_loss_until_original_sender_exit() {
     sender.finish().unwrap();
     assert!(weak.upgrade().is_none());
     assert_eq!(drops.load(Ordering::Acquire), 1);
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
     // Source destruction is not actor join or successful Work completion.
     assert_eq!(
@@ -82,7 +79,6 @@ async fn context_survives_unpolled_root_loss_until_original_sender_exit() {
         .adopt(work)
         .unwrap()
         .complete_after_terminal_cancel_settled();
-    drain(&mut driver);
 }
 
 struct EarlyInput {
@@ -106,11 +102,7 @@ fn constructor_panic(owner: WorkOwner, input: EarlyInput) -> std::future::Ready<
 
 #[tokio::test]
 async fn constructor_panic_preserves_same_context_before_any_source_observer() {
-    let roles = [
-        PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&constructor_panic)
-            .unwrap(),
-    ];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(
         &mut control,
         0,
@@ -157,8 +149,6 @@ async fn constructor_panic_preserves_same_context_before_any_source_observer() {
     drop(source);
     assert!(weak.upgrade().is_none(), "whole packet must not retain C");
     assert_eq!(drops.load(Ordering::Acquire), 1);
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
 }
 
@@ -210,11 +200,7 @@ impl Drop for FailingFrame {
 #[tokio::test]
 async fn poll_and_cleanup_panics_preserve_context_primary_cleanup_and_ready_output() {
     for panic_poll in [true, false] {
-        let roles = [
-            PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&failing_frame)
-                .unwrap(),
-        ];
-        let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+        let mut control = controller();
         let mut bank = RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(
             &mut control,
             0,
@@ -272,8 +258,6 @@ async fn poll_and_cleanup_panics_preserve_context_primary_cleanup_and_ready_outp
         drop(source);
         assert!(weak.upgrade().is_none());
         assert_eq!(drops.load(Ordering::Acquire), 1);
-        driver.recheck_retired_backing();
-        drain(&mut driver);
         assert!(control.inner.state.lock().unwrap().nodes.is_empty());
     }
 }
@@ -286,24 +270,18 @@ struct TailContext {
 impl Drop for TailContext {
     fn drop(&mut self) {
         let inner = self.inner.upgrade().unwrap();
-        let mut state = inner
+        let state = inner
             .state
             .try_lock()
             .expect("context Drop is outside State");
-        let backing = &mut state.cancellations.slots[self.slot.0].polls[0];
-        assert_eq!(backing.phase, PollPhase::Retired);
-        assert!(
-            !backing.try_reap(),
-            "the same outer Wake must cover the actual context destructor tail",
-        );
+        assert!(!state.nodes.contains_key(&self.slot));
         self.exited.store(true, Ordering::Release);
     }
 }
 
 #[tokio::test]
-async fn dropping_outer_completion_keeps_original_anchor_through_context_destructor() {
-    let roles = [PollRoleGeometry::for_factory_with_context::<_, _, _, TailContext>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+async fn dropping_outer_completion_runs_context_destructor_outside_state() {
+    let mut control = controller();
     let mut bank =
         RolePollBank::<_, _, _, TailContext>::install_with_context(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
@@ -326,16 +304,12 @@ async fn dropping_outer_completion_keeps_original_anchor_through_context_destruc
     assert!(!exited.load(Ordering::Acquire));
     drop(outer);
     assert!(exited.load(Ordering::Acquire));
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
 }
 
 #[tokio::test]
 async fn stable_context_receiver_keeps_original_footer_until_actual_packet_exit() {
-    let roles =
-        [PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank =
         RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(&mut control, 0, run)
             .unwrap();
@@ -351,33 +325,23 @@ async fn stable_context_receiver_keeps_original_footer_until_actual_packet_exit(
         .unwrap_or_else(|_| panic!("context mount must fit"));
     let (source, packet) = bank.progress_turn(budget()).unwrap().into_parts();
     *source.packet.lock().unwrap() = Some(packet);
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(false));
-    assert_eq!(
-        control.inner.state.lock().unwrap().cancellations.slots[slot.0].phase,
-        SlotPhase::Node(work),
-    );
     assert!(control.inner.state.lock().unwrap().nodes[&work].completed);
     drop(source);
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
     assert_eq!(drops.load(Ordering::Acquire), 1);
     let next = new_root(&control);
-    assert_eq!(
+    assert_ne!(
         control.inner.state.lock().unwrap().nodes[&next.owner.scope().id()].cancellation,
         slot,
     );
     next.business.release();
     next.owner.complete();
-    drain(&mut driver);
 }
 
 #[tokio::test]
 async fn refused_context_mount_preserves_each_original_source() {
-    let roles =
-        [PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let bank = RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(&mut control, 0, run)
         .unwrap();
     let port = bank.ingress().unwrap();
@@ -431,15 +395,12 @@ async fn refused_context_mount_preserves_each_original_source() {
     drop(context.take());
     owner.take().unwrap().complete();
     drop(bank);
-    drain(&mut driver);
     assert_eq!(drops.load(Ordering::Acquire), 1);
 }
 
 #[tokio::test]
 async fn context_is_stable_before_a_successful_sender_notification_panics() {
-    let roles =
-        [PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank =
         RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(&mut control, 0, run)
             .unwrap();
@@ -472,39 +433,8 @@ async fn context_is_stable_before_a_successful_sender_notification_panics() {
     assert_eq!(*output.value(), 7);
     *source.packet.lock().unwrap() = Some(packet);
     drop(source);
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert!(weak.upgrade().is_none());
     assert_eq!(drops.load(Ordering::Acquire), 1);
-}
-
-#[tokio::test]
-async fn context_install_requires_the_same_actual_context_geometry() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    assert!(matches!(
-        RolePollBank::<_, _, _, [u8; 128]>::install_with_context(&mut control, 0, run),
-        Err(WorkError::Conflict),
-    ));
-    assert!(
-        control
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .cancellations
-            .slots
-            .iter()
-            .all(|slot| {
-                slot.polls[0].registration == RegistrationPhase::Absent
-                    && slot.polls[0].phase == PollPhase::Free
-            })
-    );
-    // A failed context installation did not replace the original unit profile.
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    drop(bank);
-    control.close_admission();
-    drain(&mut driver);
 }
 
 mod retention;

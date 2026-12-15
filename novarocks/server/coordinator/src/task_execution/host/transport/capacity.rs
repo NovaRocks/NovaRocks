@@ -20,13 +20,11 @@
 
 use super::queue_input::SendKey;
 use crate::{
-    rpc::transport_capacity::{RpcTransportCapacity, TOTAL_BYTES, TransportCapacityError},
+    rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityError},
     task_execution::host::custody::TransportJoinRegistration,
 };
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_control_runtime::{
-    obligation::ReservationObligation, owned_return::OwnedReturnSender, transaction::RuntimeError,
-};
+use novarocks_control_runtime::{obligation::ReservationObligation, transaction::RuntimeError};
 use novarocks_control_runtime_core::{capacity::ReservationResources, identity::ReservationId};
 use std::sync::Arc;
 
@@ -129,50 +127,6 @@ impl QueueWindow {
     }
 }
 
-pub(crate) struct EncodingWindow {
-    quota: OriginalQuota,
-    layout: RpcTransportCapacity,
-    backend: WorkerProcessId,
-}
-impl EncodingWindow {
-    pub(crate) fn split(
-        original: &mut ReservationObligation,
-        layout: RpcTransportCapacity,
-        backend: WorkerProcessId,
-        quoted_bytes: usize,
-    ) -> Result<Self, CapacityFailure> {
-        let expected = layout.encoding_resources(backend, quoted_bytes)?;
-        let quota = OriginalQuota::split(original, &expected)?;
-        Ok(Self {
-            quota,
-            layout,
-            backend,
-        })
-    }
-    /// Derive the refund from the exact current original partition, never an
-    /// independent shadow byte counter. P06 preserves the original family/key.
-    pub(crate) fn shrink_to(&mut self, actual: usize) -> Result<(), CapacityFailure> {
-        let reserved = usize::try_from(self.quota.original.resources()?.quota.get(TOTAL_BYTES))
-            .map_err(|_| CapacityFailure::WrongOriginalResources)?;
-        self.quota.refund(
-            self.layout
-                .encoding_shrink_release(self.backend, reserved, actual)?,
-        )
-    }
-    pub(crate) fn into_original(self) -> ReservationObligation {
-        self.quota.original
-    }
-}
-
-/// The Source returns these same actual financial objects to the Backend row
-/// after its unique transport Join. This is the encoded branch only; an unused
-/// original guard stays owned by that row and is never represented by None.
-/// Transferring this bundle performs no refund and certifies no exit.
-#[must_use = "The original Source must retire or retain both financial legs"]
-pub(crate) struct ReturnedQuota {
-    pub(crate) queue: ReservationObligation,
-    pub(crate) encoding: ReservationObligation,
-}
 struct UnprovenQuotaReturn {
     _original: ReservationObligation,
 }
@@ -185,14 +139,6 @@ pub(crate) struct QueueCustody {
     source: TransportJoinRegistration,
 }
 impl QueueCustody {
-    #[cfg(test)]
-    pub(crate) fn new(
-        window: QueueWindow,
-        source: TransportJoinRegistration,
-        keys: Arc<[SendKey]>,
-    ) -> Self {
-        Self::try_new(window, source, keys).unwrap_or_else(|_| panic!("same original send queue"))
-    }
     pub(super) fn try_new(
         window: QueueWindow,
         source: TransportJoinRegistration,
@@ -240,38 +186,11 @@ impl Drop for QueueCustody {
         }
     }
 }
-pub(crate) struct EncodingCustody {
-    original: Option<(EncodingWindow, OwnedReturnSender<ReservationObligation>)>,
-}
-impl EncodingCustody {
-    pub(crate) fn new(
-        window: EncodingWindow,
-        returned: OwnedReturnSender<ReservationObligation>,
-    ) -> Self {
-        Self {
-            original: Some((window, returned)),
-        }
-    }
-    pub(crate) fn shrink_to(&mut self, actual: usize) -> Result<(), CapacityFailure> {
-        let (window, _) = self.original.as_mut().expect("live original encoding");
-        window.shrink_to(actual)
-    }
-}
-impl Drop for EncodingCustody {
-    fn drop(&mut self) {
-        if let Some((window, returned)) = self.original.take()
-            && let Err(refused) = returned.publish(window.into_original())
-        {
-            std::panic::resume_unwind(Box::new(refused));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rpc::transport_capacity::{
-        ORDINARY_QUEUE_BYTES, TARGET_FAMILY, TARGET_ORDINARY_QUEUE_BYTES,
+        ORDINARY_QUEUE_BYTES, TARGET_FAMILY, TARGET_ORDINARY_QUEUE_BYTES, TOTAL_BYTES,
     };
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_control_runtime_core::{
@@ -286,7 +205,7 @@ mod tests {
         original.finish().unwrap();
     }
     #[test]
-    fn queue_and_encoding_partitions_keep_the_original_work_key_and_real_usage_through_return() {
+    fn queue_partition_keeps_the_original_work_key_and_real_usage_through_return() {
         let layout =
             RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
                 .unwrap();
@@ -316,23 +235,8 @@ mod tests {
                 .as_ref()
                 .is_none_or(|quota| quota.quota.is_empty())
         );
-        let (mut child, mut child_metadata) = scope
-            .reserve_child_next(
-                generation,
-                queue.parent_reservation(),
-                layout.encoding_resources(backend, 512).unwrap(),
-                WorkKind::Business,
-            )
-            .unwrap()
-            .bind(WorkKind::Business)
-            .unwrap();
-        let mut encoding =
-            EncodingWindow::split(&mut child_metadata, layout.clone(), backend, 512).unwrap();
-        assert_eq!(ledger.used(TOTAL_BYTES), 1024);
-        encoding.shrink_to(128).unwrap();
-        assert_eq!(ledger.used(TOTAL_BYTES), 640);
         queue.mark_in_flight().unwrap();
-        assert_eq!(ledger.used(TOTAL_BYTES), 640);
+        assert_eq!(ledger.used(TOTAL_BYTES), 512);
         assert_eq!(ledger.used(ORDINARY_QUEUE_BYTES), 0);
         let keyed = ledger.try_keyed_usage_snapshot().unwrap();
         assert_eq!(keyed.len(), 1);
@@ -340,25 +244,14 @@ mod tests {
         assert_eq!(keyed[0].key, RpcTransportCapacity::backend_key(backend));
         assert_eq!(keyed[0].used.get(TARGET_ORDINARY_QUEUE_BYTES), 0);
         let original_queue = queue.into_original();
-        let original_encoding = encoding.into_original();
         assert_eq!(
             ledger.used(TOTAL_BYTES),
-            640,
+            512,
             "returning original objects does not refund or invent exit"
         );
         parent.start().unwrap();
-        child.start().unwrap();
         parent.body_exited().unwrap();
         parent.captures_exited().unwrap();
-        assert!(
-            !parent.actual_exit_ready().unwrap(),
-            "the original child still blocks parent retirement"
-        );
-        child.body_exited().unwrap();
-        child.captures_exited().unwrap();
-        finish(original_encoding);
-        finish(child_metadata);
-        ledger.reap_scope_ready(scope.id(), 8).unwrap();
         assert!(parent.actual_exit_ready().unwrap());
         finish(original_queue);
         finish(metadata);

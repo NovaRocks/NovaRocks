@@ -116,7 +116,7 @@ enum Physical {
     },
     Source {
         key: (ScopeId, WorkId),
-        source: Box<ManuallyDrop<novarocks_execution_types::RetainedTaskSource<ExecutionFailure>>>,
+        source: Box<ManuallyDrop<ExecutionFailure>>,
     },
 }
 impl FailedTaskAction {

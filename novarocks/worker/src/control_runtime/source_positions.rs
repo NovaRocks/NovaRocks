@@ -30,15 +30,13 @@ use crate::task_port::TaskPendingNotice;
 use novarocks_control_runtime::exit_custody::ExitCustodyPhase;
 use novarocks_control_runtime::{reported_work::ReportedWork, transaction::ScopeHandle};
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_types::{RetainedTaskSource, TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
 use novarocks_worker_decisions::proposal_summary::SourceId;
 use std::{
     collections::BTreeMap,
     mem::ManuallyDrop,
     sync::{Arc, Mutex},
 };
-
-type RetainedSource = RetainedTaskSource<ExecutionFailure>;
 
 /// An address, never work/exit authority. One generation occupies this exact
 /// position until its original Work header is actually reaped.
@@ -105,12 +103,12 @@ struct InventoryIdentity {
 enum Payload {
     Available(ManuallyDrop<SourcePermit>),
     Pending,
-    Ready(ManuallyDrop<RetainedSource>),
+    Ready(ManuallyDrop<ExecutionFailure>),
     Taken,
     Unused,
     Abandoned {
         permit: Option<ManuallyDrop<SourcePermit>>,
-        source: Option<ManuallyDrop<RetainedSource>>,
+        source: Option<ManuallyDrop<ExecutionFailure>>,
     },
     Retired,
 }
@@ -205,7 +203,7 @@ impl Position {
         }
         self.custody.note_inventory_abandoned();
     }
-    fn return_abandoned_source(&self, source: RetainedSource) {
+    fn return_abandoned_source(&self, source: ExecutionFailure) {
         let mut incoming = Some(ManuallyDrop::new(source));
         self.note_abandoned();
         let mut state = self.state.lock().expect("original source position");
@@ -531,7 +529,7 @@ impl SourcePositions {
     pub(crate) fn take_source(
         &mut self,
         source: SourceId,
-    ) -> Result<RetainedSource, SourcePositionError> {
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         let id = self
             .sources
             .get(&source)
@@ -558,7 +556,7 @@ impl SourcePositions {
     pub(crate) fn take_for_disposal(
         &mut self,
         key: &SourcePositionKey,
-    ) -> Result<RetainedSource, SourcePositionError> {
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         let mut state = self
             .validate_key(key)?
             .state
@@ -941,7 +939,7 @@ impl Drop for SourceClaim {
 pub(crate) struct BoundSource {
     position: Arc<Position>,
     source: SourceId,
-    source_value: ManuallyDrop<RetainedSource>,
+    source_value: ManuallyDrop<ExecutionFailure>,
     active: bool,
 }
 impl BoundSource {
@@ -954,10 +952,10 @@ impl BoundSource {
         self.position.id
     }
     #[cfg(test)]
-    pub(crate) fn retained(&self) -> &RetainedSource {
+    pub(crate) fn retained(&self) -> &ExecutionFailure {
         &self.source_value
     }
-    pub(crate) fn into_retained(mut self) -> RetainedSource {
+    pub(crate) fn into_retained(mut self) -> ExecutionFailure {
         {
             let mut state = self
                 .position
@@ -1317,7 +1315,7 @@ mod tests {
         fn take_for_disposal(
             &mut self,
             id: SourcePositionId,
-        ) -> Result<RetainedSource, SourcePositionError> {
+        ) -> Result<ExecutionFailure, SourcePositionError> {
             let key = self.key(id);
             self.bank_mut().take_for_disposal(&key)
         }
@@ -1510,7 +1508,7 @@ mod tests {
         assert_eq!(f.ledger.change_version(), version);
         assert_eq!(custody.phase(), ExitCustodyPhase::Admitted);
         let bound = claim.bind(original);
-        assert_eq!(bound.retained().cause().cause() as *const _, original_ptr);
+        assert_eq!(bound.retained().cause() as *const _, original_ptr);
         let version = f.ledger.change_version();
         {
             let _cut = cut.lock().unwrap();
@@ -1519,8 +1517,8 @@ mod tests {
         }
         assert_eq!(f.ledger.change_version(), version);
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
-        assert_eq!(retained.cause().cause() as *const _, original_ptr);
-        assert_eq!(retained.cause().failure_fact(), fact);
+        assert_eq!(retained.cause() as *const _, original_ptr);
+        assert_eq!(retained.failure_fact(), fact);
         assert_eq!(f.bank().phase(id).unwrap(), SourcePositionPhase::Taken);
         assert!(matches!(
             f.bank_mut().take_source(SourceId(1)),
@@ -1544,7 +1542,7 @@ mod tests {
             .bind(original);
         let (error, bound) = foreign.bank_mut().install(bound).unwrap_err();
         assert_eq!(error, SourcePositionError::ForeignInventory);
-        assert_eq!(bound.retained().cause().cause() as *const _, pointer);
+        assert_eq!(bound.retained().cause() as *const _, pointer);
         assert_eq!(bound.position(), id);
         assert_eq!(bound.source(), SourceId(1));
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
@@ -1560,7 +1558,7 @@ mod tests {
             .bind(original);
         let (_, bound) = foreign.bank_mut().install(bound).unwrap_err();
         let retained = bound.into_retained();
-        assert_eq!(retained.cause().cause() as *const _, pointer);
+        assert_eq!(retained.cause() as *const _, pointer);
         assert_eq!(f.bank().phase(second).unwrap(), SourcePositionPhase::Taken);
         assert_eq!(second_dropped.load(Ordering::SeqCst), 0);
         drop(retained);
@@ -1579,7 +1577,7 @@ mod tests {
         install(&mut f, id, SourceId(1), original);
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(1).unwrap(),
@@ -1673,7 +1671,7 @@ mod tests {
         assert_eq!(f.pending.0.load(Ordering::SeqCst), 0);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         let retained = f.take_for_disposal(id).unwrap();
-        assert_eq!(retained.cause().cause() as *const _, pointer);
+        assert_eq!(retained.cause() as *const _, pointer);
         assert!(custody.observe_pending_failure());
         assert_eq!(custody.phase(), ExitCustodyPhase::Unresolved);
         drop(retained);
@@ -1994,7 +1992,7 @@ mod tests {
         bound.position = stale.position;
         let (error, mut bound) = f.bank_mut().install(bound).unwrap_err();
         assert_eq!(error, SourcePositionError::WrongGeneration);
-        assert_eq!(bound.retained().cause().cause() as *const _, pointer);
+        assert_eq!(bound.retained().cause() as *const _, pointer);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         assert_eq!(f.bank().phase(id).unwrap(), SourcePositionPhase::Pending);
         bound.position = fresh.position;
@@ -2025,7 +2023,7 @@ mod tests {
         f.bank_mut().install(bound).unwrap();
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(1).unwrap(),

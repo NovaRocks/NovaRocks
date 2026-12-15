@@ -42,9 +42,7 @@ use novarocks_control_runtime_core::{
     identity::{Generation, ScopedWorkRef},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_types::{
-    RetainedTaskSource, TaskConclusionProposal, TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::{TaskConclusionProposal, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
     lease::MonotonicInstant,
     participation::{ParticipationCommand, ParticipationInput, TaskCloseIntent},
@@ -55,7 +53,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-type RetainedSource = RetainedTaskSource<ExecutionFailure>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum IngressError {
     WrongTask,
@@ -192,7 +189,7 @@ pub(crate) struct SummaryInput {
 }
 pub(crate) enum DiscardedProposal {
     Unadmitted { _original_source: ExecutionFailure },
-    Admitted { _original_source: RetainedSource },
+    Admitted { _original_source: ExecutionFailure },
 }
 pub(crate) struct ProposalHandoff {
     pub transferred: bool,
@@ -1077,7 +1074,10 @@ impl TaskProposalIngress {
             .consume(cut, consumer)
             .map_err(Into::into)
     }
-    pub(crate) fn take_source(&self, id: SourceId) -> Result<RetainedSource, SourcePositionError> {
+    pub(crate) fn take_source(
+        &self,
+        id: SourceId,
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         self.state
             .lock()
             .expect("task proposal handoff lock")
@@ -1711,7 +1711,7 @@ impl TaskProposalIngress {
         &self,
         route: PairRoute,
         ordinal: usize,
-    ) -> Result<Option<RetainedSource>, IngressError> {
+    ) -> Result<Option<ExecutionFailure>, IngressError> {
         let mut state = self.state.lock().expect("task proposal handoff lock");
         if !state.failed {
             return Err(CutError::NotReady.into());
@@ -2294,7 +2294,7 @@ mod tests {
             .apply(ConclusionState::default(), Diagnostics::default());
         let retained = f.ingress.take_source(result.state.source.unwrap()).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(result.state.generation).unwrap(),
@@ -2387,7 +2387,7 @@ mod tests {
             .take_failed_source(PairRoute::Open, 0)
             .unwrap()
             .unwrap();
-        assert_eq!(retained.cause().failure_fact().class(), FailureClass::Data);
+        assert_eq!(retained.failure_fact().class(), FailureClass::Data);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(retained);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
@@ -2496,7 +2496,7 @@ mod tests {
         else {
             panic!("same admitted carrier")
         };
-        assert_eq!(carrier.cause().cause() as *const _, pointer);
+        assert_eq!(carrier.cause() as *const _, pointer);
         assert!(
             !f.ingress
                 .state

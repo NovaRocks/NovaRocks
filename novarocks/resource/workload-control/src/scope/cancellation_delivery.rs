@@ -172,10 +172,6 @@ pub(super) fn cancel_active_roots(inner: &Inner, reason: CancellationReason) -> 
             if node.cancellation_notification.is_idle() {
                 node.cancellation_notification = Notification::Pending(effective);
             }
-            if !node.cancellation_signalled {
-                crate::observation::queue_control(state, id, crate::ControlIntent::Cancel)
-                    .expect("selected root retains its original Node");
-            }
         }
         (frontier, requested)
     });
@@ -210,8 +206,6 @@ impl DeadlineExpiryHandle {
                         break;
                     };
                     after = id;
-                    crate::observation::queue_control(&mut state, id, crate::ControlIntent::Cancel)
-                        .expect("selected notification retains its original Node");
                     state.nodes.get_mut(&id).unwrap().cancellation_notification =
                         Notification::Pending(reason);
                     discovered = true;
@@ -220,13 +214,10 @@ impl DeadlineExpiryHandle {
             // Existing policy queues still need the original dispatch, including
             // admission wait-deadline expiry without a new cancellation. An empty
             // timer probe alone must not manufacture a revision or wake itself.
-            let policy_updated = discovered
-                || !state.requests.is_empty()
-                || !state.resource_waiters.is_empty()
-                || !state.control_waiting.is_empty();
+            let policy_updated =
+                discovered || !state.requests.is_empty() || !state.resource_waiters.is_empty();
             if policy_updated {
                 crate::admission::dispatch(&mut state, &self.inner.config);
-                crate::observation::fill_control(&mut state, &self.inner.config);
                 state.advance_progress_revision();
             }
             (frontier, policy_updated)
@@ -265,19 +256,6 @@ impl DeadlineExpiryHandle {
                     Notification::Idle => None,
                 }
             })
-            .chain(
-                state
-                    .requests
-                    .values()
-                    .filter(|request| {
-                        !request.retired
-                            && !matches!(
-                                request.state,
-                                crate::admission::AdmissionState::Rejected(_)
-                            )
-                    })
-                    .filter_map(|request| request.wait_deadline),
-            )
             .min()
     }
 

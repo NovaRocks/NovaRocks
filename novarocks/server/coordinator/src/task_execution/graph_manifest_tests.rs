@@ -492,7 +492,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
             novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
-        let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts, None);
+        let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts);
         assert_eq!(task.creation.queued_bytes, intent.queued_bytes());
     }
     assert!(originals.is_empty());

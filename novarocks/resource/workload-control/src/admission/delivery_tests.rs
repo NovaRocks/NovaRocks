@@ -31,9 +31,6 @@ use std::{
 fn control(waiting_limit: usize) -> WorkloadControl {
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
         waiting_limit,
-        preparation_limit: 1,
-        execution_limit: 1,
-        executions_per_root: 1,
         query_concurrency_limit: 1,
         ..WorkloadConfig::default()
     })
@@ -42,17 +39,12 @@ fn control(waiting_limit: usize) -> WorkloadControl {
     control.mark_ready().unwrap();
     control
 }
-fn stage(scope: &WorkScope) -> StageAdmission {
-    scope
-        .acquire(StageRequest {
-            stage: Stage::Preparation,
-            retained_bytes: 13,
-        })
-        .unwrap()
+fn statement(scope: &WorkScope) -> QueryAdmission {
+    scope.admit_query().unwrap()
 }
 
 struct PausedWake {
-    pending: Mutex<Option<StageAdmission>>,
+    pending: Mutex<Option<QueryAdmission>>,
     entered: std::sync::mpsc::Sender<()>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
@@ -75,7 +67,7 @@ impl std::task::Wake for PausedWake {
 }
 
 #[tokio::test]
-async fn an_executing_callback_keeps_its_original_row_bytes_and_node_until_actual_exit() {
+async fn an_executing_callback_keeps_its_original_row_and_node_until_actual_exit() {
     let control = control(1);
     let blocker = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -83,12 +75,8 @@ async fn an_executing_callback_keeps_its_original_row_bytes_and_node_until_actua
     let owner = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let permit = blocker
-        .owner
-        .scope()
-        .try_acquire(Stage::Preparation)
-        .unwrap();
-    let mut pending = stage(&owner.owner.scope());
+    let permit = statement(&blocker.owner.scope()).await.unwrap();
+    let mut pending = statement(&owner.owner.scope());
     let (entered, entry) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     let wake = Arc::new(PausedWake {
@@ -114,26 +102,18 @@ async fn an_executing_callback_keeps_its_original_row_bytes_and_node_until_actua
         assert_eq!(state.requests.len(), 1);
         let row = state.requests.values().next().unwrap();
         assert!(row.retired && row.delivery_in_flight);
-        assert_eq!(state.waiting_bytes, 13);
         assert_eq!(state.nodes[&id].pending_admissions, 1);
         assert!(state.nodes[&id].completed);
     }
-    assert!(matches!(
-        blocker.owner.scope().acquire(StageRequest {
-            stage: Stage::Preparation,
-            retained_bytes: 0
-        }),
-        Err(WorkError::Capacity("waiting entries"))
-    ));
+    assert_eq!(control.snapshot().queued_queries, 0);
     release.send(()).unwrap();
     worker.join().unwrap();
     {
         let state = control.inner.state.lock().unwrap();
         assert!(state.requests.is_empty());
-        assert_eq!(state.waiting_bytes, 0);
         assert!(!state.nodes.contains_key(&id));
     }
-    let next = stage(&blocker.owner.scope()).await.unwrap();
+    let next = statement(&blocker.owner.scope()).await.unwrap();
     drop(next);
     blocker.business.release();
     blocker.owner.complete();
@@ -168,12 +148,8 @@ async fn replacing_and_withdrawing_registered_wakers_destroys_them_outside_state
     let blocker = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let permit = blocker
-        .owner
-        .scope()
-        .try_acquire(Stage::Preparation)
-        .unwrap();
-    let mut pending = stage(&root.owner.scope());
+    let permit = statement(&blocker.owner.scope()).await.unwrap();
+    let mut pending = statement(&root.owner.scope());
     let old_dropped = Arc::new(AtomicBool::new(false));
     let new_dropped = Arc::new(AtomicBool::new(false));
     let old = Waker::from(Arc::new(LockCheckingWake {
@@ -226,7 +202,6 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
         let control = WorkloadControl::try_new_counted(WorkloadConfig {
             waiting_limit: 2,
             query_concurrency_limit: 1,
-            preparation_limit: 1,
             ..WorkloadConfig::default()
         })
         .unwrap()
@@ -251,17 +226,13 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
                 if query {
                     drop(scope.admit_query_with_result(ResultWindowClass::Local));
                 } else {
-                    drop(scope.acquire(StageRequest {
-                        stage: Stage::Preparation,
-                        retained_bytes: 13,
-                    }));
+                    drop(scope.admit_query());
                 }
             }))
             .is_err()
         );
         drop(watcher);
         assert_eq!(control.snapshot().admission_records, 0);
-        assert_eq!(control.snapshot().preparation, 0);
         assert_eq!(control.snapshot().admitted_queries, 0);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         // A raw grant cannot leave State without its original RAII receiver.
@@ -285,7 +256,7 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
             );
             drop((watcher, pending));
         } else {
-            let mut pending = stage(&scope);
+            let mut pending = statement(&scope);
             let wake = progress_panic();
             let mut watcher = Box::pin(control.wait_progress(control.progress_revision()));
             assert!(
@@ -303,7 +274,6 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
             drop((watcher, pending));
         }
         assert_eq!(control.snapshot().admission_records, 0);
-        assert_eq!(control.snapshot().preparation, 0);
         assert_eq!(control.snapshot().admitted_queries, 0);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         root.owner.complete();
@@ -320,8 +290,7 @@ impl std::task::Wake for CountWake {
 #[tokio::test(flavor = "current_thread")]
 async fn callback_unwind_leaves_other_pending_rows_visible_to_the_original_progress_owner() {
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        preparation_limit: 1,
-        capacity_wait_timeout: Duration::from_millis(50),
+        query_concurrency_limit: 1,
         ..WorkloadConfig::default()
     })
     .unwrap()
@@ -330,19 +299,15 @@ async fn callback_unwind_leaves_other_pending_rows_visible_to_the_original_progr
     let blocker = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let permit = blocker
-        .owner
-        .scope()
-        .try_acquire(Stage::Preparation)
-        .unwrap();
+    let permit = statement(&blocker.owner.scope()).await.unwrap();
     let first = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let second = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let mut a = stage(&first.owner.scope());
-    let mut b = stage(&second.owner.scope());
+    let mut a = statement(&first.owner.scope());
+    let mut b = statement(&second.owner.scope());
     let first_wake = progress_panic();
     let count = Arc::new(AtomicUsize::new(0));
     let second_wake = Waker::from(Arc::new(CountWake(Arc::clone(&count))));
@@ -356,10 +321,8 @@ async fn callback_unwind_leaves_other_pending_rows_visible_to_the_original_progr
             .poll(&mut Context::from_waker(&second_wake))
             .is_pending()
     );
-    // Keep the current-thread timer driver out of this policy transaction;
-    // the actual recorded wait deadlines still expire normally.
-    std::thread::sleep(Duration::from_millis(60));
-    assert!(catch_unwind(AssertUnwindSafe(|| control.inner.update(|_| ()))).is_err());
+    // Closing admission rejects both rows in one transition.
+    assert!(catch_unwind(AssertUnwindSafe(|| control.close_admission())).is_err());
     assert_eq!(count.load(Ordering::Acquire), 0);
     assert!(delivery::has_pending_wakes(
         &control.inner.state.lock().unwrap()
@@ -384,7 +347,13 @@ async fn callback_unwind_leaves_other_pending_rows_visible_to_the_original_progr
 
 #[tokio::test]
 async fn an_independent_update_can_wake_another_row_while_one_callback_is_paused() {
-    let control = control(2);
+    let control = WorkloadControl::try_new_counted(WorkloadConfig {
+        waiting_limit: 2,
+        query_concurrency_limit: 2,
+    })
+    .unwrap()
+    .owner;
+    control.mark_ready().unwrap();
     let blocker = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -394,21 +363,13 @@ async fn an_independent_update_can_wake_another_row_while_one_callback_is_paused
     let b = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let preparation = blocker
-        .owner
-        .scope()
-        .try_acquire(Stage::Preparation)
+    let preparation = statement(&blocker.owner.scope()).await.unwrap();
+    let other = control
+        .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let execution = blocker.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let mut first = stage(&a.owner.scope());
-    let mut second = b
-        .owner
-        .scope()
-        .acquire(StageRequest {
-            stage: Stage::Execution,
-            retained_bytes: 0,
-        })
-        .unwrap();
+    let execution = statement(&other.owner.scope()).await.unwrap();
+    let mut first = statement(&a.owner.scope());
+    let mut second = statement(&b.owner.scope());
     let (entered, entry) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     let wake = Arc::new(PausedWake {
@@ -446,7 +407,7 @@ async fn an_independent_update_can_wake_another_row_while_one_callback_is_paused
     worker.join().unwrap();
     assert_eq!(control.snapshot().admission_records, 0);
     drop((second_permit, second));
-    for root in [blocker, a, b] {
+    for root in [blocker, other, a, b] {
         root.business.release();
         root.owner.complete();
     }

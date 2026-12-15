@@ -30,7 +30,7 @@ pub(crate) fn trace_shutdown_stage(stage: &'static str) {
 }
 
 pub(crate) mod workload_progress;
-use workload_progress::{CoordinatorWorkloadDeadlineSupervisor, CoordinatorWorkloadProgressPolicy};
+use workload_progress::CoordinatorWorkloadDeadlineSupervisor;
 
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use novarocks_attempt::config::CoordinationBudgets;
@@ -281,7 +281,6 @@ impl std::error::Error for CoordinatorApplicationError {
 struct CoordinatorExecutionRuntimeOwner {
     #[cfg(novarocks_dev_controls)]
     namespace: QueryProcessNamespace,
-    capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[expect(
         dead_code,
@@ -374,25 +373,8 @@ impl CoordinatorExecutionRuntimeOwner {
                 )
             })?;
         // Actual pool/factory capture precedes starting the logical-role service.
-        let capacity_sources = capacity_profile
+        capacity_profile
             .capture_sources(&workload_config, &internal_result_cpu_runtime)
-            .map_err(|error| {
-                CoordinatorApplicationError::new(
-                    CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                    error,
-                )
-            })?;
-        let progress_policy = CoordinatorWorkloadProgressPolicy::validate(
-            capacity_profile.policy().recheck_interval(),
-        )
-        .map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                error,
-            )
-        })?;
-        let (_joint_admission, joint_driver) = capacity_profile
-            .install(&mut workload.owner, &capacity_sources)
             .map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
@@ -415,7 +397,9 @@ impl CoordinatorExecutionRuntimeOwner {
         let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::try_with_clock(
             &mut workload.owner,
             0,
-            capacity_profile.policy().turn_budget(),
+            // Preserve the existing cooperative yield interval for the logical
+            // supervisor. It bounds work per turn only.
+            NonZeroUsize::new(7).unwrap(),
             runtime.clone(),
             Arc::new(CoordinatorLogicalExecutionBackendPort),
             namespace,
@@ -432,11 +416,8 @@ impl CoordinatorExecutionRuntimeOwner {
         let deadline_supervisor = CoordinatorWorkloadDeadlineSupervisor::start(
             &runtime,
             workload.owner.deadline_expiry_handle(),
-            joint_driver,
-            progress_policy,
         );
         Ok(Self {
-            capacity_profile,
             #[cfg(novarocks_dev_controls)]
             namespace,
             clock,
@@ -505,7 +486,7 @@ impl CoordinatorExecutionRuntimeOwner {
                 let outcome = tokio::select! {
                     outcome = self.supervisor.shutdown_until(deadline) => outcome,
                     _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)) => {
-                        return Err("coordinator joint progress service terminated before workload drain".to_string());
+                        return Err("coordinator deadline service terminated before workload drain".to_string());
                     }
                 };
                 trace_shutdown_stage("logical_supervisor_join_returned");
@@ -545,14 +526,12 @@ impl CoordinatorExecutionRuntimeOwner {
             self.shutdown_workload_until(deadline).await?;
             trace_shutdown_stage("workload_control_joined");
         }
-        trace_shutdown_stage("joint_progress_join_started");
+        trace_shutdown_stage("deadline_service_join_started");
         self.deadline_supervisor
             .shutdown_after_workload_drained()
             .await
-            .map_err(|_| {
-                "coordinator joint progress service failed before actual join".to_string()
-            })?;
-        trace_shutdown_stage("joint_progress_joined");
+            .map_err(|_| "coordinator deadline service failed before actual join".to_string())?;
+        trace_shutdown_stage("deadline_service_joined");
 
         Ok(())
     }
@@ -602,8 +581,7 @@ impl CoordinatorExecutionRuntimeOwner {
             if self.deadline_supervisor.has_exited() {
                 let _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)).await;
                 return Err(
-                    "coordinator joint progress service terminated before workload drain"
-                        .to_string(),
+                    "coordinator deadline service terminated before workload drain".to_string(),
                 );
             }
             let revision = self
@@ -640,23 +618,6 @@ impl CoordinatorExecutionRuntimeOwner {
                 }
             }
 
-            // The logical supervisor has already driven every query owner to
-            // its terminal boundary before workload teardown begins. Consume
-            // the matching role-owned control notifications now: they record
-            // that cancellation was delivered, but cannot manufacture task,
-            // context, or resource-release facts.
-            while let Some(control) = self
-                .workload
-                .as_ref()
-                .expect("failed workload shutdown returns the exact owner")
-                .next_control()
-            {
-                control.acknowledge();
-            }
-
-            // Control traversal can advance the revision even when the next
-            // wait is immediately ready. Yield before borrowing the SAME
-            // original workload progress waiter again.
             tokio::task::yield_now().await;
 
             let wait = self
@@ -667,7 +628,7 @@ impl CoordinatorExecutionRuntimeOwner {
             tokio::select! {
                 _ = wait => {},
                 _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)) => {
-                    return Err("coordinator joint progress service terminated before workload drain".to_string());
+                    return Err("coordinator deadline service terminated before workload drain".to_string());
                 }
                 _ = tokio::time::sleep_until(deadline.into()) => {
                     return Err("coordinator workload shutdown deadline exceeded before drain".to_string());
@@ -1066,6 +1027,13 @@ impl CoordinatorExecutionConfig {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_statement_limits(mut self, workload: WorkloadConfig) -> Self {
+        self.workload = workload;
+        self.try_with_empty_provider_read_profile_for_test()
+            .expect("consistent statement test profile")
+    }
+
     /// In-process test convenience with deterministic local governance bounds.
     #[doc(hidden)]
     #[cfg(test)]
@@ -1100,19 +1068,8 @@ impl CoordinatorExecutionConfig {
     pub(crate) fn try_with_empty_provider_read_profile_for_test(
         mut self,
     ) -> Result<Self, novarocks_workload_control::WorkError> {
-        use crate::workload::{
-            CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig,
-            CoordinatorWorkloadCapacityProfile,
-        };
-        let policy = CoordinatorWorkloadCapacityConfig::try_new(
-            self.workload.scope_records_limit,
-            NonZeroUsize::new(7).unwrap(),
-            Duration::from_millis(25),
-        )?;
-        let inputs = CoordinatorCapacityInputs::try_new(
-            policy,
-            self.capacity_profile.inputs().cpu_capacity(),
-        )?;
+        use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
+        let inputs = CoordinatorCapacityInputs::new(self.capacity_profile.inputs().cpu_capacity());
         self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
             inputs,
             &self.workload,
@@ -1665,13 +1622,6 @@ impl CoordinatorApplicationHost {
             CoordinatorControlRuntimeConfig {
                 pollers,
                 clock: Arc::clone(&host.execution_runtime_owner.clock),
-                workload_scope_limit: NonZeroUsize::new(
-                    host.execution_runtime_owner
-                        .capacity_profile
-                        .policy()
-                        .scope_limit(),
-                )
-                .expect("the installed workload scope inventory is nonempty"),
                 history: None,
             },
             &host.data_runtime,
@@ -1819,18 +1769,9 @@ impl CoordinatorApplicationHost {
         &mut self,
         control: novarocks_query::session_control::QueryControlService,
     ) -> Result<(), CoordinatorApplicationError> {
-        let source_slots = std::num::NonZeroUsize::new(
-            self.execution_runtime_owner
-                .capacity_profile
-                .policy()
-                .scope_limit(),
-        )
-        .ok_or_else(|| {
-            CoordinatorApplicationError::server("statement source inventory is empty")
-        })?;
         self.execution_runtime_owner
             .supervisor
-            .install_statement_control(control, source_slots)
+            .install_statement_control(control)
             .map_err(|error| {
                 CoordinatorApplicationError::server(format!("install statement control: {error:?}"))
             })?;
@@ -2566,23 +2507,20 @@ mod tests {
             &mut workload.owner,
         )
         .unwrap();
-        let sources = profile
+        profile
             .capture_sources(
                 &crate::workload::original_owner_test_workload(),
                 &cpu.runtime(),
             )
             .unwrap();
-        let (_, driver) = profile.install(&mut workload.owner, &sources).unwrap();
         let mut supervisor = super::CoordinatorWorkloadDeadlineSupervisor::start(
             &tokio::runtime::Handle::current(),
             workload.owner.deadline_expiry_handle(),
-            driver,
-            super::CoordinatorWorkloadProgressPolicy::validate(Duration::from_millis(25)).unwrap(),
         );
         workload.owner.close_admission();
         assert!(workload.owner.shutdown().is_ok());
         // Cancel a borrowed wait after requesting stop; the same owner still
-        // holds its original join and driver until the subsequent actual join.
+        // holds its original join until the subsequent actual join.
         let mut first = Box::pin(supervisor.shutdown_after_workload_drained());
         let was_pending = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(first.as_mut(), cx).is_pending())

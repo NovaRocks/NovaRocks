@@ -201,6 +201,7 @@ enum Code {
     RemoteHostGone,
     CatalogNotAvailable,
     InsufficientResources,
+    QueryQueueFull,
     ExceededTimeLimit,
     ExceededLocalMemoryLimit,
 }
@@ -314,6 +315,7 @@ impl Code {
                 "GENERIC_INSUFFICIENT_RESOURCES",
                 "INSUFFICIENT_RESOURCES",
             ),
+            QueryQueueFull => (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
             ExceededTimeLimit => (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
             ExceededLocalMemoryLimit => (
                 131079,
@@ -1138,6 +1140,7 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.exceeded_function_memory_limit" => ExceededFunctionMemoryLimit,
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,
+        "query.execution.query_queue_full" => QueryQueueFull,
         "query.execution.deadline_exceeded" => ExceededTimeLimit,
         "query.execution.exceeded_local_memory_limit" => ExceededLocalMemoryLimit,
         "query.execution.resource_exhausted" | "query.execution.representation" => {

@@ -117,14 +117,9 @@ pub(super) async fn direct_causes(body_panic: bool, destructor_panic: bool) {
     // back out only after their actual original obligations have retired.
     let f = ManuallyDrop::new(Fixture::new(8, 4));
     let control = ManuallyDrop::new(
-        WorkloadControl::try_new_counted(WorkloadConfig {
-            scope_records_limit: 2,
-            root_limit: 1,
-            business_limit: 1,
-            ..Default::default()
-        })
-        .unwrap()
-        .owner,
+        WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner,
     );
     control.mark_ready().unwrap();
     let root = ManuallyDrop::new(
@@ -219,10 +214,6 @@ pub(super) async fn direct_causes(body_panic: bool, destructor_panic: bool) {
                 .iter()
                 .any(|row| { row.id == child.id() && row.parent == Some(scope.id()) })
         );
-        assert!(matches!(
-            scope.child(WorkRequest::new(WorkClass::Query)),
-            Err(WorkError::Capacity("scope records"))
-        ));
     };
     if body_panic && destructor_panic {
         let cleanup = panic.take_cleanup().expect("same explicit F Drop cause");
@@ -325,9 +316,8 @@ pub(super) async fn direct_causes(body_panic: bool, destructor_panic: bool) {
 
 pub(super) async fn source_open_poison() {
     let f = ManuallyDrop::new(Fixture::new(8, 4));
-    let (control, driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let control = ManuallyDrop::new(control);
-    let mut driver = ManuallyDrop::new(driver);
     let capacity = ManuallyDrop::new(capacity);
     let root = ManuallyDrop::new(
         control
@@ -335,16 +325,13 @@ pub(super) async fn source_open_poison() {
             .unwrap(),
     );
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = ManuallyDrop::new(
         capacity
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap(),
     );
-    let cohort = ManuallyDrop::new(wc::cohort(&scope, 1, &mut driver));
     let source = ManuallyDrop::new(
-        SubscriptionSource::from_cohort(f.key.participation, &scope, &cohort, f.input.clone())
-            .unwrap(),
+        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap(),
     );
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(2).unwrap();

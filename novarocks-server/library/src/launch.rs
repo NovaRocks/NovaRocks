@@ -764,6 +764,50 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_statement_limits_use_positive_trino_integers() {
+        let fixture = tempfile::tempdir().unwrap();
+        let prepare = |public: &str| {
+            write_config(
+                fixture.path(),
+                true,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                public,
+                "",
+            );
+            single(ClusterRole::Coordinator, fixture.path())
+        };
+        for (public, running, waiting) in [
+            ("", 1000, 5000),
+            (
+                "query.max-concurrent-queries=257\nquery.max-queued-queries=1\n",
+                257,
+                1,
+            ),
+            (
+                "query.max-concurrent-queries=1\nquery.max-queued-queries=2147483647\n",
+                1,
+                2147483647,
+            ),
+        ] {
+            let workload = prepare(public).unwrap().config.runtime.coordinator_workload;
+            assert_eq!(
+                (workload.concurrency_limit, workload.waiting_limit),
+                (running, waiting)
+            );
+        }
+        for key in ["query.max-concurrent-queries", "query.max-queued-queries"] {
+            for value in ["0", "-1", "2147483648", "1.5"] {
+                let error = launch_error(prepare(&format!("{key}={value}\n")));
+                assert!(
+                    error.contains(key) && error.contains("config.properties"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn query_history_properties_use_trino_bounds_and_duration_rounding() {
         let fixture = tempfile::tempdir().unwrap();
         let prepare = |public: &str| {

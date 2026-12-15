@@ -877,3 +877,34 @@ fn the_original_pending_reply_map_always_selects_its_lowest_ready_token() {
         &later
     );
 }
+
+#[test]
+fn abort_during_release_does_not_issue_a_second_root_seal() {
+    let mut model = Model::new();
+    model.command(ParticipationCommand::Quiesce);
+    model.fact(ParticipationInput::ContinueQuiesce);
+    let (_, release) = model.command(ParticipationCommand::Release);
+    assert_eq!(
+        release
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, ParticipationEffect::SealRoot { .. }))
+            .count(),
+        1
+    );
+    let (_, abort) = model.command(ParticipationCommand::Abort {
+        cause: AbortCause::QueryFailed,
+    });
+    assert!(
+        abort
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+    );
+    assert!(!abort.effects.iter().any(|effect| matches!(
+        effect,
+        ParticipationEffect::SealRoot { .. } | ParticipationEffect::ReleaseHost { .. }
+    )));
+    model.fact(ParticipationInput::HostReleased);
+    assert_eq!(model.core.state, ParticipationState::TerminalRetained);
+}

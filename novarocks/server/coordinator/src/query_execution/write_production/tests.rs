@@ -21,78 +21,17 @@ use crate::query_execution::write_result::{RootWriteDecodeContract, RootWriteRes
 use crate::query_execution::write_session::tests::{
     commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
 };
-use novarocks_workload_control::joint_admission::*;
-use novarocks_workload_control::{
-    ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
-use std::{
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll, Waker},
-};
+use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+use std::task::{Context, Waker};
 
-fn drive(driver: &mut JointProgressDriver) {
-    for _ in 0..200_000 {
-        if matches!(driver.step(), JointProgress::Idle(_)) {
-            return;
-        }
-    }
-    panic!("original metadata proof did not finish");
-}
-fn receive<A: Future + Unpin>(admission: &mut A) -> A::Output {
-    match Pin::new(admission).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("expected original finite metadata reply"),
-    }
-}
-fn original_runtime() -> (WorkloadControl, JointProgressDriver) {
-    let storage = ControlStorageConfig::new(8, &[]);
-    let config = ResponsibilityConfig {
-        work_per_turn: NonZeroUsize::new(7).unwrap(),
-    };
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 8,
-        business_limit: 8,
-        query_concurrency_limit: 8,
-        scope_records_limit: 8,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let (_joint, driver) = control.configure_responsibility(config).unwrap();
-    control.configure_control_storage(storage).unwrap();
+fn original_runtime() -> WorkloadControl {
+    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
     control.mark_ready().unwrap();
-    (control, driver)
+    control
 }
-fn bind(scope: &WorkScope, driver: &mut JointProgressDriver) {
-    let mut proposal = scope.begin_control_binding().unwrap();
-    proposal
-        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
-        .unwrap();
-    proposal.end_change().unwrap();
-    let mut admission = proposal.submit().unwrap();
-    drive(driver);
-    let mut reply = receive(&mut admission).unwrap();
-    reply
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_control_scope_in(scope)
-        .unwrap()
-        .notify();
-    drop(reply);
-    drive(driver);
-}
-fn allocate_paid_cohorts(
-    session: &ConnectorWriteSession,
-    scope: &WorkScope,
-    driver: &mut JointProgressDriver,
-) -> (
-    QueryExecutionId,
-    PlanSeal,
-    UnreceivedProductionReady,
-    Option<Arc<[u8]>>,
-) {
+fn writer_facts() -> (QueryExecutionId, PlanSeal, Option<Arc<[u8]>>) {
     let cohorts = TaskManifestBinding::original_writer_occurrences_for_test();
     assert_eq!(
         cohorts.len(),
@@ -101,50 +40,43 @@ fn allocate_paid_cohorts(
     );
     let execution = cohorts[0].task().query_execution_id();
     let plan = cohorts[0].plan();
-    let quote = WriteProductionQuote::for_occurrences(cohorts.len())
+    let quote = WriterIndexLayout::for_occurrences(cohorts.len())
         .unwrap()
         .unwrap();
     assert_eq!(quote.occurrences(), 2);
     assert_eq!(quote.metadata_bytes(), 2 * COHORT_BYTES);
-    let origin: Arc<dyn Send + Sync> = session.decode_origin.clone();
-    let mut admission = scope
-        .begin_unreceived_productions(Arc::downgrade(&origin), quote.quote)
-        .unwrap();
-    drive(driver);
-    let ready = receive(&mut admission).unwrap();
-    // Reverse the exact placements to exercise sorting in the paid storage.
     let facts = Some(encode_occurrences(cohorts.into_iter().rev(), quote).unwrap());
-    (execution, plan, ready, facts)
+    (execution, plan, facts)
 }
 
 fn register_original(
     session: &ConnectorWriteSession,
-    scope: &WorkScope,
-    driver: &mut JointProgressDriver,
     rewritten_target: Option<&ConnectorRewrittenTargetFact>,
-) -> (
-    QueryExecutionId,
-    PlanSeal,
-    UnreceivedProductionOwner,
-    Vec<u8>,
-) {
-    let (execution, plan, mut ready, mut facts) = allocate_paid_cohorts(session, scope, driver);
+) -> (QueryExecutionId, PlanSeal) {
+    let (execution, plan, mut facts) = writer_facts();
     let expected = facts.as_ref().unwrap().to_vec();
-    let (notification, result) = session
+    session
         .register_production_ready_in(
             execution,
             plan,
             &[WriteTargetOrdinal::try_new(0).unwrap()],
-            &mut ready,
             &mut facts,
             rewritten_target,
         )
         .unwrap();
-    drop((ready, facts));
-    notification.notify();
-    result.unwrap();
-    let owner = session.productions.lock().unwrap().owner.clone().unwrap();
-    (execution, plan, owner, expected)
+    assert_eq!(
+        session
+            .productions
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            ._writers
+            .as_ref(),
+        expected
+    );
+    (execution, plan)
 }
 
 fn decoder(
@@ -165,15 +97,13 @@ fn decoder(
     decoder
 }
 /// The exact provider registration can verify writer membership before End,
-/// independently of the coordinator production mutex and the paid grant's phase.
+/// independently of the coordinator production mutex and the session's receiving phase.
 #[test]
 fn original_writer_index_is_available_before_first_record_and_without_coordinator_lock() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(2, 1, known_committed());
     let session = &fixture.session;
     let instance_id = session.catalog_properties().handle().catalog_name().clone();
@@ -185,8 +115,7 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
         },
         Arc::clone(&supplied),
     );
-    let (execution, plan, owner, facts) =
-        register_original(session, &scope, &mut driver, Some(&fact));
+    let (execution, plan) = register_original(session, Some(&fact));
     {
         let recorded = fixture.recorded.lock().unwrap();
         let [Some(received)] = recorded.received_rewritten_targets.as_slice() else {
@@ -210,7 +139,7 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
         assert_eq!(targets, &[target]);
         Arc::clone(proof.as_ref().unwrap())
     };
-    assert_eq!(owner.pending_records().unwrap(), 2);
+    assert!(session.has_unreceived_productions().unwrap());
     assert_eq!(fixture.received_fragment_count(), 0);
 
     let (done, completed) = std::sync::mpsc::sync_channel(1);
@@ -273,18 +202,15 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
         )
         .unwrap();
     assert_eq!(fixture.received_fragment_count(), 1);
-    assert_eq!(owner.pending_records().unwrap(), 2);
+    assert!(session.has_unreceived_productions().unwrap());
     root.check_relay_end(2).unwrap();
     root.observe_root_eof().unwrap();
     let segment = decode.complete_root(root.finish().unwrap()).unwrap();
     session.receiving_port().accept(segment).unwrap();
-    assert_eq!(owner.pending_records().unwrap(), 0);
-    assert!(owner.retains_facts(&facts).unwrap());
+    assert!(session.production_fully_received().unwrap());
     session.abort_for_test(request_context()).unwrap();
-    assert!(!owner.retains_facts(&facts).unwrap());
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
     assert_eq!(control.snapshot().root_responsibilities, 0);
 }
 
@@ -292,36 +218,24 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
 /// unknown production in the original workload ledger.
 #[test]
 fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = &fixture.session;
     fixture.recorded.lock().unwrap().query_registration_failure = Some(ConnectorError::new(
         ConnectorErrorKind::CorruptData,
         "scripted provider rejected the original query registration",
     ));
-    let (execution, plan, mut ready, mut facts) =
-        allocate_paid_cohorts(session, &scope, &mut driver);
-    let (notice, result) = session
-        .register_production_ready_in(
-            execution,
-            plan,
-            &[WriteTargetOrdinal::try_new(0).unwrap()],
-            &mut ready,
-            &mut facts,
-            None,
-        )
-        .unwrap();
-    assert!(
-        facts.is_none(),
-        "the paid cohort reached the original ledger"
+    let (execution, plan, mut facts) = writer_facts();
+    let result = session.register_production_ready_in(
+        execution,
+        plan,
+        &[WriteTargetOrdinal::try_new(0).unwrap()],
+        &mut facts,
+        None,
     );
-    drop(ready);
-    notice.notify();
     assert_eq!(result.unwrap_err().kind(), ConnectorErrorKind::CorruptData);
     assert!(session.production_never_registered().unwrap());
     assert!(
@@ -339,7 +253,6 @@ fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
     session.abort_for_test(request_context()).unwrap();
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
     assert_eq!(control.snapshot().root_responsibilities, 0);
 }
 
@@ -347,17 +260,14 @@ fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
 /// leaves its coordinator terminal owner able to drive the original abort.
 #[test]
 fn provider_registration_panic_preserves_unproven_production_and_abort_access() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = &fixture.session;
     fixture.recorded.lock().unwrap().panic_query_registration = true;
-    let (execution, plan, mut ready, mut facts) =
-        allocate_paid_cohorts(session, &scope, &mut driver);
+    let (execution, plan, mut facts) = writer_facts();
     let expected = facts.as_ref().unwrap().to_vec();
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -365,53 +275,56 @@ fn provider_registration_panic_preserves_unproven_production_and_abort_access() 
             execution,
             plan,
             &[WriteTargetOrdinal::try_new(0).unwrap()],
-            &mut ready,
             &mut facts,
             None,
         )
     }));
     assert!(unwound.is_err());
-    assert!(facts.is_none(), "the paid cohort was already registered");
-    drop(ready);
-    let owner = session
-        .productions
-        .lock()
-        .unwrap()
-        .current
-        .as_ref()
-        .unwrap()
-        .grant
-        .as_ref()
-        .unwrap()
-        .owner();
-    assert_eq!(owner.pending_records().unwrap(), 2);
-    assert!(owner.retains_facts(&expected).unwrap());
+    assert!(facts.is_none(), "the writer index was already registered");
+    assert!(session.has_unreceived_productions().unwrap());
+    assert_eq!(
+        session
+            .productions
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            ._writers
+            .as_ref(),
+        expected
+    );
     session.abort_for_test(request_context()).unwrap();
     assert_eq!(
         fixture.recorded.lock().unwrap().abort_production,
         Some(novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven),
     );
-    let retirement = work.owner.retirement_observer().unwrap();
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
-    assert!(owner.retains_facts(&expected).unwrap());
-    assert!(!retirement.is_reclaimed().unwrap());
+    assert_eq!(
+        session
+            .productions
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            ._writers
+            .as_ref(),
+        expected
+    );
 }
 
 #[test]
 fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_complete() {
     for targets in [1, 2] {
-        let (control, mut driver) = original_runtime();
+        let control = original_runtime();
         let work = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let scope = work.owner.scope();
-        bind(&scope, &mut driver);
         let fixture = fixture_with_outcome(targets, 1, known_committed());
         let session = fixture.session;
-        let (execution, plan, owner, facts) =
-            register_original(&session, &scope, &mut driver, None);
+        let (execution, plan) = register_original(&session, None);
         let mut decoder = decoder(&session, execution, plan);
         decoder
             .apply_relay_body(
@@ -452,8 +365,7 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
                 )
             }
         ));
-        assert_eq!(owner.pending_records().unwrap(), 2);
-        assert!(owner.retains_facts(&facts).unwrap());
+        assert!(session.has_unreceived_productions().unwrap());
         assert!(
             session.has_no_accepted_formation().unwrap(),
             "actual abort may retire decoded formation without disposing unknown production"
@@ -462,27 +374,20 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
             session.cleanup_responsibility().unwrap(),
             novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
         );
-        let retired = work.owner.retirement_observer().unwrap();
         drop(session);
         work.business.release();
         work.owner.complete();
-        drive(&mut driver);
-        assert_eq!(owner.pending_records().unwrap(), 2);
-        assert!(owner.retains_facts(&facts).unwrap());
-        assert!(!retired.is_reclaimed().unwrap());
     }
 }
 #[test]
 fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposition() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
-    let (execution, plan, owner, facts) = register_original(&session, &scope, &mut driver, None);
+    let (execution, plan) = register_original(&session, None);
     assert!(matches!(
         fixture
             .recorded
@@ -510,21 +415,10 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
     let accepted = session.receiving_port().accept(interpreted).unwrap();
     assert!(accepted.belongs_to(&session));
     assert_eq!(accepted.row_count(), 3);
-    assert_eq!(owner.pending_records().unwrap(), 0);
-    assert!(owner.retains_facts(&facts).unwrap());
-    let retired = work.owner.retirement_observer().unwrap();
+    assert!(session.production_fully_received().unwrap());
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
-    assert!(
-        !retired.is_reclaimed().unwrap(),
-        "the known publication record still owns its charge"
-    );
-    // Real original scripted Provider invocation; its verdict is stable here
-    // before the borrowed disposition/notification seam is consumed.
     let mut call = session.prepare_finish_call(request_context()).unwrap();
-    assert!(owner.retains_facts(&facts).unwrap());
-    assert!(!retired.is_reclaimed().unwrap());
     assert!(
         call.poll_needed_ready(&mut Context::from_waker(Waker::noop()))
             .is_ready()
@@ -534,30 +428,22 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
         call.publication_disposition(),
         Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
     );
-    // The actual Call has already installed the disposition and consumed its
-    // original notice. Do not settle or notify the same cohort a second time.
     assert!(
         call.poll_completed(&mut Context::from_waker(Waker::noop()))
             .is_ready()
     );
     drop(call);
-    drive(&mut driver);
-    assert!(!owner.retains_facts(&facts).unwrap());
-    assert!(retired.is_reclaimed().unwrap());
 }
 
 #[test]
-fn terminal_decision_during_paid_registration_keeps_both_original_sources() {
-    let (control, mut driver) = original_runtime();
+fn terminal_decision_during_registration_keeps_both_original_sources() {
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
-    let (execution, plan, mut ready, mut facts) =
-        allocate_paid_cohorts(&session, &scope, &mut driver);
+    let (execution, plan, mut facts) = writer_facts();
     let expected = facts.as_ref().unwrap().to_vec();
     let _actual_abort = session.abort_for_test(request_context()).unwrap();
     assert!(
@@ -566,7 +452,6 @@ fn terminal_decision_during_paid_registration_keeps_both_original_sources() {
                 execution,
                 plan,
                 &[WriteTargetOrdinal::try_new(0).unwrap()],
-                &mut ready,
                 &mut facts,
                 None,
             )
@@ -574,26 +459,20 @@ fn terminal_decision_during_paid_registration_keeps_both_original_sources() {
     );
     assert_eq!(facts.as_ref().unwrap().as_ref(), expected);
     assert!(session.productions.lock().unwrap().current.is_none());
-    // No writer could have been dispatched: this is a rejected, uninstalled
-    // grant, so its original ordinary rollback is still the correct author.
-    drop((ready, facts));
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
     assert!(control.snapshot().root_responsibilities == 0);
 }
 
 #[test]
 fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonical_rows() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
-    let (execution, plan, owner, facts) = register_original(&session, &scope, &mut driver, None);
+    let (execution, plan) = register_original(&session, None);
     let mut decoder = decoder(&session, execution, plan);
     decoder
         .apply_relay_body(
@@ -611,8 +490,7 @@ fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonica
     let interpreted = decode.interpret(original).unwrap();
     let accepted = session.receiving_port().accept(interpreted).unwrap();
     assert!(accepted.belongs_to(&session));
-    assert_eq!(owner.pending_records().unwrap(), 0);
-    assert!(owner.retains_facts(&facts).unwrap());
+    assert!(session.production_fully_received().unwrap());
     let mut call = session.prepare_abort_call(request_context()).unwrap();
     assert!(
         !session.has_no_accepted_formation().unwrap(),
@@ -637,29 +515,20 @@ fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonica
     assert_eq!(recorded.abort_received_fragments, Some(1));
     assert_eq!(recorded.finish, 0);
     drop(recorded);
-    assert!(
-        !owner.retains_facts(&facts).unwrap(),
-        "the original Call consumed the actual non-Unknown disposition"
-    );
-    let retired = work.owner.retirement_observer().unwrap();
     drop((call, session, accepted));
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
-    assert!(retired.is_reclaimed().unwrap());
 }
 
 #[test]
 fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort() {
-    let (control, mut driver) = original_runtime();
+    let control = original_runtime();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let scope = work.owner.scope();
-    bind(&scope, &mut driver);
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
-    let (execution, plan, owner, facts) = register_original(&session, &scope, &mut driver, None);
+    let (execution, plan) = register_original(&session, None);
     let mut decoder = decoder(&session, execution, plan);
     decoder
         .apply_relay_body(
@@ -722,11 +591,7 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
     assert_eq!(recorded.abort_received_fragments, Some(1));
     assert_eq!(recorded.finish, 0);
     drop(recorded);
-    assert!(!owner.retains_facts(&facts).unwrap());
-    let retired = work.owner.retirement_observer().unwrap();
     drop((call, session, accepted, refusal));
     work.business.release();
     work.owner.complete();
-    drive(&mut driver);
-    assert!(retired.is_reclaimed().unwrap());
 }

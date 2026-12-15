@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Temporary typed statement entrance for Trino compatibility tests.
+//! Admit Trino syntax and route each statement through the original resource group.
 
 pub(crate) mod prepared_description;
 
@@ -21,16 +21,14 @@ use novarocks_query::{
 
 struct CommandPlan {
     admission: StatementAdmission,
-    work_class: WorkClass,
     window_class: ResultWindowClass,
     waits_for_topology: bool,
 }
 
 impl CommandPlan {
-    fn management(kind: StatementKind, shape: StatementOutputShape) -> Self {
+    fn local(kind: StatementKind, shape: StatementOutputShape) -> Self {
         Self {
             admission: StatementAdmission { kind, shape },
-            work_class: WorkClass::Management,
             window_class: ResultWindowClass::Local,
             waits_for_topology: false,
         }
@@ -42,7 +40,6 @@ impl CommandPlan {
                 kind,
                 shape: StatementOutputShape::Rows,
             },
-            work_class: WorkClass::Query,
             window_class: ResultWindowClass::Internal,
             waits_for_topology,
         }
@@ -203,32 +200,19 @@ impl CoordinatorQuerySession {
         let state = self.state.lock().map_err(poisoned_state)?.clone();
         let (deadline, timeout_ms) = governed_query_deadline(&state)?;
         let token = self.token()?;
-        let statement = if plan.work_class == WorkClass::Query {
-            self.service
-                .query_control
-                .begin_queued_governed_query_statement_with_result(
-                    token,
-                    &self.service.workload_root_admission,
-                    deadline.map(tokio::time::Instant::from_std),
-                    timeout_ms,
-                    Some(source.clone()),
-                    plan.window_class,
-                )
-                .await
-        } else {
-            self.service
-                .query_control
-                .begin_governed_statement_with_result(
-                    token,
-                    &self.service.workload_root_admission,
-                    plan.work_class,
-                    deadline.map(tokio::time::Instant::from_std),
-                    timeout_ms,
-                    Some(source.clone()),
-                    plan.window_class,
-                )
-        }
-        .map_err(|error| self.governed_statement_begin_error(error))?;
+        let statement = self
+            .service
+            .query_control
+            .begin_queued_governed_query_statement_with_result(
+                token,
+                &self.service.workload_root_admission,
+                deadline.map(tokio::time::Instant::from_std),
+                timeout_ms,
+                Some(source.clone()),
+                plan.window_class,
+            )
+            .await
+            .map_err(|error| self.governed_statement_begin_error(error))?;
         #[cfg(novarocks_dev_controls)]
         let observation = match self
             .service
@@ -371,46 +355,41 @@ fn preparation_plan(
         TableProcedureKind as Procedure, declared_table_procedure_kind,
     };
 
-    let management = |kind| CommandPlan::management(kind, Empty);
+    let local = |kind| CommandPlan::local(kind, Empty);
     let result = match preparation {
-        Prep::CreateCatalog(_) => management(CreateCatalog),
-        Prep::CreateSchema(_) => management(CreateDatabase),
-        Prep::DropSchemaCascade(_) => management(DropDatabase),
-        Prep::RenameSchema(_) => management(CreateDatabase),
-        Prep::CreateTable(_) => management(CreateTable),
+        Prep::CreateCatalog(_) => local(CreateCatalog),
+        Prep::CreateSchema(_) => local(CreateDatabase),
+        Prep::DropSchemaCascade(_) => local(DropDatabase),
+        Prep::RenameSchema(_) => local(CreateDatabase),
+        Prep::CreateTable(_) => local(CreateTable),
         Prep::CreateTableAsSelect(_) => CommandPlan::write(CreateTable, true),
-        Prep::RenameTable(_) => management(CreateTable),
-        Prep::AddColumn(_) => management(AddColumn),
-        Prep::RenameColumn(_) => management(RenameColumn),
-        Prep::DropColumn(_) => management(DropColumn),
-        Prep::SetColumnType(_) => management(AlterColumnType),
-        Prep::DropNotNullConstraint(_) => management(DropColumnNotNull),
-        Prep::SetTableProperties { .. } => management(SetTableProperties),
-        Prep::CommentTable(_) => management(CommentTable),
-        Prep::CommentColumn(_) => management(CommentColumn),
+        Prep::RenameTable(_) => local(CreateTable),
+        Prep::AddColumn(_) => local(AddColumn),
+        Prep::RenameColumn(_) => local(RenameColumn),
+        Prep::DropColumn(_) => local(DropColumn),
+        Prep::SetColumnType(_) => local(AlterColumnType),
+        Prep::DropNotNullConstraint(_) => local(DropColumnNotNull),
+        Prep::SetTableProperties { .. } => local(SetTableProperties),
+        Prep::CommentTable(_) => local(CommentTable),
+        Prep::CommentColumn(_) => local(CommentColumn),
         Prep::TableExecute(node) => match declared_table_procedure_kind(&node.procedure_name) {
             Some(Procedure::Optimize) => CommandPlan {
                 admission: StatementAdmission {
                     kind: Optimize,
                     shape: ResultSet,
                 },
-                work_class: WorkClass::Query,
                 window_class: ResultWindowClass::Internal,
                 waits_for_topology: false,
             },
-            Some(Procedure::OptimizeManifests) => {
-                CommandPlan::management(RewriteManifests, ResultSet)
-            }
-            Some(Procedure::ExpireSnapshots) => CommandPlan::management(ExpireSnapshots, ResultSet),
-            Some(Procedure::RemoveOrphanFiles) => {
-                CommandPlan::management(RemoveOrphanFiles, ResultSet)
-            }
-            Some(Procedure::AddFiles) => CommandPlan::management(AddFiles, ResultSet),
-            Some(Procedure::MoveColumn) => management(ReorderColumn),
-            Some(Procedure::SetColumnNotNull) => management(SetColumnNotNull),
-            Some(Procedure::UnsetExtraProperties) => management(UnsetTableProperties),
-            Some(Procedure::CreateTag) => management(CreateTag),
-            Some(Procedure::DropTag) => management(DropTag),
+            Some(Procedure::OptimizeManifests) => CommandPlan::local(RewriteManifests, ResultSet),
+            Some(Procedure::ExpireSnapshots) => CommandPlan::local(ExpireSnapshots, ResultSet),
+            Some(Procedure::RemoveOrphanFiles) => CommandPlan::local(RemoveOrphanFiles, ResultSet),
+            Some(Procedure::AddFiles) => CommandPlan::local(AddFiles, ResultSet),
+            Some(Procedure::MoveColumn) => local(ReorderColumn),
+            Some(Procedure::SetColumnNotNull) => local(SetColumnNotNull),
+            Some(Procedure::UnsetExtraProperties) => local(UnsetTableProperties),
+            Some(Procedure::CreateTag) => local(CreateTag),
+            Some(Procedure::DropTag) => local(DropTag),
             #[cfg(novarocks_dev_controls)]
             Some(Procedure::AddEqualityDelete) => CommandPlan {
                 admission: StatementAdmission {
@@ -419,20 +398,18 @@ fn preparation_plan(
                 },
                 ..CommandPlan::write(AddEqualityDelete, true)
             },
-            Some(Procedure::Rebuild) | None => CommandPlan::management(Call, UndeterminedCall),
+            Some(Procedure::Rebuild) | None => CommandPlan::local(Call, UndeterminedCall),
         },
         Prep::Analyze(_) => CommandPlan::write(Analyze, false),
-        Prep::CreateBranch(_) => management(CreateBranch),
-        Prep::DropBranch(_) => management(DropBranch),
-        Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => management(Call),
+        Prep::CreateBranch(_) => local(CreateBranch),
+        Prep::DropBranch(_) => local(DropBranch),
+        Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => local(Call),
         Prep::Insert(_) => CommandPlan::write(Insert, true),
         Prep::Delete(node) if node.predicate.is_none() => {
-            CommandPlan::management(Delete, StatementOutputShape::Rows)
+            CommandPlan::local(Delete, StatementOutputShape::Rows)
         }
         Prep::Delete(_) => CommandPlan::write(Delete, false),
-        Prep::DeleteEntireBranch { .. } => {
-            CommandPlan::management(Delete, StatementOutputShape::Rows)
-        }
+        Prep::DeleteEntireBranch { .. } => CommandPlan::local(Delete, StatementOutputShape::Rows),
         Prep::Update(_) => CommandPlan::write(Update, true),
         Prep::Merge(_) => CommandPlan::write(Merge, true),
         #[cfg(novarocks_dev_controls)]
@@ -441,27 +418,26 @@ fn preparation_plan(
                 // Applied expiry uses the original internal window for
                 // metadata CPU while settling its Current projection.
                 window_class: ResultWindowClass::Internal,
-                ..management(Call)
+                ..local(Call)
             }
         }
-        Prep::Call(_) => CommandPlan::management(Call, UndeterminedCall),
-        Prep::KillQuery(_) => CommandPlan::management(Call, Empty),
-        Prep::CreateView(_) => management(CreateView),
-        Prep::DropView(_) => management(DropView),
-        Prep::ShowCreateView(_) => CommandPlan::management(ShowCreateView, ResultSet),
+        Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
+        Prep::KillQuery(_) => CommandPlan::local(Call, Empty),
+        Prep::CreateView(_) => local(CreateView),
+        Prep::DropView(_) => local(DropView),
+        Prep::ShowCreateView(_) => CommandPlan::local(ShowCreateView, ResultSet),
         Prep::ShowCreateMaterializedView(_) => {
-            CommandPlan::management(ShowCreateMaterializedView, ResultSet)
+            CommandPlan::local(ShowCreateMaterializedView, ResultSet)
         }
-        Prep::CreateMaterializedView { .. } => management(CreateMaterializedView),
-        Prep::DropMaterializedView(_) => management(DropMaterializedView),
-        Prep::RenameMaterializedView(_) => management(RenameMaterializedView),
-        Prep::CommentMaterializedView(_) => management(CommentMaterializedView),
+        Prep::CreateMaterializedView { .. } => local(CreateMaterializedView),
+        Prep::DropMaterializedView(_) => local(DropMaterializedView),
+        Prep::RenameMaterializedView(_) => local(RenameMaterializedView),
+        Prep::CommentMaterializedView(_) => local(CommentMaterializedView),
         Prep::MaterializedViewExecute(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: AlterMaterializedViewExecute,
                 shape: ResultSet,
             },
-            work_class: WorkClass::Management,
             window_class: ResultWindowClass::Internal,
             waits_for_topology: false,
         },
@@ -470,24 +446,22 @@ fn preparation_plan(
                 kind: RefreshMaterializedView,
                 shape: StatementOutputShape::Rows,
             },
-            work_class: WorkClass::Management,
             window_class: ResultWindowClass::Internal,
             waits_for_topology: false,
         },
         Prep::ExplainRefreshMaterializedView(..) => {
-            CommandPlan::management(ExplainMaterializedViewRefresh, ResultSet)
+            CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
         }
         Prep::ExplainDelete(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: Explain,
                 shape: ResultSet,
             },
-            work_class: WorkClass::Query,
             window_class: ResultWindowClass::Local,
             waits_for_topology: false,
         },
         Prep::SetMaterializedViewProperties { properties, .. } => {
-            let mut plan = management(AlterMaterializedViewProperties);
+            let mut plan = local(AlterMaterializedViewProperties);
             if properties
                 .iter()
                 .any(|property| property.name.value.eq_ignore_ascii_case("partitioning"))
@@ -507,18 +481,12 @@ fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QueryService
     match command {
         ProductSqlCommand::Catalog(command) => {
             let plan = match command.as_ref() {
-                CatalogSqlCommand::DropCatalog { .. } => {
-                    CommandPlan::management(DropCatalog, Empty)
-                }
-                CatalogSqlCommand::DropDatabase { .. } => {
-                    CommandPlan::management(DropDatabase, Empty)
-                }
-                CatalogSqlCommand::DropTable { .. } => CommandPlan::management(DropTable, Empty),
-                CatalogSqlCommand::TruncateTable { .. } => {
-                    CommandPlan::management(TruncateTable, Empty)
-                }
+                CatalogSqlCommand::DropCatalog { .. } => CommandPlan::local(DropCatalog, Empty),
+                CatalogSqlCommand::DropDatabase { .. } => CommandPlan::local(DropDatabase, Empty),
+                CatalogSqlCommand::DropTable { .. } => CommandPlan::local(DropTable, Empty),
+                CatalogSqlCommand::TruncateTable { .. } => CommandPlan::local(TruncateTable, Empty),
                 CatalogSqlCommand::ShowCreateTable { .. } => {
-                    CommandPlan::management(ShowCreateTable, ResultSet)
+                    CommandPlan::local(ShowCreateTable, ResultSet)
                 }
                 _ => {
                     return Err(internal_error(
@@ -529,7 +497,7 @@ fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QueryService
             Ok(plan)
         }
         ProductSqlCommand::Statistics(StatisticsSqlCommand::ShowStats { .. }) => {
-            Ok(CommandPlan::management(ShowStats, ResultSet))
+            Ok(CommandPlan::local(ShowStats, ResultSet))
         }
         _ => Err(internal_error(
             "Product admission returned an unclassified command",
@@ -1799,7 +1767,6 @@ mod explain_delete_tests {
         let plan = preparation_plan(&preparation).unwrap();
         assert_eq!(plan.admission.kind, StatementKind::Explain);
         assert_eq!(plan.admission.shape, StatementOutputShape::ResultSet);
-        assert_eq!(plan.work_class, WorkClass::Query);
         assert_eq!(plan.window_class, ResultWindowClass::Local);
         assert!(!plan.waits_for_topology);
     }
@@ -1812,10 +1779,16 @@ mod branch_delete_tests {
 
     #[test]
     fn delete_enters_the_original_root_before_selecting_compute() {
-        for (sql, work_class) in [
-            ("DELETE FROM lake.db.t", WorkClass::Management),
-            ("DELETE FROM lake.db.t WHERE FALSE", WorkClass::Query),
-            ("DELETE FROM lake.db.t WHERE id = 9", WorkClass::Query),
+        for (sql, window_class) in [
+            ("DELETE FROM lake.db.t", ResultWindowClass::Local),
+            (
+                "DELETE FROM lake.db.t WHERE FALSE",
+                ResultWindowClass::Internal,
+            ),
+            (
+                "DELETE FROM lake.db.t WHERE id = 9",
+                ResultWindowClass::Internal,
+            ),
         ] {
             let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
             let TrinoStatementAction::Prepare(preparation) =
@@ -1825,7 +1798,7 @@ mod branch_delete_tests {
             };
             let plan = preparation_plan(&preparation).unwrap();
             assert_eq!(plan.admission.kind, StatementKind::Delete);
-            assert_eq!(plan.work_class, work_class);
+            assert_eq!(plan.window_class, window_class);
             assert!(!plan.waits_for_topology);
         }
     }
@@ -1842,7 +1815,6 @@ mod branch_delete_tests {
         let plan = preparation_plan(&preparation).unwrap();
         assert_eq!(plan.admission.kind, StatementKind::Delete);
         assert_eq!(plan.admission.shape, StatementOutputShape::Rows);
-        assert_eq!(plan.work_class, WorkClass::Management);
         assert_eq!(plan.window_class, ResultWindowClass::Local);
         assert!(!plan.waits_for_topology);
 
@@ -1870,7 +1842,7 @@ mod call_routing_tests {
     }
 
     #[test]
-    fn document_expiry_uses_the_original_management_root_for_projection_settlement() {
+    fn document_expiry_uses_the_original_statement_root_for_projection_settlement() {
         for (procedure, expected_window, expected_shape) in [
             (
                 "novarocks_mv_document_expiry",
@@ -1898,7 +1870,6 @@ mod call_routing_tests {
                 panic!("expected CALL");
             };
             let plan = preparation_plan(&TrinoStatementPreparation::Call(call)).unwrap();
-            assert_eq!(plan.work_class, WorkClass::Management);
             assert_eq!(plan.window_class, expected_window);
             assert_eq!(plan.admission.kind, StatementKind::Call);
             assert_eq!(plan.admission.shape, expected_shape);
@@ -1962,4 +1933,110 @@ mod call_routing_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_missing_table_does_not_reach_the_catalog_until_granted() {
+    use novarocks_workload_control::WorkloadConfig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    crate::server::with_statement_service(
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        async |mut service, workload, request| {
+            service.topology = super::tests::ready_statement_topology();
+            let catalog = Arc::new(AtomicUsize::new(0));
+            service.query_compiler.catalog_requests = Some(catalog.clone());
+            let open = || {
+                service
+                    .open_coordinator_statement_session(request(&service.query_control, "root"))
+                    .unwrap()
+            };
+
+            // Keep a successful local command unconsumed while the next
+            // statement and the rejected submissions use the same entry.
+            let first = open();
+            let completed = first
+                .execute_trino_one_statement(Arc::from("SET SESSION query_max_run_time = '30s'"))
+                .await
+                .unwrap();
+            assert_eq!(workload.snapshot().admitted_queries, 1);
+            let missing = "SELECT * FROM system.runtime.no_such_relation";
+            let second = open();
+            let pending = second.execute_trino_one_statement(Arc::from(missing));
+            tokio::pin!(pending);
+            assert!(futures::poll!(&mut pending).is_pending());
+            assert_eq!(workload.snapshot().queued_queries, 1);
+            for sql in [
+                missing,
+                "SET SESSION query_max_run_time = '1s'",
+                "PREPARE probe FROM SELECT 1",
+                "CALL system.runtime.kill_query('missing')",
+            ] {
+                let third = open();
+                let error = third
+                    .execute_trino_one_statement(Arc::from(sql))
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("queue rejection expected for {sql}"));
+                assert_eq!(
+                    error.user_error().unwrap().code().as_str(),
+                    "query.execution.query_queue_full",
+                    "{sql}: {error:?}"
+                );
+                third.close();
+            }
+            let invalid = open();
+            let syntax = invalid
+                .execute_trino_one_statement(Arc::from("SELECT * FROM"))
+                .await
+                .err()
+                .expect("syntax");
+            assert!(
+                syntax
+                    .user_error()
+                    .unwrap()
+                    .code()
+                    .as_str()
+                    .starts_with("sql.parse.")
+            );
+            invalid.close();
+            assert_eq!(workload.snapshot().queued_queries, 1);
+            assert_eq!(catalog.load(Ordering::SeqCst), 0);
+
+            let (result, terminal) = completed.into_parts();
+            let StatementResult::GovernedCompletion(completion) = result else {
+                panic!("SET must complete")
+            };
+            let (_, mut protocol) = completion.into_parts();
+            let _ = protocol.seal_success_visibility();
+            let _ = protocol.complete();
+            terminal.complete();
+            first.close();
+            let (result, terminal) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), pending)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_parts();
+            let StatementResult::GovernedError(result) = result else {
+                panic!("missing relation must fail")
+            };
+            let (error, mut protocol) = result.into_parts();
+            assert!(catalog.load(Ordering::SeqCst) > 0, "{error:?}");
+            assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "sql.analyze.unknown_table",
+                "{error:?}"
+            );
+            let _ = protocol.fail();
+            terminal.complete();
+            second.close();
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_eq!(workload.snapshot().queued_queries, 0);
+        },
+    )
+    .await;
 }

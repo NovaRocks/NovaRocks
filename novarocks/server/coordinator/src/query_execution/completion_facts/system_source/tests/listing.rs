@@ -28,38 +28,19 @@ use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_workload_control::{
-    CancellationReason, ControlStorageConfig, ResultWindowClass, ResultWindowGrant, RootWork,
-    WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
+    CancellationReason, ResultWindowClass, ResultWindowGrant, RootWork, WorkClass, WorkRequest,
+    WorkloadConfig, WorkloadControl,
 };
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
-async fn driven<F: Future>(
-    control: &WorkloadControl,
-    driver: &mut JointProgressDriver,
-    future: F,
-) -> F::Output {
-    tokio::pin!(future);
-    loop {
-        match driver.step() {
-            JointProgress::More => tokio::task::yield_now().await,
-            JointProgress::Idle(revision) => tokio::select! {
-                biased;
-                value = &mut future => return value,
-                _ = control.wait_progress(revision) => tokio::task::yield_now().await,
-            },
-        }
-    }
-}
 struct Fixture {
     source: Option<Arc<CoordinatorSystemTableFacts>>,
     cpu: InternalResultCpuOwner,
     physical: crate::task_execution::blocking_io::tests::OriginalExecutorsFixture,
     control: WorkloadControl,
-    driver: JointProgressDriver,
     root: RootWork,
     window: Option<ResultWindowGrant>,
 }
@@ -100,22 +81,11 @@ impl Fixture {
     ) -> Self {
         let catalog = pin.binding().descriptor().instance_id.as_str().to_owned();
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 8,
-            business_limit: 8,
             query_concurrency_limit: 8,
-            scope_records_limit: 8,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(8, &[]))
-            .unwrap();
 
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -146,17 +116,13 @@ impl Fixture {
         let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
-            driven(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| {
-                    if io.poll_progress(&root.owner, cx).unwrap() {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                if io.poll_progress(&root.owner, cx).unwrap() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
         )
         .await
         .unwrap();
@@ -190,7 +156,6 @@ impl Fixture {
             cpu,
             physical,
             control,
-            driver,
             root,
             window: Some(window),
         }
@@ -202,13 +167,10 @@ impl Fixture {
         let Some(source) = self.source.take() else {
             return;
         };
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            driven(&self.control, &mut self.driver, source.close()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), source.close())
+            .await
+            .unwrap()
+            .unwrap();
         if let Some(cpu) = source
             .scope
             .planning
@@ -241,7 +203,6 @@ impl Fixture {
             .await
             .unwrap();
         self.physical.shutdown().await;
-        drop(self.driver);
         drop(self.control);
     }
 }
@@ -368,7 +329,7 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::CorruptData);
     let gate = Arc::new(ListingMetadataGate::default());
     provider.hold_metadata_cpu(gate.clone());
-    let mut fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
     let _release_on_panic = Release(gate.clone());
     let source = fixture.source();
     {
@@ -379,11 +340,7 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     }
     let error = tokio::time::timeout(
         Duration::from_secs(5),
-        driven(
-            &fixture.control,
-            &mut fixture.driver,
-            source.view_names("catalog", "db", &source.scope.connector_context),
-        ),
+        source.view_names("catalog", "db", &source.scope.connector_context),
     )
     .await
     .unwrap()
@@ -418,13 +375,10 @@ async fn original_metadata_cpu_footer_precedes_source_close_and_window_retiremen
     drop(close);
     assert!(source.local_health_failure().is_none());
     gate.release();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        driven(&fixture.control, &mut fixture.driver, source.close()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), source.close())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(source.io.lock().unwrap().ports.is_empty());
     assert!(source.io.lock().unwrap().pins.is_empty());
     drop(source);

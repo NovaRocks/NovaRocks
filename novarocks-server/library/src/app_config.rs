@@ -739,19 +739,11 @@ impl Default for StandaloneServerConfig {
 pub struct CoordinatorWorkloadRuntimeConfig {
     #[serde(skip)]
     pub query_history: novarocks_query::query_control::ClientQueryHistoryConfig,
-    /// Warehouse-wide admitted compute queries. This is the Coordinator's only
-    /// query-load control: it covers planning through protocol terminality.
+    /// Only the public coordinator properties select the default group limits.
+    #[serde(skip)]
     pub concurrency_limit: usize,
+    #[serde(skip)]
     pub waiting_limit: usize,
-    pub capacity_wait_timeout_ms: u64,
-    pub unknown_creates_limit: usize,
-    /// Original global limit for live Work records, independent of Work class.
-    pub scope_records_limit: usize,
-    pub joint_progress_turn_budget: usize,
-    pub retired_backing_recheck_ms: u64,
-    pub obligation_records_limit: usize,
-    pub control_inflight_limit: usize,
-    pub control_ready_limit: usize,
     pub logical_participation_admission_issue_capacity: usize,
     pub logical_participation_establish_capacity: usize,
     pub logical_rows_delivery_capacity: usize,
@@ -762,16 +754,9 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
     fn default() -> Self {
         Self {
             query_history: novarocks_query::query_control::ClientQueryHistoryConfig::default(),
-            concurrency_limit: 256,
-            waiting_limit: 1024,
-            capacity_wait_timeout_ms: 30_000,
-            unknown_creates_limit: 4096,
-            scope_records_limit: 8192,
-            joint_progress_turn_budget: 7,
-            retired_backing_recheck_ms: 25,
-            obligation_records_limit: 8192,
-            control_inflight_limit: 16,
-            control_ready_limit: 256,
+            concurrency_limit: novarocks_workload_control::WorkloadConfig::default()
+                .query_concurrency_limit,
+            waiting_limit: novarocks_workload_control::WorkloadConfig::default().waiting_limit,
             logical_participation_admission_issue_capacity: 16,
             logical_participation_establish_capacity: 16,
             logical_rows_delivery_capacity: 32,
@@ -3605,7 +3590,7 @@ role = "leader"
 }
 
 #[cfg(test)]
-mod joint_startup_load_tests {
+mod statement_startup_load_tests {
     use super::*;
 
     #[test]
@@ -3650,13 +3635,24 @@ mod frontend_constant_policy_tests {
 mod coordinator_workload_runtime_config_tests {
     use super::*;
     #[test]
-    fn actual_global_scope_and_queue_configuration_are_preserved() {
-        let configured: RuntimeConfig=toml::from_str("task_backend_max_queued_bytes = 268435456\n[coordinator_workload]\nscope_records_limit = 5000\n").unwrap();
+    fn backend_queue_configuration_is_independent_of_admission() {
+        let configured: RuntimeConfig =
+            toml::from_str("task_backend_max_queued_bytes = 268435456").unwrap();
         assert_eq!(configured.task_backend_max_queued_bytes, 256 * 1024 * 1024);
-        assert_eq!(configured.coordinator_workload.scope_records_limit, 5000);
-        let defaults = RuntimeConfig::default();
-        assert_eq!(defaults.coordinator_workload.scope_records_limit, 8192);
-        assert_eq!(defaults.task_backend_max_queued_bytes, 512 * 1024 * 1024);
+        assert_eq!(
+            RuntimeConfig::default().task_backend_max_queued_bytes,
+            512 * 1024 * 1024
+        );
+        for old in [
+            "concurrency_limit",
+            "waiting_limit",
+            "scope_records_limit",
+            "capacity_wait_timeout_ms",
+        ] {
+            assert!(
+                toml::from_str::<CoordinatorWorkloadRuntimeConfig>(&format!("{old}=1")).is_err()
+            );
+        }
     }
     #[test]
     fn query_history_uses_the_public_trino_defaults() {

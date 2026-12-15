@@ -850,19 +850,21 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
                 "root",
             ))
             .unwrap();
-        let owner = fixture
-            .state
-            .control
-            .begin_governed_statement_with_result(
-                lease.token(),
-                &fixture.state.host.root_admission(),
-                WorkClass::Management,
-                None,
-                None,
-                None,
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        let owner = futures::FutureExt::now_or_never(
+            fixture
+                .state
+                .control
+                .begin_queued_governed_query_statement_with_result(
+                    lease.token(),
+                    &fixture.state.host.root_admission(),
+                    None,
+                    None,
+                    None,
+                    ResultWindowClass::Local,
+                ),
+        )
+        .expect("available statement slot")
+        .unwrap();
         let mut pipeline = PagePipeline::new(
             owner.result_window_alias().unwrap(),
             Arc::new(Notify::new()),
@@ -931,12 +933,14 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
 
 #[tokio::test(start_paused = true)]
 async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
-    let fixture = Fixture::configured(
+    let fixture = Fixture::configured_with_history(
         true,
         false,
         OutputMode::Counted(1),
         Duration::from_secs(60),
         None,
+        ClientQueryHistoryConfig::default(),
+        1,
     );
     let (entry, _) = fixture.register_sql("INSERT INTO fixture VALUES (91)".into(), None);
     let pending = get(&fixture.registry, &entry, 0).await;
@@ -1075,6 +1079,7 @@ async fn head_and_replay_do_not_delay_original_deadline_or_require_live_history(
             max_history: 0,
             min_expire_age: Duration::from_secs(1),
         },
+        1,
     );
     let (entry, _) = fixture.register();
     let page = get(&fixture.registry, &entry, 0).await;

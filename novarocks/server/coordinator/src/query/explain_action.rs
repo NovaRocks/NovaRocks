@@ -1146,7 +1146,7 @@ fn build_scoped_explain(
         Some((owner, requests)) => (Some(owner), Some(requests)),
         None => (None, None),
     };
-    let stage = StatementStageAdmission::new(scope.clone(), 0);
+    let stage = StatementStageAdmission::new(scope.clone());
     let provider_source =
         crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
     let planning_cpu =

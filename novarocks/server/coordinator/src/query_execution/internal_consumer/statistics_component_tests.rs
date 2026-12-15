@@ -18,18 +18,16 @@
 //! Fixed statistics consumers over the original current QA/LP/AP Sources.
 
 use crate::fixtures::recipe::{
-    StatisticsRecipeCase, TypedStatisticsCustody, admit_statistics_originals, drive_typed,
-    original_statistics_body, run_actual_statistics_case,
+    StatisticsRecipeCase, TypedStatisticsCustody, admit_statistics_originals,
+    run_actual_statistics_case,
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, cancellation::QueryCancellationView,
 };
-use novarocks_workload_control::joint_admission as joint;
 use std::{
     future::Future,
-    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -49,39 +47,6 @@ enum Case {
     OriginalFailureStreamAfterEnd,
 }
 
-// The same original driver progresses alongside the consumer future. More
-// yields after a finite turn; Idle waits on its original revision notification.
-// This introduces no second task, polling timer or duplicate driver authority.
-async fn watchdog_joint<T>(
-    typed: Option<&mut TypedStatisticsCustody>,
-    stage: &'static str,
-    future: impl Future<Output = T>,
-) -> T {
-    let Some(typed) = typed else {
-        return watchdog(stage, future).await;
-    };
-    watchdog(stage, async {
-        tokio::pin!(future);
-        loop {
-            match typed.driver.step() {
-                joint::JointProgress::More => {
-                    tokio::select! {
-                        result = future.as_mut() => return result,
-                        _ = tokio::task::yield_now() => {}
-                    }
-                }
-                joint::JointProgress::Idle(revision) => {
-                    tokio::select! {
-                        result = future.as_mut() => return result,
-                        _ = typed.progress.wait_state_change(revision) => {}
-                    }
-                }
-            }
-        }
-    })
-    .await
-}
-
 fn typed_statistics_custody(
     cpu_owner: &mut InternalResultCpuOwner,
 ) -> (
@@ -92,46 +57,11 @@ fn typed_statistics_custody(
         novarocks_workload_control::ResultCapacityHandle,
     ),
 ) {
-    use novarocks_workload_control::{
-        ControlStorageConfig, ResponsibilityConfig, WorkloadConfig, WorkloadControl,
-    };
-    let count = 8;
-    let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: count,
-        business_limit: count,
-        query_concurrency_limit: count,
-        scope_records_limit: count,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    assert!(
-        original_statistics_body().len() < 16 * 1024,
-        "the actual component body fits its explicit small payload budget"
-    );
+    let control = super::domain_cpu::root_action_tests::root_control(cpu_owner);
     let capacity = control.result_handles();
-    let (_, mut driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(count, &[]))
-        .unwrap();
-    cpu_owner.bind_for_test_before_ready(&mut control).unwrap();
-    control.mark_ready().unwrap();
-    let (root, payload, stage, computation, retired) =
-        admit_statistics_originals(&control, &mut driver);
-    let progress = control.deadline_expiry_handle();
+    let (root, stage, retired) = admit_statistics_originals(&control);
     (
-        TypedStatisticsCustody {
-            root,
-            payload,
-            computation: Some(computation),
-            retired,
-            driver,
-            progress,
-        },
+        TypedStatisticsCustody { root, retired },
         (control, stage, capacity),
     )
 }
@@ -172,7 +102,6 @@ async fn typed_root_statistics_real_cpu_ready_releases_stage_while_ready_payload
     run_case(Case::TypedRootSuccess).await;
 }
 
-// A bound fixed-inventory Root creates its actual child through joint admission.
 #[derive(Debug)]
 struct StatisticsCpuFixtureWake;
 impl crate::wake::StatusIntakeWake for StatisticsCpuFixtureWake {
@@ -238,14 +167,11 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
-    let (mut typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);
+    let (typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);
     let scope = stage.scope();
-    let binding = QueryResultCapacityBinding::from_internal_payload(
-        &typed.root.owner.scope(),
-        &scope,
-        &typed.payload,
-    )
-    .unwrap();
+    let binding =
+        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
+            .unwrap();
     let descriptor = ConnectorInstanceDescriptor {
         provider_id: ConnectorProviderId::parse("test").unwrap(),
         instance_id: ConnectorInstanceId::parse("statistics_cpu_component").unwrap(),
@@ -305,8 +231,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     let mut input = Some(StatisticsCpuInput::Schema(phase.clone()));
     port.submit_in(&mut input).unwrap();
     assert!(input.is_none());
-    let outcome = watchdog_joint(
-        Some(&mut typed),
+    let outcome = watchdog(
         "same scoped Statistics physical receipt",
         std::future::poll_fn(|cx| port.poll_finished(cx)),
     )
@@ -328,8 +253,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
             .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
         drop(close);
         assert!(
-            watchdog_joint(
-                Some(&mut typed),
+            watchdog(
                 "same joined Statistics failed close",
                 std::future::poll_fn(|cx| port.poll_closed(cx))
             )
@@ -352,8 +276,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
         outcome.unwrap();
         assert!(port.local_failure().is_none());
         assert!(
-            watchdog_joint(
-                Some(&mut typed),
+            watchdog(
                 "empty healthy Statistics source close",
                 std::future::poll_fn(|cx| port.poll_closed(cx))
             )
@@ -367,14 +290,10 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     drop(port);
     drop(binding);
     drop(scope);
-    drop(typed.computation.take());
     stage.complete();
-    drive_typed(&mut typed.driver);
     assert!(typed.retired.is_reclaimed().unwrap());
-    drop(typed.payload);
     typed.root.owner.complete();
     typed.root.business.release();
-    drive_typed(&mut typed.driver);
     drop(capacity);
     control.close_admission();
     assert!(

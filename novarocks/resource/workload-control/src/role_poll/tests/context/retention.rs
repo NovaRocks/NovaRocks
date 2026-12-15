@@ -20,17 +20,9 @@
 use super::*;
 
 #[tokio::test]
-async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
+async fn declined_early_failure_remains_owned_after_stop_or_normal_handoff() {
     for stopped in [false, true] {
-        let roles = [
-            PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(
-                &constructor_panic,
-            )
-            .unwrap(),
-        ];
-        let (mut control, admission, original_driver) =
-            prototype_profile_with_roles(2, 1, 1, 1, &roles);
-        let mut driver = Some(original_driver);
+        let mut control = controller();
         let mut bank = RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(
             &mut control,
             0,
@@ -73,11 +65,6 @@ async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
         ));
         if stopped {
             bank.stop_ingress();
-            drop(driver.take());
-            assert!(matches!(
-                admission.register_dependency(novarocks_resource_api::SharedDependency::LocalHost),
-                Err(WorkError::Closed),
-            ));
         }
         // A borrowed receiving owner declined before splitting C from packet.
         bank.retain_completion_in(&mut completion).unwrap();
@@ -94,8 +81,8 @@ async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
             bank.retain_completion_in(&mut absent),
             Err(WorkError::Released)
         );
-        assert!(bank.positions[slot.0].retained.is_some());
-        let packet = bank.positions[slot.0].retained.as_ref().unwrap();
+        assert!(bank.positions[&slot].retained.is_some());
+        let packet = bank.positions[&slot].retained.as_ref().unwrap();
         assert!(Weak::ptr_eq(&Arc::downgrade(packet.context()), &weak));
         let PollCompletion::Panicked(packet) = packet.completion() else {
             panic!("retention cannot project away the original failure");
@@ -111,7 +98,7 @@ async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
         ));
         // Only this private test owner explicitly disposes its known fixture
         // packet. This is not a production API or a root-unwind exit proof.
-        let disposed = bank.positions[slot.0].retained.take().unwrap();
+        let disposed = bank.positions.remove(&slot).unwrap().retained.unwrap();
         assert_eq!(bank.has_owned_sources_after_stop(), Ok(false));
         drop(disposed);
         assert!(weak.upgrade().is_none());
@@ -125,21 +112,15 @@ async fn declined_early_failure_remains_owned_after_stop_or_driver_exit() {
                 .nodes
                 .contains_key(&work)
         );
-        if let Some(driver) = &mut driver {
-            driver.recheck_retired_backing();
-            drain(driver);
-            assert_eq!(retired.is_reclaimed(), Ok(true));
-        }
+        assert_eq!(retired.is_reclaimed(), Ok(true));
         drop(bank);
     }
 }
 
 #[tokio::test]
 async fn foreign_bank_refuses_retention_without_changing_the_whole_source() {
-    let roles =
-        [PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<SourceCell>>(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let (mut other, _, mut other_driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
+    let mut other = controller();
     let mut bank =
         RolePollBank::<_, _, _, Arc<SourceCell>>::install_with_context(&mut control, 0, run)
             .unwrap();
@@ -171,7 +152,7 @@ async fn foreign_bank_refuses_retention_without_changing_the_whole_source() {
     assert!(
         foreign
             .positions
-            .iter()
+            .values()
             .all(|position| position.retained.is_none())
     );
     assert_eq!(retired.is_reclaimed(), Ok(false));
@@ -180,14 +161,11 @@ async fn foreign_bank_refuses_retention_without_changing_the_whole_source() {
     assert_eq!(drops.load(Ordering::Acquire), 0);
     bank.stop_ingress();
     assert_eq!(bank.has_owned_sources_after_stop(), Ok(true));
-    let disposed = bank.positions[slot.0].retained.take().unwrap();
+    let disposed = bank.positions.remove(&slot).unwrap().retained.unwrap();
     drop(disposed);
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
     assert_eq!(drops.load(Ordering::Acquire), 1);
     drop(bank);
     drop(foreign);
     other.close_admission();
-    drain(&mut other_driver);
 }

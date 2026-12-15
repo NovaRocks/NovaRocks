@@ -33,11 +33,9 @@ use novarocks_state_store_sqlite::{
     SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
 };
 use novarocks_workload_control::{
-    ControlStorageConfig, RootWork, WorkClass, WorkOwner, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
+    RootWork, WorkClass, WorkOwner, WorkRequest, WorkloadConfig, WorkloadControl,
 };
-use std::{future::Future, num::NonZeroUsize, path::Path, task::Poll};
+use std::{future::Future, path::Path, task::Poll};
 
 fn prepare_sqlite(path: &Path) -> CoordinatorStateStoreOpening {
     // Register the actual selected provider. No persistent-memory substitute
@@ -88,49 +86,29 @@ async fn open_sqlite(
     );
 }
 
-fn original_control() -> (WorkloadControl, JointProgressDriver) {
-    let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 4,
-        business_limit: 4,
-        scope_records_limit: 4,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
-    let (_, driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: NonZeroUsize::new(1).unwrap(),
-        })
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(4, &[]))
-        .unwrap();
+fn original_control() -> WorkloadControl {
+    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
 
     control.mark_ready().unwrap();
-    (control, driver)
+    control
 }
 
-fn original_root() -> (WorkloadControl, JointProgressDriver, RootWork) {
-    let (control, driver) = original_control();
+fn original_root() -> (WorkloadControl, RootWork) {
+    let control = original_control();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Management))
         .unwrap();
-    (control, driver, root)
+    (control, root)
 }
 
-fn drive_one(driver: &mut JointProgressDriver, cx: &Context<'_>) {
-    if matches!(driver.step(), JointProgress::More) {
-        cx.waker().wake_by_ref();
-    }
-}
-
-// Borrow the real production inventory and driver; this helper implements no
+// Borrow the real production inventory; this helper implements no
 // provider phase, receiving, retry, publication, or physical-exit algorithm.
 async fn with_original_progress<F: Future>(
     original: &StateStoreOriginalOwner,
     io: &Arc<MetadataIoAdmission>,
     root: &WorkOwner,
-    driver: &mut JointProgressDriver,
     future: F,
 ) -> F::Output {
     tokio::pin!(future);
@@ -140,7 +118,6 @@ async fn with_original_progress<F: Future>(
             original.poll_progress(cx).unwrap();
             io.poll_progress(root, cx).unwrap();
             let result = future.as_mut().poll(cx);
-            drive_one(driver, cx);
             result
         }),
     )
@@ -161,7 +138,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     let dependencies = host.original_blocking_dependency_facts().unwrap().to_vec();
     let store = host.state_store().unwrap();
     let policy = host.run_policy();
-    let (_control, mut driver, root) = original_root();
+    let (_control, root) = original_root();
     let io = MetadataIoAdmission::for_original_source(&root.owner, dependencies).unwrap();
     let mut original = StateStoreOriginalOwner::for_root(
         &opening.executor(),
@@ -176,7 +153,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         &original,
         &io,
         &root.owner,
-        &mut driver,
         std::future::poll_fn(|cx| {
             if io.poll_progress(&root.owner, cx).unwrap() {
                 Poll::Ready(())
@@ -198,7 +174,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         &original,
         &io,
         &root.owner,
-        &mut driver,
         original_repository.install_keyed_projection(uuid::Uuid::now_v7(), projection, None),
     )
     .await
@@ -207,7 +182,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         &original,
         &io,
         &root.owner,
-        &mut driver,
         original_repository.find_keyed_by_target(&target),
     )
     .await
@@ -220,7 +194,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         std::future::poll_fn(|cx| {
             io.poll_progress(&root.owner, cx).unwrap();
             let result = original.poll_closed(cx);
-            drive_one(&mut driver, cx);
             result
         }),
     )
@@ -234,7 +207,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         Duration::from_secs(5),
         std::future::poll_fn(|cx| {
             let result = io.poll_quiescent(&root.owner, cx);
-            drive_one(&mut driver, cx);
             result
         }),
     )

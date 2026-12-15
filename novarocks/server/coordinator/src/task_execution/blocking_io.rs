@@ -498,10 +498,4 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-
-    pub(crate) fn settle_control(control: &novarocks_workload_control::WorkloadControl) {
-        while let Some(permit) = control.next_control() {
-            permit.acknowledge();
-        }
-    }
 }

@@ -22,11 +22,7 @@ use crate::admitted_query_context::QueryExecutionContext;
 use crate::api::StatementExternalEffectDisposition;
 use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
 use crate::session_error::QueryServiceError;
-use novarocks_workload_control::joint_admission::RetainedPayloadGrant;
-use std::{
-    alloc::Layout,
-    task::{Context, Poll},
-};
+use std::task::{Context, Poll};
 
 /// FA retains its domain result/proof in its original typed action slots.
 /// Ready here is one neutral business completion; it grants no domain proof.
@@ -59,7 +55,6 @@ pub struct BackgroundActionCustody {
     // Same original window, no compute/activity or query-concurrency pin.
     _result_retention: Option<ResultWindowAlias>,
     query_permit: Option<QueryConcurrencyPermit>,
-    _payload: Option<RetainedPayloadGrant>,
     cancellation: CancellationView,
     timeout_ms: Option<u64>,
     finished: bool,
@@ -69,7 +64,6 @@ impl BackgroundActionCustody {
         owner: &WorkOwner,
         context: &QueryExecutionContext,
         permit: &QueryConcurrencyPermit,
-        payload: Option<&RetainedPayloadGrant>,
     ) -> Result<Option<u64>, WorkError> {
         let scope = owner.scope();
         scope.check()?;
@@ -78,7 +72,6 @@ impl BackgroundActionCustody {
             || !permit.is_for_scope(&scope)
             || !binding.window_alias().is_for_scope(&scope)
             || binding.class() != ResultWindowClass::Internal
-            || payload.is_some_and(|p| !p.is_for_scope(&scope))
         {
             return Err(WorkError::Conflict);
         }
@@ -88,7 +81,6 @@ impl BackgroundActionCustody {
         owner: &WorkOwner,
         context: &mut Option<QueryExecutionContext>,
         permit: &mut Option<QueryConcurrencyPermit>,
-        payload: &mut Option<RetainedPayloadGrant>,
         timeout_ms: Option<u64>,
     ) -> Result<Self, WorkError> {
         // Derive from the exact original owner, never trust a caller's token.
@@ -107,7 +99,6 @@ impl BackgroundActionCustody {
             context,
             _result_retention: result_retention,
             query_permit: permit.take(),
-            _payload: payload.take(),
             cancellation,
             timeout_ms,
             finished: false,
@@ -145,7 +136,7 @@ impl BackgroundActionCustody {
         self.owner = owner.take();
     }
     /// Coordinator business terminal releases only the original query quota.
-    /// Actual Work/context/payload remain in this same source through residual exit.
+    /// Actual Work and context remain in this same source through residual exit.
     pub(super) fn take_business_query_permit(&mut self) -> Option<QueryConcurrencyPermit> {
         self.query_permit.take()
     }
@@ -153,7 +144,7 @@ impl BackgroundActionCustody {
         // Every actual typed destructor runs in the common restoration loan.
         drop(self.context.take());
         drop(self.query_permit.take());
-        // The passive original window and optional payload remain in this
+        // The passive original window remains in this
         // SAME Source to fund its canonical result through the last observer.
         // They neither keep an ActiveOwner nor authorize another computation.
         self.owner
@@ -226,22 +217,6 @@ impl Drop for BackgroundActionReceipt {
             self.source.abandon_background();
         }
     }
-}
-
-/// Actual layouts from the common owner. `custody` is nested inside `source`;
-/// it is informational, not a second allocation. The unique context backing
-/// is separate; these layouts are not a complete retained-heap quote or an
-/// admission policy.
-#[derive(Clone, Copy)]
-pub struct BackgroundActionSourceGeometry {
-    pub source: Layout,
-    pub wake: Layout,
-    pub failure: Layout,
-    pub summary: Layout,
-    pub ready: Layout,
-    pub receipt: Layout,
-    pub custody: Layout,
-    pub mutex_backing: Layout,
 }
 
 pub(super) const BACKGROUND_FAILURE_DETAIL: &str =

@@ -32,7 +32,6 @@ use crate::{
         operation::OperationDispatchResult,
     },
 };
-use novarocks_attempt::input::SendGeneration;
 use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
@@ -44,9 +43,9 @@ use novarocks_control_runtime::actor_turn::{
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+#[cfg(test)]
 use novarocks_workload_control::WorkError;
 use std::{
-    alloc::Layout,
     num::NonZeroU64,
     sync::{Arc, Mutex},
     task::Poll,
@@ -278,20 +277,13 @@ impl SendReports {
         failure: PreparationFailure,
     ) -> BodyOutcome {
         assert_eq!(operations.len(), keys.len());
-        // Preserve an original Workload Control refusal in every paid receipt.
-        // Only workload admission can identify an already released authority.
-        // A missing physical row or claim still requires infrastructure custody.
+        // Preserve local dispatch refusals on the original operation.
         let stopped = match &failure {
             PreparationFailure::WorkloadAdmission(original)
                 if super::queue_input::is_local_rpc_refusal(original) =>
             {
                 Some(original)
             }
-            PreparationFailure::Governance(
-                original @ (WorkError::Cancelled(_)
-                | WorkError::RpcAdmissionConflict
-                | WorkError::CapacityWaitTimeout),
-            ) => Some(original),
             _ => None,
         };
         let channel_dispatch = match (self, &failure) {
@@ -659,37 +651,6 @@ impl SendReportRetirement {
     }
 }
 
-pub(crate) fn actor_send_report_layouts(
-    items: usize,
-    establishes: usize,
-    aborts: usize,
-) -> Result<[Layout; 6], novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
-    use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
-    let inputs = items
-        .checked_add(establishes)
-        .and_then(|inputs| inputs.checked_add(1))
-        .ok_or(LayoutResourceError::Arithmetic)?;
-    let abort_slot = arc_layout(Layout::new::<AbortReceiptSlot>())?.pad_to_align();
-    let abort_slots = Layout::from_size_align(
-        abort_slot
-            .size()
-            .checked_mul(aborts)
-            .ok_or(LayoutResourceError::Arithmetic)?,
-        abort_slot.align(),
-    )
-    .map_err(|_| LayoutResourceError::Arithmetic)?;
-    Ok([
-        arc_layout(Layout::new::<ActorSendReports>())?,
-        Layout::array::<SendMemberReport>(items).map_err(|_| LayoutResourceError::Arithmetic)?,
-        Layout::array::<(TaskOperationId, usize)>(items)
-            .map_err(|_| LayoutResourceError::Arithmetic)?,
-        Layout::array::<AttemptInput>(inputs).map_err(|_| LayoutResourceError::Arithmetic)?,
-        abort_slots,
-        Layout::array::<(TaskOperationId, SendGeneration)>(aborts)
-            .map_err(|_| LayoutResourceError::Arithmetic)?,
-    ])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,10 +681,8 @@ mod tests {
 
     #[test]
     fn released_workload_admission_reports_the_original_stop() {
-        use crate::rpc::apply_send_owner::RpcOfferRefusal;
-
         assert_original_preparation_refusal(
-            RpcOfferRefusal::Workload(WorkError::Released).into(),
+            PreparationFailure::WorkloadAdmission(WorkError::Released),
             OperationDispatchResult::NonWorkerRejected,
             Some(WorkError::Released),
             true,
@@ -747,18 +706,6 @@ mod tests {
         }
         assert_original_preparation_refusal(
             PreparationFailure::WorkloadAdmission(WorkError::Conflict),
-            OperationDispatchResult::NonWorkerRejected,
-            None,
-            false,
-        );
-    }
-
-    #[test]
-    fn released_physical_preparation_retains_raw_failure_custody() {
-        use crate::rpc::apply_send_owner::RpcOfferRefusal;
-
-        assert_original_preparation_refusal(
-            RpcOfferRefusal::ApplyRow(WorkError::Released).into(),
             OperationDispatchResult::NonWorkerRejected,
             None,
             false,
@@ -860,10 +807,7 @@ mod tests {
             (true, BodyOutcome::ReceiptsRecorded) => {}
             (false, BodyOutcome::RawFailure(original)) => assert!(matches!(
                 original.downcast_ref::<PreparationFailure>(),
-                Some(
-                    PreparationFailure::Governance(WorkError::Released)
-                        | PreparationFailure::WorkloadAdmission(WorkError::Conflict)
-                )
+                Some(PreparationFailure::WorkloadAdmission(WorkError::Conflict))
             )),
             _ => panic!("the original preparation outcome was misclassified"),
         }

@@ -32,45 +32,22 @@ fn poll<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
 #[test]
 fn configuration_rejects_invalid_bounds_without_an_extra_queue_limit() {
     let mut invalid = config();
-    invalid.root_limit = 0;
+    invalid.query_concurrency_limit = 0;
     assert!(matches!(
         WorkloadControl::try_new_split(invalid, resources()),
         Err(WorkError::InvalidConfig(_))
     ));
-    let mut invalid = config();
-    invalid.scope_records_limit = 7;
-    assert!(invalid.validate().is_err());
     // Entries are allocated as they arrive; this configured queue limit does
     // not imply preallocation or another policy ceiling.
-    for waiting_limit in [1_000_001, usize::MAX] {
+    for waiting_limit in [1_000_001, i32::MAX as usize] {
         let mut configured = config();
         configured.waiting_limit = waiting_limit;
         assert_eq!(configured.validate(), Ok(()));
     }
-    let mut invalid = config();
-    invalid.waiting_bytes = u64::MAX;
-    assert!(invalid.validate().is_err());
-    let mut limits = config();
-    limits.unknown_creates_limit = limits.obligation_records_limit;
-    assert_eq!(limits.validate(), Ok(()));
-    limits.unknown_creates_limit += 1;
-    assert_eq!(
-        limits.validate(),
-        Err(WorkError::InvalidConfig(
-            "unknown_creates_limit exceeds obligation_records_limit"
-        ))
-    );
-    assert_eq!(
-        WorkloadConfig::default().capacity_wait_timeout,
-        Duration::from_secs(30)
-    );
-    for timeout in [Duration::ZERO, Duration::from_secs(31), Duration::MAX] {
+    for bad in [0, i32::MAX as usize + 1] {
         let mut invalid = config();
-        invalid.capacity_wait_timeout = timeout;
-        assert_eq!(
-            invalid.validate(),
-            Err(WorkError::InvalidConfig("capacity_wait_timeout"))
-        );
+        invalid.waiting_limit = bad;
+        assert!(invalid.validate().is_err());
     }
     for invalid in [
         ResourceConfig {
@@ -99,9 +76,8 @@ fn configuration_rejects_invalid_bounds_without_an_extra_queue_limit() {
 }
 
 #[test]
-fn unknown_create_and_running_work_bounds_preserve_last_known_usage() {
-    let mut limits = config();
-    limits.obligation_records_limit = 4;
+fn running_work_preserves_last_known_usage_and_exact_identity() {
+    let limits = config();
     let control = WorkloadControl::try_new_split(limits, resources())
         .unwrap()
         .owner;
@@ -126,27 +102,18 @@ fn unknown_create_and_running_work_bounds_preserve_last_known_usage() {
     assert_eq!(control.resources().unwrap().snapshot().held_bytes(), 0);
 
     let unknown1 = scope
-        .register_obligation(key(2), ObligationKind::UnknownCreate)
+        .register_obligation(key(2), ObligationKind::RunningWork)
         .unwrap();
     let unknown2 = scope
-        .register_obligation(key(3), ObligationKind::UnknownCreate)
+        .register_obligation(key(3), ObligationKind::RunningWork)
         .unwrap();
-    assert!(matches!(
-        scope.register_obligation(key(4), ObligationKind::UnknownCreate),
-        Err(WorkError::Capacity("unknown creates"))
-    ));
     let second = scope
         .register_obligation(key(5), ObligationKind::RunningWork)
-        .expect("the unknown-create limit does not block running work");
+        .expect("track concurrent running work");
     let snapshot = control.snapshot();
-    assert_eq!(snapshot.unknown_creates, 2);
     assert_eq!(snapshot.obligations, 4);
-    assert!(matches!(
-        scope.register_obligation(key(6), ObligationKind::RunningWork),
-        Err(WorkError::Capacity("obligation records"))
-    ));
     let same_create = scope
-        .register_obligation(key(2), ObligationKind::UnknownCreate)
+        .register_obligation(key(2), ObligationKind::RunningWork)
         .expect("the same record needs no new capacity");
     assert!(running.resolve());
     assert!(!duplicate.resolve());
@@ -154,7 +121,6 @@ fn unknown_create_and_running_work_bounds_preserve_last_known_usage() {
     assert!(!same_create.resolve());
     let snapshot = control.snapshot();
     assert_eq!(snapshot.obligations, 2);
-    assert_eq!(snapshot.unknown_creates, 1);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 2);
     assert!(second.resolve());
     work.owner.complete();
@@ -164,58 +130,45 @@ fn unknown_create_and_running_work_bounds_preserve_last_known_usage() {
     let snapshot = control.snapshot();
     assert_eq!(snapshot.root_responsibilities, 0);
     assert_eq!(snapshot.obligations, 0);
-    assert_eq!(snapshot.unknown_creates, 0);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 4);
     assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 0);
 }
 
 #[test]
-fn finite_remote_tracking_retirement_returns_governance_capacity_without_claiming_stop() {
-    let mut limits = config();
-    limits.unknown_creates_limit = 1;
-    limits.obligation_records_limit = 2;
+fn ending_remote_tracking_never_claims_actual_stop() {
+    let limits = config();
     let control = WorkloadControl::try_new_split(limits, resources())
         .unwrap()
         .owner;
     let first = root(&control, WorkClass::Query);
     let first_scope = first.owner.scope();
     let unknown = first_scope
-        .register_obligation(key(31), ObligationKind::UnknownCreate)
+        .register_obligation(key(31), ObligationKind::RunningWork)
         .unwrap();
     let second = root(&control, WorkClass::Query);
     let second_scope = second.owner.scope();
-    assert!(matches!(
-        second_scope.register_obligation(key(32), ObligationKind::UnknownCreate),
-        Err(WorkError::Capacity("unknown creates"))
-    ));
 
     assert!(unknown.end_remote_tracking_unknown());
     assert!(!unknown.resolve());
     let snapshot = control.snapshot();
     assert_eq!(snapshot.obligations, 0);
-    assert_eq!(snapshot.unknown_creates, 0);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 0);
     assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 1);
     let next = second_scope
-        .register_obligation(key(32), ObligationKind::UnknownCreate)
-        .expect("ending remote tracking returns unknown-create capacity to another root");
+        .register_obligation(key(32), ObligationKind::RunningWork)
+        .expect("independently track another root");
     let running = first_scope
         .register_obligation(key(33), ObligationKind::RunningWork)
         .unwrap();
-    assert!(matches!(
-        second_scope.register_obligation(key(34), ObligationKind::RunningWork),
-        Err(WorkError::Capacity("obligation records"))
-    ));
     assert!(running.end_remote_tracking_unknown());
     assert!(!running.resolve());
     let snapshot = control.snapshot();
     assert_eq!(snapshot.obligations, 1);
-    assert_eq!(snapshot.unknown_creates, 1);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 0);
     assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 2);
     let follow_up = second_scope
         .register_obligation(key(34), ObligationKind::RunningWork)
-        .expect("ending remote tracking returns shared record capacity");
+        .expect("register another operation");
     assert!(next.resolve());
     assert!(!next.end_remote_tracking_unknown());
     assert!(follow_up.resolve());
@@ -226,7 +179,6 @@ fn finite_remote_tracking_retirement_returns_governance_capacity_without_claimin
     let snapshot = control.snapshot();
     assert_eq!(snapshot.root_responsibilities, 0);
     assert_eq!(snapshot.obligations, 0);
-    assert_eq!(snapshot.unknown_creates, 0);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 2);
     assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 2);
 }
@@ -426,7 +378,9 @@ async fn fifo_grants_before_waking_even_when_receipt_is_delayed_or_withdrawn() {
     assert_eq!(control.snapshot().admitted_queries, 1);
     let mut late_wait = late.owner.scope().admit_query().unwrap();
     assert!(poll(&mut late_wait).is_pending());
+    assert!(observation.released_at().is_none());
     drop(second_wait);
+    assert_eq!(observation.released_at(), Some(Instant::now()));
     assert!(poll(&mut fourth_wait).is_pending());
     let third_grant = third_wait.await.unwrap();
     assert!(third_grant.is_for_scope(&third.owner.scope()));

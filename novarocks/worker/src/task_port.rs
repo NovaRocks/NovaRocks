@@ -36,9 +36,8 @@ use novarocks_execution::runtime::{
     task::ExecutionFailure,
 };
 use novarocks_execution_types::{
-    AcceptedConclusion, AcceptedTaskConclusion, ConclusionSourceError, RetainedTaskSource,
-    SafeDetail, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus,
-    failure::FailureFact,
+    AcceptedConclusion, AcceptedTaskConclusion, ConclusionSourceError, SafeDetail, TaskConclusion,
+    TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus, failure::FailureFact,
 };
 use novarocks_worker_decisions::{
     convergence::TaskConvergenceSnapshot,
@@ -133,7 +132,7 @@ pub(crate) enum ProjectionError {
 /// The executor disposes it only in its original supervised teardown lane.
 pub(crate) struct TaskConclusionRefusal {
     pub error: ProjectionError,
-    pub source: Option<RetainedTaskSource<ExecutionFailure>>,
+    pub source: Option<ExecutionFailure>,
 }
 impl std::fmt::Debug for TaskConclusionRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -576,7 +575,7 @@ impl TaskRuntimePort {
                 other => ProjectionError::SourcePosition(other),
             })
         })?;
-        AcceptedTaskConclusion::from_retained_source(neutral, retained)
+        AcceptedTaskConclusion::with_original_failure(neutral, retained)
             .map(Arc::new)
             .map_err(|(error, source)| TaskConclusionRefusal {
                 error: ProjectionError::InvalidSource(error),
@@ -1798,7 +1797,7 @@ mod tests {
             ProjectionError::InvalidSource(ConclusionSourceError::UnexpectedOriginatingFailure)
         );
         let retained = refusal.source.expect("the unchanged original source guard");
-        assert!(std::ptr::eq(retained.cause().cause(), original.cause()));
+        assert!(std::ptr::eq(retained.cause(), original.cause()));
         let observation = f.port.ingress().source_inventory(id).unwrap();
         assert_eq!(observation.phase, SourcePositionPhase::Taken);
         assert_eq!(observation.source, Some(id));

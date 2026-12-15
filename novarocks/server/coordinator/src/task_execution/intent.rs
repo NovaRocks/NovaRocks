@@ -89,14 +89,12 @@ impl RequestWindows {
                 .ok_or_else(overflow)
         };
         let ordinary_queued_max_bytes = quote(limits.ordinary_request_max_bytes, open.max(close))?;
-        let ordinary = ordinary_queued_max_bytes
-            .checked_add(limits.ordinary_request_max_bytes)
-            .ok_or_else(overflow)?;
+        let ordinary = ordinary_queued_max_bytes;
         if transport.max_backend_queued_bytes() < ordinary
             || transport.max_query_backend_queued_bytes() < ordinary
         {
             return Err(
-                "Request windows must fit queued and encoded forms of one maximum ordinary request"
+                "Request windows must fit the queued form of one maximum ordinary request"
                     .to_owned(),
             );
         }
@@ -112,7 +110,6 @@ impl RequestWindows {
     /// A permanently impossible operation fails; an occupied window waits.
     pub fn empty_queue_capacity(self) -> usize {
         self.process_retained_bytes.min(self.target_retained_bytes)
-            - self.ordinary_request_max_bytes
     }
 }
 
@@ -346,7 +343,6 @@ impl OperationIntent {
             control_progress: self.requires_control_progress(),
             queued_bytes: self.queued_bytes(),
             encoded_bytes: self.encoded_protobuf_bytes(),
-            input: crate::rpc::task_transport::queued_intent_quote(self).ok(),
         }
     }
 }
@@ -388,7 +384,6 @@ pub struct TaskOperationQueueRequest {
     control_progress: bool,
     queued_bytes: usize,
     encoded_bytes: novarocks_rpc_codec::operation::wire_size::SizeResult,
-    pub(crate) input: Option<novarocks_workload_control::joint_admission::RpcQueuedInputQuote>,
 }
 
 #[cfg(test)]
@@ -407,17 +402,7 @@ impl TaskOperationQueueRequest {
             control_progress: false,
             queued_bytes,
             encoded_bytes,
-            input: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_input(
-        mut self,
-        quote: novarocks_workload_control::joint_admission::RpcQueuedInputQuote,
-    ) -> Self {
-        self.input = Some(quote);
-        self
     }
 
     #[cfg(test)]
@@ -442,86 +427,6 @@ impl TaskOperationQueueRequest {
     pub const fn queued_bytes(self) -> usize {
         self.queued_bytes
     }
-}
-
-#[cfg(test)]
-/// Inline preparation state in the original request producer. It owns only
-/// the original paid ticket/receipt; it is not a second queue or capacity.
-#[derive(Default)]
-pub struct TaskOperationQueuePreparation {
-    pub(crate) request: Option<TaskOperationQueueRequest>,
-    pub(crate) admission:
-        Option<novarocks_workload_control::joint_admission::RpcQueuedInputAdmission>,
-    pub(crate) ready: Option<novarocks_workload_control::joint_admission::RpcQueuedInputReady>,
-    pub(crate) grant: Option<novarocks_workload_control::joint_admission::RpcQueuedInputGrant>,
-    pub(crate) failure: Option<novarocks_workload_control::WorkError>,
-}
-#[cfg(test)]
-impl std::fmt::Debug for TaskOperationQueuePreparation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OriginalQueuePreparation")
-            .field("request", &self.request)
-            .field("waiting", &self.admission.is_some())
-            .field("granted", &self.grant.is_some())
-            .field("failure", &self.failure)
-            .finish()
-    }
-}
-#[cfg(test)]
-impl TaskOperationQueuePreparation {
-    pub const fn new() -> Self {
-        Self {
-            request: None,
-            admission: None,
-            ready: None,
-            grant: None,
-            failure: None,
-        }
-    }
-
-    /// Withdraws this producer's never-published queue responsibility. A
-    /// successful process reservation takes `grant` out of this cell, so this
-    /// cannot retire a dispatched row or an independent payload alias.
-    /// The caller must first finish dropping its original unpublished input.
-    pub(crate) fn withdraw_unpublished(&mut self) {
-        let grant = self.grant.take();
-        let admission = self.admission.take();
-        let ready = self.ready.take();
-        self.request = None;
-        self.failure = None;
-        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(ready);
-            drop(admission);
-        }));
-        if let Err(cause) = dropped {
-            std::panic::resume_unwind(Box::new(UnpublishedQueueCleanupFailure {
-                _cause: cause,
-                _grant: grant,
-            }));
-        }
-        let Some(grant) = grant else {
-            return;
-        };
-        match grant.queue_exited_in() {
-            Ok(notification) => {
-                drop(grant);
-                notification.notify();
-            }
-            Err(error) => {
-                std::panic::resume_unwind(Box::new(UnpublishedQueueCleanupFailure {
-                    _cause: Box::new(error),
-                    _grant: Some(grant),
-                }));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-struct UnpublishedQueueCleanupFailure {
-    // Same original grant remains queued if cleanup did not prove exit.
-    _cause: Box<dyn std::any::Any + Send>,
-    _grant: Option<novarocks_workload_control::joint_admission::RpcQueuedInputGrant>,
 }
 
 /// The receipt an acknowledgement carries.
@@ -552,12 +457,11 @@ pub enum AckPayload {
 }
 
 /// One settled operation. A domain failure never fabricates a positive ACK.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OperationAcknowledgement {
     operation_id: TaskOperationId,
     kind: OperationKind,
-    result: OperationAcknowledgementResult,
-    canonical: Option<crate::rpc::apply_send_owner::CanonicalAcknowledgement>,
+    result: std::sync::Arc<OperationAcknowledgementResult>,
 }
 #[derive(Clone, Debug, PartialEq)]
 #[expect(
@@ -583,29 +487,6 @@ enum LocalAcknowledgementFailure {
     Governance(novarocks_workload_control::WorkError),
 }
 static NO_ACK_PAYLOAD: AckPayload = AckPayload::None;
-impl Clone for OperationAcknowledgement {
-    fn clone(&self) -> Self {
-        if let Some(canonical) = &self.canonical {
-            return Self {
-                operation_id: self.operation_id,
-                kind: self.kind,
-                result: OperationAcknowledgementResult::NonWorker {
-                    dispatch: OperationDispatchResult::TransportUnknown,
-                    payload: AckPayload::None,
-                    detail: None,
-                    local_failure: None,
-                },
-                canonical: Some(canonical.clone()),
-            };
-        }
-        Self {
-            operation_id: self.operation_id,
-            kind: self.kind,
-            result: self.result.clone(),
-            canonical: None,
-        }
-    }
-}
 impl PartialEq for OperationAcknowledgement {
     fn eq(&self, other: &Self) -> bool {
         self.operation_id == other.operation_id
@@ -616,10 +497,7 @@ impl PartialEq for OperationAcknowledgement {
 impl OperationAcknowledgement {
     /// Borrow the original local dispatch refusal from its receipt owner.
     pub fn governance_failure(&self) -> Option<&novarocks_workload_control::WorkError> {
-        if let Some(canonical) = &self.canonical {
-            return canonical.governance_failure();
-        }
-        match &self.result {
+        match self.original_result() {
             OperationAcknowledgementResult::NonWorker {
                 local_failure: Some(LocalAcknowledgementFailure::Governance(error)),
                 ..
@@ -629,60 +507,10 @@ impl OperationAcknowledgement {
     }
     #[cfg(test)]
     pub(crate) fn shares_original_canonical_with(&self, other: &Self) -> bool {
-        self.canonical
-            .as_ref()
-            .zip(other.canonical.as_ref())
-            .is_some_and(|(a, b)| std::ptr::eq(a.original(), b.original()))
+        std::sync::Arc::ptr_eq(&self.result, &other.result)
     }
     fn original_result(&self) -> &OperationAcknowledgementResult {
-        self.canonical
-            .as_ref()
-            .map_or(&self.result, |canonical| &canonical.original().result)
-    }
-    pub(crate) fn bind_canonical_telemetry(
-        &mut self,
-        owner: std::sync::Weak<
-            dyn novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry,
-        >,
-        ordinal: usize,
-    ) {
-        assert!(
-            self.canonical.is_none(),
-            "the canonical cell receives an original acknowledgement"
-        );
-        let payload = match &mut self.result {
-            OperationAcknowledgementResult::Worker(
-                novarocks_execution_types::operation::OperationResult::Verdict {
-                    acknowledgement: Some(payload),
-                    ..
-                },
-            )
-            | OperationAcknowledgementResult::NonWorker { payload, .. } => Some(payload),
-            _ => None,
-        };
-        if let Some(AckPayload::Release {
-            runtime_filter: Some(telemetry),
-            ..
-        }) = payload
-        {
-            telemetry.bind_canonical_owner(owner, ordinal);
-        }
-    }
-    pub(crate) fn from_canonical(
-        original: &Self,
-        canonical: crate::rpc::apply_send_owner::CanonicalAcknowledgement,
-    ) -> Self {
-        Self {
-            operation_id: original.operation_id,
-            kind: original.kind,
-            result: OperationAcknowledgementResult::NonWorker {
-                dispatch: OperationDispatchResult::TransportUnknown,
-                payload: AckPayload::None,
-                detail: None,
-                local_failure: None,
-            },
-            canonical: Some(canonical),
-        }
+        &self.result
     }
     #[cfg(test)]
     pub fn new(
@@ -727,13 +555,12 @@ impl OperationAcknowledgement {
         Self {
             operation_id,
             kind,
-            canonical: None,
-            result: OperationAcknowledgementResult::NonWorker {
+            result: std::sync::Arc::new(OperationAcknowledgementResult::NonWorker {
                 dispatch: OperationDispatchResult::NonWorkerRejected,
                 payload: AckPayload::None,
                 detail: None,
                 local_failure: Some(failure),
-            },
+            }),
         }
     }
 
@@ -771,13 +598,12 @@ impl OperationAcknowledgement {
         Self {
             operation_id,
             kind,
-            canonical: None,
-            result: OperationAcknowledgementResult::Worker(
+            result: std::sync::Arc::new(OperationAcknowledgementResult::Worker(
                 novarocks_execution_types::operation::OperationResult::DomainFailure {
                     outcome,
                     failure,
                 },
-            ),
+            )),
         }
     }
     #[cfg(test)]
@@ -821,17 +647,12 @@ impl OperationAcknowledgement {
         Self {
             operation_id,
             kind,
-            result,
-            canonical: None,
+            result: std::sync::Arc::new(result),
         }
     }
     /// Protocol diagnostics cannot replace a producer's domain failure.
     pub fn with_detail(mut self, detail: Option<SafeDetail>) -> Self {
-        assert!(
-            self.canonical.is_none(),
-            "diagnostics freeze before canonical publication"
-        );
-        match &mut self.result {
+        match std::sync::Arc::make_mut(&mut self.result) {
             OperationAcknowledgementResult::Worker(
                 novarocks_execution_types::operation::OperationResult::Verdict {
                     detail: held, ..
@@ -922,7 +743,6 @@ impl OperationAcknowledgement {
 /// One batch of intents the dispatcher released for one backend and lane.
 #[derive(Debug)]
 pub struct DispatchBatch {
-    pub(crate) backend_pending: Option<crate::rpc::task_transport::RpcBatchAdmission>,
     backend: WorkerProcessId,
     lane: DispatchLane,
     operations: Vec<OperationIntent>,
@@ -931,29 +751,6 @@ pub struct DispatchBatch {
 
 #[cfg(test)]
 impl DispatchBatch {
-    /// Actual resident element backing for the two fixture batch vectors.
-    /// Their Vec headers and scalar batch fields stay in the enclosing value;
-    /// there is no per-operation dispatcher node in this final carrier.
-    pub(crate) fn queued_entry_layouts() -> [std::alloc::Layout; 2] {
-        [
-            std::alloc::Layout::new::<OperationIntent>(),
-            std::alloc::Layout::new::<Box<dyn TaskOperationQueuePermit>>(),
-        ]
-    }
-
-    fn assert_exact_queued_capacity(&self) {
-        assert_eq!(
-            self.operations.len(),
-            self.operations.capacity(),
-            "the actual queued operation array must match its per-entry invoice"
-        );
-        assert_eq!(
-            self.queue_permits.len(),
-            self.queue_permits.capacity(),
-            "the actual original permit array must match its per-entry invoice"
-        );
-    }
-
     #[cfg(test)]
     pub(crate) fn test_fixture(
         backend: WorkerProcessId,
@@ -986,11 +783,9 @@ impl DispatchBatch {
         let batch = Self {
             backend,
             lane,
-            backend_pending: None,
             operations,
             queue_permits,
         };
-        batch.assert_exact_queued_capacity();
         batch
     }
 
@@ -1003,7 +798,6 @@ impl DispatchBatch {
         // Preserve the SAME actual governed permit objects while removing
         // spare pointer slots which have no corresponding per-entry grant.
         self.queue_permits = permits.into_boxed_slice().into_vec();
-        self.assert_exact_queued_capacity();
     }
 
     pub const fn backend(&self) -> WorkerProcessId {
@@ -1020,7 +814,6 @@ impl DispatchBatch {
 
     /// Transfers every queue reservation into accepted RPC I/O ownership.
     pub(crate) fn commit_queue_permits(mut self) -> Vec<Box<dyn TaskOperationQueuePermit>> {
-        self.assert_exact_queued_capacity();
         for permit in &mut self.queue_permits {
             permit.mark_in_flight();
         }
@@ -1038,9 +831,6 @@ pub enum TaskOperationSubmit {
     },
     /// The transport owns the batch and will settle every operation.
     Accepted,
-    /// No transport capacity was consumed; the caller still owns the exact
-    /// batch and may restore it without recreating any intent.
-    Backpressured(DispatchBatch),
     /// The asynchronous actor gate permanently refused this exact batch
     /// before RPC transport ownership. The caller still owns the carrier
     /// and must roll every operation back as definitely unsent.
@@ -1058,14 +848,6 @@ pub enum TaskOperationSubmit {
 #[cfg(test)]
 pub trait TaskOperationQueuePermit: std::fmt::Debug + Send {
     fn mark_in_flight(&mut self);
-    /// Borrow the original Backend queue capability for the same batch's
-    /// actual dispatch cut. Absence is not permission to omit governance.
-    /// Call outside WC State while the original queue holder stays stable.
-    fn rpc_dispatch_input(
-        &self,
-    ) -> Option<&novarocks_workload_control::joint_admission::RpcQueuedInputGrant> {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -1103,11 +885,7 @@ impl TaskOperationQueuePermit for TestQueuePermit {
 /// A submission must not block on a wire round trip: acknowledgements come
 /// back separately, which is what lets the coordinator keep one serial runner.
 pub trait TaskOperationSink: std::fmt::Debug + Send + Sync {
-    fn try_reserve_queue(
-        &self,
-        request: TaskOperationQueueRequest,
-        preparation: &mut TaskOperationQueuePreparation,
-    ) -> TaskOperationQueueAdmission;
+    fn try_reserve_queue(&self, request: TaskOperationQueueRequest) -> TaskOperationQueueAdmission;
 
     fn try_submit(&self, batch: DispatchBatch) -> TaskOperationSubmit;
 }

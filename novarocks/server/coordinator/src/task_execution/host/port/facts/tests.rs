@@ -126,9 +126,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     use novarocks_query::session_control::{
         GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
     };
-    use novarocks_workload_control::{
-        ResultWindowAlias, WorkClass, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_workload_control::{ResultWindowAlias, WorkloadConfig, WorkloadControl};
 
     for create_rejected_without_custody in [false, true] {
         let mut f = Fixture::new();
@@ -157,15 +155,15 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
                 claim,
             )
             .unwrap();
-        let mut statement = control
-            .begin_governed_statement(
+        let mut statement =
+            futures::FutureExt::now_or_never(control.begin_queued_governed_query_statement(
                 session.token(),
                 &workload.root_admission,
-                WorkClass::Management,
                 None,
                 None,
                 None,
-            )
+            ))
+            .expect("available statement slot")
             .unwrap();
         let writer = control
             .statement_execution_writer(statement.token())

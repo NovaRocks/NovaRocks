@@ -100,12 +100,8 @@ impl ResourceWaitRegistration {
             if state.resource_waiters.contains(&key) {
                 return Err(WorkError::AlreadyWaitingForResource(class));
             }
-            if state.waiting_records() >= scope.inner.config.waiting_limit {
-                return Err(WorkError::Capacity("waiting entries"));
-            }
             state.resource_waiters.insert(key);
             state.nodes.get_mut(&scope.id).unwrap().resource_waiters += 1;
-            state.record_waiting_peak();
             Ok(Self {
                 scope: scope.clone(),
                 class,
@@ -238,16 +234,15 @@ impl LocalResourceAuthority {
         }
     }
 
-    /// Wait for a capacity hint; callers retry reserve to acquire the capacity.
-    /// On first poll, register one waiter per exact scope/class within the same
-    /// global entry limit used by stage admission. A duplicate is rejected.
-    /// Data waits inherit cancellation and the earlier parent deadline. Control
-    /// waits keep their independent capacity timeout so expired work can clean up.
+    /// Wait for a capacity hint until the caller's deadline. Data waits also
+    /// inherit cancellation and the earlier parent deadline. Local allocation
+    /// waiters are independent of the default statement group.
     pub async fn wait_for_capacity(
         &self,
         scope: &WorkScope,
         bytes: u64,
         class: ResourceClass,
+        wait_deadline: tokio::time::Instant,
     ) -> Result<(), WorkError> {
         if !Arc::ptr_eq(&self.inner, &scope.inner) {
             return Err(WorkError::ForeignAuthority);
@@ -264,9 +259,6 @@ impl LocalResourceAuthority {
         }
         let _registration = ResourceWaitRegistration::register(scope, class)?;
         let cancellation = scope.cancellation()?;
-        let wait_deadline = tokio::time::Instant::now()
-            .checked_add(self.inner.config.capacity_wait_timeout)
-            .ok_or(WorkError::ArithmeticOverflow)?;
         let wait_deadline = match class {
             ResourceClass::Data => cancellation
                 .deadline()

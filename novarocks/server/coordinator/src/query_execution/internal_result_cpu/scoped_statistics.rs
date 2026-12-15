@@ -100,7 +100,7 @@ impl InternalResultCpu {
         &self,
         input: StatisticsPlanCpuInput,
         window: ResultWindowAlias,
-        source: InternalCpuActionSource,
+        source: WorkScope,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,

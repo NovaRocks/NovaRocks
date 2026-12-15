@@ -294,6 +294,7 @@ pub enum ClientQueryCancellation {
 pub struct ClientQueryRegistration(Arc<ClientRegistration>);
 
 struct ClientRegistration {
+    admission: OnceLock<novarocks_workload_control::StatementAdmission>,
     brand: Weak<()>,
     id: ClientQueryId,
     cancellation: OnceLock<ClientQueryCancellation>,
@@ -307,6 +308,7 @@ impl ClientQueryRegistration {
     fn new(brand: &Arc<()>, id: ClientQueryId) -> Self {
         let execution = Arc::<StatementExecutionInfo>::default();
         Self(Arc::new(ClientRegistration {
+            admission: OnceLock::new(),
             brand: Arc::downgrade(brand),
             id,
             cancellation: OnceLock::new(),
@@ -319,6 +321,10 @@ impl ClientQueryRegistration {
 
     pub fn id(&self) -> &ClientQueryId {
         &self.0.id
+    }
+
+    pub fn admission(&self) -> Option<&novarocks_workload_control::StatementAdmission> {
+        self.0.admission.get()
     }
 
     /// Take the current execution facts, or the snapshot frozen by settlement.
@@ -441,7 +447,11 @@ pub struct ClientQueryObservation {
     pub user: Option<ClientQueryText>,
     pub source: Option<ClientQueryText>,
     pub query: Option<ClientQueryText>,
+    pub admission: Option<novarocks_workload_control::StatementAdmission>,
+    /// Legacy protocol interval from registration to admission or settlement.
     pub queued: Duration,
+    pub resource_group_wait: Duration,
+    registered_at: Instant,
     pub analysis: Option<Duration>,
     pub planning: Option<Duration>,
     pub created: SystemTime,
@@ -450,6 +460,16 @@ pub struct ClientQueryObservation {
     pub last_heartbeat: Option<SystemTime>,
     pub end: Option<SystemTime>,
     pub error: Option<ClientQueryFailure>,
+}
+
+impl ClientQueryObservation {
+    pub fn group_event_time(&self, event: tokio::time::Instant) -> Option<SystemTime> {
+        self.created.checked_add(
+            event
+                .into_std()
+                .checked_duration_since(self.registered_at)?,
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -560,6 +580,11 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         proposed: ClientQueryConclusion,
         time: ClientQueryTime,
     ) -> Option<ClientQueryConclusion>;
+    fn record_admission(
+        &self,
+        statement: StatementToken,
+        admission: novarocks_workload_control::StatementAdmission,
+    ) -> bool;
     fn record_client_query_event(
         &self,
         statement: StatementToken,
@@ -631,8 +656,10 @@ impl EventTimes {
     }
 }
 
-#[derive(Clone, Copy)]
 struct ObservationTimes {
+    registered_at: Instant,
+    resource_group_wait: Duration,
+    admission: Option<novarocks_workload_control::StatementAdmission>,
     queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
@@ -651,7 +678,15 @@ impl ObservationTimes {
                 .saturating_duration_since(start.monotonic)
         };
         Self {
+            admission: query.registration.admission().cloned(),
+            registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
+            resource_group_wait: query
+                .registration
+                .admission()
+                .map_or(Duration::ZERO, |admission| {
+                    admission.wait_duration(now.monotonic.into())
+                }),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -669,7 +704,7 @@ impl ObservationTimes {
     }
 
     fn observation(
-        self,
+        &self,
         query_id: ClientQueryText,
         state: ClientQueryState,
         user: Option<ClientQueryText>,
@@ -686,7 +721,10 @@ impl ObservationTimes {
             query,
             end,
             error,
+            admission: self.admission.clone(),
+            registered_at: self.registered_at,
             queued: self.queued,
+            resource_group_wait: self.resource_group_wait,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -719,7 +757,12 @@ impl LiveQuery {
     fn observe(&self, columns: ClientQueryColumns, now: ClientQueryTime) -> ClientQueryObservation {
         let state = if self.success_sealed {
             ClientQueryState::Finishing
-        } else if self.events.admitted.is_some() {
+        } else if self.events.admitted.is_some()
+            || self
+                .registration
+                .admission()
+                .is_some_and(|a| a.granted_at().is_some())
+        {
             ClientQueryState::Running
         } else {
             ClientQueryState::Queued
@@ -1046,6 +1089,22 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         drop(permit);
         drop(released);
         Some(conclusion)
+    }
+
+    fn record_admission(
+        &self,
+        statement: StatementToken,
+        admission: novarocks_workload_control::StatementAdmission,
+    ) -> bool {
+        let state = self.lock();
+        let Some(session) = state.sessions.get(&statement.session().key()) else {
+            return false;
+        };
+        let crate::session_control::SessionOrigin::ClientStatement(query) = &session.origin;
+        let Some(query) = state.client_queries.active.get(query) else {
+            return false;
+        };
+        query.statement == Some(statement) && query.registration.0.admission.set(admission).is_ok()
     }
 
     fn record_client_query_event(

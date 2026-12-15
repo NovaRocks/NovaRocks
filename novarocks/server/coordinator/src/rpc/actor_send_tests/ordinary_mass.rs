@@ -263,7 +263,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     let history = HistoryCapture::new(4096);
     let roles = Roles::with_history(Some(history.clone()));
     let mut peer = Loopback::start().await;
-    let mut wc = Governed::for_rpc_origin(Some(&peer.control_endpoint));
     let handle = Handle::current();
     let mut data = CoordinatorDataRuntime::new(handle.clone());
     let backend = novarocks_cluster_types::testkit::worker_process_id();
@@ -348,7 +347,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         &payer,
         generation(),
         observer(),
-        wc.authority(),
         [
             VecDeque::new(),
             VecDeque::from([inbox.reserve_result(&parent)]),
@@ -370,7 +368,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         scope: roles.scope.clone(),
         layout: roles.layout.clone(),
         transport: TransportBudget::DEFAULT,
-        authority: wc.authority(),
         client: Client::for_endpoint(
             peer.control_endpoint.rpc_endpoint().clone(),
             RpcEndpointDomain::WorkerControl,
@@ -519,7 +516,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         let command = submit(admit);
         let admitted = tokio::time::timeout(wait, async {
             loop {
-                drive(&mut wc.driver);
                 host_turn();
                 assert_held();
                 if lifecycle_ready() {
@@ -544,7 +540,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         let mut started = false;
         tokio::time::timeout(wait, async {
             loop {
-                drive(&mut wc.driver);
                 host_turn();
                 assert_held();
                 if lifecycle_ready() {
@@ -585,7 +580,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         runtime.retire_input(actor, command).unwrap();
         let (returned, original) = tokio::time::timeout(wait, async {
             loop {
-                drive(&mut wc.driver);
                 host_turn();
                 assert_held();
                 if let Some(original) = reports.lock().unwrap().pop_front() {
@@ -612,7 +606,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         let work = *work_ids.lock().unwrap().last().unwrap();
         tokio::time::timeout(wait, async {
             while roles.scope.work_lifecycle(work).unwrap().is_some() {
-                drive(&mut wc.driver);
                 host_turn();
                 assert_held();
                 tokio::task::yield_now().await;
@@ -701,7 +694,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     exit.request_close().unwrap();
     tokio::time::timeout(wait, async {
         while !host.is_empty() {
-            drive(&mut wc.driver);
             host_turn();
             tokio::task::yield_now().await;
         }
@@ -714,5 +706,4 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     data.drain_original_apply_until(deadline).await.unwrap();
     data.drain_rpc_outgoing_until(deadline).await.unwrap();
     assert!(peer.settle().await);
-    assert!(wc.finish());
 }

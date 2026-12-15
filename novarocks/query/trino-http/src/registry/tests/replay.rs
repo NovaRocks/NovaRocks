@@ -236,6 +236,7 @@ async fn idle_history_expiry_does_not_consume_a_live_terminal_replay() {
             max_history: 0,
             min_expire_age: Duration::from_millis(40),
         },
+        1,
     );
     let (entry, _) = fixture.register();
     let page = get(&fixture.registry, &entry, 0).await;

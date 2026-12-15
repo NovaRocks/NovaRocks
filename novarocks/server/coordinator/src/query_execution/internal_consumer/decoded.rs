@@ -56,8 +56,6 @@ use crate::{
 /// concrete output. Neither a result waiter nor a consumer unwind owns its join.
 pub(crate) struct DecodedConsumerRuntime {
     pub(crate) binding: QueryResultCapacityBinding,
-    pub(crate) computation:
-        Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
     pub(crate) cpu: InternalResultCpu,
     pub(crate) runtime: CoordinatorDataRuntime,
     pub(crate) cancellation: QueryCancellationView,
@@ -287,23 +285,13 @@ fn construct(
     runtime: DecodedConsumerRuntime,
 ) -> Result<DecodedConsumerParts, QueryExecutionError> {
     validate_contract(description, plan, domain)?;
-    let cpu = match runtime.computation {
-        Some(computation) => DomainCpuCustody::try_new_with_computation(
-            state,
-            runtime.binding,
-            runtime.cpu,
-            runtime.runtime,
-            runtime.cancellation.clone(),
-            computation,
-        )?,
-        None => DomainCpuCustody::try_new(
-            state,
-            runtime.binding,
-            runtime.cpu,
-            runtime.runtime,
-            runtime.cancellation.clone(),
-        )?,
-    };
+    let cpu = DomainCpuCustody::try_new(
+        state,
+        runtime.binding,
+        runtime.cpu,
+        runtime.runtime,
+        runtime.cancellation.clone(),
+    )?;
     let holder = Arc::new(Holder {
         #[cfg(test)]
         decoded_end: std::sync::OnceLock::new(),

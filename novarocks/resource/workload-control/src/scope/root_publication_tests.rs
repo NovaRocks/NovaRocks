@@ -18,7 +18,7 @@
 //! Actual root custody is installed before arbitrary post-State wakes.
 
 use super::*;
-use crate::{ResultWindowClass, joint_admission::JointProgress};
+use crate::ResultWindowClass;
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -38,7 +38,10 @@ impl std::task::Wake for PanicOnce {
 #[test]
 fn stable_root_and_warehouse_receivers_keep_the_original_owner_on_wake_unwind() {
     for warehouse in [false, true] {
-        let (control, _, mut driver) = fixed_control_storage_tests::prototype_profile(2, 1, 1, 1);
+        let control = WorkloadControl::try_new_counted(Default::default())
+            .unwrap()
+            .owner;
+        control.mark_ready().unwrap();
         let handle = control.root_admission();
         let wake = Waker::from(Arc::new(PanicOnce(AtomicBool::new(true))));
         let mut waiter = Box::pin(control.wait_progress(control.progress_revision()));
@@ -69,12 +72,12 @@ fn stable_root_and_warehouse_receivers_keep_the_original_owner_on_wake_unwind() 
         };
         let id = owner.id();
         let last_view = owner.cancellation().unwrap();
-        let slot = {
+        {
             let state = control.inner.state.lock().unwrap();
             assert_eq!(state.nodes[&id].owner, OwnerState::Active);
             assert_eq!(state.roots, 1);
             assert_eq!(state.businesses, usize::from(!warehouse));
-            state.nodes[&id].cancellation
+            assert_eq!(state.nodes[&id].cancellation, id);
         };
         if warehouse {
             pending.take().unwrap().owner.complete();
@@ -83,25 +86,11 @@ fn stable_root_and_warehouse_receivers_keep_the_original_owner_on_wake_unwind() 
             root.business.release();
             root.owner.complete();
         }
-        for _ in 0..10000 {
-            if matches!(driver.step(), JointProgress::Idle(_)) {
-                break;
-            }
-        }
         {
             let state = control.inner.state.lock().unwrap();
             assert!(!state.nodes.contains_key(&id));
-            assert_eq!(
-                state.cancellations.slots[slot.0].phase,
-                crate::control_storage::SlotPhase::Retired
-            );
         }
         drop((last_view, owner));
-        for _ in 0..10000 {
-            if matches!(driver.step(), JointProgress::Idle(_)) {
-                break;
-            }
-        }
         assert!(control.inner.state.lock().unwrap().cancellations.drained());
     }
 }

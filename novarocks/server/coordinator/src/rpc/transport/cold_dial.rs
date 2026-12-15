@@ -15,338 +15,177 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original selected cache generation and nonholding cold-dial transfer.
-//!
-//! This module supplies the real physical carrier for the same-ticket Joint
-//! local offer. It never constructs a Joint grant or a new owner. The original
-//! stable caller must accept both the offer and this handoff before polling
-//! the network future below.
-
+//! Real HTTP/2 bootstrap and cached channel reuse.
 use super::*;
-use novarocks_native_adapter::rpc_lane::CoordinatorDialReservation;
-use novarocks_rpc_trust::RpcEndpointConnector;
+use futures::{FutureExt, StreamExt};
+use novarocks_native_adapter::CoordinatorRpcTransport;
+use novarocks_rpc_trust::{
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
+};
+use novarocks_secret::SecretValue;
+use std::any::Any;
+use std::convert::Infallible;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+use tonic::codegen::{Service, http};
+use tower::ServiceExt;
 
-use super::super::data_runtime::RpcDialReservation;
+type TestError = Box<dyn std::error::Error + Send + Sync>;
 
-pub(crate) enum RpcChannelSource {
-    Ready(CachedRpcChannel),
-    Cold(Box<SelectedRpcDial>),
+// Same unstarted/empty-owner pattern as eager_tls_reconnect_tests. No Apply
+// job/subscription is submitted and neither original reaper is started.
+fn original_runtime() -> CoordinatorDataRuntime {
+    let trust = RpcTrust::new(
+        DeploymentId::parse("cold-dial-fa-test").unwrap(),
+        ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef")).unwrap(),
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").unwrap(),
+        RpcTransportMode::Disabled,
+    );
+    CoordinatorDataRuntime::new_with_rpc_trust(
+        tokio::runtime::Handle::current(),
+        Arc::new(trust),
+        CoordinatorRpcTransport::plaintext(),
+        novarocks_rpc_codec::TransportBudget::DEFAULT,
+    )
+    .unwrap()
 }
 
-pub(crate) struct SelectedRpcDial {
-    reservation: RpcDialReservation,
-    connector: Option<RpcEndpointConnector>,
-    endpoint: tonic::transport::Endpoint,
-    readiness: Option<RpcPhysicalReadyWait>,
+#[derive(Clone)]
+struct H2Probe(Arc<AtomicUsize>);
+impl tonic::server::NamedService for H2Probe {
+    const NAME: &'static str = "cold.dial.Probe";
+}
+impl Service<http::Request<tonic::body::BoxBody>> for H2Probe {
+    type Response = http::Response<tonic::body::BoxBody>;
+    type Error = Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+    fn call(&mut self, _: http::Request<tonic::body::BoxBody>) -> Self::Future {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut response = http::Response::new(tonic::body::empty_body());
+        response
+            .headers_mut()
+            .insert("x-original-cold-peer", http::HeaderValue::from_static("h2"));
+        std::future::ready(Ok(response))
+    }
 }
 
-pub(crate) enum RpcDialHandoff {
-    Ready(CachedRpcChannel),
-    Reserved(Box<ReservedRpcDial>),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RpcDialAttempt {
-    Pending,
-    Installed,
-}
-
-/// All initial local positions, retained before the first network poll.
-/// Each slot has its own election and registers the actual dial before IO.
-pub(crate) struct ReservedRpcDial {
-    dial: Option<CoordinatorDialReservation>,
-    connector: Option<RpcEndpointConnector>,
-    endpoint: tonic::transport::Endpoint,
-    reservation: Option<RpcDialReservation>,
-}
-
-impl Client {
-    /// Select once using the existing rotation/election, before a local offer.
-    /// Configuration is from this same original RPC transport; no network,
-    /// trust fallback, new pool, or stage authority is created here.
-    pub(crate) fn prepare_channel_source(
-        &self,
-        method: RpcMethod,
-    ) -> Result<RpcChannelSource, ChannelAcquisitionError> {
-        let key = self.channel_key(method)?;
-        let slot = self
-            .data_runtime
-            .select_slot(&key)
-            .map_err(ChannelAcquisitionError::retryable_network)?;
-        if let Some(acquired) = self.data_runtime.cached_channel(&slot) {
-            return Ok(RpcChannelSource::Ready(acquired));
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_generation() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let runtime = original_runtime();
+    let client = Client::for_endpoint(
+        endpoint.clone(),
+        RpcEndpointDomain::WorkerControl,
+        novarocks_cluster_types::testkit::worker_process_id(),
+        runtime.clone(),
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let probe = H2Probe(Arc::clone(&requests));
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    // One accepted socket, then no further accepts and no EOF until shutdown.
+    // Reuse the existing Tonic component peer/one-original-handle pattern; no
+    // new runtime, unbounded peer task set or detached test task is created.
+    let incoming =
+        futures::stream::once(async move { listener.accept().await.map(|(socket, _)| socket) })
+            .chain(futures::stream::pending::<
+                Result<tokio::net::TcpStream, std::io::Error>,
+            >());
+    let mut peer = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(probe)
+            .serve_with_incoming_shutdown(incoming, async move {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let operation = async {
+        let method = RpcMethod::FetchCatalogManifestPage;
+        let original = super::channel(&runtime, client.channel_key(method)?).await?;
+        let cached = runtime
+            .cached_channel(original.slot())
+            .ok_or("same published cache row missing")?;
+        if !original.same_generation_for_test(&cached) {
+            return Err("Endpoint publication changed original generation".into());
         }
-        let reservation = self
-            .data_runtime
-            .begin_dial(slot)
-            .map_err(ChannelAcquisitionError::retryable_network)?;
-        let endpoint = key.endpoint.clone();
-        let connector = self
-            .data_runtime
-            .rpc_transport()
-            .connector_for(endpoint.clone())
-            .map_err(|error| {
-                ChannelAcquisitionError::fatal(format!(
-                    "construct RPC endpoint connector failed: {error}",
-                ))
-            })?;
-        // Preserve the existing typed endpoint, origin and public settings.
-        let origin = format!("http://{endpoint}");
-        let endpoint = configure_rpc_endpoint(
-            tonic::transport::Endpoint::from_shared(origin).map_err(|error| {
-                ChannelAcquisitionError::fatal(format!(
-                    "construct RPC client origin failed: {error}",
-                ))
-            })?,
-        )
-        .timeout(Duration::from_secs(600));
-        Ok(RpcChannelSource::Cold(Box::new(SelectedRpcDial {
-            reservation,
-            connector: Some(connector),
-            endpoint,
-            readiness: None,
-        })))
-    }
-}
-
-/// Two original readiness sources. Register after own partial exit and before
-/// rechecking the same physical predicates, so a concurrent release cannot be
-/// lost between that inspection and Pending.
-/// This contains no authorization, retry policy, timer or shadow capacity.
-struct RpcPhysicalReadyWait {
-    cache: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
-    outgoing: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
-}
-impl RpcPhysicalReadyWait {
-    fn new(runtime: &crate::rpc::data_runtime::CoordinatorDataRuntime) -> Self {
-        let mut cache = Box::pin(runtime.rpc_ready_notified());
-        cache.as_mut().enable();
-        let mut outgoing = Box::pin(
-            runtime
-                .transport_admission()
-                .coordinator_outgoing_notified(),
-        );
-        outgoing.as_mut().enable();
-        Self { cache, outgoing }
-    }
-    fn poll(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
-        use std::future::Future;
-        if self.cache.as_mut().poll(cx).is_ready() {
-            return std::task::Poll::Ready(());
+        let mut channel = original.channel().clone();
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/cold.dial.Probe/Ping")
+            .body(tonic::body::empty_body())?;
+        let response = channel.ready().await?.call(request).await?;
+        if response.version() != http::Version::HTTP_2
+            || response.headers().get("x-original-cold-peer")
+                != Some(&http::HeaderValue::from_static("h2"))
+            || requests.load(Ordering::SeqCst) != 1
+        {
+            return Err("actual Endpoint did not complete the original H2 round trip".into());
         }
-        self.outgoing.as_mut().poll(cx)
-    }
-}
-
-impl RpcChannelSource {
-    /// First-party allocations retained by the selected cold source and its
-    /// handoff. Include both carrier boxes across the ownership transition;
-    /// the two readiness futures are pinned in their own original boxes.
-    /// Shared process services and third-party task internals are not invoiced
-    /// here. This layout observation allocates no source or physical position.
-    pub(crate) fn owned_source_layouts() -> [std::alloc::Layout; 4] {
-        use std::alloc::Layout;
-        [
-            Layout::new::<SelectedRpcDial>(),
-            Layout::new::<ReservedRpcDial>(),
-            Layout::new::<tokio::sync::futures::OwnedNotified>(),
-            Layout::new::<tokio::sync::futures::OwnedNotified>(),
-        ]
-    }
-
-    /// Gate a previously blocked cold source without taking another physical
-    /// position. Spurious events are absorbed here, not converted into another
-    /// failed admission whose temporary drops would wake other blocked jobs.
-    pub(crate) fn poll_selected_ready(
-        source: &mut Option<Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), ChannelAcquisitionError>> {
-        let Some(Self::Cold(selected)) = source.as_mut() else {
-            return std::task::Poll::Ready(Ok(()));
+        drop(response);
+        drop(channel);
+        let ready = super::channel(&runtime, client.channel_key(method)?).await?;
+        if !original.same_generation_for_test(&ready) {
+            return Err("ready handoff changed generation".into());
+        }
+        drop(ready);
+        Ok::<_, TestError>(())
+    };
+    let primary: Result<Result<(), TestError>, Box<dyn Any + Send>> =
+        match tokio::time::timeout_at(deadline, AssertUnwindSafe(operation).catch_unwind()).await {
+            Ok(primary) => primary,
+            Err(error) => Ok(Err(Box::new(error))),
         };
-        loop {
-            if selected.readiness.is_none() {
-                selected.readiness = Some(RpcPhysicalReadyWait::new(
-                    selected.reservation.data_runtime(),
-                ));
-            }
-            let ready = match selected.reservation.ready_channel() {
-                Err(error) => return std::task::Poll::Ready(Err(error)),
-                Ok(Some(_)) => true,
-                Ok(None) => selected.reservation.is_leader(),
-            };
-            if ready {
-                drop(selected.readiness.take());
-                return std::task::Poll::Ready(Ok(()));
-            }
-            if selected.readiness.as_mut().unwrap().poll(cx).is_pending() {
-                return std::task::Poll::Pending;
-            }
-            drop(selected.readiness.take());
-            // Re-arm BEFORE the same-author state recheck. This loop consumes
-            // real notifications but performs no physical try or WC refund.
+    let close = runtime.close_rpc_outgoing();
+    let stop_sent = stop.send(());
+    // Borrow the same original JoinHandle into the one absolute deadline.
+    // Timeout keeps it here; abort is followed by actual join, never detach.
+    let (peer_exit, cleanup_timeout) = match tokio::time::timeout_at(deadline, &mut peer).await {
+        Ok(exit) => (exit, None),
+        Err(timeout) => {
+            peer.abort();
+            (peer.await, Some(timeout))
         }
+    };
+    let public_exit = runtime.drain_rpc_outgoing_until(deadline.into_std()).await;
+    // Keep the exact primary, all cleanup causes and original empty role
+    // owner together before inspecting success. A new assertion panic would
+    // otherwise unwind and ordinarily drop those opaque original causes.
+    struct ColdH2Failure {
+        primary: Result<Result<(), TestError>, Box<dyn Any + Send>>,
+        close: Result<(), String>,
+        stop_sent: Result<(), ()>,
+        peer_exit: Result<Result<(), tonic::transport::Error>, tokio::task::JoinError>,
+        cleanup_timeout: Option<tokio::time::error::Elapsed>,
+        public_exit: Result<(), String>,
+        // In particular a failed public drain must not drop the original
+        // runtime merely because this test is reporting another failure.
+        _runtime: CoordinatorDataRuntime,
     }
-    /// Same original physical/election author as try_reserve_in. Its OWN
-    /// partial releases occur before arming fresh observers. The caller must
-    /// poll_selected_ready before another WC offer/encoding attempt after
-    /// Pending, so WC reobserve cannot turn into a busy loop.
-    pub(crate) fn poll_reserve_in(
-        source: &mut Option<Self>,
-        target: &mut Option<RpcDialHandoff>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), ChannelAcquisitionError>> {
-        loop {
-            if let Some(Self::Cold(selected)) = source.as_mut() {
-                drop(selected.readiness.take());
-            }
-            match Self::try_reserve_in(source, target) {
-                Err(error) => return std::task::Poll::Ready(Err(error)),
-                Ok(RpcDialAttempt::Installed) => return std::task::Poll::Ready(Ok(())),
-                Ok(RpcDialAttempt::Pending) => match Self::poll_selected_ready(source, cx) {
-                    std::task::Poll::Ready(Err(error)) => {
-                        return std::task::Poll::Ready(Err(error));
-                    }
-                    std::task::Poll::Ready(Ok(())) => continue,
-                    std::task::Poll::Pending => return std::task::Poll::Pending,
-                },
-            }
-        }
+    let failure = ColdH2Failure {
+        primary,
+        close,
+        stop_sent,
+        peer_exit,
+        cleanup_timeout,
+        public_exit,
+        _runtime: runtime,
+    };
+    // Borrow every result. Keep the same four success predicates and never
+    // format or destructure away an arbitrary panic payload or JoinError.
+    let operation_ok = matches!(&failure.primary, Ok(Ok(())));
+    let close_stop_ok = failure.close.is_ok() && failure.stop_sent.is_ok();
+    let peer_ok = failure.cleanup_timeout.is_none() && matches!(&failure.peer_exit, Ok(Ok(())));
+    let public_exit_ok = failure.public_exit.is_ok();
+    if operation_ok && close_stop_ok && peer_ok && public_exit_ok {
+        return;
     }
-    /// Original stable slots are borrowed. No source is removed until the
-    /// matching receiver can own it; every foreign try/Drop is lock-free with
-    /// respect to workload State, cache, subscription Core and owner locks.
-    /// `Pending` installs no durable waiter: the same finite service rechecks.
-    pub(crate) fn try_reserve_in(
-        source: &mut Option<Self>,
-        target: &mut Option<RpcDialHandoff>,
-    ) -> Result<RpcDialAttempt, ChannelAcquisitionError> {
-        if target.is_some() {
-            return Err(ChannelAcquisitionError::fatal(
-                "RPC dial handoff receiver is occupied",
-            ));
-        }
-        let current = source
-            .as_ref()
-            .ok_or_else(|| ChannelAcquisitionError::fatal("RPC dial handoff source is absent"))?;
-        match current {
-            Self::Ready(acquired) => {
-                if acquired.is_retired() {
-                    return Err(ChannelAcquisitionError::retryable_network(
-                        "selected RPC channel generation retired",
-                    ));
-                }
-                let Some(Self::Ready(acquired)) = source.take() else {
-                    unreachable!("the borrowed source variant cannot change");
-                };
-                *target = Some(RpcDialHandoff::Ready(acquired));
-                Ok(RpcDialAttempt::Installed)
-            }
-            Self::Cold(selected) => {
-                if let Some(acquired) = selected.reservation.ready_channel()? {
-                    *target = Some(RpcDialHandoff::Ready(acquired));
-                    drop(source.take());
-                    return Ok(RpcDialAttempt::Installed);
-                }
-                if !selected.reservation.is_leader() {
-                    // This exact generation already has its original producer.
-                    // A follower never silently starts a replacement dial.
-                    return Ok(RpcDialAttempt::Pending);
-                }
-                let runtime = selected.reservation.data_runtime();
-                let lane = selected.reservation.lane();
-                let dial = match runtime
-                    .transport_admission()
-                    .try_reserve_coordinator_dial(lane)
-                {
-                    Ok(dial) => dial,
-                    Err(error) => {
-                        return Err(ChannelAcquisitionError::retryable_network(format!(
-                            "RPC dial reservation refused: {error}",
-                        )));
-                    }
-                };
-                // Recheck after foreign admission callbacks. Close/retirement
-                // must not turn a stale elected source into another slot.
-                if let Some(acquired) = selected.reservation.ready_channel()? {
-                    *target = Some(RpcDialHandoff::Ready(acquired));
-                    drop(dial);
-                    drop(source.take());
-                    return Ok(RpcDialAttempt::Installed);
-                }
-                let Some(Self::Cold(selected)) = source.take() else {
-                    unreachable!("the borrowed source variant cannot change");
-                };
-                let SelectedRpcDial {
-                    reservation,
-                    connector,
-                    endpoint,
-                    readiness: _,
-                } = *selected;
-                *target = Some(RpcDialHandoff::Reserved(Box::new(ReservedRpcDial {
-                    dial: Some(dial),
-                    connector,
-                    endpoint,
-                    reservation: Some(reservation),
-                })));
-                Ok(RpcDialAttempt::Installed)
-            }
-        }
-    }
+    // The Rust test harness receives this whole concrete custody packet.
+    // No replacement assert unwinds across the original opaque causes here.
+    std::panic::panic_any(failure);
 }
-
-impl ReservedRpcDial {
-    /// Poll only after this carrier AND the original same-ticket Joint stage
-    /// have entered the original stable input. Keep this actual F through
-    /// cancellation/cleanup; its Drop does not prove a spawned driver exit.
-    /// Publication wakes the other callers on this exact cache generation.
-    pub(crate) async fn connect_in(
-        mut self: Box<Self>,
-        target: &mut Option<CachedRpcChannel>,
-    ) -> Result<(), ChannelAcquisitionError> {
-        if target.is_some() {
-            return Err(ChannelAcquisitionError::fatal(
-                "RPC channel receiver is occupied",
-            ));
-        }
-        let reservation = self
-            .reservation
-            .as_ref()
-            .expect("original cache election retained");
-        // ready_channel also checks process close and the exact generation.
-        if reservation.ready_channel()?.is_some() {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "selected cold RPC channel became ready before connect",
-            ));
-        }
-        let lane = reservation.lane();
-        let admission = reservation.data_runtime().transport_admission().clone();
-        let connector = self
-            .dial
-            .take()
-            .expect("original dial retained")
-            .into_connector(self.connector.take().expect("original connector retained"));
-        // Endpoint consumes the nonClone service without reacquiring its first
-        // physical/handshake positions. Only this elected slot and the caller's
-        // original stage remain held during H2 setup.
-        let created = await_current_dial(reservation, async {
-            self.endpoint
-                .connect_with_connector(connector)
-                .await
-                .map_err(ChannelAcquisitionError::failed_connection)
-        })
-        .await?;
-        let channel = RpcLaneChannel::new(created, RpcLane::coordinator(lane), Some(&admission));
-        let acquired = self
-            .reservation
-            .take()
-            .expect("original cache election retained")
-            .publish(channel)
-            .map_err(ChannelAcquisitionError::retryable_network)?;
-        *target = Some(acquired);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests;

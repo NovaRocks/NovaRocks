@@ -45,11 +45,6 @@
 //! admission().mark_ready();
 //! ```
 //! ```compile_fail
-//! use novarocks_workload_control::RootAdmissionHandle;
-//! fn admission() -> RootAdmissionHandle { unimplemented!() }
-//! let _ = admission().next_control();
-//! ```
-//! ```compile_fail
 //! use novarocks_workload_control::{RootAdmissionHandle, WorkloadProgressRevision};
 //! fn admission() -> RootAdmissionHandle { unimplemented!() }
 //! fn revision() -> WorkloadProgressRevision { unimplemented!() }
@@ -68,23 +63,20 @@
 
 mod admission;
 mod cancellation;
-pub mod joint_admission;
 mod observation;
-mod queue;
 mod resource;
 mod result_window;
 mod scope;
 
 pub use admission::{
-    QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StageAdmission, StagePermit,
-    StageRequest, StatementAdmission,
+    QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StagePermit, StatementAdmission,
+    StatementResultBytes,
 };
 pub use cancellation::{CancellationReason, CancellationView};
-pub use joint_admission::ResponsibilityConfig;
 pub use observation::{
-    ControlIntent, ControlIntents, ControlPermit, Obligation, ObligationEndSnapshot, ObligationKey,
-    ObligationKind, ObligationSnapshot, OwnerState, RootLifecycleSnapshot, ScopeSnapshot,
-    UsageObservation, WorkClassTotals, WorkloadObservationHandle, WorkloadSnapshot,
+    Obligation, ObligationEndSnapshot, ObligationKey, ObligationKind, ObligationSnapshot,
+    OwnerState, RootLifecycleSnapshot, ScopeSnapshot, UsageObservation, WorkClassTotals,
+    WorkloadObservationHandle, WorkloadSnapshot,
 };
 pub use resource::{
     AllocationCharge, LocalResourceAuthority, Reservation, ResourceClass, ResourceConfig,
@@ -95,18 +87,17 @@ pub use result_window::{
     ResultPayloadBytes, ResultReplayBytes, ResultReplayUsage, ResultWindowAlias, ResultWindowClass,
     ResultWindowGrant,
 };
-pub use role_poll::{PollRoleGeometry, PollRoleSourceBacking};
 pub use scope::{
     BusinessPermit, CountedWorkloadControlParts, DeadlineExpiryHandle, PendingQueryRoot,
     QueryConcurrencyPermit, RootAdmissionHandle, RootWork, ServingState,
     WorkCancellationRequestOutcome, WorkCancellationRequester, WorkClass, WorkId, WorkOwner,
     WorkRequest, WorkRetirementObserver, WorkScope, WorkSuccessSealOutcome, WorkSuccessSealer,
     WorkloadConfig, WorkloadControl, WorkloadControlParts, WorkloadProgress,
-    WorkloadProgressNotification, WorkloadProgressRevision, WorkloadShutdown,
-    WorkloadShutdownError, WorkloadShutdownFailure,
+    WorkloadProgressRevision, WorkloadShutdown, WorkloadShutdownError, WorkloadShutdownFailure,
 };
 
 mod failure_projection;
+pub use failure_projection::QUERY_QUEUE_FULL;
 
 /// Admission failures never imply cancellation, physical stop, or release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,7 +156,6 @@ impl std::error::Error for WorkError {}
 mod control_storage;
 mod role_poll;
 
-pub use control_storage::ControlStorageConfig;
 pub use role_poll::ingress::{MountAttempt, RoleIngress};
 pub use role_poll::{
     PollCompletion, PollFailure, PollOutput, PollTurnCompletion, RoleBackingRetirementObserver,

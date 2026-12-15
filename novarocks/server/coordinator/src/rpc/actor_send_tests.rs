@@ -15,226 +15,49 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-
 mod late_abort_core;
 use crate::rpc::{
     data_runtime::CoordinatorDataRuntime,
-    task_transport::{RpcCallSource, RpcPhysicalOffer},
-    transport::{Client, RpcChannelSource, RpcDialAttempt},
+    transport::Client,
     transport_capacity::{RpcTransportCapacity, TOTAL_BYTES, TOTAL_ITEMS},
 };
-use crate::task_execution::host::{
-    custody::{
-        self, OriginalDisposalObligation, OriginalTransportJoinObligation,
-        PhysicalInputRetirementObligation,
-    },
-    transport::{self, ReturnedQuota, SourceLayouts},
-};
+use crate::task_execution::host::{custody, transport};
 use crate::task_execution::intent::OperationIntent;
-use novarocks_cluster_types::WorkerProcessId;
+use novarocks_control_runtime::exit_work::PanicSink;
 use novarocks_control_runtime::{
     completion::ReportSlot,
-    exit_custody::{ExitCustody, ExitObligation},
-    exit_work::{GatedWork, HandoffCell, PanicSink},
-    obligation::{ReservationObligation, StepRegistration},
+    obligation::ReservationObligation,
     reported_work::ReportedWork,
     transaction::{RuntimeLedger, ScopeHandle},
 };
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     completion::ConsumerKind,
-    identity::{ConsumerId, Generation, ReservationId, WorkId},
+    identity::{ConsumerId, Generation, WorkId},
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
 };
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
-use novarocks_workload_control::{
-    ControlStorageConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-    joint_admission::{
-        JointLane, JointProgress, JointProgressDriver, ResponsibilityConfig,
-        RpcAsyncActionAuthority, RpcQueuedInputGrant, RpcQueuedInputQuote,
-    },
-};
 use std::{
-    alloc::Layout,
     collections::{BTreeMap, VecDeque},
-    future::{Future, poll_fn, ready},
+    future::{Future, poll_fn},
     num::{NonZeroU64, NonZeroUsize},
     pin::Pin,
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Waker},
     time::{Duration, Instant},
 };
 use tokio::runtime::Handle;
 
 mod ordinary_mass;
 
-fn drive(driver: &mut JointProgressDriver) {
-    for _ in 0..100_000 {
-        if matches!(driver.step(), JointProgress::Idle(_)) {
-            return;
-        }
-    }
-    panic!("original finite WC proposal did not settle");
-}
-struct Governed {
-    control: WorkloadControl,
-    driver: JointProgressDriver,
-    root: novarocks_workload_control::RootWork,
-    window: novarocks_workload_control::ResultWindowGrant,
-    listener: std::net::TcpListener,
-    origin: novarocks_resource_api::SharedDependency,
-}
-impl Governed {
-    fn new() -> Self {
-        Self::for_rpc_origin(None)
-    }
-
-    fn for_rpc_origin(peer_endpoint: Option<&novarocks_execution_types::RuntimeEndpoint>) -> Self {
-        // Use the existing Original author's actual proposal-observer geometry;
-        // this fixture creates no alternate WC grant or process quota wallet.
-        let source =
-            crate::rpc::task_transport::RpcTaskOperationSink::proposal_wait_source_geometry(
-                novarocks_rpc_codec::TransportBudget::DEFAULT,
-            )
-            .unwrap();
-        let backing = Layout::array::<u8>(source.resident_bytes().unwrap()).unwrap();
-        let storage = ControlStorageConfig::new(8, &[]).with_process_source_backing(
-            novarocks_workload_control::PollRoleSourceBacking::from_layouts(&[], &[backing])
-                .unwrap(),
-        );
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 8,
-            business_limit: 8,
-            query_concurrency_limit: 8,
-            scope_records_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(31).unwrap(),
-            })
-            .unwrap();
-        control.configure_control_storage(storage).unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        // A first control binding must contain the actual source dependency.
-        // Use the same Original origin author as governed_wire; the listener
-        // retains this exact fixture endpoint through its real cleanup.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
-            listener.local_addr().unwrap(),
-        );
-        let origin = novarocks_native_adapter::CoordinatorRpcTransport::plaintext()
-            .selected_network_origin(peer_endpoint.unwrap_or(&endpoint).rpc_endpoint())
-            .unwrap()
-            .into_owned();
-        let origin = novarocks_resource_api::SharedDependency::Network(origin);
-        let mut binding = scope.begin_control_binding().unwrap();
-        binding.push_dependency(&origin).unwrap();
-        binding.end_change().unwrap();
-        let mut pending = binding.submit().unwrap();
-        drive(&mut driver);
-        let mut ready = match Pin::new(&mut pending).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(ready)) => ready,
-            _ => panic!("original selected Original dependency binding grants"),
-        };
-        ready
-            .adjustment
-            .as_mut()
-            .unwrap()
-            .install_control_scope_in(&scope)
-            .unwrap()
-            .notify();
-        drop((ready, pending));
-        drive(&mut driver);
-        let window = capacity
-            .try_acquire(&scope, ResultWindowClass::Client)
-            .unwrap();
-        Self {
-            control,
-            driver,
-            root,
-            window,
-            listener,
-            origin,
-        }
-    }
-    fn pending_rebinding(
-        &mut self,
-    ) -> novarocks_workload_control::joint_admission::JointAdjustmentReceipt {
-        use novarocks_workload_control::joint_admission::JointTryBegin;
-        let scope = self.root.owner.scope();
-        let JointTryBegin::Started(mut binding) = scope.try_begin_control_binding().unwrap() else {
-            panic!("no proposal position")
-        };
-        binding.push_dependency(&self.origin).unwrap();
-        binding.end_change().unwrap();
-        let mut pending = binding.submit().unwrap();
-        drive(&mut self.driver);
-        match Pin::new(&mut pending).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(mut grant)) => grant.adjustment.take().unwrap(),
-            _ => panic!("expected the same active network origin to grant"),
-        }
-    }
-    fn authority(&self) -> RpcAsyncActionAuthority {
-        self.window
-            .retain_alias()
-            .backend_action_authority()
-            .unwrap()
-    }
-    fn admit(&mut self, quote: RpcQueuedInputQuote) -> RpcQueuedInputGrant {
-        let mut pending = self
-            .authority()
-            .begin_queued_input_when_available(JointLane::Foreground, quote)
-            .unwrap();
-        for _ in 0..100_000 {
-            match pending
-                .poll_with_slot_observer(&mut Context::from_waker(Waker::noop()), &mut |_, _| {
-                    Poll::Pending
-                }) {
-                Poll::Pending => drive(&mut self.driver),
-                Poll::Ready(Err(error)) => panic!("original WC input: {:?}", error.error),
-                Poll::Ready(Ok(mut ready)) => {
-                    let mut grant = None;
-                    ready.install_in(&mut grant).unwrap().notify();
-                    return grant.unwrap();
-                }
-            }
-        }
-        panic!("original WC input did not grant");
-    }
-    fn finish(self) -> bool {
-        let Self {
-            control,
-            mut driver,
-            root,
-            window,
-            listener,
-            origin: _,
-        } = self;
-        drop((window, listener));
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
-        control.close_admission();
-        drive(&mut driver);
-        control.shutdown().is_ok()
-    }
-}
 fn generation() -> Generation {
     Generation::new(1).unwrap()
 }
@@ -255,10 +78,6 @@ struct Roles {
     layout: RpcTransportCapacity,
 }
 impl Roles {
-    fn new() -> Self {
-        Self::with_history(None)
-    }
-
     fn with_history(history: Option<novarocks_control_runtime::history::HistoryCapture>) -> Self {
         let layout = RpcTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
         let ledger = RuntimeLedger::with_keyed_families_and_observation(
@@ -275,53 +94,6 @@ impl Roles {
             scope,
             layout,
         }
-    }
-    fn parent(
-        &self,
-        backend: WorkerProcessId,
-        bytes: usize,
-    ) -> (ReportedWork, transport::QueueWindow, ReservationId) {
-        self.parent_with_items(backend, 1, bytes)
-    }
-    fn parent_with_items(
-        &self,
-        backend: WorkerProcessId,
-        items: usize,
-        bytes: usize,
-    ) -> (ReportedWork, transport::QueueWindow, ReservationId) {
-        let mut resources = self.layout.queue_resources(backend, items, bytes).unwrap();
-        resources.owned_slots = role_slots();
-        let guard = self
-            .scope
-            .reserve_next(
-                generation(),
-                resources,
-                WorkKind::Cleanup,
-                WorkAdmission::External,
-            )
-            .unwrap();
-        let (work, mut capacity) = guard.bind(WorkKind::Cleanup).unwrap();
-        let principal = capacity.id();
-        let queue = transport::QueueWindow::split(
-            &mut capacity,
-            self.layout.clone(),
-            backend,
-            items,
-            bytes,
-        )
-        .unwrap();
-        let report = ReportSlot::reserve_next(
-            &mut capacity,
-            generation(),
-            1,
-            [(observer(), ConsumerKind::Observer)],
-        )
-        .unwrap();
-        (
-            ReportedWork::try_new(work, capacity, report).unwrap(),
-            queue,
-            principal,
-        )
     }
     fn cleanup(&self, parent: WorkId) -> ReportedWork {
         let guard = self
@@ -343,1359 +115,10 @@ impl Roles {
         .unwrap();
         ReportedWork::try_new(work, capacity, report).unwrap()
     }
-    fn encoding(
-        &self,
-        parent: ReservationId,
-        backend: WorkerProcessId,
-        bytes: usize,
-        kind: WorkKind,
-    ) -> StepRegistration {
-        let mut resources = self.layout.encoding_resources(backend, bytes).unwrap();
-        resources.owned_slots = role_slots();
-        self.scope
-            .reserve_child_next(generation(), parent, resources, kind)
-            .unwrap()
-    }
-    fn finish(self) {
-        self.ledger.reap_scope_ready(self.scope.id(), 128).unwrap();
-        self.scope.close_external().unwrap();
-        self.ledger.remove_scope(self.scope.id()).unwrap();
-        assert!(self.ledger.is_empty());
-    }
 }
-#[derive(Clone, Copy)]
-enum Mode {
-    Encoded,
-    InlineEncoded { fail_scope: bool },
-    Unused,
-}
-struct EncodingChild {
-    custody: ExitCustody,
-    exit: ExitObligation,
-    quota: ReservationObligation,
-}
-struct Captures {
-    preparation: SharedApplyPreparation,
-    mode: Mode,
-    encoded: Arc<Mutex<Option<EncodingChild>>>,
-    inline: Option<(custody::TransportJoinRegistration, custody::EncodingBinding)>,
-    fail_scope: Option<ScopeHandle>,
-    _queue: Option<transport::QueueCustody>,
-    panic: PanicSink,
-}
-fn transport_factory(
-    exit: ExitObligation,
-    captures: Captures,
-    panic: PanicSink,
-    actor_result: Option<custody::TransportJoinRegistration>,
-) -> impl Future<Output = ()> {
-    let handoff = Arc::new(HandoffCell::new());
-    if matches!(captures.mode, Mode::Unused) {
-        handoff.withdraw();
-    }
-    let work = GatedWork::new(exit, captures, handoff, panic);
-    let future = work.run(generation(), ready(()), fixture_body);
-    async move {
-        future.await.unwrap();
-        if let Some(actor_result) = actor_result {
-            assert!(
-                actor_result
-                    .stage_actor_outcome(transport::BodyOutcome::ReceiptsRecorded)
-                    .is_ok()
-            );
-        }
-    }
-}
-#[expect(
-    clippy::manual_async_fn,
-    reason = "The fixture quotes this disjoint-capture future and releases its unused queue capture at construction."
-)]
-fn fixture_body(captures: Captures, (): ()) -> impl Future<Output = ()> {
-    async move {
-        if let Some((source, binding)) = captures.inline {
-            let guard = captures.preparation.take_encoding().unwrap();
-            let job = source.bind_encoding(guard, binding).unwrap();
-            let encoding = transport::EncodingCustody::new(job.window, job.returned);
-            novarocks_control_runtime::exit_work::run_future(
-                job.exit,
-                inline_encoding_body(encoding, captures.fail_scope),
-                captures.panic,
-            )
-            .await
-            .unwrap();
-            return;
-        }
-        if matches!(captures.mode, Mode::Encoded) {
-            let (work, mut capacity) = captures
-                .preparation
-                .take_encoding()
-                .unwrap()
-                .bind(WorkKind::Cleanup)
-                .unwrap();
-            let resources = capacity.resources().unwrap();
-            let quota = capacity
-                .split_next(&ReservationResources {
-                    quota: resources.quota,
-                    keyed: resources.keyed,
-                    owned_slots: Default::default(),
-                })
-                .unwrap();
-            let report = ReportSlot::reserve_next(
-                &mut capacity,
-                generation(),
-                1,
-                [(observer(), ConsumerKind::Observer)],
-            )
-            .unwrap();
-            let (custody, exit) =
-                ExitCustody::from_admitted(ReportedWork::try_new(work, capacity, report).unwrap());
-            *captures.encoded.lock().unwrap() = Some(EncodingChild {
-                custody,
-                exit,
-                quota,
-            });
-        }
-    }
-}
-fn inline_encoding_body(
-    mut encoding: transport::EncodingCustody,
-    mut fail_scope: Option<ScopeHandle>,
-) -> impl Future<Output = ()> {
-    poll_fn(move |_| {
-        // A business child must have actually started to own the returned
-        // partition during a concurrent failure of its parent.
-        if let Some(scope) = fail_scope.take() {
-            assert_ne!(scope.fail().unwrap(), generation());
-        }
-        encoding.shrink_to(1).unwrap();
-        Poll::Ready(())
-    })
-}
-fn inline_encoding_layout<F: Future<Output = ()>>(
-    _: fn(transport::EncodingCustody, Option<ScopeHandle>) -> F,
-) -> Layout {
-    Layout::new::<F>()
-}
-fn actual_gated_backing<F: Future<Output = ()>>(body: fn(Captures, ()) -> F) -> [Layout; 4] {
-    GatedWork::<Captures>::backing_layouts::<std::future::Ready<()>, F>(body)
-}
-fn actual_future_layout<F: Future<Output = ()>>(
-    _: fn(ExitObligation, Captures, PanicSink, Option<custody::TransportJoinRegistration>) -> F,
-) -> Layout {
-    Layout::new::<F>()
-}
-fn source_layouts() -> Vec<Layout> {
-    let source = custody::storage_layouts().unwrap();
-    let apply_layouts = shared_apply_layouts().unwrap();
-    let mut layouts = vec![
-        source.transport_record,
-        source.transport_registration,
-        source.exit_custody,
-        source.panic_sink,
-        apply_layouts.origin,
-        apply_layouts.physical_return_cell,
-        apply_layouts.reply_backing,
-        apply_layouts.disposal_input,
-        // Transition constructs next input before dropping previous/completion.
-        apply_layouts.disposal_input,
-        apply_layouts.rpc_value,
-        apply_layouts.physical_value,
-        apply_layouts.action_value,
-        apply_layouts.reply_value,
-        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
-            Mutex<Option<EncodingChild>>,
-        >())
-        .unwrap(),
-        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<DropGate>())
-            .unwrap(),
-        Layout::new::<AfterOriginalDrop>(),
-        Layout::new::<Row>(),
-        custody::TransportRetirement::wake_layout(),
-        Layout::array::<ReportedWork>(4).unwrap(),
-        Layout::array::<OriginalDisposalObligation>(4).unwrap(),
-    ];
-    // Keep every completed real cleanup holder in this canonical fixture row.
-    // Inline role/retirement/settlement handles are already part of Row.
-    for _ in 0..4 {
-        layouts.extend([
-            source.disposal_record,
-            source.exit_custody,
-            source.panic_sink,
-            source.disposal_carrier,
-        ]);
-    }
-    layouts.extend(actual_gated_backing(fixture_body));
-    layouts
-}
-fn ordinary_request(backend: WorkerProcessId) -> OperationIntent {
-    use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionEpochCapability, LeaseValidFor,
-        ParticipationRef,
-    };
-    let execution =
-        QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
-    OperationIntent::AcquireParticipationAdmissionTicket(AcquireParticipationAdmissionTicket::new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            backend,
-        ),
-        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        AdmissionEpochCapability::try_from_bytes([0x58; 16]).unwrap(),
-    ))
-}
-fn send_key(operation: &OperationIntent) -> transport::SendKey {
-    use novarocks_attempt::input::SendGeneration;
-    use novarocks_coordination_types::AttemptActionId;
-    transport::SendKey {
-        operation: operation.operation_id(),
-        generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
-    }
-}
-struct Row {
-    source: OriginalTransportJoinObligation,
-    retirement: SharedApplyRetirement,
-    child: Option<(ExitCustody, ExitObligation)>,
-    publisher: Option<OriginalReplyPublisher>,
-    cleanup: VecDeque<ReportedWork>,
-    completed: Vec<OriginalDisposalObligation>,
-    settlement: Option<PhysicalInputRetirementObligation>,
-}
-struct PendingRow {
-    source: OriginalTransportJoinObligation,
-    publisher: OriginalReplyPublisher,
-    reply_input: Option<novarocks_control_runtime_core::identity::InputId>,
-    cleanup: VecDeque<ReportedWork>,
-    legacy_queue: Option<ReservationObligation>,
-    encoded: Arc<Mutex<Option<EncodingChild>>>,
-}
-fn pending_row(
-    roles: &Roles,
-    runtime: &CoordinatorDataRuntime,
-    wc: &mut Governed,
-    mode: Mode,
-    actor: Option<&custody::tests::WithdrawalInbox>,
-) -> PendingRow {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operation = ordinary_request(backend);
-    let mut layouts = source_layouts();
-    if matches!(mode, Mode::InlineEncoded { .. }) {
-        layouts.extend(custody::encoding_owned_layouts().unwrap());
-        layouts.push(inline_encoding_layout(inline_encoding_body));
-    }
-    if actor.is_some() {
-        layouts.extend(transport::actor_send_report_layouts(1, 0, 0).unwrap());
-        layouts.push(Layout::new::<custody::TransportRetirement>());
-    }
-    let (quote, plan) = transport::original_run_for_factory(
-        std::slice::from_ref(&operation),
-        TransportBudget::DEFAULT,
-        actual_future_layout(transport_factory),
-        SourceLayouts { original: &layouts },
-    )
-    .unwrap();
-    // This fixture's queue author stores the actual raw holder in its one-item
-    // Original Vec. It does not fabricate a production OriginalQueuedInput.
-    let input_quote = RpcQueuedInputQuote::for_original_rpc_input(
-        std::num::NonZeroU64::new(Layout::array::<RpcQueuedInputGrant>(1).unwrap().size() as u64)
-            .unwrap(),
-        0,
-    );
-    let input = wc.admit(input_quote);
-    let (parent, queue, principal) = roles.parent(backend, operation.queued_bytes());
-    let positions = actor.map(|inbox| {
-        (
-            inbox.reserve(&parent),
-            inbox.reserve_standing(parent.work()),
-            inbox.reserve_backend_receipt(parent.work(), send_key(&operation), operation.kind()),
-        )
-    });
-    let parent_id = parent.work().id();
-    let cleanup = (0..4).map(|_| roles.cleanup(parent_id)).collect();
-    let mut action = wc
-        .authority()
-        .action_source(JointLane::Foreground, quote)
-        .unwrap()
-        .begin_when_available()
-        .unwrap_or_else(|e| panic!("{:?}", e.error));
-    drive(&mut wc.driver);
-    let mut offer = match action
-        .poll_local_offer(&mut Context::from_waker(Waker::noop()), &mut |_, _| {
-            Poll::Pending
-        }) {
-        Poll::Ready(Ok(offer)) => offer,
-        _ => panic!("original Action offer"),
-    };
-    let encoding_kind = if matches!(mode, Mode::InlineEncoded { .. }) {
-        WorkKind::Business
-    } else {
-        WorkKind::Cleanup
-    };
-    let encoding = roles.encoding(principal, backend, plan.protobuf_bytes(), encoding_kind);
-    let slot = runtime.apply_send_port().reserve_shared_slot(1).unwrap();
-    let panic = PanicSink::new();
-    let inner = panic.clone();
-    let (mut source, exit, launch) =
-        OriginalTransportJoinObligation::prepare(parent, observer(), panic)
-            .unwrap_or_else(|e| panic!("{}", e.error));
-    let registration = source.registration();
-    let (queue_capture, legacy_queue) = if !matches!(mode, Mode::Encoded) {
-        (
-            Some(transport::QueueCustody::new(
-                queue,
-                registration.clone(),
-                Arc::from([send_key(&operation)]),
-            )),
-            None,
-        )
-    } else {
-        (None, Some(queue.into_original()))
-    };
-    let encoding_id = encoding.reservation_id();
-    let (slot, encoding) = match registration.attach_shared(slot, Vec::new(), encoding) {
-        Err((RegistrationFailure::MissingOriginalCharge, slot, inputs, guard)) => {
-            assert!(inputs.is_empty());
-            assert_eq!(guard.reservation_id(), encoding_id);
-            (slot, guard)
-        }
-        _ => panic!("the actual attachment requires the original paid input"),
-    };
-    let preparation = registration
-        .attach_shared(slot, vec![input], encoding)
-        .unwrap_or_else(|_| panic!("same original Shared preparation"));
-    let endpoint =
-        novarocks_cluster_types::RpcEndpoint::from_socket_addr(wc.listener.local_addr().unwrap());
-    let client = Client::for_endpoint(
-        endpoint,
-        RpcEndpointDomain::WorkerData,
-        backend,
-        runtime.clone(),
-    );
-    let mut selected = Some(
-        client
-            .prepare_channel_source(RpcMethod::ApplyTaskOperations)
-            .unwrap(),
-    );
-    let mut handoff = None;
-    assert!(matches!(
-        RpcChannelSource::try_reserve_in(&mut selected, &mut handoff).unwrap(),
-        RpcDialAttempt::Installed
-    ));
-    let mut physical = Some(RpcPhysicalOffer {
-        encoding: None,
-        call: Some(RpcCallSource::Cold(handoff.take().unwrap())),
-    });
-    preparation
-        .accept_rpc_in(&mut offer, &mut physical)
-        .unwrap()
-        .notify();
-    drop(offer);
-    let (publisher, a, r) = preparation.prepare_rpc_in(&action, 1).unwrap();
-    a.notify();
-    r.notify();
-    drop(action);
-    let reply_input = positions.map(|(result, start, mut receipt)| {
-        use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
-        use crate::task_execution::intent::OperationAcknowledgement;
-        use novarocks_attempt::{
-            capacity::ReservationToken,
-            effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
-            input::QueuedInputGrantRef,
-        };
-        use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-
-        let key = send_key(&operation);
-        let OperationIntent::AcquireParticipationAdmissionTicket(original) = &operation else {
-            unreachable!()
-        };
-        let protocol =
-            novarocks_attempt::effect::OperationIntent::AcquireParticipationAdmissionTicket(
-                *original,
-            );
-        let id = AttemptActionId::new(NonZeroU64::new(2).unwrap());
-        let effect = AttemptEffectEnvelope::new(AttemptEffect {
-            id,
-            class: EffectClass::Business,
-            body: EffectBody::SendBatch {
-                batch: DispatchBatch {
-                    backend,
-                    lane: protocol.lane(),
-                    control_progress: false,
-                    operations: Box::new([protocol]),
-                    queued_bytes: operation.queued_bytes(),
-                    queued_at: MonotonicInstant::from_origin(Duration::ZERO),
-                    queued_inputs: Box::new([QueuedInputGrantRef::new(
-                        NonZeroU64::MIN,
-                        key.generation,
-                        operation.encoded_protobuf_bytes().unwrap(),
-                    )]),
-                },
-                reservation: Some(ReservationToken(NonZeroU64::new(principal.get()).unwrap())),
-            },
-        });
-        receipt
-            .record(
-                key,
-                publisher.canonicalize(OperationAcknowledgement::transport_unknown(
-                    key.operation,
-                    operation.kind(),
-                )),
-                None,
-                None,
-            )
-            .unwrap();
-        let input = receipt.submit().unwrap();
-        let reports = Arc::new(transport::ActorSendReports::new(
-            id,
-            transport::SendReportRows {
-                started: transport::BackendProgressInput::new(start),
-                members: Box::new([transport::SendMemberReport::new(
-                    receipt,
-                    None,
-                    Default::default(),
-                    None,
-                )]),
-            },
-        ));
-        let author = result.event_author().unwrap();
-        assert!(
-            launch
-                .bind_actor_result(effect, &author, result, Some(reports))
-                .is_ok()
-        );
-        input
-    });
-    let encoded = Arc::new(Mutex::new(None));
-    let cell = Arc::clone(&encoded);
-    let inline = matches!(mode, Mode::InlineEncoded { .. }).then(|| custody::EncodingBinding {
-        layout: roles.layout.clone(),
-        backend,
-        quoted_bytes: plan.protobuf_bytes(),
-    });
-    let fail_scope =
-        matches!(mode, Mode::InlineEncoded { fail_scope: true }).then(|| roles.scope.clone());
-    assert!(matches!(
-        source.take_encoding_return(),
-        Err(custody::CustodyError::OriginalAttachmentUnresolved)
-    ));
-    launch
-        .spawn(&Handle::current(), exit, move |exit, source| {
-            transport_factory(
-                exit,
-                Captures {
-                    preparation,
-                    mode,
-                    encoded: cell,
-                    inline: inline.map(|binding| (source.clone(), binding)),
-                    fail_scope,
-                    _queue: queue_capture,
-                    panic: inner.clone(),
-                },
-                inner,
-                reply_input.map(|_| source),
-            )
-        })
-        .unwrap();
-    PendingRow {
-        source,
-        publisher,
-        reply_input,
-        cleanup,
-        legacy_queue,
-        encoded,
-    }
-}
-async fn row(
-    roles: &Roles,
-    runtime: &CoordinatorDataRuntime,
-    wc: &mut Governed,
-    mode: Mode,
-) -> Row {
-    let PendingRow {
-        mut source,
-        publisher,
-        cleanup,
-        legacy_queue,
-        encoded,
-        ..
-    } = pending_row(roles, runtime, wc, mode, None);
-    let completion = poll_fn(|cx| source.poll_shared_completion(cx))
-        .await
-        .unwrap()
-        .expect("actual same row Join");
-    let bound = encoded.lock().unwrap().take();
-    let (retirement, child) = if matches!(mode, Mode::InlineEncoded { .. }) {
-        assert!(bound.is_none());
-        let SharedApplyFunding::Encoded(mut original) =
-            source.take_apply_funding(&completion).unwrap()
-        else {
-            panic!("inline encoding returns its exact typed funding");
-        };
-        assert_eq!(
-            original
-                .encoding
-                .resources()
-                .unwrap()
-                .quota
-                .get(TOTAL_BYTES),
-            1
-        );
-        assert!(source.take_apply_funding(&completion).is_err());
-        std::mem::swap(&mut original.queue, &mut original.encoding);
-        let (completion, funding) =
-            match complete_shared_join(completion, SharedApplyFunding::Encoded(original)) {
-                Err(original) => original,
-                Ok(_) => panic!("same-scope encoding and queue partitions cannot be interchanged"),
-            };
-        let SharedApplyFunding::Encoded(mut original) = funding else {
-            panic!("refusal retains both originals");
-        };
-        std::mem::swap(&mut original.queue, &mut original.encoding);
-        let retirement = complete_shared_join(completion, SharedApplyFunding::Encoded(original))
-            .unwrap_or_else(|_| panic!("same source supplies both original partitions"));
-        (retirement, None)
-    } else if matches!(mode, Mode::Unused) {
-        assert!(bound.is_none());
-        let funding = source.take_apply_funding(&completion).unwrap();
-        assert!(matches!(funding, SharedApplyFunding::UnusedQueue(_)));
-        let retirement = complete_shared_join(completion, funding)
-            .unwrap_or_else(|_| panic!("same unused queue partition"));
-        (retirement, None)
-    } else {
-        let queue = legacy_queue.expect("legacy disposal fixture owns this queue");
-        let original = bound.expect("disposal fixture holds the unexited child");
-        let facts = completion.join_facts();
-        let queue_id = queue.id();
-        let (completion, funds) = match complete_shared_join_with_funding(
-            completion,
-            SharedApplyFunding::UnusedQueue(queue),
-        ) {
-            Err(original) => original,
-            Ok(_) => panic!("Taken guard rejects unused funding"),
-        };
-        assert_eq!(completion.join_facts(), facts);
-        let SharedApplyFunding::UnusedQueue(queue) = funds else {
-            panic!("same funding returned")
-        };
-        assert_eq!(queue.id(), queue_id);
-        let retirement = complete_shared_join_with_funding(
-            completion,
-            SharedApplyFunding::Encoded(ReturnedQuota {
-                queue,
-                encoding: original.quota,
-            }),
-        )
-        .unwrap_or_else(|_| panic!("same encoded proof accepted"));
-        (retirement, Some((original.custody, original.exit)))
-    };
-    Row {
-        source,
-        retirement,
-        child,
-        publisher: Some(publisher),
-        cleanup,
-        completed: Vec::with_capacity(4),
-        settlement: None,
-    }
-}
-struct DropGate {
-    entered: tokio::sync::Notify,
-    released: Mutex<bool>,
-    changed: Condvar,
-}
-impl DropGate {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            entered: tokio::sync::Notify::new(),
-            released: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-    fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
-}
-struct ReleaseOnDrop(Arc<DropGate>);
-impl Drop for ReleaseOnDrop {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
-struct AfterOriginalDrop {
-    original: Option<RawValue>,
-    gate: Arc<DropGate>,
-}
-impl Drop for AfterOriginalDrop {
-    fn drop(&mut self) {
-        drop(self.original.take());
-        self.gate.entered.notify_one();
-        let mut released = self.gate.released.lock().unwrap();
-        while !*released {
-            released = self.gate.changed.wait(released).unwrap();
-        }
-    }
-}
-fn hold_after_original_drop(request: &RpcDisposalRequest, gate: &Arc<DropGate>) {
-    // Wrap, never clone or replace, the SAME opaque phase object. The wrapper's
-    // actual layout was included in the original fixture Source quote.
-    let mut value = request.original.value.lock().unwrap();
-    let original = value.take().unwrap();
-    *value = Some(Box::new(AfterOriginalDrop {
-        original: Some(original),
-        gate: Arc::clone(gate),
-    }));
-}
-async fn dispose(row: &mut Row, request: RpcDisposalRequest) -> custody::BackendDisposalCompletion {
-    let role = row
-        .cleanup
-        .pop_front()
-        .expect("original prepaid cleanup role");
-    let mut original =
-        OriginalDisposalObligation::start(&Handle::current(), role, observer(), request)
-            .unwrap_or_else(|_| panic!("same original paid disposal"));
-    let completion = poll_fn(|cx| original.poll_complete(cx)).await.unwrap();
-    row.completed.push(original);
-    completion
-}
-// Independent observation of the real WC release notification. Reading the
-// original ledger grants no capacity and never participates in job custody.
-struct QueueExitWake {
-    ledger: RuntimeLedger,
-    expected: [u64; 2],
-    wakes: AtomicUsize,
-    premature: AtomicBool,
-}
-impl Wake for QueueExitWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        let observed = self
-            .ledger
-            .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-            .unwrap()
-            .unwrap();
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-        if observed.used != self.expected {
-            self.premature.store(true, Ordering::SeqCst);
-        }
-    }
-}
-fn original_quota(original: &SharedPhysicalReturn) -> [u64; 2] {
-    let mut released = [0_u64; 2];
-    let mut add = |leg: &ReservationObligation| {
-        let resource = leg.resources().unwrap();
-        for (sum, dimension) in released.iter_mut().zip([TOTAL_ITEMS, TOTAL_BYTES]) {
-            *sum = sum.checked_add(resource.quota.get(dimension)).unwrap();
-        }
-    };
-    match original.original.financial.as_ref().unwrap() {
-        SharedApplyFunding::Encoded(original) => {
-            add(&original.encoding);
-            add(&original.queue);
-        }
-        SharedApplyFunding::UnusedQueue(original) => add(original),
-    }
-    released
-}
-async fn finish_row(
-    mut row: Row,
-    roles: &Roles,
-    wc: &mut Governed,
-    mut oracles: Vec<bool>,
-    remaining: &[DisposalPhase],
-) -> Vec<bool> {
-    // Original, Physical, Action use real run_blocking, report and actual Join.
-    for &expected in remaining {
-        let request = row
-            .retirement
-            .take_disposal_request()
-            .expect("next original phase");
-        oracles.push(request.original.phase == expected);
-        let completion = dispose(&mut row, request).await;
-        row.retirement
-            .complete_disposal(completion)
-            .unwrap_or_else(|_| panic!("same original completion"));
-    }
-    oracles.push(row.retirement.take_disposal_request().is_none());
-    let returned = row
-        .retirement
-        .take_physical_return()
-        .expect("actual physical completion");
-    let released = original_quota(&returned);
-    row.settlement = Some(PhysicalInputRetirementObligation::new(returned));
-    // The packet proves Original return. Source separately observes this SAME
-    // encoding role's actual body/capture exit before financial settlement.
-    oracles.push(!row.source.try_retire().unwrap());
-    if let Some((child, exit)) = row.child.take() {
-        exit.revoke_unused_and_exit().unwrap();
-        oracles.push(child.try_retire().unwrap());
-        oracles.push(!row.source.try_retire().unwrap());
-    }
-    drop(row.publisher.take());
-    let reply = row
-        .retirement
-        .take_disposal_request()
-        .expect("last real reply alias exited");
-    oracles.push(reply.original.phase == DisposalPhase::Reply);
-    let completion = dispose(&mut row, reply).await;
-    row.retirement
-        .complete_disposal(completion)
-        .unwrap_or_else(|_| panic!("same original reply completion"));
-    row.retirement
-        .try_retire()
-        .unwrap_or_else(|_| panic!("actual Original row retired"));
-    roles
-        .ledger
-        .reap_scope_ready(roles.scope.id(), 128)
-        .unwrap();
-    // All local cleanup roles and the Original row have exited, but the
-    // original queue grants and their funding still belong to the Source.
-    oracles.push(!row.source.try_retire().unwrap());
-    drive(&mut wc.driver);
-    let before = roles
-        .ledger
-        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-        .unwrap()
-        .unwrap();
-    let wake = Arc::new(QueueExitWake {
-        ledger: roles.ledger.clone(),
-        expected: [
-            before.used[0].checked_sub(released[0]).unwrap(),
-            before.used[1].checked_sub(released[1]).unwrap(),
-        ],
-        wakes: AtomicUsize::new(0),
-        premature: AtomicBool::new(false),
-    });
-    let waker = Waker::from(Arc::clone(&wake));
-    let wait = wc.control.wait_progress(wc.control.progress_revision());
-    let mut wait = std::pin::pin!(wait);
-    let armed = wait
-        .as_mut()
-        .poll(&mut Context::from_waker(&waker))
-        .is_pending();
-    oracles.push(row.settlement.as_mut().unwrap().finish_one().unwrap());
-    oracles.push(
-        armed && wake.wakes.load(Ordering::SeqCst) > 0 && !wake.premature.load(Ordering::SeqCst),
-    );
-    oracles.push(row.source.try_retire().unwrap());
-    drop(row.source);
-    drop(row.completed);
-    drop(row.settlement);
-    oracles
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn unused_shared_row_disposes_same_guard_then_returns_funds_before_wc_queue_exit() {
-    shared_row_releases_funds_before_wc_queue_exit(Mode::Unused).await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn inline_encoding_returns_its_typed_partition_after_the_original_join() {
-    shared_row_releases_funds_before_wc_queue_exit(Mode::InlineEncoded { fail_scope: false }).await;
-    shared_row_releases_funds_before_wc_queue_exit(Mode::InlineEncoded { fail_scope: true }).await;
-}
-async fn shared_row_releases_funds_before_wc_queue_exit(mode: Mode) {
-    let roles = Roles::new();
-    let mut wc = Governed::new();
-    let mut runtime = CoordinatorDataRuntime::new(Handle::current());
-    let original = row(&roles, &runtime, &mut wc, mode).await;
-    roles.scope.close_external().unwrap();
-    let before = roles
-        .ledger
-        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-        .unwrap()
-        .unwrap();
-    let oracles = finish_row(
-        original,
-        &roles,
-        &mut wc,
-        vec![before.used[0] == 1, before.used[1] > 0],
-        &[
-            DisposalPhase::Original,
-            DisposalPhase::Physical,
-            DisposalPhase::Action,
-        ],
-    )
-    .await;
-    let after = roles
-        .ledger
-        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-        .unwrap()
-        .unwrap();
-    runtime
-        .drain_original_apply_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    runtime.close_rpc_outgoing().unwrap();
-    runtime
-        .drain_rpc_outgoing_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    roles.finish();
-    let wc_closed = wc.finish();
-    assert!(oracles.into_iter().all(|value| value));
-    assert_eq!(after.used, [0, 0]);
-    assert!(wc_closed);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn encoded_local_join_precedes_child_exit_and_foreign_disposal_keeps_same_proof() {
-    let roles = Roles::new();
-    let mut wc = Governed::new();
-    let mut runtime = CoordinatorDataRuntime::new(Handle::current());
-    let mut encoded = row(&roles, &runtime, &mut wc, Mode::Encoded).await;
-    // The local Source Join completed while this same original encoding
-    // child and its financial objects remain live.
-    let mut oracles = vec![
-        encoded.child.is_some(),
-        !encoded.source.try_retire().unwrap(),
-    ];
-    let request = encoded.retirement.take_disposal_request().unwrap();
-    let completion = dispose(&mut encoded, request).await;
-    // The first cold reservation has now actually exited. Reuse this same
-    // endpoint only afterward: its earlier follower cannot elect a new dial.
-    let mut other = row(&roles, &runtime, &mut wc, Mode::Unused).await;
-    roles.scope.close_external().unwrap();
-    let completion = match other.retirement.complete_disposal(completion) {
-        Err(same) => {
-            oracles.push(true);
-            same
-        }
-        Ok(()) => panic!("foreign row consumed another original completion"),
-    };
-    encoded
-        .retirement
-        .complete_disposal(completion)
-        .unwrap_or_else(|_| panic!("same proof correct-row resubmission"));
-    let physical = encoded.retirement.take_disposal_request().unwrap();
-    oracles.push(physical.original.phase == DisposalPhase::Physical);
-    let gate = DropGate::new();
-    let release = ReleaseOnDrop(Arc::clone(&gate));
-    hold_after_original_drop(&physical, &gate);
-    let role = encoded.cleanup.pop_front().unwrap();
-    let mut disposal =
-        OriginalDisposalObligation::start(&Handle::current(), role, observer(), physical)
-            .unwrap_or_else(|_| panic!("same paid physical disposal"));
-    gate.entered.notified().await;
-    // The real physical carrier has returned its exact objects into the row,
-    // but this actual callback/capture/Join is still held by the RAII gate.
-    let packet_staged = {
-        let state = encoded.retirement.core.state.lock().unwrap();
-        let record = state.records[encoded.retirement.index].as_ref().unwrap();
-        let OriginalState::Shared(shared) = &record.state else {
-            panic!("same Shared phase")
-        };
-        shared.returned.lock().unwrap().is_some()
-    };
-    oracles.push(packet_staged);
-    oracles.push(encoded.retirement.take_physical_return().is_none());
-    oracles.push(
-        disposal
-            .poll_complete(&mut Context::from_waker(Waker::noop()))
-            .is_pending(),
-    );
-    let during = roles
-        .ledger
-        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-        .unwrap()
-        .unwrap();
-    oracles.push(during.used[0] == 2 && during.used[1] > 0);
-    gate.release();
-    drop(release);
-    let completion = poll_fn(|cx| disposal.poll_complete(cx)).await.unwrap();
-    encoded.completed.push(disposal);
-    encoded
-        .retirement
-        .complete_disposal(completion)
-        .unwrap_or_else(|_| panic!("actual physical completion"));
-    oracles.push(encoded.retirement.take_physical_return().is_none());
-    let oracles = finish_row(encoded, &roles, &mut wc, oracles, &[DisposalPhase::Action]).await;
-    let oracles = finish_row(
-        other,
-        &roles,
-        &mut wc,
-        oracles,
-        &[
-            DisposalPhase::Original,
-            DisposalPhase::Physical,
-            DisposalPhase::Action,
-        ],
-    )
-    .await;
-    let after = roles
-        .ledger
-        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-        .unwrap()
-        .unwrap();
-    runtime
-        .drain_original_apply_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    runtime.close_rpc_outgoing().unwrap();
-    runtime
-        .drain_rpc_outgoing_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    roles.finish();
-    let wc_closed = wc.finish();
-    assert!(oracles.into_iter().all(|value| value));
-    assert_eq!(after.used, [0, 0]);
-    assert!(wc_closed);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn refused_attachment_survives_withdrawal_and_releases_only_after_join() {
-    use crate::rpc::apply_send_owner::{ApplySendOwner, DrainObservation};
-    use novarocks_control_runtime::exit_work::{GatedNotStarted, GatedOutcome, Withdrawal};
-    let roles = Roles::new();
-    let mut wc = Governed::new();
-    let (mut apply, port) =
-        ApplySendOwner::new(Handle::current(), TransportBudget::DEFAULT).unwrap();
-    apply.open_shared_bank().unwrap();
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operation = ordinary_request(backend);
-    let (parent, queue, principal) = roles.parent(backend, operation.queued_bytes());
-    let encoding = roles.encoding(principal, backend, 64, WorkKind::Cleanup);
-    let input = wc.admit(RpcQueuedInputQuote::for_original_rpc_input(
-        NonZeroU64::new(Layout::new::<RpcQueuedInputGrant>().size() as u64).unwrap(),
-        0,
-    ));
-    let slot = port.reserve_shared_slot(1).unwrap();
-    apply.close();
-    let panic = PanicSink::new();
-    let inner = panic.clone();
-    let (mut source, exit, launch) =
-        OriginalTransportJoinObligation::prepare(parent, observer(), panic)
-            .unwrap_or_else(|error| panic!("{}", error.error));
-    let queue = transport::QueueCustody::new(
-        queue,
-        source.registration(),
-        Arc::from([send_key(&operation)]),
-    );
-    let withdrawal = Arc::new(HandoffCell::new());
-    let arbitration = withdrawal.clone();
-    let (entered, refusal_observed) = tokio::sync::oneshot::channel();
-    launch
-        .spawn(
-            &Handle::current(),
-            exit,
-            move |exit, registration| async move {
-                let before_handoff = async move {
-                    assert!(matches!(
-                        registration.attach_send(slot, vec![input], encoding),
-                        Err(RegistrationFailure::Closed)
-                    ));
-                    entered.send(()).unwrap();
-                    std::future::pending::<()>().await;
-                };
-                let outcome = GatedWork::new(exit, queue, arbitration, inner)
-                    .run(generation(), before_handoff, |_, ()| ready(()))
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    outcome,
-                    GatedOutcome::NotStarted(GatedNotStarted::Withdrawn)
-                );
-            },
-        )
-        .unwrap();
-    refusal_observed.await.unwrap();
-    assert!(source.take_unattached_retirement().unwrap().is_none());
-    assert!(!source.try_retire().unwrap());
-    assert_eq!(withdrawal.withdraw(), Withdrawal::Withdrawn);
-    assert!(
-        poll_fn(|cx| source.poll_shared_completion(cx))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(!source.try_retire().unwrap());
-    let (error, mut retirement) = source
-        .take_unattached_retirement()
-        .unwrap()
-        .expect("joined original refusal retains the same partition");
-    assert_eq!(error, Some(RegistrationFailure::Closed));
-    assert!(!source.try_retire().unwrap());
-    assert!(matches!(
-        apply
-            .drain_until(Instant::now() + Duration::from_secs(2))
-            .await,
-        DrainObservation::Complete
-    ));
-
-    drive(&mut wc.driver);
-    let wake = Arc::new(QueueExitWake {
-        ledger: roles.ledger.clone(),
-        expected: [0, 0],
-        wakes: AtomicUsize::new(0),
-        premature: AtomicBool::new(false),
-    });
-    let waker = Waker::from(wake.clone());
-    {
-        let wait = wc.control.wait_progress(wc.control.progress_revision());
-        let mut wait = std::pin::pin!(wait);
-        assert!(
-            wait.as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-        );
-        assert!(retirement.finish_one().unwrap());
-    }
-    assert!(wake.wakes.load(Ordering::SeqCst) > 0);
-    assert!(!wake.premature.load(Ordering::SeqCst));
-    roles.ledger.reap_scope_ready(roles.scope.id(), 8).unwrap();
-    assert!(source.try_retire().unwrap());
-    roles.finish();
-    assert!(wc.finish());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn withdrawn_send_before_apply_retires_its_original_loan_after_join() {
-    use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
-    use novarocks_attempt::{
-        effect::{
-            AttemptEffect, DispatchBatch, EffectBody, EffectClass,
-            OperationIntent as ProtocolIntent,
-        },
-        input::{ExecutorFact, QueuedInputGrantRef, WithdrawalOutcome},
-    };
-    use novarocks_control_runtime::exit_work::{GatedNotStarted, GatedOutcome, Withdrawal};
-    use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-
-    let roles = Roles::new();
-    let inbox = custody::tests::WithdrawalInbox::new(&roles.scope);
-    let mut wc = transport::GovernedQueuedInputFixture::new();
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operations = [ordinary_request(backend), ordinary_request(backend)];
-    let keys = [
-        send_key(&operations[0]),
-        transport::SendKey {
-            operation: operations[1].operation_id(),
-            generation: novarocks_attempt::input::SendGeneration::new(AttemptActionId::new(
-                NonZeroU64::new(2).unwrap(),
-            )),
-        },
-    ];
-    let references = [
-        QueuedInputGrantRef::new(
-            NonZeroU64::MIN,
-            keys[0].generation,
-            operations[0].encoded_protobuf_bytes().unwrap(),
-        ),
-        QueuedInputGrantRef::new(
-            NonZeroU64::new(2).unwrap(),
-            keys[1].generation,
-            operations[1].encoded_protobuf_bytes().unwrap(),
-        ),
-    ];
-    let mut inputs = transport::GrantedInputs::default();
-    inputs.install(references[0], wc.admit(keys[0], 0));
-    let queued_bytes = operations.iter().map(OperationIntent::queued_bytes).sum();
-    let (parent, queue, principal) = roles.parent_with_items(backend, 2, queued_bytes);
-    let result = inbox.reserve(&parent);
-    let author = result.event_author().unwrap();
-    let protocol = operations.each_ref().map(|operation| {
-        let OperationIntent::AcquireParticipationAdmissionTicket(cancel) = operation else {
-            unreachable!()
-        };
-        ProtocolIntent::AcquireParticipationAdmissionTicket(*cancel)
-    });
-    let effect_id = AttemptActionId::new(NonZeroU64::new(3).unwrap());
-    let effect = AttemptEffectEnvelope::new(AttemptEffect {
-        id: effect_id,
-        class: EffectClass::Business,
-        body: EffectBody::SendBatch {
-            batch: DispatchBatch {
-                backend,
-                lane: protocol[0].lane(),
-                control_progress: false,
-                operations: Box::new(protocol),
-                queued_bytes,
-                queued_at: MonotonicInstant::from_origin(Duration::ZERO),
-                queued_inputs: Box::new(references),
-            },
-            reservation: Some(novarocks_attempt::capacity::ReservationToken(
-                NonZeroU64::new(principal.get()).unwrap(),
-            )),
-        },
-    });
-    let requests = transport::FrozenSendRequests::default();
-    let prepared = transport::PreparedSendBatch::resolve(effect.clone(), &requests).unwrap();
-    assert_eq!(prepared.operations().len(), 2);
-    let withdrawal = effect.handoff().unwrap().clone();
-    let panic = PanicSink::new();
-    let inner = panic.clone();
-    let (mut source, exit, launch) =
-        OriginalTransportJoinObligation::prepare(parent, observer(), panic)
-            .unwrap_or_else(|error| panic!("{}", error.error));
-    assert!(
-        launch
-            .bind_actor_result(effect, &author, result, None)
-            .is_ok()
-    );
-    let registration = source.registration();
-    let refused = match prepared.bind(&mut inputs, queue, registration.clone()) {
-        Err(refused) => refused,
-        Ok(_) => panic!("missing tail must not consume the available prefix"),
-    };
-    assert_eq!(refused.error, transport::SendBindingError::MissingGrant);
-    assert!(inputs.contains(references[0]));
-    inputs.install(references[1], wc.admit(keys[1], 0));
-    let (queue, resolved) = refused
-        .batch
-        .bind(&mut inputs, refused.window, registration.clone())
-        .unwrap_or_else(|_| panic!("the same complete original batch must bind"));
-    assert!(references.iter().all(|grant| !inputs.contains(*grant)));
-    let (keys, loans) = resolved.into_parts();
-    assert!(!registration.claim_input(0, keys[0]));
-    let arbitration = withdrawal.clone();
-    let (entered, waiting) = tokio::sync::oneshot::channel();
-    launch
-        .spawn(
-            &Handle::current(),
-            exit,
-            move |exit, registration| async move {
-                assert!(queue.matches_send(&registration, &keys));
-                for (index, loan) in loans.iter().enumerate() {
-                    assert!(loan.matches_send(&registration, index, keys[index]));
-                }
-                let before_handoff = async move {
-                    entered.send(()).unwrap();
-                    std::future::pending::<()>().await;
-                    drop(loans);
-                };
-                let outcome = GatedWork::new(exit, queue, arbitration, inner)
-                    .run(generation(), before_handoff, |_, ()| ready(()))
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    outcome,
-                    GatedOutcome::NotStarted(GatedNotStarted::Withdrawn)
-                );
-                assert!(
-                    registration
-                        .stage_actor_outcome(transport::BodyOutcome::Unused(
-                            GatedNotStarted::Withdrawn
-                        ))
-                        .is_ok()
-                );
-            },
-        )
-        .unwrap();
-    waiting.await.unwrap();
-    assert!(source.take_unattached_retirement().unwrap().is_none());
-    assert!(source.take_actor_result().is_none());
-    inbox.assert_no_result();
-    assert_eq!(withdrawal.withdraw(), Withdrawal::Withdrawn);
-    assert!(
-        poll_fn(|cx| source.poll_shared_completion(cx))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let (error, mut retirement) = source
-        .take_unattached_retirement()
-        .unwrap()
-        .expect("actual Join and original loan return qualify retirement");
-    assert!(error.is_none());
-    assert!(source.take_actor_result().is_none());
-    inbox.assert_no_result();
-    assert!(!source.try_retire().unwrap());
-    assert_eq!(
-        roles
-            .ledger
-            .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-            .unwrap()
-            .unwrap()
-            .used[0],
-        2
-    );
-    assert!(!retirement.finish_one().unwrap());
-    assert!(source.take_actor_result().is_none());
-    inbox.assert_no_result();
-    assert!(retirement.finish_one().unwrap());
-    let mut result = source
-        .take_actor_result()
-        .expect("actual queue exit releases original result");
-    let input = result
-        .withdrawal
-        .take()
-        .unwrap()
-        .unwrap_or_else(|failure| panic!("{}", failure.error));
-    assert!(matches!(inbox.consume(input),
-        ExecutorFact::Withdrawn { effect, outcome: WithdrawalOutcome::DefinitelyUnsent }
-            if effect == effect_id
-    ));
-    assert!(source.take_actor_result().is_none());
-    result.original.close_after_exit().unwrap();
-    assert!(source.try_retire().unwrap());
-    assert_eq!(
-        roles
-            .ledger
-            .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-            .unwrap()
-            .unwrap()
-            .used,
-        [0, 0]
-    );
-    roles.scope.close_external().unwrap();
-    roles
-        .ledger
-        .reap_scope_ready(roles.scope.id(), 128)
-        .unwrap();
-    inbox.finish();
-    roles.finish();
-    assert!(wc.finish());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn transport_reaper_releases_physical_funding_before_waiting_for_reply_aliases() {
-    use custody::{TransportRetirement, TransportRetirementStep};
-    use novarocks_attempt::input::ExecutorFact;
-
-    #[derive(Default)]
-    struct ReplyWake(AtomicUsize);
-    impl Wake for ReplyWake {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    let roles = Roles::new();
-    let inbox = custody::tests::WithdrawalInbox::new(&roles.scope);
-    let mut wc = Governed::new();
-    let mut runtime = CoordinatorDataRuntime::new(Handle::current());
-    let PendingRow {
-        source,
-        publisher,
-        reply_input,
-        cleanup,
-        legacy_queue,
-        encoded,
-    } = pending_row(
-        &roles,
-        &runtime,
-        &mut wc,
-        Mode::InlineEncoded { fail_scope: false },
-        Some(&inbox),
-    );
-    assert!(legacy_queue.is_none());
-    drop(publisher);
-    let mut reaper = TransportRetirement::new(source, cleanup, observer());
-    let handle = Handle::current();
-    let used = || async {
-        loop {
-            if let Some(capacity) = roles
-                .ledger
-                .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-                .unwrap()
-            {
-                break capacity.used;
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(2), async {
-        assert_eq!(used().await[0], 1);
-        while used().await != [0, 0] {
-            let step = poll_fn(|cx| reaper.poll_step(&handle, cx))
-                .await
-                .unwrap_or_else(|_| panic!("original Cleanup must advance"));
-            assert!(matches!(step, TransportRetirementStep::Advanced));
-        }
-    })
-    .await
-    .unwrap();
-    assert!(encoded.lock().unwrap().is_none());
-    let mut returned = reaper
-        .take_actor_result()
-        .unwrap_or_else(|_| panic!("same report ledger has exited the actual job"))
-        .expect("WC queue exit makes the original actor result available");
-    assert!(matches!(
-        returned.outcome,
-        Some(transport::BodyOutcome::ReceiptsRecorded)
-    ));
-    assert!(returned.close_result_after_exit().unwrap());
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(
-        reaper.poll_step(&handle, &mut context),
-        Poll::Ready(Ok(TransportRetirementStep::Advanced))
-    ));
-    assert!(matches!(
-        reaper.poll_step(&handle, &mut context),
-        Poll::Ready(Ok(TransportRetirementStep::Scanned))
-    ));
-    assert!(reaper.poll_step(&handle, &mut context).is_pending());
-    let fact = inbox.commit(reply_input.unwrap());
-    let ExecutorFact::Operation(observed) = fact else {
-        panic!("the committed original acknowledgement");
-    };
-    let reply = loop {
-        match reaper.poll_step(&handle, &mut context) {
-            Poll::Ready(Ok(TransportRetirementStep::Report(
-                transport::SendReportReturn::Receipt {
-                    key,
-                    delivery_error: None,
-                    receipt,
-                    ..
-                },
-            ))) => {
-                assert_eq!(key.generation, observed.generation);
-                assert_eq!(key.operation, observed.reply.operation_id());
-                assert!(receipt.unpublished.is_none());
-                break receipt.original;
-            }
-            Poll::Ready(Ok(TransportRetirementStep::Scanned)) => {}
-            _ => panic!("the committed exact report can retire"),
-        }
-    };
-    assert!(matches!(
-        reaper.poll_step(&handle, &mut context),
-        Poll::Ready(Ok(TransportRetirementStep::Advanced))
-    ));
-    inbox.assert_no_result();
-    let wake = Arc::new(ReplyWake::default());
-    let waker = Waker::from(wake.clone());
-    assert!(
-        reaper
-            .poll_step(&handle, &mut Context::from_waker(&waker))
-            .is_pending()
-    );
-    let before = wake.0.load(Ordering::SeqCst);
-    drop(reply);
-    assert!(wake.0.load(Ordering::SeqCst) > before);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let step = poll_fn(|cx| reaper.poll_step(&handle, cx))
-                .await
-                .unwrap_or_else(|_| panic!("original reply cleanup must advance"));
-            if matches!(step, TransportRetirementStep::Retired) {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    runtime
-        .drain_original_apply_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    runtime.close_rpc_outgoing().unwrap();
-    runtime
-        .drain_rpc_outgoing_until(Instant::now() + Duration::from_secs(2))
-        .await
-        .unwrap();
-    roles.scope.close_external().unwrap();
-    roles.scope.reap_ready(128).unwrap();
-    inbox.finish();
-    roles.finish();
-    assert!(wc.finish());
-}
-
 #[tokio::test]
-async fn quiesce_receives_original_fence_while_same_origin_rebinding_is_pending() {
-    run_actor_send(ActorSendMode::PendingQuiesce, None).await;
+async fn quiesce_receives_original_fence_on_the_control_channel() {
+    run_actor_send(ActorSendMode::Quiesce, None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1745,7 +168,7 @@ async fn actor_send_failure_retains_worker_owner_failure_and_unknown_residual() 
 }
 
 #[tokio::test]
-async fn actor_release_retires_the_exact_wc_grant_without_starting_a_send() {
+async fn actor_release_retires_preflight_without_starting_a_send() {
     run_actor_send(ActorSendMode::Release, None).await;
 }
 
@@ -1760,7 +183,7 @@ async fn actor_withdraws_a_fresh_replay_after_host_handoff_and_before_send_start
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn actor_replays_same_create_without_charging_payload_bytes_twice() {
+async fn actor_replays_the_same_create_and_releases_exact_payload() {
     run_actor_send(ActorSendMode::CreateReplay, None).await;
 }
 
@@ -1776,7 +199,7 @@ async fn late_terminal_abort_withdraws_the_original_control_replay() {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ActorSendMode {
-    PendingQuiesce,
+    Quiesce,
     Send,
     IdentityMismatch { replace_pending_channel: bool },
     RetireWarmPreparation,
@@ -1821,9 +244,7 @@ async fn run_actor_send(
     };
     use crate::task_execution::{
         clock::ProcessMonotonicClock,
-        creation::{
-            PricedTaskCreation, creation_owner_header_bytes, tests::original_creation_seed,
-        },
+        creation::{PricedTaskCreation, tests::original_creation_seed},
     };
     use novarocks_attempt::{
         capacity::ReservationToken,
@@ -1874,7 +295,7 @@ async fn run_actor_send(
     } else {
         OperationOutcome::Accepted
     };
-    let quiesce = mode == ActorSendMode::PendingQuiesce;
+    let quiesce = mode == ActorSendMode::Quiesce;
     let sends = quiesce
         || mode == ActorSendMode::Send
         || replay
@@ -1904,7 +325,7 @@ async fn run_actor_send(
             peer.control_endpoint.clone()
         }
     });
-    let mut wc = Governed::for_rpc_origin(peer_endpoint.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let handle = Handle::current();
     let mut runtime = CoordinatorDataRuntime::new(handle.clone());
     let held_mismatch = if let Some(replace_pending_channel) = identity_mismatch {
@@ -2566,39 +987,24 @@ async fn run_actor_send(
     let release_creation = create_replay.then(|| inbox.reserve_command(&parent));
     let mut admission_idle = [VecDeque::new(), VecDeque::new()];
     admission_idle[usize::from(control)].push_back(inbox.reserve_result(&parent));
-    let mut admission = transport::AdmissionSource::new(
-        &parent,
-        &payer,
-        generation(),
-        observer(),
-        wc.authority(),
-        admission_idle,
-    )
-    .unwrap_or_else(|_| panic!("original source payer"));
+    let mut admission =
+        transport::AdmissionSource::new(&parent, &payer, generation(), observer(), admission_idle)
+            .unwrap_or_else(|_| panic!("original source payer"));
     let control_works = Arc::new(Mutex::new(Vec::new()));
     let work_trace = control_works.clone();
     admission.control_work_observer =
         Some(Box::new(move |work| work_trace.lock().unwrap().push(work)));
     let create_grants = Arc::new(Mutex::new(Vec::new()));
-    let mut expected_payload = None;
     if let Some((_, original)) = creation {
-        expected_payload = Some(
-            u64::try_from(
-                creation_owner_header_bytes().unwrap() + original.sizing.new_backing_bytes,
-            )
-            .unwrap(),
-        );
         admission
             .install_creation(payload, original)
             .unwrap_or_else(|_| panic!("original Create seed"));
         let observed = create_grants.clone();
-        admission.observe_create_grants_for_test(move |key, bytes, original| {
-            observed.lock().unwrap().push((
-                key,
-                bytes,
-                original.retained_payload_bytes_for_test(),
-                original.weak_original_lifetimes(),
-            ));
+        admission.observe_create_grants_for_test(move |key, original| {
+            observed
+                .lock()
+                .unwrap()
+                .push((key, original.weak_original_lifetimes()));
         });
     }
     let mut send_idle = [VecDeque::new(), VecDeque::new()];
@@ -2616,7 +1022,7 @@ async fn run_actor_send(
     let report_author = roles.cleanup(parent.id());
     let requests = transport::FrozenSendRequests::default();
     let original_endpoint = peer_endpoint
-        .unwrap_or_else(|| RuntimeEndpoint::from_socket_addr(wc.listener.local_addr().unwrap()));
+        .unwrap_or_else(|| RuntimeEndpoint::from_socket_addr(listener.local_addr().unwrap()));
     let endpoint = original_endpoint.rpc_endpoint().clone();
     let domain = if create_replay {
         RpcEndpointDomain::WorkerData
@@ -2629,7 +1035,6 @@ async fn run_actor_send(
         scope: roles.scope.clone(),
         layout: roles.layout.clone(),
         transport: TransportBudget::DEFAULT,
-        authority: wc.authority(),
         client: Client::for_endpoint(endpoint, domain, backend, runtime.clone()),
         apply: runtime.apply_send_port().clone(),
         clock: Arc::new(ProcessMonotonicClock::default()),
@@ -2899,32 +1304,11 @@ async fn run_actor_send(
             ordered_observations: None,
         })
         .unwrap_or_else(|_| panic!("same actual LP receiving Source"));
-    let input_exits = Arc::new(Mutex::new(Vec::new()));
     let advance_host = || {
-        let run = || {
-            while let Some(turn) = actor_runtime.claim_host_actor() {
-                host.drive(Tick(1), turn);
-            }
-        };
-        if create_replay {
-            let ledger = roles.ledger.clone();
-            let input_exits = input_exits.clone();
-            custody::with_input_exit_observer_for_test(
-                move || {
-                    let quota = ledger
-                        .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
-                        .unwrap()
-                        .unwrap()
-                        .used;
-                    input_exits.lock().unwrap().push(quota);
-                },
-                run,
-            );
-        } else {
-            run();
+        while let Some(turn) = actor_runtime.claim_host_actor() {
+            host.drive(Tick(1), turn);
         }
     };
-
     let submit = |command: novarocks_control_runtime::actor_turn::ReservedInputObligation<
         CoordinatorActor,
     >| {
@@ -2932,11 +1316,10 @@ async fn run_actor_send(
         assert!(actor_runtime.poll_one(Tick(1)).unwrap());
         input
     };
-    let admit_original = async |wc: &mut Governed, command, expected| {
+    let admit_original = async |command, expected| {
         let input = submit(command);
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                drive(&mut wc.driver);
                 advance_host();
                 if let Some((_, fact)) = inbox.try_commit_next() {
                     let ExecutorFact::QueuedInputGranted {
@@ -2956,8 +1339,7 @@ async fn run_actor_send(
         .await
         .unwrap()
     };
-    let observe_send = async |wc: &mut Governed,
-                              effect_id,
+    let observe_send = async |effect_id,
                               send_input,
                               send_generation,
                               expect_unknown,
@@ -2966,11 +1348,6 @@ async fn run_actor_send(
         let mut original_report = None;
         let observed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                // The retired-generation wake, not another WC proposal pass,
-                // must first drive a send parked on its original SDK.
-                if !retire_warm_preparation {
-                    drive(&mut wc.driver);
-                }
                 advance_host();
                 if let Some((_, fact)) = inbox.try_commit_next() {
                     match fact {
@@ -3017,7 +1394,6 @@ async fn run_actor_send(
         if !expect_withdrawn {
             tokio::time::timeout(Duration::from_secs(3), async {
                 while receipt.lock().unwrap().is_none() {
-                    drive(&mut wc.driver);
                     advance_host();
                     tokio::task::yield_now().await;
                 }
@@ -3027,12 +1403,10 @@ async fn run_actor_send(
         }
         started.zip(original_report)
     };
-    let pending = quiesce.then(|| wc.pending_rebinding());
-    let (first_grant, first_grant_fact) = admit_original(&mut wc, admit_command, reference).await;
+    let (first_grant, first_grant_fact) = admit_original(admit_command, reference).await;
     if release {
         tokio::time::timeout(Duration::from_secs(2), async {
             while actor_runtime.snapshot(actor).unwrap().inputs != 0 {
-                drive(&mut wc.driver);
                 advance_host();
                 tokio::task::yield_now().await;
             }
@@ -3087,7 +1461,6 @@ async fn run_actor_send(
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                drive(&mut wc.driver);
                 advance_host();
                 if inbox.try_commit_local_convergence_exit().is_some() {
                     advance_host();
@@ -3111,7 +1484,6 @@ async fn run_actor_send(
             {
                 tokio::time::timeout(Duration::from_secs(3), async {
                     while peer.as_ref().unwrap().applied_requests().is_empty() {
-                        drive(&mut wc.driver);
                         advance_host();
                         tokio::task::yield_now().await;
                     }
@@ -3151,7 +1523,6 @@ async fn run_actor_send(
             assert!(original.is_retired());
         }
         let reports = observe_send(
-            &mut wc,
             send_id,
             send_input,
             key.generation,
@@ -3174,7 +1545,7 @@ async fn run_actor_send(
         }
         reports
     };
-    if let Some(mut pending) = pending {
+    if quiesce {
         let original = receipt.lock().unwrap();
         let ack = original.as_ref().expect("original Quiesce receipt");
         assert_eq!(ack.operation_id(), operation);
@@ -3191,12 +1562,6 @@ async fn run_actor_send(
                 .used,
             [0, 0]
         );
-        pending
-            .install_control_scope_in(&wc.root.owner.scope())
-            .unwrap()
-            .notify();
-        drop(pending);
-        drive(&mut wc.driver);
     }
     // Create reports its exact Task send through the Original receipt path.
     assert_eq!(
@@ -3289,19 +1654,13 @@ async fn run_actor_send(
             replay_reference
         };
         let replay_generation = replay_reference.generation();
-        let (actual, replay_grant_fact) =
-            admit_original(&mut wc, admit_command, replay_reference).await;
+        let (actual, replay_grant_fact) = admit_original(admit_command, replay_reference).await;
         assert_ne!(actual.record(), first_grant.record());
         assert_ne!(actual.generation(), first_grant.generation());
-        if let Some(bytes) = expected_payload {
-            assert!(bytes > 0);
+        if create_replay {
             let observed = create_grants.lock().unwrap();
-            let [
-                (first, first_bytes, first_retained, first_original),
-                (replay, replay_bytes, replay_retained, replay_original),
-            ] = observed.as_slice()
-            else {
-                panic!("the real WC installed both Create generations");
+            let [(first, first_original), (replay, replay_original)] = observed.as_slice() else {
+                panic!("the actor installed both Create generations");
             };
             assert_eq!(*first, key);
             assert_eq!(
@@ -3311,8 +1670,6 @@ async fn run_actor_send(
                     generation: replay_generation
                 }
             );
-            assert_eq!((*first_bytes, *replay_bytes), (bytes, 0));
-            assert_eq!((*first_retained, *replay_retained), (bytes, bytes));
             assert!(std::sync::Weak::ptr_eq(
                 &first_original.0,
                 &replay_original.0
@@ -3336,7 +1693,6 @@ async fn run_actor_send(
 
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
-                    drive(&mut wc.driver);
                     advance_host();
                     match actor_runtime.retire_input(actor, send) {
                         Ok(()) => break,
@@ -3363,7 +1719,6 @@ async fn run_actor_send(
             actor_runtime.retire_input(actor, command).unwrap();
         }
         let _ = observe_send(
-            &mut wc,
             replay_send_id,
             send,
             replay_generation,
@@ -3377,7 +1732,6 @@ async fn run_actor_send(
         if withdraw_replay {
             tokio::time::timeout(Duration::from_secs(3), async {
                 while roles.scope.work_lifecycle(replay_work).unwrap().is_some() {
-                    drive(&mut wc.driver);
                     advance_host();
                     tokio::task::yield_now().await;
                 }
@@ -3422,7 +1776,7 @@ async fn run_actor_send(
             first_send_work.unwrap_or_else(|| control_works.lock().unwrap()[0]),
         );
         // A single paid send result is reused only after the installed
-        // Source has retired the first send, including its WC input.
+        // Source has retired the first send, including its queue reservation.
         if let Some(split_at) = split_at {
             assert!(split_at < first_retired);
         }
@@ -3466,11 +1820,6 @@ async fn run_actor_send(
     }
     assert_transport_usage([0, 0]);
     if let Some(command) = release_creation {
-        assert_eq!(
-            input_exits.lock().unwrap().as_slice(),
-            &[[1, u64::try_from(protocol.queued_bytes()).unwrap()], [0, 0]],
-            "each WC queue exit follows both original physical quota returns"
-        );
         let original = receipt
             .lock()
             .unwrap()
@@ -3484,12 +1833,11 @@ async fn run_actor_send(
                 if Some(reply.identity()) == creation_task
         ));
         drop(original);
-        let (body, parts) = create_grants.lock().unwrap()[0].3.clone();
+        let (body, parts) = create_grants.lock().unwrap()[0].1.clone();
         assert!(body.strong_count() > 0 && parts.strong_count() > 0);
         let command = submit(command);
         tokio::time::timeout(Duration::from_secs(3), async {
             while body.strong_count() != 0 || parts.strong_count() != 0 {
-                drive(&mut wc.driver);
                 advance_host();
                 tokio::task::yield_now().await;
             }
@@ -3604,7 +1952,6 @@ async fn run_actor_send(
     if fail_core {
         tokio::time::timeout(Duration::from_secs(2), async {
             while !cleanup.lock().unwrap().transferred {
-                drive(&mut wc.driver);
                 advance_host();
                 tokio::task::yield_now().await;
             }
@@ -3657,7 +2004,6 @@ async fn run_actor_send(
         changed.notify_waiters();
         tokio::time::timeout(Duration::from_secs(2), async {
             while !cleanup.lock().unwrap().dropped {
-                drive(&mut wc.driver);
                 advance_host();
                 tokio::task::yield_now().await;
             }
@@ -3679,7 +2025,6 @@ async fn run_actor_send(
     }
     tokio::time::timeout(Duration::from_secs(3), async {
         while !*actual_ap_exit.borrow() {
-            drive(&mut wc.driver);
             advance_host();
             tokio::task::yield_now().await;
         }
@@ -3741,5 +2086,4 @@ async fn run_actor_send(
     if let Some(peer) = peer.as_mut() {
         assert!(peer.settle().await);
     }
-    assert!(wc.finish());
 }

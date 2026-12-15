@@ -2532,10 +2532,7 @@ mod partition_planning_tests {
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
         StateStoreReadExecution,
     };
-    use novarocks_workload_control::{
-        ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-        joint_admission::{JointProgress, ResponsibilityConfig},
-    };
+    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
         num::NonZeroUsize,
@@ -2564,26 +2561,10 @@ mod partition_planning_tests {
         fn wake(&self) {}
     }
 
-    async fn with_driver<F: Future>(
-        control: &WorkloadControl,
-        driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-        future: F,
-    ) -> F::Output {
-        tokio::pin!(future);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                match driver.step() {
-                    JointProgress::More => tokio::task::yield_now().await,
-                    JointProgress::Idle(revision) => tokio::select! {
-                        biased;
-                        result = &mut future => return result,
-                        _ = control.wait_progress(revision) => {},
-                    },
-                }
-            }
-        })
-        .await
-        .expect("unchanged-base component cleanup watchdog")
+    async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .expect("original component watchdog")
     }
 
     fn base_ref(table: &str) -> TableIdentity {
@@ -2646,22 +2627,11 @@ mod partition_planning_tests {
         ]);
 
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 8,
-            business_limit: 8,
             query_concurrency_limit: 8,
-            scope_records_limit: 8,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(8, &[]))
-            .unwrap();
 
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -2678,17 +2648,13 @@ mod partition_planning_tests {
             .unwrap();
         let scope = root.owner.scope();
         let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        with_driver(
-            &control,
-            &mut driver,
-            poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            }),
-        )
+        component_watchdog(poll_fn(|cx| {
+            if io.poll_progress(&root.owner, cx).unwrap() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
@@ -2787,7 +2753,7 @@ mod partition_planning_tests {
         };
         // Preserve the no-call observation before close may withdraw an unstarted request.
         let requested_change_window = gate.has_request();
-        with_driver(&control, &mut driver, poll_fn(|cx| gate.poll_closed(cx)))
+        component_watchdog(poll_fn(|cx| gate.poll_closed(cx)))
             .await
             .unwrap();
         drop(gate);
@@ -2795,20 +2761,15 @@ mod partition_planning_tests {
         drop(planning);
         drop(host);
         drop(context);
-        let _ = with_driver(
-            &control,
-            &mut driver,
-            poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
-        )
-        .await
-        .unwrap();
+        let _ = component_watchdog(poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)))
+            .await
+            .unwrap();
         drop(window);
         drop(capacity);
         drop(io);
         drop(scope);
         root.owner.complete();
         root.business.release();
-        drop(driver);
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

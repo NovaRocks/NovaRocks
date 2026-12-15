@@ -996,10 +996,7 @@ impl TaskManifestBinding {
         &self.tasks
     }
 
-    /// Finite facts for actual participant participations, not all eligible members.
-    /// Both original endpoints are projected; the original paid builder performs
-    /// canonical union/dedup. This iterator allocates no second backend list,
-    /// invokes no network/callback, and carries no admission authority.
+    #[cfg(test)]
     pub(crate) fn selected_network_origins<'a>(
         &'a self,
         transport: &'a novarocks_native_adapter::CoordinatorRpcTransport,

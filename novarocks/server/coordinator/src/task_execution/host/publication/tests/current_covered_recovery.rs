@@ -28,7 +28,7 @@ use crate::{
         logical::adapter::{LogicalEffectEnvelope, LogicalHostEffect},
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
@@ -2230,12 +2230,8 @@ struct Run {
     data_runtime: Option<CoordinatorDataRuntime>,
     control: Option<novarocks_workload_control::WorkloadControl>,
     root: Option<novarocks_workload_control::RootWork>,
-    driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
     window: Option<novarocks_workload_control::ResultWindowGrant>,
-    cohort: Option<
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
-    >,
     source: Option<Arc<SubscriptionSource<CoordinatorActor>>>,
     jobs: [Option<Original>; 2],
 }
@@ -2264,10 +2260,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         data_runtime: None,
         control: None,
         root: None,
-        driver: None,
         capacity: None,
         window: None,
-        cohort: None,
         source: None,
         jobs: [None, None],
     })));
@@ -2322,9 +2316,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         ),
     ]);
     peer.expect_covered_frames_then_hold(Vec::new());
-    let (control, driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     c.control = Some(control);
-    c.driver = Some(driver);
     c.capacity = Some(capacity);
     c.root = Some(
         c.control
@@ -2334,7 +2327,6 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
             .unwrap(),
     );
     let scope = c.root.as_ref().unwrap().owner.scope();
-    wc::bind(&scope, c.driver.as_mut().unwrap());
     c.window = Some(
         c.capacity
             .as_ref()
@@ -2342,12 +2334,10 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap(),
     );
-    c.cohort = Some(wc::cohort(&scope, 1, c.driver.as_mut().unwrap()));
     c.source = Some(
-        SubscriptionSource::from_cohort(
+        SubscriptionSource::from_parent(
             rig.participation,
             &scope,
-            c.cohort.as_ref().unwrap(),
             rig.ingress.as_ref().unwrap().clone(),
         )
         .unwrap(),
@@ -2661,17 +2651,11 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     );
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
-    wc::drive(c.driver.as_mut().unwrap());
     tokio::time::timeout(Duration::from_secs(2), source_scope.wait_released())
         .await
         .unwrap();
     drop((first_slot.take(), second_slot.take(), source_scope, scope));
-    drop((
-        c.source.take(),
-        c.cohort.take(),
-        c.window.take(),
-        c.capacity.take(),
-    ));
+    drop((c.source.take(), c.window.take(), c.capacity.take()));
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     c.data_runtime
         .as_mut()
@@ -2689,21 +2673,17 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
     drop((c.data_runtime.take(), c.peer.take()));
     // Complete the same actual Root only after all original Source jobs,
     // aliases and child accounting above have actually exited. Keep the
-    // unique process Control and driver in whole-original custody on failure.
+    // unique process Control in whole-original custody on failure.
     let root = c.root.take().unwrap();
     root.owner.complete_after_terminal_cancel_settled();
     root.business.release();
     c.control.as_ref().unwrap().close_admission();
-    while let Some(original) = c.control.as_ref().unwrap().next_control() {
-        original.acknowledge();
-    }
-    wc::drive(c.driver.as_mut().unwrap());
+
     if let Err(refused) = c.control.take().unwrap().shutdown() {
         let (error, original) = refused.into_parts();
         c.control = Some(original);
         panic!("same original Root/Source WC shutdown remains unproven: {error:?}");
     }
-    drop(c.driver.take());
     rig.finish();
     drop(retained.0.take());
 }

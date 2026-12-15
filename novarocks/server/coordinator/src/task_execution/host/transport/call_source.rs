@@ -56,10 +56,7 @@ use novarocks_control_runtime_core::{
     scope::{ScopeError, WorkKind},
 };
 use novarocks_coordination_types::AttemptActionId;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 type Position = CausalInputObligation<CoordinatorActor>;
 
@@ -495,7 +492,7 @@ impl AttemptCallSource {
     ) -> PreparedEffectJob {
         let (effect, work) = self.begin_binding(ticket);
         let owner = self.owner.as_ref().expect("original call owner").clone();
-        prepare_actor_transport(effect, result, work, VecDeque::new(), self.observer, |_| {
+        prepare_actor_transport(effect, result, work, self.observer, |_| {
             let confirmation = match (&owner, &ticket.effect) {
                 (
                     AttemptCallOwner::ReadConfirmation(ingress),
@@ -546,10 +543,8 @@ impl AttemptCallSource {
             Some(AttemptCallOwner::SubscriptionOpen)
         ));
         let (effect, work) = self.begin_binding(ticket);
-        prepare_actor_transport(effect, result, work, VecDeque::new(), self.observer, |_| {
-            bind()
-        })
-        .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
+        prepare_actor_transport(effect, result, work, self.observer, |_| bind())
+            .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
     }
 
     fn begin_binding(

@@ -1768,15 +1768,11 @@ async fn seed(fixture: &mut Fixture, source: &SourceFixture) {
         Box::pin(readiness.seed_projection(uuid::Uuid::now_v7(), source.projection.facts.clone()));
     tokio::time::timeout(
         Duration::from_secs(5),
-        with_original_driver(
-            &fixture.control,
-            &mut fixture.driver,
-            std::future::poll_fn(|cx| {
-                store.poll_progress(cx).unwrap();
-                state.io.as_ref().unwrap().poll_continuing(cx).unwrap();
-                future.as_mut().poll(cx)
-            }),
-        ),
+        std::future::poll_fn(|cx| {
+            store.poll_progress(cx).unwrap();
+            state.io.as_ref().unwrap().poll_continuing(cx).unwrap();
+            future.as_mut().poll(cx)
+        }),
     )
     .await
     .unwrap()

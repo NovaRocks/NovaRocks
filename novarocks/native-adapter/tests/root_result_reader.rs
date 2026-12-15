@@ -2483,6 +2483,15 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
         fixture.root.is_closed(),
         "the original release sealed reads"
     );
+    // Sealing closes read admission before the cleanup worker has
+    // necessarily dropped the original segment outside the channel lock.
+    wait_until(|| {
+        fixture
+            .root
+            .try_ownership_snapshot()
+            .unwrap()
+            .is_some_and(|s| s.segments == 0 && s.deliveries == 0 && s.retained_reservations == 1)
+    });
     let filler = fixture.fill_process(PROCESS - FIXED - 1 - fixture.header_bytes());
     let mut body = root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
         .await

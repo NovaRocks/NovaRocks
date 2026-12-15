@@ -15,14 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{
-    Stage, WorkClass, WorkError, WorkId, WorkScope, WorkloadControl,
-    scope::{State, WorkloadConfig},
-};
-use std::{
-    ops::Bound::{Excluded, Unbounded},
-    sync::Arc,
-};
+use crate::{Stage, WorkClass, WorkError, WorkId, WorkScope, WorkloadControl, scope::State};
+use std::sync::Arc;
 use tokio::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +34,6 @@ pub struct ObligationKey(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObligationKind {
     RunningWork,
-    UnknownCreate,
     ExternalCompletion,
 }
 
@@ -83,8 +76,6 @@ pub struct ScopeSnapshot {
     pub resource_holders: usize,
     pub resource_waiters: usize,
     pub obligations: Vec<ObligationSnapshot>,
-    pub control_pending: ControlIntents,
-    pub control_inflight: bool,
 }
 
 /// Low-cardinality root lifecycle totals, grouped by the work's declared
@@ -148,19 +139,12 @@ pub struct WorkloadSnapshot {
     /// Includes grants not yet received; their future still owns queue memory.
     pub admission_records: usize,
     pub resource_waiters: usize,
-    /// Combined stage and resource waits, governed by waiting_limit.
-    pub waiting_records: usize,
-    pub peak_waiting_records: usize,
-    pub waiting_bytes: u64,
+    pub peak_queued_queries: usize,
     pub peak_admission_records: usize,
-    pub peak_waiting_bytes: u64,
-    pub unknown_creates: usize,
     /// All live obligations, including kinds that do not consume a dedicated
     /// per-kind limit.
     pub obligations: usize,
     pub obligation_endings: ObligationEndSnapshot,
-    pub control_ready: usize,
-    pub control_inflight: usize,
     /// Explicit allocation ceiling, absent for count-only composition.
     pub resource_limit_bytes: Option<u64>,
     /// Current charge held by the single process-local resource authority.
@@ -238,16 +222,10 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
         execution: state.execution,
         admission_records: state.requests.len(),
         resource_waiters: state.resource_waiters.len(),
-        waiting_records: state.waiting_records(),
-        peak_waiting_records: state.peak_waiting_records,
-        waiting_bytes: state.waiting_bytes,
+        peak_queued_queries: state.peak_queued_queries,
         peak_admission_records: state.peak_waiting,
-        peak_waiting_bytes: state.peak_waiting_bytes,
-        unknown_creates: state.unknown_creates,
         obligations: state.obligations,
         obligation_endings: state.obligation_endings,
-        control_ready: state.control_ready.len(),
-        control_inflight: state.control_inflight,
         resource_limit_bytes: inner
             .resource_config
             .as_ref()
@@ -290,8 +268,6 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
                         usage: record.usage.clone(),
                     })
                     .collect(),
-                control_pending: node.control_pending,
-                control_inflight: node.control_inflight,
             })
             .collect(),
     }
@@ -347,15 +323,6 @@ impl WorkScope {
                 });
             }
             node.check(&state.cancellations)?;
-            let config = &self.inner.config;
-            if state.obligations >= config.obligation_records_limit {
-                return Err(WorkError::Capacity("obligation records"));
-            }
-            if kind == ObligationKind::UnknownCreate
-                && state.unknown_creates >= config.unknown_creates_limit
-            {
-                return Err(WorkError::Capacity("unknown creates"));
-            }
             let generation = state.next_id()?;
             let node = state.nodes.get_mut(&self.id).unwrap();
             node.obligations.insert(
@@ -367,9 +334,6 @@ impl WorkScope {
                 },
             );
             state.obligations += 1;
-            if kind == ObligationKind::UnknownCreate {
-                state.unknown_creates += 1;
-            }
             Ok(Obligation {
                 scope: self.clone(),
                 key,
@@ -461,10 +425,7 @@ impl Obligation {
                 return false;
             };
             if record.generation != self.generation
-                || !matches!(
-                    record.kind,
-                    ObligationKind::RunningWork | ObligationKind::UnknownCreate
-                )
+                || !matches!(record.kind, ObligationKind::RunningWork)
             {
                 return false;
             }
@@ -502,11 +463,8 @@ fn remove_obligation(
     {
         return false;
     }
-    let record = node.obligations.remove(&key).unwrap();
+    node.obligations.remove(&key).unwrap();
     state.obligations -= 1;
-    if record.kind == ObligationKind::UnknownCreate {
-        state.unknown_creates -= 1;
-    }
     match ending {
         ObligationEndReason::SettledWithEvidence => {
             state.obligation_endings.settled_with_evidence += 1;
@@ -517,183 +475,4 @@ fn remove_obligation(
     }
     state.collect(scope);
     true
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlIntent {
-    Cancel,
-    Release,
-    Observe,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ControlIntents(u8);
-
-impl ControlIntents {
-    pub fn empty() -> Self {
-        Self(0)
-    }
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-    pub fn contains(self, intent: ControlIntent) -> bool {
-        self.0 & Self::bit(intent) != 0
-    }
-    fn bit(intent: ControlIntent) -> u8 {
-        match intent {
-            ControlIntent::Cancel => 1,
-            ControlIntent::Release => 2,
-            ControlIntent::Observe => 4,
-        }
-    }
-    pub(crate) fn insert(&mut self, intent: ControlIntent) {
-        self.0 |= Self::bit(intent);
-    }
-    pub(crate) fn remove(&mut self, intent: ControlIntent) {
-        self.0 &= !Self::bit(intent);
-    }
-    fn merge(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-}
-
-pub(crate) fn queue_control(
-    state: &mut State,
-    id: WorkId,
-    intent: ControlIntent,
-) -> Result<(), WorkError> {
-    let node = state.nodes.get_mut(&id).ok_or(WorkError::Released)?;
-    if intent == ControlIntent::Cancel && node.terminal_cancel_settled {
-        return Ok(());
-    }
-    node.control_pending.insert(intent);
-    if !node.control_queued && !node.control_inflight {
-        state.control_waiting.insert(id);
-    }
-    Ok(())
-}
-
-pub(crate) fn fill_control(state: &mut State, config: &WorkloadConfig) {
-    while state.control_ready.len() < config.control_ready_limit {
-        let next = state
-            .control_cursor
-            .and_then(|cursor| {
-                state
-                    .control_waiting
-                    .range((Excluded(cursor), Unbounded))
-                    .next()
-                    .copied()
-            })
-            .or_else(|| state.control_waiting.first().copied());
-        let Some(id) = next else {
-            break;
-        };
-        state.control_waiting.remove(&id);
-        let node = state.nodes.get_mut(&id).unwrap();
-        node.control_queued = true;
-        state.control_ready.push_back(id);
-        state.control_cursor = Some(id);
-    }
-}
-
-impl WorkScope {
-    /// This always retains the intent in its bounded owner record even when
-    /// the ready queue is full. It is valid after cancellation/own completion.
-    pub fn request_control(&self, intent: ControlIntent) -> Result<(), WorkError> {
-        self.inner
-            .update(|state| queue_control(state, self.id, intent))
-    }
-}
-
-impl WorkloadControl {
-    pub fn next_control(&self) -> Option<ControlPermit> {
-        let permit = {
-            let mut state = self.inner.state.lock().unwrap();
-            // An empty probe is observation, not a governance event. Decide
-            // under the same lock as the original pop to avoid a lost handoff.
-            if state.control_inflight >= self.inner.config.control_inflight_limit {
-                return None;
-            }
-            let id = state.control_ready.pop_front()?;
-            let node = state.nodes.get_mut(&id).unwrap();
-            node.control_queued = false;
-            node.control_inflight = true;
-            let intents = std::mem::replace(&mut node.control_pending, ControlIntents::empty());
-            state.control_inflight += 1;
-            let permit = ControlPermit {
-                scope: Some(WorkScope {
-                    inner: Arc::clone(&self.inner),
-                    id,
-                }),
-                intents,
-                acknowledged: false,
-            };
-            crate::admission::dispatch(&mut state, &self.inner.config);
-            fill_control(&mut state, &self.inner.config);
-            state.advance_progress_revision();
-            permit
-        };
-        crate::admission::drain_wakes(&self.inner);
-        self.inner.changed.notify_waiters();
-        Some(permit)
-    }
-
-    pub async fn wait_control_ready(&self) {
-        loop {
-            let changed = self.inner.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
-                let state = self.inner.state.lock().unwrap();
-                if !state.control_ready.is_empty()
-                    && state.control_inflight < self.inner.config.control_inflight_limit
-                {
-                    return;
-                }
-            }
-            changed.await;
-        }
-    }
-}
-
-/// Independent control I/O admission. Losing a dispatcher future requeues its
-/// intent; acknowledging transport progress does not resolve work obligations.
-pub struct ControlPermit {
-    scope: Option<WorkScope>,
-    intents: ControlIntents,
-    acknowledged: bool,
-}
-
-impl ControlPermit {
-    pub fn scope(&self) -> WorkScope {
-        self.scope.as_ref().unwrap().clone()
-    }
-    pub fn intents(&self) -> ControlIntents {
-        self.intents
-    }
-    pub fn acknowledge(mut self) {
-        self.acknowledged = true;
-    }
-}
-
-impl Drop for ControlPermit {
-    fn drop(&mut self) {
-        let scope = self.scope.take().unwrap();
-        scope.inner.update(|state| {
-            state.control_inflight -= 1;
-            let node = state.nodes.get_mut(&scope.id).unwrap();
-            node.control_inflight = false;
-            if !self.acknowledged {
-                let mut intents = self.intents;
-                if node.terminal_cancel_settled {
-                    intents.remove(ControlIntent::Cancel);
-                }
-                node.control_pending.merge(intents);
-            }
-            if !node.control_pending.is_empty() {
-                state.control_waiting.insert(scope.id);
-            }
-            state.collect(scope.id);
-        });
-    }
 }

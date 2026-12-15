@@ -16,31 +16,16 @@
 // under the License.
 
 use super::{
-    BackendDisposalCompletion, CustodyError, CustodyRefusal, OriginalDisposalObligation,
-    OriginalTransportJoinObligation, PhysicalInputRetirementObligation, PhysicalReturnError,
-    SharedApplyJoinCompletion, actor_result::ReturnedActorTransportResult,
+    CustodyError, OriginalTransportJoinObligation, actor_result::ReturnedActorTransportResult,
 };
-use crate::{
-    rpc::apply_send_owner::{
-        RegistrationFailure, RpcDisposalRequest, SharedApplyFunding, SharedApplyRetirement,
-        complete_shared_join,
-    },
-    task_execution::host::transport::{
-        SendReportRetirement, SendReportRetirementStep, SendReportReturn,
-    },
+use crate::task_execution::host::transport::{
+    SendReportRetirement, SendReportRetirementStep, SendReportReturn,
 };
 use novarocks_control_runtime::{
-    actor_turn::ActorTurnError, exit_custody::ExitCustody, reported_work::ReportedWork,
-    transaction::ScopeHandle,
+    actor_turn::ActorTurnError, obligation::ReservationObligation, transaction::ScopeHandle,
 };
-use novarocks_control_runtime_core::identity::ConsumerId;
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll},
-};
-use tokio::{runtime::Handle, sync::futures::OwnedNotified};
+use std::task::{Context, Poll};
+use tokio::runtime::Handle;
 
 #[must_use = "retain each original refused proof and its actual failure"]
 #[allow(
@@ -49,12 +34,6 @@ use tokio::{runtime::Handle, sync::futures::OwnedNotified};
 )]
 pub(crate) enum TransportRetirementError {
     Custody(CustodyError),
-    JoinFunding(CustodyError, SharedApplyJoinCompletion),
-    BackendJoin(SharedApplyJoinCompletion, SharedApplyFunding),
-    MissingCleanup(RpcDisposalRequest),
-    StartCleanup(CustodyRefusal, RpcDisposalRequest),
-    BackendCleanup(BackendDisposalCompletion),
-    Physical(PhysicalReturnError),
     ReportInput(ActorTurnError),
 }
 
@@ -70,49 +49,26 @@ pub(crate) enum TransportRetirementStep {
     Retired,
 }
 
-/// One original transport record driven by bounded Source turns. The caller
-/// provides its real host waker and already admitted disposal roles. A
-/// returned actor result can leave before Backend reply aliases drain.
+/// Drive the actual Join, physical queue release and report retirement independently.
 #[must_use = "drive or retain the original transport and cleanup custody"]
 pub(crate) struct TransportRetirement {
     original: OriginalTransportJoinObligation,
     joining: bool,
-    apply_retirement: Option<SharedApplyRetirement>,
-    backend_wake: Option<Pin<Box<OwnedNotified>>>,
-    cleanup: VecDeque<ReportedWork>,
-    observer: ConsumerId,
-    disposal: Option<OriginalDisposalObligation>,
-    unused: Option<ExitCustody>,
-    physical: Option<PhysicalInputRetirementObligation>,
+    queue: Option<ReservationObligation>,
     reports: Option<SendReportRetirement>,
     report_scan_remaining: usize,
-    rejected_attachment: Option<RegistrationFailure>,
     failed: bool,
     retired: bool,
 }
 
 impl TransportRetirement {
-    pub(crate) fn wake_layout() -> std::alloc::Layout {
-        std::alloc::Layout::new::<OwnedNotified>()
-    }
-    pub(crate) fn new(
-        original: OriginalTransportJoinObligation,
-        cleanup: VecDeque<ReportedWork>,
-        observer: ConsumerId,
-    ) -> Self {
+    pub(crate) fn new(original: OriginalTransportJoinObligation) -> Self {
         Self {
             original,
             joining: true,
-            apply_retirement: None,
-            backend_wake: None,
-            cleanup,
-            observer,
-            disposal: None,
-            unused: None,
-            physical: None,
+            queue: None,
             reports: None,
             report_scan_remaining: 0,
-            rejected_attachment: None,
             failed: false,
             retired: false,
         }
@@ -128,10 +84,6 @@ impl TransportRetirement {
 
     pub(super) fn retain_unresolved(&mut self) {
         self.failed = true;
-    }
-
-    pub(crate) fn take_rejected_attachment(&mut self) -> Option<RegistrationFailure> {
-        self.rejected_attachment.take()
     }
 
     pub(crate) fn take_actor_result(
@@ -174,49 +126,31 @@ impl TransportRetirement {
 
     fn advance(
         &mut self,
-        runtime: &Handle,
+        _runtime: &Handle,
         cx: &mut Context<'_>,
     ) -> Poll<Result<TransportRetirementStep, TransportRetirementError>> {
         use TransportRetirementError as Error;
         use TransportRetirementStep::{Advanced, Retired};
         if self.joining {
-            let completion = std::task::ready!(self.original.poll_shared_completion(cx))
+            self.queue = std::task::ready!(self.original.poll_shared_completion(cx))
                 .map_err(Error::Custody)?;
             self.joining = false;
-            if let Some(completion) = completion {
-                let funding = match self.original.take_apply_funding(&completion) {
-                    Ok(funding) => funding,
-                    Err(error) => return Poll::Ready(Err(Error::JoinFunding(error, completion))),
-                };
-                self.apply_retirement = Some(
-                    complete_shared_join(completion, funding)
-                        .map_err(|(completion, funding)| Error::BackendJoin(completion, funding))?,
-                );
-            } else if let Some((rejected, physical)) = self
-                .original
-                .take_unattached_retirement()
-                .map_err(Error::Custody)?
-            {
-                self.rejected_attachment = rejected;
-                self.physical = Some(physical);
-            }
             return Poll::Ready(Ok(Advanced));
         }
-        if let Some(physical) = self.physical.as_mut() {
-            if physical.finish_one().map_err(Error::Physical)? {
-                self.physical = None;
-            }
-            return Poll::Ready(Ok(Advanced));
-        }
-        if let Some(disposal) = self.disposal.as_mut() {
-            let completion =
-                std::task::ready!(disposal.poll_complete(cx)).map_err(Error::Custody)?;
-            self.apply_retirement
-                .as_mut()
-                .expect("active original backend row")
-                .complete_disposal(completion)
-                .map_err(Error::BackendCleanup)?;
-            self.disposal = None;
+        if let Some(queue) = &mut self.queue {
+            let remaining = queue
+                .resources()
+                .map_err(CustodyError::from)
+                .map_err(Error::Custody)?;
+            queue
+                .release_quota_with_keyed(&remaining.quota, remaining.keyed.as_ref())
+                .map_err(CustodyError::from)
+                .map_err(Error::Custody)?;
+            queue
+                .finish()
+                .map_err(CustodyError::from)
+                .map_err(Error::Custody)?;
+            self.queue = None;
             return Poll::Ready(Ok(Advanced));
         }
         if let Some(reports) = &mut self.reports {
@@ -242,54 +176,7 @@ impl TransportRetirement {
                 }
             }
         }
-        if let Some(apply_retirement) = self.apply_retirement.as_mut() {
-            let wait = self
-                .backend_wake
-                .get_or_insert_with(|| Box::pin(apply_retirement.notified()));
-            if wait.as_mut().poll(cx).is_ready() {
-                wait.as_mut().set(apply_retirement.notified());
-                if wait.as_mut().poll(cx).is_ready() {
-                    cx.waker().wake_by_ref();
-                }
-            }
-            if let Some(returned) = apply_retirement.take_physical_return() {
-                self.physical = Some(PhysicalInputRetirementObligation::new(returned));
-                return Poll::Ready(Ok(Advanced));
-            }
-            if let Some(request) = apply_retirement.take_disposal_request() {
-                let Some(work) = self.cleanup.pop_front() else {
-                    return Poll::Ready(Err(Error::MissingCleanup(request)));
-                };
-                self.disposal = Some(
-                    OriginalDisposalObligation::start(runtime, work, self.observer, request)
-                        .map_err(|(refused, request)| Error::StartCleanup(refused, request))?,
-                );
-                return Poll::Ready(Ok(Advanced));
-            }
-            if let Err(original) = self.apply_retirement.take().unwrap().try_retire() {
-                self.apply_retirement = Some(original);
-                return Poll::Pending;
-            }
-            self.backend_wake = None;
-            return Poll::Ready(Ok(Advanced));
-        }
-        if let Some(unused) = &self.unused {
-            if unused
-                .try_retire()
-                .map_err(CustodyError::from)
-                .map_err(Error::Custody)?
-            {
-                self.unused = None;
-                return Poll::Ready(Ok(Advanced));
-            }
-        } else if let Some(work) = self.cleanup.pop_front() {
-            let (custody, exit) = ExitCustody::from_admitted(work);
-            self.unused = Some(custody);
-            exit.revoke_unused_and_exit()
-                .map_err(CustodyError::from)
-                .map_err(Error::Custody)?;
-            return Poll::Ready(Ok(Advanced));
-        } else if self.reports.is_none() && self.original.try_retire().map_err(Error::Custody)? {
+        if self.reports.is_none() && self.original.try_retire().map_err(Error::Custody)? {
             return Poll::Ready(Ok(Retired));
         }
         let reaped = self

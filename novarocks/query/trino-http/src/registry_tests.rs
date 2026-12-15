@@ -62,8 +62,7 @@ use novarocks_query::{
 };
 use novarocks_result_types::BorrowedPayloadSpan;
 use novarocks_workload_control::{
-    ResultCapacityHandle, ResultWindowClass, WorkClass, WorkError, WorkScope, WorkloadConfig,
-    WorkloadControl,
+    ResultCapacityHandle, ResultWindowClass, WorkError, WorkScope, WorkloadConfig, WorkloadControl,
 };
 use serde_json::Value;
 use std::{
@@ -216,6 +215,7 @@ impl Fixture {
             timeout,
             deadline_ms,
             ClientQueryHistoryConfig::default(),
+            2, // The target and the SQL cancellation requester both need permits.
         )
     }
 
@@ -226,9 +226,10 @@ impl Fixture {
         timeout: Duration,
         deadline_ms: Option<u64>,
         history: ClientQueryHistoryConfig,
+        query_concurrency_limit: usize,
     ) -> Self {
         let host = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 1,
+            query_concurrency_limit,
             ..WorkloadConfig::default()
         })
         .unwrap()
@@ -329,18 +330,17 @@ impl Fixture {
                 "root",
             ))
             .unwrap();
-        let owner = self
-            .state
-            .control
-            .begin_governed_statement(
+        let owner = futures::FutureExt::now_or_never(
+            self.state.control.begin_queued_governed_query_statement(
                 lease.token(),
                 &self.state.host.root_admission(),
-                WorkClass::Management,
                 None,
                 None,
                 None,
-            )
-            .unwrap();
+            ),
+        )
+        .expect("available statement slot")
+        .unwrap();
         (lease, owner)
     }
     fn captured(&self) -> Captured {
@@ -393,19 +393,16 @@ impl Fixture {
     }
     fn assert_retained_original(&self) {
         let snapshot = self.state.host.observation().snapshot();
-        let queued_query = matches!(
+        let internal = matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         );
         assert_eq!(snapshot.root_responsibilities, 1);
-        // Queued query admission retains its original query permit and Root
-        // budget. Management admission instead retains a business permit and
-        // Local position; these are different original custody paths.
-        assert_eq!(snapshot.businesses, usize::from(!queued_query));
-        assert_eq!(snapshot.admitted_queries, usize::from(queued_query));
+        assert_eq!(snapshot.businesses, 0);
+        assert_eq!(snapshot.admitted_queries, 1);
         assert_eq!(
             self.state.capacity.snapshot().held_positions,
-            if queued_query { [0; 4] } else { [0, 1, 0, 0] }
+            if internal { [0; 4] } else { [0, 1, 0, 0] }
         );
         assert_eq!(self.state.completed.load(Ordering::Acquire), 0);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 0);
@@ -555,36 +552,27 @@ impl QuerySession for Session {
             .state
             .deadline_ms
             .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
-        let statement = if matches!(
+        let class = if matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         ) {
-            self.state
-                .control
-                .begin_queued_governed_query_statement_with_result(
-                    self.token,
-                    &self.state.host.root_admission(),
-                    deadline,
-                    self.state.deadline_ms,
-                    None,
-                    ResultWindowClass::Internal,
-                )
-                .await
-                .unwrap()
+            ResultWindowClass::Internal
         } else {
-            self.state
-                .control
-                .begin_governed_statement_with_result(
-                    self.token,
-                    &self.state.host.root_admission(),
-                    WorkClass::Management,
-                    deadline,
-                    self.state.deadline_ms,
-                    None,
-                    ResultWindowClass::Local,
-                )
-                .unwrap()
+            ResultWindowClass::Local
         };
+        let statement = self
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                self.token,
+                &self.state.host.root_admission(),
+                deadline,
+                self.state.deadline_ms,
+                None,
+                class,
+            )
+            .await
+            .unwrap();
         let cancellation = QueryCancellationView::governed(
             statement.cancellation().clone(),
             self.state.deadline_ms,
@@ -975,19 +963,21 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
             "root",
         ))
         .unwrap();
-    let mut owner = fixture
-        .state
-        .control
-        .begin_governed_statement_with_result(
-            lease.token(),
-            &fixture.state.host.root_admission(),
-            WorkClass::Management,
-            None,
-            None,
-            None,
-            ResultWindowClass::Client,
-        )
-        .unwrap();
+    let mut owner = futures::FutureExt::now_or_never(
+        fixture
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &fixture.state.host.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Client,
+            ),
+    )
+    .expect("available statement slot")
+    .unwrap();
     let window = owner.result_window_alias().unwrap();
     let row_limit = novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES as usize;
     let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
@@ -1204,7 +1194,11 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
                     .root_responsibilities,
                 1
             );
-            assert_eq!(fixture.state.host.observation().snapshot().businesses, 1);
+            assert_eq!(fixture.state.host.observation().snapshot().businesses, 0);
+            assert_eq!(
+                fixture.state.host.observation().snapshot().admitted_queries,
+                1
+            );
             assert_eq!(
                 fixture.state.capacity.snapshot().held_positions,
                 [0, 1, 0, 0]
@@ -1261,19 +1255,21 @@ async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_repl
             "root",
         ))
         .unwrap();
-    let owner = fixture
-        .state
-        .control
-        .begin_governed_statement_with_result(
-            lease.token(),
-            &fixture.state.host.root_admission(),
-            WorkClass::Management,
-            None,
-            None,
-            None,
-            ResultWindowClass::Client,
-        )
-        .unwrap();
+    let owner = futures::FutureExt::now_or_never(
+        fixture
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &fixture.state.host.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Client,
+            ),
+    )
+    .expect("available statement slot")
+    .unwrap();
     let mut pipeline = PagePipeline::new(
         owner.result_window_alias().unwrap(),
         Arc::new(Notify::new()),

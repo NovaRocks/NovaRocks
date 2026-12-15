@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Install actual responsibility services and the original source bindings.
 use super::*;
-use novarocks_workload_control::joint_admission::{JointAdmissionHandle, JointProgressDriver};
-use novarocks_workload_control::{ControlStorageConfig, ResponsibilityConfig, WorkloadControl};
 
 #[derive(Clone, Debug)]
 pub struct CoordinatorWorkloadCapacityProfile {
@@ -43,9 +40,6 @@ impl CoordinatorWorkloadCapacityProfile {
     pub const fn inputs(&self) -> &CoordinatorCapacityInputs {
         &self.inputs
     }
-    pub const fn policy(&self) -> &CoordinatorWorkloadCapacityConfig {
-        self.inputs.policy()
-    }
     pub(crate) fn with_sources(mut self, rpc: &CoordinatorDataRuntime) -> Result<Self, WorkError> {
         self.inputs = self.inputs.with_sources(rpc)?;
         if let Some(budget) = self.transport_budget {
@@ -53,7 +47,6 @@ impl CoordinatorWorkloadCapacityProfile {
             if !rpc
                 .transport_capacity()
                 .accepts_transport_budget(budget.into_codec())
-                || source.apply_records != budget.max_backend_queued_operations()
                 || source.transport.process_items != budget.max_backend_queued_operations()
                 || source.transport.process_retained_bytes != budget.max_backend_queued_bytes()
                 || source.transport.target_items != budget.max_query_backend_queued_operations()
@@ -85,51 +78,12 @@ impl CoordinatorWorkloadCapacityProfile {
         &self,
         workload: &WorkloadConfig,
         cpu: &InternalResultCpu,
-    ) -> Result<CoordinatorCapacitySources, WorkError> {
+    ) -> Result<(), WorkError> {
         self.validate_pool_declarations(workload, cpu.configured_capacity())?;
         self.inputs.capture_sources(workload, cpu)
     }
-    pub(crate) fn install(
-        &self,
-        workload: &mut WorkloadControl,
-        sources: &CoordinatorCapacitySources,
-    ) -> Result<(JointAdmissionHandle, JointProgressDriver), WorkError> {
-        self.inputs
-            .validate_pool_declarations(&self.workload, sources.cpu_capacity)?;
-        #[cfg(not(test))]
-        if sources.rpc.is_none() {
-            return Err(WorkError::NotReady);
-        }
-        // Identity validation does not reserve physical positions or payload.
-        sources.internal_cpu.validate_workload_source(workload)?;
-        let roles = [
-            novarocks_query::coordination::LogicalExecutionSupervisor::logical_role_poll_geometry(
-            )?,
-        ];
-        let slots = self.policy().scope_limit();
-        let pair = workload.configure_responsibility(ResponsibilityConfig {
-            work_per_turn: self.policy().turn_budget(),
-        })?;
-        // Covered subscriptions consume paid Source children from these
-        // fixed slots. The original Workload owner validates the exact count.
-        workload.configure_control_storage(ControlStorageConfig::new(slots, &roles))?;
-        Ok(pair)
-    }
     fn matches_workload(&self, other: &WorkloadConfig) -> bool {
-        self.workload.root_limit == other.root_limit
-            && self.workload.business_limit == other.business_limit
-            && self.workload.query_concurrency_limit == other.query_concurrency_limit
-            && self.workload.preparation_limit == other.preparation_limit
-            && self.workload.execution_limit == other.execution_limit
-            && self.workload.executions_per_root == other.executions_per_root
-            && self.workload.waiting_limit == other.waiting_limit
-            && self.workload.waiting_bytes == other.waiting_bytes
-            && self.workload.capacity_wait_timeout == other.capacity_wait_timeout
-            && self.workload.unknown_creates_limit == other.unknown_creates_limit
-            && self.workload.scope_records_limit == other.scope_records_limit
-            && self.workload.obligation_records_limit == other.obligation_records_limit
-            && self.workload.control_inflight_limit == other.control_inflight_limit
-            && self.workload.control_ready_limit == other.control_ready_limit
+        self.workload == *other
     }
 }
 
@@ -139,13 +93,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) fn original_owner_test_workload() -> WorkloadConfig {
     WorkloadConfig {
-        root_limit: 20,
-        business_limit: 20,
         query_concurrency_limit: 1,
-        preparation_limit: 20,
-        execution_limit: 20,
-        executions_per_root: 4,
-        scope_records_limit: 20,
         ..WorkloadConfig::default()
     }
 }
@@ -154,14 +102,8 @@ pub(crate) fn original_owner_test_profile(
     blocking: CoordinatorCpuExecutorConfig,
 ) -> CoordinatorWorkloadCapacityProfile {
     let workload = original_owner_test_workload();
-    let policy = CoordinatorWorkloadCapacityConfig::try_new(
-        workload.scope_records_limit,
-        NonZeroUsize::new(7).unwrap(),
-        Duration::from_millis(25),
-    )
-    .unwrap();
     CoordinatorWorkloadCapacityProfile::from_configuration(
-        CoordinatorCapacityInputs::try_new(policy, blocking).unwrap(),
+        CoordinatorCapacityInputs::new(blocking),
         &workload,
         None,
     )

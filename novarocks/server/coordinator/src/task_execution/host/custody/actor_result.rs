@@ -30,8 +30,6 @@ use novarocks_attempt::{
     effect::EffectBody,
     input::{AttemptInput, ExecutorFact, WithdrawalOutcome},
 };
-#[cfg(test)]
-use novarocks_control_runtime::actor_turn::ActorTurnError;
 use novarocks_control_runtime::{
     actor_turn::InputAuthor,
     causal_input::{CausalFillFailure, CausalInputObligation},
@@ -182,14 +180,6 @@ impl ReturnedActorTransportResult {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn close_result_after_exit(&mut self) -> Result<bool, ActorTurnError> {
-        if !self.original.retire_ready_after_exit()? {
-            return Ok(false);
-        }
-        self.original.close_after_exit()?;
-        Ok(true)
-    }
     fn publish_withdrawal(&mut self) {
         if !matches!(&self.outcome, Some(BodyOutcome::Unused(_))) {
             return;

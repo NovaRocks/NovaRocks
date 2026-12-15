@@ -39,92 +39,22 @@ fn control() -> WorkloadControl {
 fn child(scope: &WorkScope) -> WorkOwner {
     scope.child(WorkRequest::new(WorkClass::Query)).unwrap()
 }
-fn request(scope: &WorkScope) -> StageAdmission {
-    scope
-        .acquire(StageRequest {
-            stage: Stage::Execution,
-            retained_bytes: 32,
-        })
-        .unwrap()
-}
+
 fn poll<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
     Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
 }
-fn drain_control(control: &WorkloadControl) {
-    while let Some(work) = control.next_control() {
-        work.acknowledge();
-    }
-}
-
 #[test]
-fn unpolled_warehouse_roots_and_children_share_the_finite_scope_inventory() {
-    for class in [
-        WorkClass::Query,
-        WorkClass::MaterializedView,
-        WorkClass::TableMaintenance,
-    ] {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 1,
-            business_limit: 1,
-            query_concurrency_limit: 1,
-            scope_records_limit: 2,
-            ..config()
-        })
-        .unwrap()
-        .owner;
-        control.mark_ready().unwrap();
-        // Neither request has polled the one warehouse concurrency queue.
-        let first = control
-            .begin_warehouse_root(WorkRequest::new(class))
-            .unwrap();
-        let second = control
-            .begin_warehouse_root(WorkRequest::new(class))
-            .unwrap();
-        let mut refused = None;
-        assert_eq!(
-            control
-                .root_admission()
-                .begin_warehouse_root_in(WorkRequest::new(class), &mut refused),
-            Err(WorkError::Capacity("scope records"))
-        );
-        assert!(refused.is_none());
-        let full = control.snapshot();
-        assert_eq!(full.scopes.len(), 2);
-        assert_eq!(full.admission_records, 0);
-        assert_eq!(full.admitted_queries, 0);
-        first.owner.complete();
-        let child = second.owner.scope().child_inherited().unwrap();
-        assert!(matches!(
-            control.begin_warehouse_root(WorkRequest::new(class)),
-            Err(WorkError::Capacity("scope records"))
-        ));
-        child.complete();
-        let next = control
-            .begin_warehouse_root(WorkRequest::new(class))
-            .unwrap();
-        next.owner.complete();
-        second.owner.complete();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
-    }
-}
-
-#[test]
-fn terminally_converged_root_retires_its_undispatched_cancellation_notification() {
+fn terminally_converged_root_retires_without_separate_notification() {
     let control = control();
     let work = root(&control, WorkClass::Query);
 
     work.owner.cancel(CancellationReason::DeadlineExceeded);
-    assert_eq!(control.snapshot().control_ready, 1);
 
     work.business.release();
     work.owner.complete_after_terminal_cancel_settled();
 
     let snapshot = control.snapshot();
     assert_eq!(snapshot.root_responsibilities, 0);
-    assert_eq!(snapshot.control_ready, 0);
-    assert_eq!(snapshot.control_inflight, 0);
-    assert!(control.next_control().is_none());
 }
 
 #[test]
@@ -296,55 +226,6 @@ async fn progress_wait_wakes_when_the_last_local_resource_is_released() {
     assert!(matches!(drained.await, WorkloadProgress::Drained(_)));
 }
 
-#[tokio::test]
-async fn progress_wait_wakes_when_the_last_control_permit_converges() {
-    let WorkloadControlParts {
-        owner,
-        root_admission,
-        ..
-    } = WorkloadControl::try_new_split(config(), resources()).unwrap();
-    owner.mark_ready().unwrap();
-    let work = root_admission
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    work.owner.cancel(CancellationReason::Requested);
-    let control = owner.next_control().unwrap();
-    owner.close_admission();
-    work.business.release();
-    work.owner.complete();
-
-    let revision = owner.progress_revision();
-    let mut drained = Box::pin(owner.wait_progress(revision));
-    assert!(poll(&mut drained).is_pending());
-    control.acknowledge();
-    assert!(matches!(drained.await, WorkloadProgress::Drained(_)));
-}
-
-#[tokio::test]
-async fn progress_wait_prioritizes_ready_control_work() {
-    let WorkloadControlParts {
-        owner,
-        root_admission,
-        ..
-    } = WorkloadControl::try_new_split(config(), resources()).unwrap();
-    owner.mark_ready().unwrap();
-    let work = root_admission
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let revision = owner.progress_revision();
-    work.owner.cancel(CancellationReason::Requested);
-
-    assert!(matches!(
-        owner.wait_progress(revision).await,
-        WorkloadProgress::ControlReady(_)
-    ));
-    owner.next_control().unwrap().acknowledge();
-    owner.close_admission();
-    work.business.release();
-    work.owner.complete();
-    assert!(owner.shutdown().is_ok());
-}
-
 #[test]
 fn construction_does_not_admit_work_and_closed_roles_never_reopen() {
     let control = WorkloadControl::try_new_split(config(), resources())
@@ -379,12 +260,11 @@ async fn one_mv_four_queries_charge_one_business_and_four_independent_executions
         .iter()
         .flat_map(|owner| [owner.scope(), owner.scope()])
         .collect::<Vec<_>>();
-    let first = request(&aliases[0]).await.unwrap();
-    let second = request(&aliases[2]).await.unwrap();
-    let mut third = request(&aliases[4]);
-    let mut fourth = request(&aliases[6]);
-    assert!(poll(&mut third).is_pending());
-    assert!(poll(&mut fourth).is_pending());
+    let stages = aliases
+        .iter()
+        .step_by(2)
+        .map(|scope| scope.track_stage(Stage::Execution).unwrap())
+        .collect::<Vec<_>>();
     let snapshot = control.snapshot();
     assert_eq!(
         (
@@ -392,18 +272,13 @@ async fn one_mv_four_queries_charge_one_business_and_four_independent_executions
             snapshot.businesses,
             snapshot.execution
         ),
-        (1, 1, 2)
+        (1, 1, 4)
     );
     assert_eq!(snapshot.scopes.len(), 5);
-    drop(first);
-    let third = third.await.unwrap();
-    assert!(poll(&mut fourth).is_pending());
-    drop(second);
-    let fourth = fourth.await.unwrap();
     mv.owner.complete();
     mv.business.release();
     assert_eq!(control.snapshot().root_responsibilities, 1);
-    drop((third, fourth));
+    drop(stages);
     for child in children {
         child.complete();
     }
@@ -417,10 +292,10 @@ async fn parent_waiting_for_children_holds_no_idle_stage_capacity() {
     let control = control();
     let mv = root(&control, WorkClass::MaterializedView);
     let scope = mv.owner.scope();
-    let preparation = scope.try_acquire(Stage::Preparation).unwrap();
+    let preparation = scope.track_stage(Stage::Preparation).unwrap();
     let child = child(&scope);
     preparation.release();
-    let run = child.scope().try_acquire(Stage::Execution).unwrap();
+    let run = child.scope().track_stage(Stage::Execution).unwrap();
     mv.owner.complete();
     mv.business.release();
     let snapshot = control.snapshot();
@@ -430,81 +305,6 @@ async fn parent_waiting_for_children_holds_no_idle_stage_capacity() {
     run.release();
     child.complete();
     scope.wait_released().await;
-}
-
-#[tokio::test]
-async fn round_robin_keeps_root_fifo_without_starving_other_businesses() {
-    let mut limits = config();
-    limits.execution_limit = 1;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    let a = root(&control, WorkClass::MaterializedView);
-    let b = root(&control, WorkClass::Query);
-    let a1 = child(&a.owner.scope());
-    let a2 = child(&a.owner.scope());
-    let a3 = child(&a.owner.scope());
-    let running = a.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let first = request(&a1.scope());
-    let mut second = request(&a2.scope());
-    let mut third = request(&a3.scope());
-    let mut other = request(&b.owner.scope());
-    drop(running);
-    let first = first.await.unwrap();
-    assert!(poll(&mut other).is_pending());
-    drop(first);
-    let other = other.await.unwrap();
-    assert!(poll(&mut second).is_pending());
-    drop(other);
-    let second = second.await.unwrap();
-    assert!(poll(&mut third).is_pending());
-    drop(second);
-    drop(third.await.unwrap());
-}
-
-#[tokio::test]
-async fn an_exhausted_root_does_not_block_another_runnable_root() {
-    let mut limits = config();
-    limits.executions_per_root = 1;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    let a = root(&control, WorkClass::MaterializedView);
-    let a1 = child(&a.owner.scope());
-    let b = root(&control, WorkClass::Query);
-    let active = a.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let mut waiting = request(&a1.scope());
-    assert!(poll(&mut waiting).is_pending());
-    let other = request(&b.owner.scope()).await.unwrap();
-    assert!(poll(&mut waiting).is_pending());
-    assert_eq!(control.snapshot().execution, 2);
-    drop((active, other));
-    drop(waiting.await.unwrap());
-}
-
-#[tokio::test]
-async fn object_lock_contention_returns_stage_before_requeue() {
-    let mut limits = config();
-    limits.execution_limit = 1;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    let a = root(&control, WorkClass::TableMaintenance);
-    let b = root(&control, WorkClass::Query);
-    let object_lock = tokio::sync::Mutex::new(());
-    let object_guard = object_lock.lock().await;
-    let admitted = request(&a.owner.scope()).await.unwrap();
-    let other = request(&b.owner.scope());
-    assert!(object_lock.try_lock().is_err());
-    drop(admitted);
-    let mut requeued = request(&a.owner.scope());
-    let other = other.await.unwrap();
-    assert!(poll(&mut requeued).is_pending());
-    drop(object_guard);
-    drop(other);
-    let admitted = requeued.await.unwrap();
-    let object_guard = object_lock.try_lock().unwrap();
-    drop((object_guard, admitted));
 }
 
 #[tokio::test(start_paused = true)]
@@ -532,20 +332,17 @@ async fn deadlines_are_inherited_and_wake_waiters_without_releasing_running_work
         .register_obligation(key(1), ObligationKind::RunningWork)
         .unwrap();
     let blocker = root(&control, WorkClass::Query);
-    let b1 = blocker.owner.scope().try_acquire(Stage::Execution).unwrap();
+    let b1 = blocker.owner.scope().track_stage(Stage::Execution).unwrap();
     let b2 = blocker
         .owner
         .scope()
         .child(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let b2_run = b2.scope().try_acquire(Stage::Execution).unwrap();
-    let mut waiting = request(&child.scope());
+    let b2_run = b2.scope().track_stage(Stage::Execution).unwrap();
+    let mut waiting = Box::pin(view.cancelled());
     assert!(poll(&mut waiting).is_pending());
     tokio::time::advance(Duration::from_secs(5)).await;
-    assert_eq!(
-        waiting.await.err(),
-        Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
-    );
+    assert_eq!(waiting.await, CancellationReason::DeadlineExceeded);
     control.expire_deadlines();
     let before = control.snapshot();
     assert_eq!(before.execution, 2);
@@ -553,7 +350,6 @@ async fn deadlines_are_inherited_and_wake_waiters_without_releasing_running_work
     parent.owner.complete();
     parent.business.release();
     child.complete();
-    drain_control(&control);
     assert_eq!(control.snapshot().root_responsibilities, 2);
     assert!(running.resolve());
     assert_eq!(control.snapshot().root_responsibilities, 1);
@@ -584,7 +380,7 @@ async fn cancellation_is_first_wins_downward_and_has_no_lost_subscription() {
         Err(WorkError::Cancelled(_))
     ));
     assert!(matches!(
-        a.scope().try_acquire(Stage::Preparation),
+        a.scope().track_stage(Stage::Preparation),
         Err(WorkError::Cancelled(_))
     ));
 }
@@ -629,10 +425,6 @@ async fn cloned_cancellation_requester_is_first_wins_and_downward_only() {
     );
     assert_eq!(parent.owner.scope().cancellation().unwrap().reason(), None);
     assert_eq!(sibling.scope().cancellation().unwrap().reason(), None);
-
-    let permit = control.next_control().unwrap();
-    assert_eq!(permit.scope().id(), target.scope().id());
-    assert!(permit.intents().contains(ControlIntent::Cancel));
 }
 
 #[test]
@@ -734,7 +526,7 @@ fn cancellation_requester_neither_releases_nor_retains_responsibility() {
     let control = control();
     let work = root(&control, WorkClass::Query);
     let requester = work.owner.cancellation_requester();
-    let execution = work.owner.scope().try_acquire(Stage::Execution).unwrap();
+    let execution = work.owner.scope().track_stage(Stage::Execution).unwrap();
     let obligation = work
         .owner
         .scope()
@@ -759,7 +551,6 @@ fn cancellation_requester_neither_releases_nor_retains_responsibility() {
     assert!(obligation.resolve());
     work.owner.complete();
     work.business.release();
-    drain_control(&control);
     assert_eq!(control.snapshot().root_responsibilities, 0);
     assert_eq!(
         requester.request(CancellationReason::Requested),
@@ -768,47 +559,11 @@ fn cancellation_requester_neither_releases_nor_retains_responsibility() {
 }
 
 #[tokio::test]
-async fn waiting_entries_and_bytes_are_bounded_and_drop_returns_unreceived_grants() {
-    let control = control();
-    let mv = root(&control, WorkClass::MaterializedView);
-    let children = (0..6).map(|_| child(&mv.owner.scope())).collect::<Vec<_>>();
-    let pending = children[..4]
-        .iter()
-        .map(|child| request(&child.scope()))
-        .collect::<Vec<_>>();
-    assert_eq!(control.snapshot().execution, 2);
-    assert!(matches!(
-        children[4].scope().acquire(StageRequest {
-            stage: Stage::Execution,
-            retained_bytes: 1
-        }),
-        Err(WorkError::Capacity("waiting entries"))
-    ));
-    drop(pending);
-    assert_eq!(control.snapshot().execution, 0);
-    assert_eq!(control.snapshot().waiting_bytes, 0);
-    assert!(matches!(
-        children[4].scope().acquire(StageRequest {
-            stage: Stage::Execution,
-            retained_bytes: 257
-        }),
-        Err(WorkError::Capacity("waiting bytes"))
-    ));
-    let mut pending = request(&children[5].scope());
-    children[5].cancel(CancellationReason::Requested);
-    assert!(matches!(
-        poll(&mut pending),
-        Poll::Ready(Err(WorkError::Cancelled(_)))
-    ));
-    assert_eq!(control.snapshot().execution, 0);
-}
-
-#[tokio::test]
 async fn grant_receipt_racing_cancellation_returns_capacity_exactly_once() {
     let control = control();
     for _ in 0..64 {
         let work = root(&control, WorkClass::Query);
-        let mut admission = request(&work.owner.scope());
+        let mut admission = work.owner.scope().admit_query().unwrap();
         let barrier = Barrier::new(2);
         std::thread::scope(|threads| {
             threads.spawn(|| {
@@ -829,10 +584,9 @@ async fn grant_receipt_racing_cancellation_returns_capacity_exactly_once() {
                 ),
             }
         });
-        assert_eq!(control.snapshot().execution, 0);
+        assert_eq!(control.snapshot().admitted_queries, 0);
         work.owner.complete();
         work.business.release();
-        drain_control(&control);
     }
     assert_eq!(control.snapshot().root_responsibilities, 0);
 }
@@ -846,7 +600,7 @@ fn stage_capability_and_resource_authority_are_bound_to_the_exact_scope() {
     let a = root(&control, WorkClass::Query);
     let b = root(&control, WorkClass::Query);
     let c = root(&foreign, WorkClass::Query);
-    let permit = a.owner.scope().try_acquire(Stage::Preparation).unwrap();
+    let permit = a.owner.scope().track_stage(Stage::Preparation).unwrap();
     assert_eq!(
         permit.check(&b.owner.scope(), Stage::Preparation),
         Err(WorkError::ForeignAuthority)
@@ -856,7 +610,7 @@ fn stage_capability_and_resource_authority_are_bound_to_the_exact_scope() {
         Err(WorkError::Conflict)
     );
     assert!(matches!(
-        a.owner.scope().try_acquire(Stage::Preparation),
+        a.owner.scope().track_stage(Stage::Preparation),
         Err(WorkError::AlreadyAdmitted)
     ));
     assert!(matches!(
@@ -906,7 +660,7 @@ fn commit_wait_releases_execution_but_keeps_output_and_business_responsibility()
     let control = control();
     let work = root(&control, WorkClass::MaterializedView);
     let query = child(&work.owner.scope());
-    let execution = query.scope().try_acquire(Stage::Execution).unwrap();
+    let execution = query.scope().track_stage(Stage::Execution).unwrap();
     let mut reserve = control
         .resources()
         .unwrap()
@@ -975,10 +729,16 @@ async fn data_saturation_and_cancellation_preserve_control_progress_and_memory()
         .reserve(&works[0].owner.scope(), 112, ResourceClass::Data)
         .unwrap();
     let data = reserve.charge(112).unwrap();
+    let views = works
+        .iter()
+        .map(|work| work.owner.scope().cancellation().unwrap())
+        .collect::<Vec<_>>();
     for work in &works {
         work.owner.cancel(CancellationReason::Requested);
     }
-    assert_eq!(control.snapshot().control_ready, 2);
+    for view in views {
+        assert_eq!(view.cancelled().await, CancellationReason::Requested);
+    }
     assert!(matches!(
         control
             .resources()
@@ -993,20 +753,6 @@ async fn data_saturation_and_cancellation_preserve_control_progress_and_memory()
         .unwrap();
     let control_bytes = control_reserve.charge(16).unwrap();
     assert_eq!(control.resources().unwrap().snapshot().held_bytes(), 128);
-    let first = control.next_control().unwrap();
-    let second = control.next_control().unwrap();
-    assert!(control.next_control().is_none());
-    let retried = first.scope().id();
-    drop(first);
-    second.acknowledge();
-    let mut seen = Vec::new();
-    while let Some(work) = control.next_control() {
-        assert!(work.intents().contains(ControlIntent::Cancel));
-        seen.push(work.scope().id());
-        work.acknowledge();
-    }
-    assert_eq!(seen.len(), 4);
-    assert!(seen.contains(&retried));
     assert_eq!(control.resources().unwrap().snapshot().data_used_bytes, 112);
     drop((data, reserve, control_bytes, control_reserve));
     for work in works {
@@ -1026,7 +772,12 @@ async fn allocation_waiter_wakes_on_real_release_and_cancel() {
         .reserve(&a.owner.scope(), 112, ResourceClass::Data)
         .unwrap();
     let scope = b.owner.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 16, ResourceClass::Data));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        16,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     assert_eq!(control.snapshot().resource_waiters, 1);
     b.owner.cancel(CancellationReason::Requested);
@@ -1035,14 +786,24 @@ async fn allocation_waiter_wakes_on_real_release_and_cancel() {
     assert_eq!(authority.snapshot().held_bytes(), 112);
     let c = root(&control, WorkClass::Query);
     let scope = c.owner.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 16, ResourceClass::Data));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        16,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     drop(reserve);
     waiting.await.unwrap();
     assert_eq!(control.snapshot().resource_waiters, 0);
     assert!(matches!(
         authority
-            .wait_for_capacity(&scope, 113, ResourceClass::Data)
+            .wait_for_capacity(
+                &scope,
+                113,
+                ResourceClass::Data,
+                Instant::now() + Duration::from_secs(30)
+            )
             .await,
         Err(WorkError::Capacity(_))
     ));
@@ -1054,7 +815,7 @@ fn stale_obligation_handle_cannot_resolve_a_new_generation() {
     let work = root(&control, WorkClass::Query);
     let scope = work.owner.scope();
     let old = scope
-        .register_obligation(key(1), ObligationKind::UnknownCreate)
+        .register_obligation(key(1), ObligationKind::ExternalCompletion)
         .unwrap();
     assert!(matches!(
         scope.register_obligation(key(1), ObligationKind::RunningWork),
@@ -1062,11 +823,11 @@ fn stale_obligation_handle_cannot_resolve_a_new_generation() {
     ));
     assert!(old.resolve());
     let new = scope
-        .register_obligation(key(1), ObligationKind::UnknownCreate)
+        .register_obligation(key(1), ObligationKind::ExternalCompletion)
         .unwrap();
     assert!(!old.resolve());
     assert_eq!(old.observe_usage(0), Err(WorkError::Released));
-    assert_eq!(control.snapshot().unknown_creates, 1);
+    assert_eq!(control.snapshot().obligations, 1);
     new.resolve();
 }
 
@@ -1076,13 +837,12 @@ fn owner_drop_or_handoff_does_not_erase_unresolved_responsibility() {
     let work = root(&control, WorkClass::Query);
     let scope = work.owner.scope();
     let unknown = scope
-        .register_obligation(key(1), ObligationKind::UnknownCreate)
+        .register_obligation(key(1), ObligationKind::ExternalCompletion)
         .unwrap();
     let owner = work.owner.handoff().unwrap();
     assert_eq!(control.snapshot().scopes[0].handoffs, 1);
     drop(owner);
     work.business.release();
-    drain_control(&control);
     assert_eq!(control.snapshot().scopes[0].owner, OwnerState::Orphaned);
     let owner = control.adopt(scope.id()).unwrap();
     assert!(matches!(
@@ -1097,19 +857,14 @@ fn owner_drop_or_handoff_does_not_erase_unresolved_responsibility() {
 
 #[test]
 fn closing_admission_and_releasing_business_do_not_free_root_responsibility() {
-    let mut limits = config();
-    limits.root_limit = 1;
-    limits.business_limit = 1;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
+    let control = control();
     let work = root(&control, WorkClass::Query);
     work.business.release();
     assert_eq!(control.snapshot().businesses, 0);
-    assert!(matches!(
-        control.try_begin_root(WorkRequest::new(WorkClass::Query)),
-        Err(WorkError::Capacity("root responsibilities"))
-    ));
+    let another = root(&control, WorkClass::Query);
+    assert_eq!(control.snapshot().root_responsibilities, 2);
+    another.business.release();
+    another.owner.complete();
     control.close_admission();
     assert!(matches!(
         control.try_begin_root(WorkRequest::new(WorkClass::Query)),
@@ -1151,14 +906,14 @@ fn supervisor_recovers_an_existing_obligation_without_reopening_work() {
     let work = root(&control, WorkClass::Query);
     let scope = work.owner.scope();
     let unknown = scope
-        .register_obligation(key(1), ObligationKind::UnknownCreate)
+        .register_obligation(key(1), ObligationKind::ExternalCompletion)
         .unwrap();
     drop(unknown);
     work.owner.complete();
     work.business.release();
     let reporter = control.recover_obligation(scope.id(), key(1)).unwrap();
     assert_eq!(scope.check(), Err(WorkError::Released));
-    assert_eq!(control.snapshot().unknown_creates, 1);
+    assert_eq!(control.snapshot().obligations, 1);
     reporter.mark_current_unknown().unwrap();
     reporter.resolve();
     assert_eq!(control.snapshot().root_responsibilities, 0);
@@ -1166,115 +921,6 @@ fn supervisor_recovers_an_existing_obligation_without_reopening_work() {
         control.recover_obligation(scope.id(), key(1)),
         Err(WorkError::Released)
     ));
-}
-
-#[test]
-fn scope_and_obligation_metadata_stay_bounded() {
-    let mut limits = config();
-    limits.scope_records_limit = 8;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    let work = root(&control, WorkClass::MaterializedView);
-    let children = (0..7)
-        .map(|_| child(&work.owner.scope()))
-        .collect::<Vec<_>>();
-    assert!(matches!(
-        work.owner.scope().child(WorkRequest::new(WorkClass::Query)),
-        Err(WorkError::Capacity("scope records"))
-    ));
-    let mut records = Vec::new();
-    for index in 0..16 {
-        records.push(
-            work.owner
-                .scope()
-                .register_obligation(key(index), ObligationKind::ExternalCompletion)
-                .unwrap(),
-        );
-    }
-    assert!(matches!(
-        work.owner
-            .scope()
-            .register_obligation(key(20), ObligationKind::RunningWork),
-        Err(WorkError::Capacity("obligation records"))
-    ));
-    records.pop().unwrap().resolve();
-    work.owner
-        .scope()
-        .register_obligation(key(20), ObligationKind::RunningWork)
-        .unwrap();
-    for child in children {
-        child.complete();
-    }
-    assert_eq!(control.snapshot().scopes.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn stage_capacity_timeout_does_not_cancel_unlimited_logical_work() {
-    let control = control();
-    let work = root(&control, WorkClass::Query);
-    let blocker = root(&control, WorkClass::MaterializedView);
-    let other = child(&blocker.owner.scope());
-    let first = blocker.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let second = other.scope().try_acquire(Stage::Execution).unwrap();
-    let scope = work.owner.scope();
-    let mut waiting = request(&scope);
-    assert!(poll(&mut waiting).is_pending());
-    tokio::time::advance(Duration::from_secs(29)).await;
-    assert!(poll(&mut waiting).is_pending());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(waiting.await.err(), Some(WorkError::CapacityWaitTimeout));
-    assert_eq!(scope.check(), Ok(()));
-    assert_eq!(scope.cancellation().unwrap().reason(), None);
-    let snapshot = control.snapshot();
-    assert_eq!(
-        (
-            snapshot.execution,
-            snapshot.admission_records,
-            snapshot.waiting_bytes
-        ),
-        (2, 0, 0)
-    );
-    drop((first, second));
-    drop(request(&scope).await.unwrap());
-}
-
-#[tokio::test(start_paused = true)]
-async fn stage_dispatch_does_not_grant_an_expired_unpolled_request() {
-    let mut limits = config();
-    limits.capacity_wait_timeout = Duration::from_secs(2);
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    let blocker = root(&control, WorkClass::Query);
-    let other = child(&blocker.owner.scope());
-    let work = root(&control, WorkClass::Query);
-    let first = blocker.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let second = other.scope().try_acquire(Stage::Execution).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let waiting = request(&work.owner.scope());
-    assert_eq!(control.next_deadline(), Some(deadline));
-    tokio::time::advance(Duration::from_secs(2)).await;
-    drop(first);
-    assert_eq!(control.snapshot().execution, 1);
-    assert_eq!(waiting.await.err(), Some(WorkError::CapacityWaitTimeout));
-    assert_eq!(work.owner.scope().check(), Ok(()));
-    drop(second);
-}
-
-#[tokio::test(start_paused = true)]
-async fn grant_unreceived_at_wait_deadline_is_returned_once() {
-    let control = control();
-    let work = root(&control, WorkClass::Query);
-    let waiting = request(&work.owner.scope());
-    assert_eq!(control.snapshot().execution, 1);
-    tokio::time::advance(Duration::from_secs(30)).await;
-    control.expire_deadlines();
-    assert_eq!(control.snapshot().execution, 0);
-    assert_eq!(waiting.await.err(), Some(WorkError::CapacityWaitTimeout));
-    assert_eq!(control.snapshot().execution, 0);
-    assert!(control.next_control().is_none());
-    assert_eq!(work.owner.scope().cancellation().unwrap().reason(), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1287,7 +933,12 @@ async fn resource_wait_timeout_is_absolute_despite_repeated_capacity_notificatio
         .reserve(&blocker.owner.scope(), 112, ResourceClass::Data)
         .unwrap();
     let scope = work.owner.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Data));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     for _ in 0..2 {
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -1305,7 +956,12 @@ async fn resource_wait_timeout_is_absolute_despite_repeated_capacity_notificatio
     assert_eq!(authority.snapshot().held_bytes(), 112);
     drop(memory);
     authority
-        .wait_for_capacity(&scope, 1, ResourceClass::Data)
+        .wait_for_capacity(
+            &scope,
+            1,
+            ResourceClass::Data,
+            Instant::now() + Duration::from_secs(30),
+        )
         .await
         .unwrap();
 }
@@ -1333,7 +989,12 @@ async fn resource_wait_uses_the_earlier_inherited_query_deadline() {
         .reserve(&blocker.owner.scope(), 112, ResourceClass::Data)
         .unwrap();
     let scope = query.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Data));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     tokio::time::advance(Duration::from_secs(3)).await;
     assert_eq!(
@@ -1355,7 +1016,12 @@ async fn cleanup_capacity_wait_is_bounded_even_when_data_work_is_cancelled() {
         .reserve(&blocker.owner.scope(), 16, ResourceClass::Control)
         .unwrap();
     let scope = work.owner.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Control));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Control,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     tokio::time::advance(Duration::from_secs(30)).await;
     assert_eq!(waiting.await, Err(WorkError::CapacityWaitTimeout));
@@ -1364,7 +1030,6 @@ async fn cleanup_capacity_wait_is_bounded_even_when_data_work_is_cancelled() {
         Some(CancellationReason::Requested)
     );
     assert_eq!(authority.snapshot().control_reserved_bytes, 16);
-    assert!(control.next_control().is_some());
     drop(memory);
 }
 
@@ -1390,7 +1055,12 @@ async fn cleanup_capacity_can_become_available_after_inherited_deadline_expires(
         Err(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
     );
 
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Control));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Control,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     assert_eq!(control.snapshot().resource_waiters, 1);
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -1411,11 +1081,7 @@ async fn cleanup_capacity_can_become_available_after_inherited_deadline_expires(
 
 #[tokio::test(start_paused = true)]
 async fn cleanup_capacity_uses_its_full_independent_timeout_after_parent_deadline() {
-    let mut limits = config();
-    limits.capacity_wait_timeout = Duration::from_secs(2);
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
+    let control = control();
     let blocker = root(&control, WorkClass::Query);
     let work = control
         .try_begin_root(WorkRequest {
@@ -1435,7 +1101,12 @@ async fn cleanup_capacity_uses_its_full_independent_timeout_after_parent_deadlin
         Err(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
     );
 
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Control));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Control,
+        Instant::now() + Duration::from_secs(2),
+    ));
     assert!(poll(&mut waiting).is_pending());
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(poll(&mut waiting).is_pending());
@@ -1468,8 +1139,12 @@ async fn resource_wait_registration_is_unique_under_concurrent_polling() {
             .map(|_| {
                 threads.spawn(|| {
                     let _runtime = runtime.enter();
-                    let mut waiting =
-                        Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Data));
+                    let mut waiting = Box::pin(authority.wait_for_capacity(
+                        &scope,
+                        1,
+                        ResourceClass::Data,
+                        Instant::now() + Duration::from_secs(30),
+                    ));
                     start.wait();
                     let outcome = poll(&mut waiting);
                     // Keep the winning registration alive until both calls have polled.
@@ -1502,9 +1177,9 @@ async fn resource_wait_registration_is_unique_under_concurrent_polling() {
             .count(),
         1
     );
-    assert_eq!(control.snapshot().waiting_records, 0);
+    assert_eq!(control.snapshot().queued_queries, 0);
     assert_eq!(control.snapshot().resource_waiters, 0);
-    assert_eq!(control.snapshot().peak_waiting_records, 1);
+    assert_eq!(control.snapshot().peak_queued_queries, 0);
     assert_eq!(authority.snapshot().held_bytes(), 112);
     drop(memory);
 }
@@ -1522,20 +1197,22 @@ async fn distinct_resource_classes_have_distinct_bounded_registrations() {
         .reserve(&blocker.owner.scope(), 16, ResourceClass::Control)
         .unwrap();
     let scope = work.owner.scope();
-    let mut data_wait = Box::pin(authority.wait_for_capacity(&scope, 100, ResourceClass::Data));
-    let mut control_wait =
-        Box::pin(authority.wait_for_capacity(&scope, 10, ResourceClass::Control));
+    let mut data_wait = Box::pin(authority.wait_for_capacity(
+        &scope,
+        100,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
+    let mut control_wait = Box::pin(authority.wait_for_capacity(
+        &scope,
+        10,
+        ResourceClass::Control,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut data_wait).is_pending());
     assert!(poll(&mut control_wait).is_pending());
     let snapshot = control.snapshot();
-    assert_eq!(
-        (
-            snapshot.resource_waiters,
-            snapshot.waiting_records,
-            snapshot.waiting_bytes
-        ),
-        (2, 2, 0)
-    );
+    assert_eq!((snapshot.resource_waiters, snapshot.queued_queries), (2, 0));
     let pending = snapshot
         .scopes
         .iter()
@@ -1552,95 +1229,71 @@ async fn distinct_resource_classes_have_distinct_bounded_registrations() {
     );
     assert_eq!(authority.snapshot().held_bytes(), 128);
     drop((data_wait, control_wait));
-    assert_eq!(control.snapshot().waiting_records, 0);
-    let mut replacement = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Data));
+    assert_eq!(control.snapshot().queued_queries, 0);
+    let mut replacement = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut replacement).is_pending());
     drop(replacement);
-    assert_eq!(control.snapshot().waiting_records, 0);
+    assert_eq!(control.snapshot().queued_queries, 0);
     drop((data, cleanup));
 }
 
 #[tokio::test]
-async fn stage_and_resource_waits_share_one_global_entry_limit() {
-    let control = control();
+async fn resource_waits_do_not_consume_statement_queue_entries() {
+    let mut limits = config();
+    limits.query_concurrency_limit = 1;
+    limits.waiting_limit = 1;
+    let control = WorkloadControl::try_new_split(limits, resources())
+        .unwrap()
+        .owner;
     let blocker = root(&control, WorkClass::Query);
-    let blocking_child = child(&blocker.owner.scope());
-    let first_execution = blocker.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let second_execution = blocking_child
-        .scope()
-        .try_acquire(Stage::Execution)
-        .unwrap();
+    let permit = blocker.owner.scope().admit_query().unwrap().await.unwrap();
+    let waiting = root(&control, WorkClass::Query);
+    let statement = waiting.owner.scope().admit_query().unwrap();
     let authority = control.resources().unwrap();
     let memory = authority
         .reserve(&blocker.owner.scope(), 112, ResourceClass::Data)
         .unwrap();
-    let stage_parent = root(&control, WorkClass::MaterializedView);
-    let stage_children = (0..3)
-        .map(|_| child(&stage_parent.owner.scope()))
-        .collect::<Vec<_>>();
-    let mut stages = stage_children[..2]
+    let children: Vec<_> = (0..4).map(|_| child(&blocker.owner.scope())).collect();
+    let scopes: Vec<_> = children.iter().map(|child| child.scope()).collect();
+    let mut resources: Vec<_> = scopes
         .iter()
-        .map(|work| request(&work.scope()))
-        .collect::<Vec<_>>();
-    let owners = (0..3)
-        .map(|_| root(&control, WorkClass::Query))
-        .collect::<Vec<_>>();
-    let scopes = owners
-        .iter()
-        .map(|work| work.owner.scope())
-        .collect::<Vec<_>>();
-    let mut waits = scopes[..2]
-        .iter()
-        .map(|scope| Box::pin(authority.wait_for_capacity(scope, 1, ResourceClass::Data)))
-        .collect::<Vec<_>>();
-    for waiting in &mut waits {
-        assert!(poll(waiting).is_pending());
+        .map(|scope| {
+            Box::pin(authority.wait_for_capacity(
+                scope,
+                1,
+                ResourceClass::Data,
+                Instant::now() + Duration::from_secs(30),
+            ))
+        })
+        .collect();
+    assert!(
+        resources
+            .iter_mut()
+            .all(|waiting| poll(waiting).is_pending())
+    );
+    assert_eq!(control.snapshot().resource_waiters, 4);
+    assert_eq!(control.snapshot().queued_queries, 1);
+    drop(permit);
+    let grant = statement.await.unwrap();
+    assert_eq!(control.snapshot().queued_queries, 0);
+    drop(memory);
+    for request in resources {
+        request.await.unwrap();
     }
-    let snapshot = control.snapshot();
-    assert_eq!(
-        (
-            snapshot.admission_records,
-            snapshot.resource_waiters,
-            snapshot.waiting_records
-        ),
-        (2, 2, 4)
-    );
-    assert_eq!(snapshot.waiting_bytes, 64);
-    assert!(matches!(
-        stage_children[2].scope().acquire(StageRequest {
-            stage: Stage::Execution,
-            retained_bytes: 32
-        }),
-        Err(WorkError::Capacity("waiting entries"))
-    ));
-    assert_eq!(
-        authority
-            .wait_for_capacity(&scopes[2], 1, ResourceClass::Data)
-            .await,
-        Err(WorkError::Capacity("waiting entries"))
-    );
-    drop(stages.remove(0));
-    let mut replacement = Box::pin(authority.wait_for_capacity(&scopes[2], 1, ResourceClass::Data));
-    assert!(poll(&mut replacement).is_pending());
-    waits.push(replacement);
-    assert_eq!(control.snapshot().waiting_records, 4);
-    drop(waits.remove(0));
-    stages.push(request(&stage_children[2].scope()));
-    assert_eq!(control.snapshot().waiting_records, 4);
-    assert_eq!(control.snapshot().peak_waiting_records, 4);
-    assert_eq!(authority.snapshot().held_bytes(), 112);
-    drop((stages, waits));
-    let snapshot = control.snapshot();
-    assert_eq!(
-        (
-            snapshot.waiting_records,
-            snapshot.waiting_bytes,
-            snapshot.resource_waiters
-        ),
-        (0, 0, 0)
-    );
-    assert_eq!(snapshot.execution, 2);
-    drop((memory, first_execution, second_execution));
+    for child in children {
+        child.complete();
+    }
+    drop(grant);
+    for original in [blocker, waiting] {
+        original.owner.complete();
+        original.business.release();
+    }
+    assert_eq!(control.snapshot().root_responsibilities, 0);
 }
 
 #[tokio::test]
@@ -1654,7 +1307,12 @@ async fn pending_resource_wait_retains_completed_scope_until_future_drop() {
     let parent = root(&control, WorkClass::MaterializedView);
     let query = child(&parent.owner.scope());
     let scope = query.scope();
-    let mut waiting = Box::pin(authority.wait_for_capacity(&scope, 1, ResourceClass::Data));
+    let mut waiting = Box::pin(authority.wait_for_capacity(
+        &scope,
+        1,
+        ResourceClass::Data,
+        Instant::now() + Duration::from_secs(30),
+    ));
     assert!(poll(&mut waiting).is_pending());
     query.complete();
     parent.owner.complete();
@@ -1671,7 +1329,7 @@ async fn pending_resource_wait_retains_completed_scope_until_future_drop() {
     drop(waiting);
     let snapshot = control.snapshot();
     assert_eq!(
-        (snapshot.root_responsibilities, snapshot.waiting_records),
+        (snapshot.root_responsibilities, snapshot.resource_waiters),
         (1, 0)
     );
     assert!(!snapshot.scopes.iter().any(|node| node.id == scope.id()));
@@ -1722,4 +1380,53 @@ fn result_observation_uses_original_authority_and_keeps_alias_retention_visible(
     assert_eq!(observed.result_capacity_snapshot().held_positions[3], 1);
     drop(alias);
     assert_eq!(observed.result_capacity_snapshot().held_positions, [0; 4]);
+}
+
+#[test]
+fn tracked_children_and_unpolled_roots_are_released_by_their_real_owners() {
+    let control = control();
+    let work = root(&control, WorkClass::Query);
+    let pending: Vec<_> = (0..64)
+        .map(|_| {
+            control
+                .begin_query_root(WorkRequest::new(WorkClass::Query))
+                .unwrap()
+        })
+        .collect();
+    let children: Vec<_> = (0..64).map(|_| child(&work.owner.scope())).collect();
+    let ongoing: Vec<_> = children
+        .iter()
+        .enumerate()
+        .map(|(i, child)| {
+            child
+                .scope()
+                .register_obligation(key(i as u8), ObligationKind::RunningWork)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(control.snapshot().obligations, 64);
+    assert_eq!(control.snapshot().root_responsibilities, 65);
+    for waiting in pending {
+        waiting.owner.complete();
+    }
+    work.owner.cancel(CancellationReason::Requested);
+    work.business.release();
+    work.owner.complete();
+    for child in children {
+        assert!(matches!(
+            child.scope().check(),
+            Err(WorkError::Cancelled(_))
+        ));
+        child.complete();
+    }
+    assert_eq!(control.snapshot().root_responsibilities, 1);
+    for entry in ongoing {
+        assert!(entry.end_remote_tracking_unknown());
+    }
+    let final_state = control.snapshot();
+    assert_eq!(
+        final_state.obligation_endings.tracking_ended_remote_unknown,
+        64
+    );
+    assert_eq!(final_state.root_responsibilities, 0);
 }

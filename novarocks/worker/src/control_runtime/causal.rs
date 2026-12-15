@@ -1657,14 +1657,7 @@ impl TaskCausalInbox {
         stage: &ScopePublicationsDrained<'_>,
         route: crate::task_proposal_ingress::PairRoute,
         ordinal: usize,
-    ) -> Result<
-        Option<
-            novarocks_execution_types::RetainedTaskSource<
-                novarocks_execution::runtime::task::ExecutionFailure,
-            >,
-        >,
-        CausalError,
-    > {
+    ) -> Result<Option<novarocks_execution::runtime::task::ExecutionFailure>, CausalError> {
         self.validate_failure_target(stage)?;
         self.ingress.fail();
         self.ingress

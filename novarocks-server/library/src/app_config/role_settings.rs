@@ -334,16 +334,6 @@ pub(crate) fn apply_runtime_and_state(
         "control-worker-threads" => control_worker_threads: "Count",
     });
     settings!("novarocks.runtime.coordinator-workload.", runtime.coordinator_workload, Coordinator, {
-        "concurrency-limit" => concurrency_limit: "Count",
-        "waiting-limit" => waiting_limit: "Count",
-        "capacity-wait-timeout-ms" => capacity_wait_timeout_ms: "Milliseconds",
-        "unknown-creates-limit" => unknown_creates_limit: "Count",
-        "scope-records-limit" => scope_records_limit: "Count",
-        "joint-progress-turn-budget" => joint_progress_turn_budget: "Count",
-        "retired-backing-recheck-ms" => retired_backing_recheck_ms: "Milliseconds",
-        "obligation-records-limit" => obligation_records_limit: "Count",
-        "control-inflight-limit" => control_inflight_limit: "Count",
-        "control-ready-limit" => control_ready_limit: "Count",
         "logical-participation-admission-issue-capacity" => logical_participation_admission_issue_capacity: "Count",
         "logical-participation-establish-capacity" => logical_participation_establish_capacity: "Count",
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
@@ -411,7 +401,28 @@ pub(crate) fn apply_runtime_and_state(
     project_memory(input, runtime, process_bound, private_memory)?;
 
     if input.role() == ClusterRole::Coordinator {
-        apply_query_history(input, &mut runtime.coordinator_workload.query_history)?;
+        let workload = &mut runtime.coordinator_workload;
+        for (key, limit) in [
+            (
+                "query.max-concurrent-queries",
+                &mut workload.concurrency_limit,
+            ),
+            ("query.max-queued-queries", &mut workload.waiting_limit),
+        ] {
+            let declaration = public_declaration(key);
+            if let Some(value) = input.take_public(declaration)? {
+                let reason = "Expected a statement count between 1 and 2147483647";
+                let parsed: i32 = scalar(input, &value, reason)?;
+                if parsed <= 0 {
+                    return Err(invalid(input, &value, reason).into());
+                }
+                *limit = parsed as usize;
+                public_record(input, key, &value, *limit, declaration.description);
+            } else {
+                public_default(input, key, *limit, declaration.description);
+            }
+        }
+        apply_query_history(input, &mut workload.query_history)?;
     }
 
     let mut state_limits = StateStoreLimitOverrides::default();

@@ -15,11 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One admitted holder and its retained source node owe independent exits.
-//! Both markers retain the same Work/report; neither issues another obligation
-//! or acknowledges consumers. Shared domain handles use their canonical node.
-//! Other typed shared owners still need their author-owned retention boundary;
-//! this custodian is not an arbitrary error-graph or resource-alias tracer.
+//! An original failure node owns the source report through its last alias.
+//! The real exit and the consumers of the report advance independently.
 
 mod retirement_notice;
 
@@ -43,22 +40,16 @@ use novarocks_execution::runtime::{
     task::ExecutionFailure,
 };
 use novarocks_execution_types::{
-    RetainedTaskSource, SourceRetentionCapability, TaskFailurePhase, TaskIdentity,
+    SourceRetentionCapability, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Leg {
-    Holder,
-    SourceNode,
-}
 #[derive(Default)]
 struct Exits {
     authority: Option<ExitObligation>,
     bound: bool,
     source_phase: Option<TaskFailurePhase>,
-    holder: bool,
     source_node: bool,
     unresolved: bool,
     failure_pending: bool,
@@ -109,14 +100,12 @@ pub(crate) struct SourcePermit {
 }
 struct Marker {
     custody: SourceCustody,
-    leg: Leg,
 }
 impl std::fmt::Debug for Marker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Formatting a source must not acquire its own exit-state lock.
         f.debug_struct("OriginalSourceCapture")
             .field("task", &self.custody.0.task)
-            .field("leg", &self.leg)
             .finish()
     }
 }
@@ -616,28 +605,20 @@ impl SourceCustody {
             self.0.exits.lock().expect("source capture exits").authority = Some(authority);
         }
     }
-    fn capture_exited(&self, leg: Leg, unwinding: bool) {
+    fn capture_exited(&self, unwinding: bool) {
         let (authority, unresolved) = {
             let mut exits = self.0.exits.lock().expect("source capture exits");
             assert!(exits.bound, "only a bound source has capture markers");
             if unwinding {
                 exits.unresolved = true;
             } else {
-                match leg {
-                    Leg::Holder => exits.holder = true,
-                    Leg::SourceNode => exits.source_node = true,
-                }
+                exits.source_node = true;
             }
-            let authority = if exits.unresolved || (exits.holder && exits.source_node) {
-                exits.authority.take()
-            } else {
-                None
-            };
+            let authority = exits.authority.take();
             (authority, exits.unresolved)
         };
         if unresolved {
-            // Drop marks the same original Work unresolved. Neither the other
-            // marker nor a later normal drop may turn it into positive exit.
+            // A failed source destructor cannot prove actual exit.
             drop(authority);
             self.report_unresolved();
         } else if let Some(authority) = authority {
@@ -681,7 +662,7 @@ impl SourcePermit {
         mut self,
         original: ExecutionFailure,
         phase: TaskFailurePhase,
-    ) -> RetainedTaskSource<ExecutionFailure> {
+    ) -> ExecutionFailure {
         self.claim(phase);
         self.active = false;
         self.custody.start_claimed();
@@ -689,15 +670,8 @@ impl SourcePermit {
         // before retain. The original cause identity and typed facts stay intact.
         original.retain_source_lifetime(Box::new(Marker {
             custody: self.custody.clone(),
-            leg: Leg::SourceNode,
         }));
-        RetainedTaskSource::new(
-            original,
-            Box::new(Marker {
-                custody: self.custody.clone(),
-                leg: Leg::Holder,
-            }),
-        )
+        original
     }
 }
 impl Drop for SourcePermit {
@@ -720,8 +694,7 @@ impl Drop for SourcePermit {
 }
 impl Drop for Marker {
     fn drop(&mut self) {
-        self.custody
-            .capture_exited(self.leg, std::thread::panicking());
+        self.custody.capture_exited(std::thread::panicking());
     }
 }
 
@@ -858,7 +831,7 @@ mod tests {
             let detail = source.safe_detail();
             let retained = self.permit.take().unwrap().retain(source, phase);
             Arc::new(
-                AcceptedTaskConclusion::from_retained_source(
+                AcceptedTaskConclusion::with_original_failure(
                     AcceptedConclusion::new(
                         self.custody.0.task,
                         NonZeroU64::new(1).unwrap(),
@@ -969,7 +942,7 @@ mod tests {
         )
     }
     #[test]
-    fn the_last_accepted_arc_exits_both_real_capture_legs_without_consuming_its_report() {
+    fn the_last_accepted_arc_exits_the_original_source_without_consuming_its_report() {
         let mut f = fixture();
         let (source, dropped) = source(&f, false);
         let original_cause = source.cause() as *const _;
@@ -991,9 +964,9 @@ mod tests {
         drop(last);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
         let exits = f.custody.0.exits.lock().unwrap();
-        assert!(exits.holder && exits.source_node && !exits.unresolved);
+        assert!(exits.source_node && !exits.unresolved);
         drop(exits);
-        assert!(f.pending.0.load(Ordering::SeqCst) >= 2);
+        assert!(f.pending.0.load(Ordering::SeqCst) >= 1);
         f.finish();
     }
     #[test]
@@ -1005,7 +978,6 @@ mod tests {
         let accepted = f.accept(original, TaskFailurePhase::Execution);
         drop(accepted);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
-        assert!(f.custody.0.exits.lock().unwrap().holder);
         assert!(!f.custody.0.exits.lock().unwrap().source_node);
         assert_eq!(f.custody.phase(), ExitCustodyPhase::Started);
         assert!(!f.custody.actual_exit_ready().unwrap());
@@ -1014,7 +986,7 @@ mod tests {
         assert!(!f.custody.reusable());
         assert!(
             f.custody.report().consume(observer()).is_err(),
-            "holder-only exit has not filled the source report"
+            "a live source alias still holds the report"
         );
         assert_eq!(f.ledger.used(dimension()), 1);
         drop(old_alias);
@@ -1045,7 +1017,7 @@ mod tests {
             drop(accepted);
             assert_eq!(dropped.load(Ordering::SeqCst), 0);
             let exits = f.custody.0.exits.lock().unwrap();
-            assert!(exits.holder && !exits.source_node && !exits.unresolved);
+            assert!(!exits.source_node && !exits.unresolved);
             drop(exits);
             assert_eq!(f.custody.phase(), ExitCustodyPhase::Started);
             assert!(!f.custody.actual_exit_ready().unwrap());
@@ -1126,7 +1098,7 @@ mod tests {
         let mut f = fixture();
         drop(f.permit.take());
         let exits = f.custody.0.exits.lock().unwrap();
-        assert!(!exits.bound && !exits.holder && !exits.source_node && !exits.unresolved);
+        assert!(!exits.bound && !exits.source_node && !exits.unresolved);
         assert_eq!(
             exits.source_phase, None,
             "an unused role has no source phase"
@@ -1196,12 +1168,11 @@ mod tests {
         );
     }
     #[test]
-    fn a_later_graph_panic_cannot_turn_an_already_exited_holder_into_positive_source_exit() {
+    fn a_panic_on_last_source_alias_prevents_positive_exit() {
         let mut f = ManuallyDrop::new(fixture());
         let (original, dropped) = source(&f, true);
         let old_alias = original.clone();
         drop(f.accept(original, TaskFailurePhase::Execution));
-        assert!(f.custody.0.exits.lock().unwrap().holder);
         assert!(!f.custody.0.exits.lock().unwrap().source_node);
         let payload = catch_unwind(AssertUnwindSafe(|| drop(old_alias))).unwrap_err();
         let _retained_panic = ManuallyDrop::new(payload);
@@ -1212,25 +1183,23 @@ mod tests {
         assert_eq!(f.ledger.used(dimension()), 1);
     }
     #[test]
-    fn unwinding_holder_exit_remains_unknown_even_if_the_graph_later_exits_normally() {
-        let mut f = ManuallyDrop::new(fixture());
+    fn unwind_before_last_alias_keeps_the_source_until_its_actual_exit() {
+        let mut f = fixture();
         let (original, dropped) = source(&f, false);
-        let old_alias = original.clone();
+        let alias = original.clone();
         let accepted = f.accept(original, TaskFailurePhase::Execution);
-        let payload = catch_unwind(AssertUnwindSafe(move || {
-            let _held = accepted;
-            panic!("injected source holder unwind");
-        }))
-        .unwrap_err();
-        let _retained_panic = ManuallyDrop::new(payload);
-        assert_eq!(f.custody.phase(), ExitCustodyPhase::Unresolved);
-        drop(old_alias);
+        assert!(
+            catch_unwind(AssertUnwindSafe(move || {
+                let _held = accepted;
+                panic!("injected receiver unwind");
+            }))
+            .is_err()
+        );
+        assert_eq!(f.custody.phase(), ExitCustodyPhase::Started);
+        assert!(!f.custody.actual_exit_ready().unwrap());
+        drop(alias);
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
-        assert!(!f.custody.0.exits.lock().unwrap().holder);
-        assert!(f.custody.0.exits.lock().unwrap().source_node);
-        assert!(!f.custody.try_retire().unwrap());
-        assert!(!f.custody.reusable());
-        assert!(f.custody.report().consume(observer()).is_err());
+        f.finish();
     }
     #[test]
     fn a_short_lock_claim_defers_runtime_start_until_the_original_source_is_retained() {

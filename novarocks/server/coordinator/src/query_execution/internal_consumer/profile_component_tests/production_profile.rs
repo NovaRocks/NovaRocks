@@ -236,9 +236,6 @@ async fn drive<F: Future>(
     let mut future = Box::pin(future);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-                &mut original.joint,
-            );
             metadata
                 .poll_actual_progress_continuing(&mut Context::from_waker(Waker::noop()))
                 .unwrap();
@@ -478,9 +475,6 @@ async fn run_original(scenario: Scenario) {
     let metadata = original.metadata.as_ref().unwrap().clone();
     watchdog("same positive original metadata Root", async {
         loop {
-            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-                &mut original.bootstrap.joint,
-            );
             if metadata
                 .poll_progress(&root.owner, &mut Context::from_waker(Waker::noop()))
                 .unwrap()
@@ -511,7 +505,7 @@ async fn run_original(scenario: Scenario) {
     assert!(description.matches_plan_seal(plan));
     let novarocks_query::api::PlanSeal::Version(version) = plan;
     let template = encoded.into_attempt_template(version);
-    original.stage = Some(StatementStageAdmission::new(root.owner.scope(), 0));
+    original.stage = Some(StatementStageAdmission::new(root.owner.scope()));
     let stage = original.stage.as_mut().unwrap();
     drive(
         "original metadata stage admission",
@@ -835,14 +829,12 @@ async fn finish_original_run(
     drop(metadata);
     let PreparedOriginalRecipeProcess {
         fixture,
-        joint,
         supervisor,
         clock,
         ..
     } = &mut original.bootstrap;
     drive_original_profile_source(
         fixture,
-        joint,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
@@ -902,16 +894,10 @@ async fn finish_original_run(
         root.owner.complete();
     }
     root.business.release();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-        &mut original.bootstrap.joint,
-    );
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     original.bootstrap.workload.close_admission();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-        &mut original.bootstrap.joint,
-    );
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     original
         .data

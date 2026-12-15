@@ -571,6 +571,8 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
     assert!(queued.planning.is_none());
     assert_eq!(queued.claimed, Some(fixture.at(1).wall_clock));
     assert_eq!(queued.queued, Duration::from_millis(5));
+    assert_eq!(queued.resource_group_wait, Duration::ZERO);
+    assert!(queued.admission.is_none());
     assert!(fixture.service.record_client_query_event(
         token,
         ClientQueryEvent::Admitted,
@@ -905,7 +907,7 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         Some(ClientQueryHistoryConfig::default()),
         WorkloadConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            waiting_limit: 1,
         },
     );
     let registration = fixture.post(None);
@@ -929,6 +931,35 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert!(futures::poll!(&mut next).is_pending());
     assert_eq!(fixture.workload.snapshot().queued_queries, 1);
 
+    let group = novarocks_workload_control::ResourceGroup::Global;
+    let queued = fixture.observe(&waiting, 2);
+    let facts = queued.admission.as_ref().unwrap();
+    assert_eq!(facts.group(), group);
+    assert!(facts.queued_at().is_some());
+    assert!(facts.dequeued_at().is_none());
+    assert!(
+        fixture
+            .observe(&registration, 2)
+            .admission
+            .unwrap()
+            .granted_at()
+            .is_some()
+    );
+    let refused = fixture.post(None);
+    let third = fixture.session(&refused);
+    let outcome = fixture
+        .service
+        .begin_queued_governed_query_statement(third.token(), &admission, None, None, None)
+        .await;
+    assert!(
+        matches!(outcome,Err(crate::session_control::GovernedQueryStatementBeginError::Admission(novarocks_workload_control::WorkError::QueryQueueFull(g))) if g==group)
+    );
+    let refusal = fixture.observe(&refused, 2);
+    assert_eq!(refusal.admission.unwrap().group(), group);
+    assert_eq!(refusal.resource_group_wait, Duration::ZERO);
+    assert_eq!(fixture.workload.snapshot().queued_queries, 1);
+    drop(third);
+
     // A driver failure can return its session before the HTTP registry has
     // recorded the conclusion. This is still the original live statement.
     drop(owner);
@@ -945,6 +976,14 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
         .await
         .unwrap()
         .unwrap();
+    let duration = facts
+        .dequeued_at()
+        .unwrap()
+        .duration_since(facts.queued_at().unwrap());
+    assert_eq!(
+        fixture.observe(&waiting, 4000).resource_group_wait,
+        duration
+    );
     assert_eq!(fixture.observe(&registration, 4).error, Some(USER_CANCELED));
     assert_eq!(
         fixture.service.settle_client_query(
@@ -962,5 +1001,16 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .settle_client_query(&waiting, user_canceled(), fixture.at(6)),
         Some(user_canceled())
     );
+    let historical = fixture.observe(&waiting, 9000);
+    assert_eq!(historical.resource_group_wait, duration);
+    assert!(
+        historical
+            .admission
+            .as_ref()
+            .unwrap()
+            .released_at()
+            .is_some()
+    );
+    assert_eq!(historical.admission.unwrap().group(), group);
     assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
 }

@@ -1373,34 +1373,7 @@ impl StatementActionSource {
         self.stop();
         self.notify_root();
     }
-    pub(crate) fn background_geometry() -> super::background_source::BackgroundActionSourceGeometry
-    {
-        use novarocks_scalar_types::owned_resources::layout::arc_layout;
-        use std::alloc::Layout;
-        super::background_source::BackgroundActionSourceGeometry {
-            source: arc_layout(Layout::new::<Self>()).expect("actual common action Source"),
-            wake: arc_layout(Layout::new::<StatementActionWake>())
-                .expect("actual common action wake"),
-            failure: arc_layout(Layout::new::<StatementActionFailure>())
-                .expect("actual original failure"),
-            // Exact Arc<str> allocation made by the same background_failed author.
-            summary: arc_layout(
-                Layout::array::<u8>(super::background_source::BACKGROUND_FAILURE_DETAIL.len())
-                    .expect("actual background failure detail"),
-            )
-            .expect("actual background failure Arc"),
-            ready: Layout::new::<super::background_source::BackgroundActionReady>(),
-            receipt: Layout::new::<super::background_source::BackgroundActionReceipt>(),
-            custody: Layout::new::<super::background_source::BackgroundActionCustody>(),
-            mutex_backing: if cfg!(all(target_os = "macos", target_pointer_width = "64")) {
-                Layout::new::<(isize, [u8; 56])>()
-            } else if cfg!(target_os = "linux") {
-                Layout::new::<()>()
-            } else {
-                panic!("unsupported common action Source Mutex backing")
-            },
-        }
-    }
+
     pub(crate) fn is_settled(&self) -> bool {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).settled
     }
@@ -1553,7 +1526,6 @@ impl StatementProgressSlot {
     pub(crate) fn install(
         self: &Arc<Self>,
         control: QueryControlService,
-        source_slots: NonZeroUsize,
     ) -> Result<(), QueryControlError> {
         // Install is a serial pre-Ready composition step, not a hot replacement.
         if !self.accepting.load(Ordering::Acquire) {
@@ -1563,7 +1535,7 @@ impl StatementProgressSlot {
         if slot.is_some() {
             return Err(QueryControlError::StatementBusy);
         }
-        control.port.attach_statement_progress(self, source_slots)?;
+        control.port.attach_statement_progress(self)?;
         *slot = Some(control);
         drop(slot);
         self.notify();
@@ -1619,9 +1591,7 @@ impl StatementProgressSlot {
                 return Poll::Ready(());
             };
             cursor.after = Some(key);
-            if let Some(source) = source {
-                source.poll();
-            }
+            source.poll();
         }
         // Preserve the finite scan frontier. No event/empty prefix is treated
         // as evidence that later original sessions have no runnable action.
@@ -1695,41 +1665,7 @@ impl QueryControlService {
             pending,
         })
     }
-    pub fn statement_action_geometry() -> StatementProgressGeometry {
-        StatementProgressGeometry {
-            registry_record: std::alloc::Layout::new::<Option<Arc<StatementActionSource>>>(),
-            source: novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<StatementActionSource>(),
-            )
-            .expect("fixed source layout"),
-            wake: novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<StatementActionWake>(),
-            )
-            .expect("fixed wake layout"),
-            driver: novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<StatementProgressSlot>(),
-            )
-            .expect("fixed statement driver layout"),
-            observer: std::alloc::Layout::new::<StatementActionWaiter>(),
-            receipt: std::alloc::Layout::new::<StatementActionReceipt>(),
-            failure: novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<StatementActionFailure>(),
-            )
-            .expect("fixed source failure layout"),
-        }
-    }
 }
-#[derive(Clone, Copy, Debug)]
-pub struct StatementProgressGeometry {
-    pub registry_record: std::alloc::Layout,
-    pub source: std::alloc::Layout,
-    pub wake: std::alloc::Layout,
-    pub driver: std::alloc::Layout,
-    pub observer: std::alloc::Layout,
-    pub receipt: std::alloc::Layout,
-    pub failure: std::alloc::Layout,
-}
-
 pub struct BackgroundActionResultGuard<'a> {
     state: std::sync::MutexGuard<'a, StatementActionState>,
 }

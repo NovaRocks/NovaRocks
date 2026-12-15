@@ -361,11 +361,13 @@ pub struct CapacityUsageSnapshot<const N: usize> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CapacityDimensionsSnapshot<const N: usize> {
     pub used: [u64; N],
-    pub limits: [u64; N],
+    /// None means this dimension measures actual use without imposing a process limit.
+    pub limits: [Option<u64>; N],
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CapacityObservationError {
     OwnerIndexNotConfigured(DimensionId),
+    LimitNotConfigured(DimensionId),
     UnknownDimension(DimensionId),
     Poisoned,
     InventoryOverflow,
@@ -414,6 +416,18 @@ impl RuntimeLedger {
     ) -> Result<Self, RuntimeError> {
         Self::with_keyed_families_and_observation(limits, families, [], None, Default::default())
     }
+    pub fn with_measured_dimensions(
+        limits: ResourceVector,
+        families: impl IntoIterator<Item = (FamilyId, ResourceVector)>,
+        measured: impl IntoIterator<Item = DimensionId>,
+        history: Option<crate::history::HistoryCapture>,
+        observation: crate::observation::RuntimeObservation,
+    ) -> Result<Self, RuntimeError> {
+        let mut ledger = CapacityLedger::with_measured_dimensions(limits, measured)?;
+        ledger.configure_keyed_families(families)?;
+        Ok(Self::build(ledger, history, observation))
+    }
+
     pub fn with_keyed_families_and_observation(
         limits: ResourceVector,
         families: impl IntoIterator<Item = (FamilyId, ResourceVector)>,
@@ -779,7 +793,7 @@ impl RuntimeLedger {
                 .dimension_usage(dimension)
                 .ok_or(CapacityObservationError::UnknownDimension(dimension))?;
             used[index] = value;
-            limits[index] = limit;
+            limits[index] = limit.ok_or(CapacityObservationError::LimitNotConfigured(dimension))?;
         }
         Ok(Some(CapacityUsageSnapshot {
             used,
@@ -801,7 +815,7 @@ impl RuntimeLedger {
             }
         };
         let mut used = [0; N];
-        let mut limits = [0; N];
+        let mut limits = [None; N];
         for (index, dimension) in dimensions.into_iter().enumerate() {
             let (value, limit) = state
                 .ledger
@@ -1636,7 +1650,9 @@ impl ScopeHandle {
                         keyed: None,
                         requested: requested.quota.get(dimension),
                         committed: ledger.used(dimension),
-                        limit: ledger.limit(dimension),
+                        limit: ledger
+                            .limit(dimension)
+                            .expect("denied configured dimension"),
                     }));
                 }
                 Err(CapacityError::ExhaustedKeyed {
@@ -1861,7 +1877,7 @@ mod capacity_dimensions_tests {
             .unwrap()
             .unwrap();
         assert_eq!(sample.used, [2]);
-        assert_eq!(sample.limits, [3]);
+        assert_eq!(sample.limits, [Some(3)]);
         assert_eq!(
             ledger.try_capacity_dimensions([DimensionId::new(2).unwrap()]),
             Err(CapacityObservationError::UnknownDimension(

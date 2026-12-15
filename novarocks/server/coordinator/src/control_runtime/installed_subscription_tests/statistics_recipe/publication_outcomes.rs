@@ -203,7 +203,6 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
     let gate = run.publication_cleanup_gate.as_ref().unwrap().clone();
     drive_until_with_original_clock(
         &run.process,
-        &mut run.typed.as_mut().unwrap().driver,
         std::future::poll_fn(|_| {
             if gate.entered() {
                 Poll::Ready(())

@@ -714,6 +714,19 @@ impl CoordinatorCpuExecutorConfig {
     }
 }
 
+/// The registered call and actual queue, independent of query admission.
+#[derive(Clone)]
+pub struct InternalCpuFactoryBinding {
+    pool: std::sync::Weak<dyn Send + Sync>,
+    call: std::any::TypeId,
+}
+
+impl InternalCpuFactoryBinding {
+    fn matches_descriptor(&self, other: &Self) -> bool {
+        self.call == other.call && std::sync::Weak::ptr_eq(&self.pool, &other.pool)
+    }
+}
+
 /// The process owner for bounded synchronous command edges that have not yet
 /// acquired an asynchronous provider contract.
 pub struct CoordinatorCpuExecutorOwner {
@@ -1221,26 +1234,14 @@ impl CoordinatorCpuExecutorOwner {
     pub fn bind_internal_result_closed_factory_for_composition<I, C, T, F>(
         &mut self,
         _factory: fn(I, C) -> F,
-    ) -> Result<
-        novarocks_workload_control::joint_admission::InternalResultClosedFactoryDescriptor,
-        novarocks_workload_control::WorkError,
-    >
+    ) -> Result<InternalCpuFactoryBinding, novarocks_workload_control::WorkError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let physical_queue_bytes = bounded_worker::queue_record_layout::<CpuResult>()
-            .size()
-            .checked_add(CoordinatorCpuExecutor::preserving_call_layout::<T, F>().size())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .and_then(std::num::NonZeroU64::new)
-            .ok_or(novarocks_workload_control::WorkError::ArithmeticOverflow)?;
         self.executor
             .handle
-            .bind_internal_result_closed_factory_for_composition(
-                preserving_call_type::<T, F>(),
-                physical_queue_bytes,
-            )
+            .bind_internal_result_closed_factory_for_composition(preserving_call_type::<T, F>())
     }
 
     pub fn executor(&self) -> CoordinatorCpuExecutor {
@@ -1333,7 +1334,7 @@ impl CoordinatorCpuExecutor {
     /// Factory identity is checked both before and after the wait.
     pub async fn reserve_internal_result_closed_factory(
         &self,
-        binding: &novarocks_workload_control::joint_admission::InternalCpuFactoryBinding,
+        binding: &InternalCpuFactoryBinding,
         cancellation: Option<QueryCancellationView>,
         deadline: Option<Instant>,
     ) -> Result<CpuQueueReservation, CpuQueueWaitError> {
@@ -2019,7 +2020,6 @@ mod tests {
 #[cfg(test)]
 mod physical_queue_tests {
     use super::*;
-    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -2039,7 +2039,7 @@ mod physical_queue_tests {
             NonZeroUsize::new(1).unwrap(),
         ))
         .unwrap();
-        let descriptor = owner
+        let binding = owner
             .bind_internal_result_closed_factory_for_composition(fixture_closed_work)
             .unwrap();
         let executor = owner.executor();
@@ -2047,12 +2047,6 @@ mod physical_queue_tests {
             executor.reserve().await,
             Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let binding = control
-            .bind_internal_result_closed_factory_for_composition(descriptor)
-            .unwrap();
         let held = executor
             .reserve_internal_result_closed_factory(&binding, None, None)
             .await
@@ -3190,19 +3184,12 @@ mod physical_queue_tests {
         }
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn closed_factory_binds_original_wc_pool_and_call_through_real_worker_exit() {
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+    async fn closed_factory_binds_original_pool_and_call_through_real_worker_exit() {
         let (mut owner, executor) = worker();
         let old_raw_view = executor.clone();
-        let descriptor = owner
+        let binding = owner
             .bind_internal_result_closed_factory_for_composition(fixture_closed_work)
             .unwrap();
-        let binding = control
-            .bind_internal_result_closed_factory_for_composition(descriptor)
-            .unwrap();
-        control.mark_ready().unwrap();
         let runs = Arc::new(AtomicUsize::new(0));
         let wrong_drops = Arc::new(AtomicUsize::new(0));
         let wrong = DropCount(Arc::clone(&wrong_drops));
@@ -3224,14 +3211,8 @@ mod physical_queue_tests {
         ));
 
         let (mut foreign_owner, foreign_executor) = worker();
-        let foreign_descriptor = foreign_owner
+        let foreign_binding = foreign_owner
             .bind_internal_result_closed_factory_for_composition(fixture_closed_work)
-            .unwrap();
-        let mut foreign_control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let foreign_binding = foreign_control
-            .bind_internal_result_closed_factory_for_composition(foreign_descriptor)
             .unwrap();
         assert!(matches!(
             foreign_executor

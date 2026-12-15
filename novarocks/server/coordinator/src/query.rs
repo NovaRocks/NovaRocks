@@ -87,9 +87,7 @@ use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
 #[cfg(test)]
 use novarocks_workload_control::WorkRequest;
-use novarocks_workload_control::{
-    ResultWindowAlias, ResultWindowClass, RootAdmissionHandle, WorkClass,
-};
+use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, RootAdmissionHandle};
 use novarocks_workload_control::{WorkError, WorkOwner};
 
 pub(crate) mod analyze_property_computation;
@@ -1286,8 +1284,7 @@ impl CoordinatorQuerySession {
         *self.output_shape.lock().map_err(poisoned_state)? = Some(shape);
         self.admission.publish(StatementAdmission { kind, shape });
 
-        let (governed, deadline) =
-            self.begin_session_action(&source, matches!(&work, TrinoSessionWork::Mutation(_)))?;
+        let (governed, deadline) = self.begin_session_action(&source).await?;
         let output = match work {
             TrinoSessionWork::Use {
                 catalog,
@@ -1323,30 +1320,26 @@ impl CoordinatorQuerySession {
         Ok(QuerySessionStatement::output_owned(output, kind))
     }
 
-    fn begin_session_action(
+    async fn begin_session_action(
         &self,
         source: &Arc<str>,
-        inherited_timeout: bool,
     ) -> Result<(GovernedQueryStatementOwner, Option<Instant>), QueryServiceError> {
-        let (deadline, timeout_ms) = if inherited_timeout {
+        let (deadline, timeout_ms) = {
             let state = self.state.lock().map_err(poisoned_state)?;
             governed_query_deadline(&state)?
-        } else {
-            (None, None)
         };
-        let token = self.token()?;
         let governed = self
             .service
             .query_control
-            .begin_governed_statement_with_result(
-                token,
+            .begin_queued_governed_query_statement_with_result(
+                self.token()?,
                 &self.service.workload_root_admission,
-                WorkClass::Management,
                 deadline.map(tokio::time::Instant::from_std),
                 timeout_ms,
                 Some(Arc::clone(source)),
                 ResultWindowClass::Local,
             )
+            .await
             .map_err(|error| self.governed_statement_begin_error(error))?;
         Ok((governed, deadline))
     }
@@ -2072,6 +2065,12 @@ mod tests {
         }
     }
 
+    pub(super) fn ready_statement_topology() -> WorkerTopologyService {
+        let topology = Arc::new(ChangingTopology::empty());
+        topology.publish(eligible_topology(1));
+        topology
+    }
+
     struct ChangingTopology {
         snapshot: Mutex<WorkerTopologySnapshot>,
         changes: tokio::sync::watch::Sender<u64>,
@@ -2514,7 +2513,9 @@ mod tests {
         .expect("test workload");
         workload.mark_ready().expect("test workload ready");
         let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .try_begin_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .expect("test root");
         let cancellation = QueryCancellationView::governed(
             root.owner
@@ -2769,7 +2770,7 @@ mod tests {
         let (root, window) = workload
             .root_admission()
             .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
+                WorkRequest::new(novarocks_workload_control::WorkClass::Management),
                 ResultWindowClass::Local,
             )
             .unwrap();
@@ -2839,7 +2840,9 @@ mod tests {
         workload.mark_ready().unwrap();
         let root = workload
             .root_admission()
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
+            .begin_query_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .unwrap();
         let (permit, window) = root
             .owner
