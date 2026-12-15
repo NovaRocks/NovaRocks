@@ -343,11 +343,7 @@ pub(super) fn evaluate_string_split_part<'a>(
             || work.step(),
         )
     })();
-    if result.as_ref().is_err_and(KernelFailure::is_interruption) {
-        return result;
-    }
-    work.finish()?;
-    result
+    work.finish_result(result)
 }
 
 #[cfg(test)]

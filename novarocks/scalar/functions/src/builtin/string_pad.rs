@@ -618,11 +618,7 @@ pub(super) fn evaluate_string_pad<'a>(
             || work.step(),
         )
     })();
-    if result.as_ref().is_err_and(KernelFailure::is_interruption) {
-        return result;
-    }
-    work.finish()?;
-    result
+    work.finish_result(result)
 }
 
 fn checked_text(value: &[u8]) -> Result<&str, KernelFailure> {

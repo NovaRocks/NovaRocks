@@ -693,3 +693,125 @@ fn abs_sealing_requires_the_complete_original_installation_in_any_order() {
     entries.pop();
     assert!(seal(entries).is_err());
 }
+
+#[test]
+fn concatenation_selects_the_original_scalar_and_array_implementations() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let text = DataType::Utf8View;
+    let item = DataType::Int64;
+    let array = DataType::List(Arc::new(Field::new_list_field(item.clone(), true)));
+    let texts = DataType::List(Arc::new(Field::new_list_field(text.clone(), true)));
+    for (name, types, result, implementation, strict_tail) in [
+        (
+            "concat",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![DataType::BinaryView; 2],
+            DataType::BinaryView,
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(); 2],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![item.clone(), array.clone()],
+            array.clone(),
+            "prepend-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(), item],
+            array,
+            "append-selected-v1",
+            true,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            false,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(), texts],
+            text,
+            "selected-v1",
+            true,
+        ),
+    ] {
+        let args = types
+            .iter()
+            .map(|ty| FunctionArgument::Value {
+                value_type: FunctionValueType::from_legacy_declared_projection(ty.clone(), true),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &args);
+        let bound = call.bind(&control).unwrap();
+        let selected = &bound.selected;
+        let installed = catalogue
+            .installed_overload_observed(
+                &bound.function_id,
+                bound.kind,
+                &selected.overload,
+                &control,
+            )
+            .unwrap();
+        let (kernel, support) = installed.checked_installation().unwrap();
+        assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+        assert_eq!(
+            kernel.implementation.implementation.as_str(),
+            format!("builtin.scalar/{name}/{implementation}")
+        );
+        assert_eq!(
+            selected.result_type,
+            novarocks_functions::FunctionResultType::Scalar(
+                FunctionValueType::from_legacy_declared_projection(result, true)
+            )
+        );
+        assert!(installed.effects().null_behavior.rejects_null_at(0));
+        assert_eq!(
+            installed.effects().null_behavior.rejects_null_at(1),
+            strict_tail
+        );
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &selected.overload,
+            },
+            &args,
+        );
+        assert_eq!(exact.bind(&control).unwrap().selected, *selected);
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let effects = fresh.call_contract().effects();
+        exact.prepare_frozen(&bound, effects, &control).unwrap();
+        let static_effects = installed
+            .static_scalar_effects_observed(&bound.function_id, selected, &control)
+            .unwrap();
+        assert!(!support.is_empty());
+        let may_raise = !matches!(implementation, "prepend-selected-v1" | "append-selected-v1");
+        use novarocks_functions::FunctionIntrinsicRowError::MayRaise;
+        assert_eq!(installed.effects().own_row_error == MayRaise, may_raise);
+        assert_eq!(static_effects.own_effects.may_raise_row_error, may_raise);
+        assert_eq!(
+            effects.own_row_error == MayRaise,
+            implementation == "selected-v1"
+        );
+    }
+}

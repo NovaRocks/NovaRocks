@@ -20,32 +20,16 @@ use std::sync::Arc;
 use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
-    FunctionBundleContributor, FunctionValueType, PreparedCastRecipe, PureEngineFunctionCatalog,
-    Selection,
+    EvaluatedArgument, FunctionArgument, FunctionArgumentType, FunctionValueType,
+    PreparedCastRecipe, PureEngineFunctionCatalog, Selection,
     testkit::{
         CallBinding, CallCase, CompileRecorder, EvaluationRecorder,
         scalar::{ExpectedRow, ScalarCase, check_scalar},
     },
 };
-use novarocks_scalar_types::{
-    CharacterKind, CharacterType, TrinoCastMode, ValueKind, ValueLayout, ValueTypeRef,
-    ValueTypeStorageLifetime,
-};
-use novarocks_string_functions::StringFunctions;
+use novarocks_scalar_types::{CharacterKind, TrinoCastMode};
 
-fn catalogue() -> PureEngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    StringFunctions.contribute(&mut builder).unwrap();
-    let metadata = builder.seal_bound().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        builder.register(definition.clone()).unwrap();
-    }
-    builder
-        .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap()
-}
+use super::{catalogue, character_type};
 
 fn check_reverse(
     catalogue: &PureEngineFunctionCatalog,
@@ -94,7 +78,7 @@ fn varchar_reverses_unicode_codepoints_in_both_selected_carriers() {
     );
     for (input, expected) in [offset, views] {
         let ty = character_type(CharacterKind::Varchar, 32, input.data_type(), true);
-        check_reverse(&catalogue, ty.clone(), &ty, &input, &expected);
+        check_reverse(catalogue, ty.clone(), &ty, &input, &expected);
     }
 }
 
@@ -125,7 +109,7 @@ fn varbinary_preserves_arbitrary_bytes_in_both_selected_carriers() {
     );
     for (input, expected) in [offset, views] {
         let ty = FunctionValueType::new(input.data_type().clone(), true);
-        check_reverse(&catalogue, ty.clone(), &ty, &input, &expected);
+        check_reverse(catalogue, ty.clone(), &ty, &input, &expected);
     }
 }
 
@@ -156,7 +140,7 @@ fn char_arguments_follow_the_bound_varchar_conversion_at_the_original_width() {
         }];
         let call = CallCase::scalar(
             "reverse",
-            &catalogue,
+            catalogue,
             CallBinding::User("reverse"),
             &arguments,
         );
@@ -179,7 +163,7 @@ fn char_arguments_follow_the_bound_varchar_conversion_at_the_original_width() {
             .unwrap();
         assert!(converted.errors().is_empty());
         check_reverse(
-            &catalogue,
+            catalogue,
             varchar.clone(),
             &varchar,
             converted.values(),
@@ -196,22 +180,5 @@ fn non_null_varchar_input_still_binds_the_original_nullable_result() {
     let result = character_type(CharacterKind::Varchar, 8, &layout, true);
     let input: ArrayRef = Arc::new(StringArray::from(vec![" é", "", "a", "中", "x "]));
     let expected: ArrayRef = Arc::new(StringArray::from(vec!["é ", "", "a", "中", " x"]));
-    check_reverse(&catalogue, source, &result, &input, &expected);
-}
-
-fn character_type(
-    kind: CharacterKind,
-    width: u32,
-    layout: &DataType,
-    nullable: bool,
-) -> FunctionValueType {
-    let storage = ValueTypeStorageLifetime::pure();
-    let value = ValueTypeRef::try_new(
-        ValueKind::BoundedCharacter(CharacterType::new(kind, width).unwrap()),
-        nullable,
-        storage.clone(),
-    )
-    .unwrap();
-    FunctionValueType::try_from_value(value, ValueLayout::try_new(layout, storage).unwrap())
-        .unwrap()
+    check_reverse(catalogue, source, &result, &input, &expected);
 }
