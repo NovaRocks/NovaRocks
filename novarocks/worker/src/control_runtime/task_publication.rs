@@ -296,8 +296,6 @@ mod tests {
             );
             let config = ParticipationConfig {
                 request_horizon: crate::RequestHorizon::DEFAULT,
-                max_creation_waiters: 2,
-                max_pending_requests: 4,
                 max_preparing: 1,
                 max_task_bytes: 100,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
@@ -501,7 +499,6 @@ mod tests {
                                 participation: self.participation,
                                 task_source: ActorId::new(2).unwrap(),
                                 protocol_generation: generation(),
-                                max_cuts: 4,
                                 registration: self.registration.clone(),
                                 pending: Arc::new(Pending),
                                 health: Arc::new(ExecutionHealth::default()),

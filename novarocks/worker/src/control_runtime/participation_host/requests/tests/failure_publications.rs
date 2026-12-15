@@ -483,7 +483,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
                 .authority_present
         );
     }
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(ready.registered(), 2);
     assert_eq!(
         observe_original_request(&f, empty_work).return_state,
         novarocks_control_runtime_core::completion::ReturnState::Reserved
@@ -501,7 +501,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         ParticipationReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
     );
     let already_published_preserved = published_delivery.body() == decided.as_ref();
-    let physical_deliveries_still_paid = f.ledger.used(Dimension::Requests.id()) == 2;
+    let physical_deliveries_still_paid = ready.registered() == 2;
     let (executor, ports) = original_lifecycle_executor(&f.runtime, root_registration);
     let mut feedback_retired = false;
     for _ in 0..16 {
@@ -532,7 +532,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         "the original unused feedback reports retire with their real holders"
     );
     assert!(!empty_header.is_retired());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(ready.registered(), 2);
     f.service
         .participation(f.identity)
         .unwrap()
@@ -553,7 +553,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     let blocked_work = f.scope.work_lifecycle(empty_work.work);
     let held_drops = raw_drops.load(Ordering::SeqCst);
     let held_marker = marker_drops.load(Ordering::SeqCst);
-    let held_requests = f.ledger.used(Dimension::Requests.id());
+    let held_requests = ready.registered();
     release.release();
     drop(
         executor
@@ -614,7 +614,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     assert!(!empty_header.is_retired());
     assert_eq!(marker_drops.load(Ordering::SeqCst), 0);
     assert_eq!(ingress_gate.available_permits(), 0);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(ready.registered(), 2);
     drop(ports);
     drop((
         published_handle,
@@ -624,7 +624,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     ));
     let requests_retired = advance(&mut f, published_work) && advance(&mut f, empty_work);
     assert!(empty_header.is_retired());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
     assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
     assert_eq!(marker_drops.load(Ordering::SeqCst), 1);
@@ -1112,9 +1112,7 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
         scope.snapshot().unwrap() == before_scope && paid == actual_admission_usage(&f);
     let no_rpc_capture = {
         let host = address.lock().unwrap();
-        host.resources.requests.is_empty()
-            && host.resources.request_partials.is_empty()
-            && f.ledger.used(Dimension::Requests.id()) == 0
+        host.resources.requests.is_empty() && host.resources.request_partials.is_empty()
     };
 
     // Lifecycle input from another actual source wins class priority over

@@ -41,6 +41,7 @@ struct State {
 }
 struct Custody {
     work: ScopedWorkRef,
+    class: InputClass,
     notice: RequestNotice,
     state: Mutex<State>,
     _ingress: WorkerIngressResponsibility,
@@ -99,6 +100,7 @@ impl RejectedDomainCapture {
             .expect("original domain R authority");
         let owner = Arc::new(Custody {
             work: original.work,
+            class: original.class,
             notice: RequestNotice(original.endpoint.external().slot().clone()),
             state: Mutex::new(State {
                 authority: Some(authority),
@@ -174,7 +176,9 @@ impl RejectedDomainCapture {
         let Some(job) = self.job.take() else {
             return Ok(());
         };
-        let (Some(executor), Some(capacity)) = (&ports.lifecycle, &ports.capacity) else {
+        let (Some(executor), Some(capacity)) =
+            (ports.request_executor(self.owner.class), &ports.capacity)
+        else {
             self.job = Some(job);
             return Err(ParticipationRequestError::MissingNotificationPort);
         };
@@ -348,6 +352,7 @@ impl ParticipationHostRecord {
                     .is_some_and(|permit| permit.id() == request.token)
         });
         if original.task_update_inspection != Some(task)
+            || original.class != task_route::task_update_class(raw.domains())
             || original.expected_task != Some(task)
             || task.verify_participation(participation).is_err()
             || raw.envelope().operation_id() != metadata.operation
@@ -451,6 +456,7 @@ impl ParticipationHostRecord {
             RejectedIngressPayload::Create { .. } => false,
         };
         if !same_request
+            || original.class != payload.class()
             || original.work != work
             || original.submitted
             || original.started

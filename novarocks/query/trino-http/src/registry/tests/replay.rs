@@ -18,7 +18,7 @@
 use super::*;
 
 #[tokio::test]
-async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_exactly() {
+async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_exactly() {
     let fixture = Fixture::standard();
     let (entry, queued) = fixture.register();
     assert_eq!(queued["stats"]["state"], "QUEUED");
@@ -32,8 +32,10 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
     assert_eq!(json(&data)["stats"]["state"], "RUNNING");
     let token = next(&data);
     fixture.outcome(&entry).await;
-    fixture.assert_live_original();
-    assert_eq!(fixture.protocol_metrics(), (1, 0));
+    fixture.assert_decided();
+    assert!(fixture.registry.heartbeat(&entry, 0).await);
+    assert!(fixture.registry.heartbeat(&entry, token).await);
+    assert!(!fixture.registry.heartbeat(&entry, token + 1).await);
     let original = bytes(&data);
     let replay = get(&fixture.registry, &entry, 0).await;
     assert!(Arc::ptr_eq(&data, &replay));
@@ -129,5 +131,151 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
     assert_eq!(terminal_data.as_ref(), expected.as_slice());
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     drop(terminal_data);
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test]
+async fn partial_response_body_drop_does_not_ack_or_reopen_the_original_statement() {
+    let fixture = Fixture::standard();
+    let (entry, _) = fixture.register();
+    let page = get(&fixture.registry, &entry, 0).await;
+    fixture.outcome(&entry).await;
+    let expected = bytes(&page);
+    let token = next(&page);
+    let deadlines = WriteDeadlines::new(Duration::from_secs(30));
+    let mut body = deadlines
+        .wrap(body::response(page.clone(), entry.progress.clone()))
+        .into_body();
+    let first_frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first_frame.data_ref().unwrap().is_empty());
+    drop(first_frame);
+    drop(body);
+    drop(page);
+    assert!(deadlines.has_pending());
+    fixture.assert_decided();
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(bytes(&replay), expected);
+    assert_eq!(next(&replay), token);
+    drop(replay);
+    // A failed connection drops this transport's custody. The token is still retained.
+    drop(deadlines);
+    fixture.assert_decided();
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test]
+async fn admitted_count_rows_preserve_zero_unknown_data_ack_and_replay() {
+    for (mode, count, cell) in [
+        (OutputMode::Counted(0), Some(0), serde_json::json!(0)),
+        (OutputMode::Counted(1), Some(1), serde_json::json!(1)),
+        (OutputMode::Counted(3), Some(3), serde_json::json!(3)),
+        (OutputMode::NoCount, None, serde_json::Value::Null),
+    ] {
+        let fixture = Fixture::configured(true, false, mode, Duration::from_secs(60), None);
+        let (entry, _) = fixture.register();
+        let pending = get(&fixture.registry, &entry, 0).await;
+        let wire = json(&pending);
+        assert_eq!(wire["updateType"], "INSERT");
+        assert_eq!(wire["columns"][0]["name"], "rows");
+        assert_eq!(wire["columns"][0]["type"], "bigint");
+        assert!(wire.get("data").is_none());
+        assert!(wire.get("updateCount").is_none());
+        let pending_replay = get(&fixture.registry, &entry, 0).await;
+        assert_eq!(bytes(&pending_replay), bytes(&pending));
+        drop(pending_replay);
+        let token = next(&pending);
+        drop(pending);
+        fixture.state.held.store(false, Ordering::Release);
+        fixture.state.release.notify_waiters();
+        let data = get(&fixture.registry, &entry, token).await;
+        let wire = json(&data);
+        assert_eq!(wire["updateType"], "INSERT");
+        assert_eq!(wire["data"], serde_json::json!([[cell]]));
+        assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
+        fixture.assert_decided();
+        assert_eq!(
+            data._window.as_ref().unwrap().class(),
+            ResultWindowClass::Internal
+        );
+        let replay = get(&fixture.registry, &entry, token).await;
+        assert!(Arc::ptr_eq(&data, &replay));
+        assert_eq!(bytes(&data), bytes(&replay));
+        let final_token = next(&data);
+        drop(data);
+        drop(replay);
+        let terminal = get(&fixture.registry, &entry, final_token).await;
+        let wire = json(&terminal);
+        assert_eq!(wire["stats"]["state"], "FINISHED");
+        assert_eq!(wire["updateType"], "INSERT");
+        assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
+        assert!(wire.get("data").is_none());
+        assert!(wire.get("nextUri").is_none());
+        let replay = get(&fixture.registry, &entry, final_token).await;
+        assert!(Arc::ptr_eq(&terminal, &replay));
+        assert_eq!(bytes(&terminal), bytes(&replay));
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test]
+async fn idle_history_expiry_does_not_consume_a_live_terminal_replay() {
+    let fixture = Fixture::configured_with_history(
+        false,
+        false,
+        OutputMode::Rows,
+        Duration::from_secs(60),
+        None,
+        ClientQueryHistoryConfig {
+            max_history: 0,
+            min_expire_age: Duration::from_millis(40),
+        },
+    );
+    let (entry, _) = fixture.register();
+    let page = get(&fixture.registry, &entry, 0).await;
+    let token = next(&page);
+    fixture.assert_decided();
+    let observer = fixture
+        .observe(entry.id.as_str(), true)
+        .unwrap()
+        .query
+        .unwrap();
+    let expiry = fixture.registry.expire_query_history();
+    tokio::pin!(expiry);
+    tokio::select! {
+        _ = &mut expiry => panic!("listener-scoped history wake exited"),
+        result = tokio::time::timeout(Duration::from_secs(5), async {
+            while fixture.observe(entry.id.as_str(), false).is_some() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }) => result.expect("idle listener woke for history expiry"),
+    }
+    let retained = fixture
+        .state
+        .control
+        .evict_client_query_history(std::time::Instant::now());
+    assert_eq!(retained.rows, 0);
+    assert!(retained.next_expiry.is_none());
+    assert_eq!(observer.as_str(), "SELECT fixture");
+    drop(observer);
+    assert!(fixture.observe(entry.id.as_str(), false).is_none());
+    assert_eq!(
+        bytes(get(&fixture.registry, &entry, 0).await.as_ref()),
+        bytes(&page)
+    );
+    drop(page);
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    assert_eq!(
+        bytes(get(&fixture.registry, &entry, token).await.as_ref()),
+        bytes(&terminal)
+    );
+    fixture.assert_released().await;
     fixture.registry.finalize().await;
 }

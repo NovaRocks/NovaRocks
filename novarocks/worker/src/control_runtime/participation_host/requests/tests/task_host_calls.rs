@@ -70,7 +70,6 @@ fn same_identity_loading_fixture(identity: ParticipationRef) -> (Harness, TaskId
                 participation: f.identity,
                 task_source: ActorId::new(86).unwrap(),
                 protocol_generation: generation(),
-                max_cuts: 4,
                 pending: Arc::new(RpcTaskPending),
                 health: Arc::new(
                     novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -172,13 +171,9 @@ fn finish_failed_accepted_task_fixture(
         "the original Participation holders must retire through their actual fixture exits"
     );
 }
-fn usage(ledger: &RuntimeLedger) -> [u64; 3] {
-    [
-        Dimension::PreparingTasks,
-        Dimension::PreparingBytes,
-        Dimension::Requests,
-    ]
-    .map(|dimension| ledger.used(dimension.id()))
+fn usage(ledger: &RuntimeLedger) -> [u64; 2] {
+    [Dimension::PreparingTasks, Dimension::PreparingBytes]
+        .map(|dimension| ledger.used(dimension.id()))
 }
 fn retire_call(call: &TaskHostCall, ledger: &RuntimeLedger) {
     let mut retired = false;
@@ -290,6 +285,11 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
             let participation = participation_address.lock().unwrap();
             let stage = participation.failure_publication_stage().unwrap();
             let job = call.take_failure_job(&stage).unwrap();
+            // Signal and condition-variable wake are independent of the
+            // unstarted physical callback, including on owner failure.
+            assert!(port.stop_signal().is_set());
+            assert!(port.wait_until_stopped(Duration::ZERO));
+            assert_eq!(gate.calls.load(Ordering::SeqCst), 0);
             assert!(matches!(
                 call.take_failure_job(&stage).err().unwrap(),
                 TaskHostCallError::AlreadyIssued
@@ -719,7 +719,12 @@ fn a_queued_normal_stop_losing_its_generation_waits_for_the_real_failure_stage()
     let subscription = port.stop_observable().subscribe(Arc::new(move || {
         observed.fetch_add(1, Ordering::SeqCst);
     }));
+    let signal = port.stop_signal();
+    assert!(!signal.is_set());
     let queued = call.take_stop_effect_job(&stop).unwrap();
+    assert!(signal.is_set());
+    assert!(port.wait_until_stopped(Duration::ZERO));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let unknown = crate::control_runtime::actors::tests::task(f.identity, 999);
     let failed_input = model_fact(&mut f, ParticipationInput::Installed { task: unknown }, 9);
     assert!(f.runtime.snapshot(participation_actor()).unwrap().failed);

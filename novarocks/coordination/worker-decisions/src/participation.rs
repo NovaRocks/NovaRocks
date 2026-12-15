@@ -148,8 +148,6 @@ pub enum EstablishReplayResult {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParticipationConfig {
-    pub max_creation_waiters: usize,
-    pub max_pending_requests: usize,
     pub max_preparing: usize,
     pub max_task_bytes: u64,
     /// Maximum charged work in one actor step. This core uses one-record
@@ -990,11 +988,7 @@ impl LiveParticipationCore {
         establishment: ParticipationEstablishment,
         config: ParticipationConfig,
     ) -> Result<Self, CoreError> {
-        if config.max_creation_waiters == 0
-            || config.max_pending_requests == 0
-            || config.max_preparing == 0
-            || config.step_budget != Self::MAX_STEP_WORK
-        {
+        if config.max_preparing == 0 || config.step_budget != Self::MAX_STEP_WORK {
             return Err(CoreError::InvalidConfiguration);
         }
         let now = establishment.elected_at;
@@ -1232,9 +1226,6 @@ impl LiveParticipationCore {
                 effects: refused_domain.into_iter().collect(),
                 ..ParticipationStep::default()
             });
-        }
-        if self.replies.requests.len() >= self.config.max_pending_requests {
-            return Err(CoreError::IllegalFact);
         }
         if let Some(task) = task {
             self.replies.request_tasks.insert(request.token, task);
@@ -2546,12 +2537,6 @@ impl LiveParticipationCore {
         }
         if let Some(t) = self.tasks.get_mut(&task) {
             if t.phase == CreationPhase::Loading {
-                if t.waiting_replies.contains(&request) {
-                    return Ok(true);
-                }
-                if t.waiting_replies.len() >= self.config.max_creation_waiters {
-                    return Err(CoreError::IllegalFact);
-                }
                 t.waiting_replies.insert(request);
             } else if let Some(refusal) = &t.creation_refusal {
                 Self::refusal_reply(request, refusal.clone(), step);

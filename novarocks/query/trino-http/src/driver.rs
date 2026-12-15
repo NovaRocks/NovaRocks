@@ -284,9 +284,10 @@ pub(crate) async fn run(
     let internal = |id: &str, message: &str| internal_with_effect(id, message, external_effect);
     let error_for_entry =
         |source: TrinoErrorSource<'_>| query_error_for_entry(&entry, source, external_effect);
-    let (mut owner, produced) = match output {
+    let (owner, produced) = match output {
         QuerySessionOutput::StreamingQuery(mut result) => {
             let original_stop = result.cancellation();
+            let mut failure = result.failure_view();
             let produced = async {
                 let schema = result.begin_schema().ok_or_else(|| internal(entry.id.as_str(), "stream has no original schema"))?;
                 tracing::info!(
@@ -307,7 +308,23 @@ pub(crate) async fn run(
                     match delivery {
                         Some(ResultDelivery::Segment(segment)) => {
                             let rows = segment.client_rows().ok_or_else(|| internal(entry.id.as_str(), "stream is not a client-row carrier"))?;
-                            for span in rows.payload_spans() { append(&entry, span, &mut commands, &original_stop, external_effect).await?; }
+                            // Backpressure can suspend this delivery indefinitely. Keep
+                            // observing its original failure channel while it owns the segment.
+                            let write = async {
+                                for span in rows.payload_spans() {
+                                    append(&entry, span, &mut commands, &original_stop, external_effect).await?;
+                                }
+                                Ok::<(), DriverFailure>(())
+                            };
+                            if let Some(failure) = &mut failure {
+                                tokio::select! {
+                                    biased;
+                                    error = failure.wait() => return Err(error_for_entry(TrinoErrorSource::Execution { error: &error, sql }).into()),
+                                    result = write => result?,
+                                }
+                            } else {
+                                write.await?;
+                            }
                             segment.complete();
                         }
                         Some(ResultDelivery::End(end)) => {
@@ -432,28 +449,7 @@ pub(crate) async fn run(
     });
     let (error, disposition) = match produced {
         Err(error) => (Some(error), original_failure_disposition),
-        Ok(()) => match owner.seal() {
-            GovernedStatementVisibilitySealOutcome::Sealed => (None, Disposition::Complete),
-            GovernedStatementVisibilitySealOutcome::Cancelled(_) => {
-                // The stable original scope supplies the actual cancellation class.
-                let error = match owner.cancellation_reason() {
-                    Some(reason) => error_for_entry(TrinoErrorSource::OriginalCancellation(reason)),
-                    None => internal(
-                        entry.id.as_str(),
-                        "sealed cancellation has no original cause",
-                    ),
-                };
-                (Some(error), Disposition::Cancelled)
-            }
-            GovernedStatementVisibilitySealOutcome::Failed
-            | GovernedStatementVisibilitySealOutcome::Stale => (
-                Some(internal(
-                    entry.id.as_str(),
-                    "statement could not seal success visibility",
-                )),
-                Disposition::Fail,
-            ),
-        },
+        Ok(()) => (None, Disposition::Complete),
     };
     publish(
         &entry,
@@ -470,6 +466,41 @@ pub(crate) async fn run(
         },
     );
 }
+/// Until the last data page is published a completed producer can still
+/// be cancelled. Preserve an earlier business visibility seal on the owner.
+pub(crate) fn seal_outcome(entry: &QueryEntry, outcome: &mut Outcome) {
+    if outcome.error.is_some() {
+        return;
+    }
+    let Some(settlement) = outcome.settlement.as_mut() else {
+        return;
+    };
+    let owner = &mut settlement.owner;
+    let effect = owner.external_effect_disposition();
+    let internal = |message| internal_with_effect(entry.id.as_str(), message, effect);
+    let (error, disposition) = match owner.seal() {
+        GovernedStatementVisibilitySealOutcome::Sealed => return,
+        GovernedStatementVisibilitySealOutcome::Cancelled(_) => {
+            let error = match owner.cancellation_reason() {
+                Some(reason) => query_error_for_entry(
+                    entry,
+                    TrinoErrorSource::OriginalCancellation(reason),
+                    effect,
+                ),
+                None => internal("sealed cancellation has no original cause"),
+            };
+            (error, Disposition::Cancelled)
+        }
+        GovernedStatementVisibilitySealOutcome::Failed
+        | GovernedStatementVisibilitySealOutcome::Stale => (
+            internal("statement could not seal success visibility"),
+            Disposition::Fail,
+        ),
+    };
+    outcome.error = Some(error);
+    outcome.disposition = disposition;
+}
+
 fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,

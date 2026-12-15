@@ -42,6 +42,7 @@ pub(crate) struct Page {
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
 }
+#[derive(Default)]
 pub(crate) struct Production {
     pub(crate) pipeline: Option<PagePipeline>,
     pub(crate) columns: Option<Bytes>,
@@ -52,6 +53,33 @@ pub(crate) struct Production {
     pub(crate) selected_count: Option<u64>,
     pub(crate) update_count: Option<u64>,
 }
+impl Production {
+    // A successful Outcome includes the original End (or local input completion)
+    // and the business result. Rows still in the pipeline are not a published page.
+    pub(crate) fn terminal_ready(&self) -> bool {
+        self.outcome.as_ref().is_some_and(|outcome| {
+            outcome.error.is_some()
+                || !self.pipeline.as_ref().is_some_and(PagePipeline::has_rows)
+                || outcome
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|s| s.owner.cancellation_reason().is_some())
+        })
+    }
+
+    pub(crate) fn take_terminal(&mut self) -> Option<(Option<Bytes>, Outcome)> {
+        if !self.terminal_ready() {
+            return None;
+        }
+        let mut outcome = self.outcome.take().expect("original terminal outcome");
+        if let Some(pipeline) = self.pipeline.take() {
+            outcome.replay_budget = Some(pipeline.window.replay_budget());
+        }
+        self.retained = false;
+        Some((self.columns.take(), outcome))
+    }
+}
+
 pub(crate) struct Outcome {
     pub(crate) settlement: Option<Settlement>,
     /// Original byte capacity, including when a driver has already settled a
@@ -79,6 +107,15 @@ pub(crate) struct EntryState {
     pub(crate) next_token: u64,
     pub(crate) retained: Option<(u64, Arc<Page>)>,
 }
+impl EntryState {
+    /// Publish under the request lock before testing the production frontier.
+    pub(crate) fn publish_page(&mut self, production: &mut Production, next: u64, page: Arc<Page>) {
+        production.retained = true;
+        self.retained = Some((self.next_token, page));
+        self.next_token = next;
+    }
+}
+
 pub(crate) struct RegisteredQueryRequest {
     pub(crate) request: ParsedStatementRequest,
     pub(crate) unclaimed: crate::observation::UnclaimedQueryObservation,

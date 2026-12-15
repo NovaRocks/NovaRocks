@@ -204,6 +204,10 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert_eq!(progress["stats"]["rootStage"]["processedRows"], 3);
     assert!(progress["stats"].get("cpuTimeMillis").is_none());
     let terminal_token = next(&data);
+    fixture.assert_decided();
+    let retry_data = get(&fixture.registry, &entry, data_token).await;
+    assert!(Arc::ptr_eq(&retry_data, &data));
+    drop(retry_data);
     drop(data);
 
     let request = |registry: Arc<TrinoQueryRegistry>, entry: Arc<QueryEntry>| {
@@ -212,9 +216,11 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     let first = request(Arc::clone(&fixture.registry), Arc::clone(&entry));
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if matches!(entry.state.lock().await.phase, Phase::Finishing { .. }) {
+            let state = entry.state.lock().await;
+            if matches!(state.phase, Phase::Finishing { .. }) && state.retained.is_none() {
                 break;
             }
+            drop(state);
             tokio::task::yield_now().await;
         }
     })
@@ -226,7 +232,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
         ClientQueryState::Finished
     );
     assert_eq!(fixture.protocol_metrics(), (0, 1));
-    assert!(fixture.registry.heartbeat(&entry).await);
+    assert!(fixture.registry.heartbeat(&entry, terminal_token).await);
     assert!(fixture.registry.cancel(&entry).await);
     assert!(entry.command.borrow().is_none());
     assert!(!first.is_finished());
@@ -439,7 +445,7 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
         let (entry, _) = fixture.register();
         let page = get(&fixture.registry, &entry, 0).await;
         fixture.outcome(&entry).await;
-        fixture.assert_live_original();
+        fixture.assert_decided();
         let wire = json(&page);
         assert_eq!(
             wire["data"],
@@ -524,8 +530,8 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
         assert_eq!(fixture.state.terminal_drops.load(Ordering::Acquire), 1);
         assert_eq!(fixture.protocol_metrics(), (0, 1));
         assert_eq!(fixture.captured().cancellation.reason(), None);
-        // Logical ACK/DELETE/finalize have settled the original protocol once,
-        // but cannot refund the real backing still held by the old HTTP write.
+        // ACK, DELETE and finalize cannot settle again or refund the
+        // backing still held by the old HTTP write.
         assert!(weak_page.upgrade().is_some());
         assert_eq!(
             fixture
@@ -640,10 +646,13 @@ async fn originating_governed_failure_survives_late_commands_before_and_after_dr
                 if published {
                     fixture.release_execute();
                     fixture.outcome(&entry).await;
-                    fixture.assert_live_original();
-                }
-                let join = begin_late_command(&fixture, &entry, command).await;
-                if !published {
+                    fixture.assert_decided();
+                    if matches!(command, LateCommand::Delete) {
+                        assert!(fixture.registry.cancel(&entry).await);
+                    }
+                    assert!(entry.command.borrow().is_none());
+                } else {
+                    let join = begin_late_command(&fixture, &entry, command).await;
                     assert_eq!(
                         fixture
                             .state
@@ -655,9 +664,9 @@ async fn originating_governed_failure_survives_late_commands_before_and_after_dr
                     );
                     assert_eq!(fixture.state.completed.load(Ordering::Acquire), 0);
                     fixture.release_execute();
-                }
-                if let Some(join) = join {
-                    join.await.unwrap();
+                    if let Some(join) = join {
+                        join.await.unwrap();
+                    }
                 }
                 wait_settled(&entry).await;
                 let terminal = get(&fixture.registry, &entry, token).await;
@@ -702,9 +711,397 @@ async fn originating_governed_failure_survives_late_commands_before_and_after_dr
                     bytes(&terminal),
                     bytes(get(&fixture.registry, &entry, token).await.as_ref())
                 );
+                if published && matches!(command, LateCommand::IdleAbandon) {
+                    expire_replay(&fixture, &entry).await;
+                    assert!(entry.command.borrow().is_none());
+                    assert_eq!(
+                        fixture
+                            .observe(entry.id.as_str(), false)
+                            .unwrap()
+                            .error
+                            .unwrap()
+                            .name,
+                        expected_name
+                    );
+                }
                 fixture.assert_released().await;
                 fixture.registry.finalize().await;
             }
         }
     }
+}
+
+#[tokio::test]
+async fn delete_after_last_page_preserves_success_and_original_history() {
+    let fixture = Fixture::standard();
+    let (entry, _) = fixture.register();
+    let data = get(&fixture.registry, &entry, 0).await;
+    fixture.outcome(&entry).await;
+    let cancellation = fixture.captured().cancellation;
+    let token = next(&data);
+    assert_eq!(cancellation.reason(), None);
+    assert_eq!(
+        fixture.observe(entry.id.as_str(), false).unwrap().state,
+        ClientQueryState::Finished
+    );
+    let (requester, requester_owner) = fixture.management_requester();
+    assert_eq!(
+        fixture.state.control.kill_client_query(
+            requester.token(),
+            entry.id.as_str(),
+            None,
+            ClientQueryTime::now(),
+        ),
+        Err(KillClientQueryError::NotRunning)
+    );
+    drop(requester_owner);
+    drop(requester);
+    drop(data);
+    fixture.registry.cancel(&entry).await;
+    assert_eq!(
+        cancellation.reason(),
+        None,
+        "success seal blocks later workload cancellation"
+    );
+    assert_eq!(
+        json(get(&fixture.registry, &entry, token).await.as_ref())["stats"]["state"],
+        "FINISHED"
+    );
+    let history = fixture.observe(entry.id.as_str(), false).unwrap();
+    assert_eq!(history.state, ClientQueryState::Finished);
+    assert_eq!(history.error, None);
+    fixture.assert_released().await;
+    assert_eq!(fixture.protocol_metrics(), (0, 1));
+    fixture.registry.finalize().await;
+}
+
+async fn expire_replay(fixture: &Fixture, entry: &Arc<QueryEntry>) {
+    *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * fixture.idle_timeout;
+    entry.requests.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(entry.state.lock().await.phase, Phase::Expired) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the replay URI must expire without another GET");
+}
+
+#[tokio::test]
+async fn abandonment_settles_live_work_and_expiry_keeps_frozen_success() {
+    for held in [true, false] {
+        let fixture = Fixture::new(held, false, Duration::from_millis(80));
+        let (entry, _) = fixture.register();
+        let page = get(&fixture.registry, &entry, 0).await;
+        let old_token = next(&page);
+        let cancellation = fixture.captured().cancellation;
+        drop(page);
+        if !held {
+            fixture.assert_decided();
+            expire_replay(&fixture, &entry).await;
+            assert_eq!(cancellation.reason(), None);
+            assert_eq!(
+                fixture.observe(entry.id.as_str(), false).unwrap().state,
+                ClientQueryState::Finished
+            );
+            assert_eq!(
+                fixture.registry.get(&entry, old_token).await.err(),
+                Some(StatusCode::NOT_FOUND)
+            );
+            fixture.assert_released().await;
+            fixture.registry.finalize().await;
+            continue;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = entry.progress.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if matches!(entry.state.lock().await.phase, Phase::Settled { .. }) { break; }
+                tokio::select! { _ = notified => {}, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
+            }
+        }).await.expect("abandon timer must settle the original");
+        let terminal = get(&fixture.registry, &entry, old_token).await;
+        assert_eq!(json(&terminal)["error"]["errorName"], "ABANDONED_QUERY");
+        assert_eq!(
+            cancellation.reason(),
+            Some(QueryCancellationReason::ClientDisconnected)
+        );
+        let old_replay = get(&fixture.registry, &entry, 0).await;
+        assert_eq!(bytes(&old_replay), bytes(&terminal));
+        fixture.assert_released().await;
+        assert_eq!(fixture.protocol_metrics(), (0, 1));
+        fixture.registry.finalize().await;
+    }
+}
+
+#[test]
+fn loom_last_page_publication_and_end_take_one_original_outcome() {
+    use crate::entry::{EntryState, Outcome, Production};
+    use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
+
+    loom::model(|| {
+        let fixture = Fixture::standard();
+        let lease = fixture
+            .state
+            .control
+            .register_session(SessionIdentity::client_statement(
+                fixture.state.control.mint_client_query_id(),
+                "root",
+            ))
+            .unwrap();
+        let owner = fixture
+            .state
+            .control
+            .begin_governed_statement_with_result(
+                lease.token(),
+                &fixture.state.host.root_admission(),
+                WorkClass::Management,
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            )
+            .unwrap();
+        let mut pipeline = PagePipeline::new(
+            owner.result_window_alias().unwrap(),
+            crate::paging::ResultSourceBacking::Local,
+            Arc::new(Notify::new()),
+        )
+        .unwrap();
+        pipeline
+            .append(BorrowedPayloadSpan {
+                starts_row: NonZeroU32::new(3),
+                bytes: b"[7]",
+                completes_row: true,
+            })
+            .unwrap();
+        let production = ModelArc::new(ModelMutex::new(Production {
+            pipeline: Some(pipeline),
+            ..Production::default()
+        }));
+        let state = ModelArc::new(ModelMutex::new(EntryState {
+            phase: Phase::Executing,
+            next_token: 0,
+            retained: None,
+        }));
+        let end = {
+            let production = production.clone();
+            let state = state.clone();
+            loom::thread::spawn(move || {
+                // The producer returns its outcome before taking the request lock.
+                production.lock().unwrap().outcome = Some(Outcome {
+                    settlement: None,
+                    error: None,
+                    disposition: Disposition::Complete,
+                    replay_budget: None,
+                    effects: SessionEffects::default(),
+                });
+                let state = state.lock().unwrap();
+                let took = production.lock().unwrap().take_terminal().is_some();
+                if took {
+                    assert!(state.retained.is_some());
+                }
+                took
+            })
+        };
+        let published = {
+            let mut state = state.lock().unwrap();
+            let mut original = production.lock().unwrap();
+            let pipeline = original.pipeline.as_mut().unwrap();
+            let data = pipeline.take_rows().unwrap();
+            let page = Arc::new(Page {
+                chunks: vec![data.rows],
+                headers: HeaderMap::new(),
+                status: StatusCode::OK,
+                _window: Some(pipeline.window.clone()),
+            });
+            state.publish_page(&mut original, 1, page);
+            drop(original);
+            production.lock().unwrap().take_terminal().is_some()
+        };
+        assert_ne!(published, end.join().unwrap());
+        let state = state.lock().unwrap();
+        assert_eq!(state.next_token, 1);
+        let (token, page) = state.retained.as_ref().unwrap();
+        assert_eq!(*token, 0);
+        assert_eq!(bytes(page), b"[7]");
+        assert!(production.lock().unwrap().take_terminal().is_none());
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::Counted(1),
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, _) = fixture.register_sql("INSERT INTO fixture VALUES (91)".into(), None);
+    let pending = get(&fixture.registry, &entry, 0).await;
+    fixture.assert_live_original();
+    let control = &fixture.state.control;
+    let second = control
+        .register_session(SessionIdentity::client_statement(
+            control.mint_client_query_id(),
+            "root",
+        ))
+        .unwrap();
+    let admission = fixture.state.host.root_admission();
+    let waiter =
+        control.begin_queued_governed_query_statement(second.token(), &admission, None, None, None);
+    tokio::pin!(waiter);
+    assert!(futures::poll!(&mut waiter).is_pending());
+    assert_eq!(
+        fixture.state.host.observation().snapshot().queued_queries,
+        1
+    );
+    let token = next(&pending);
+    assert!(fixture.registry.heartbeat(&entry, token).await);
+    assert!(Arc::ptr_eq(
+        &pending,
+        &get(&fixture.registry, &entry, 0).await
+    ));
+    assert!(futures::poll!(&mut waiter).is_pending());
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&data)["updateCount"], 1);
+    assert_eq!(json(&data)["data"], serde_json::json!([[1]]));
+    let owner = tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fixture.observe(entry.id.as_str(), false).unwrap().state,
+        ClientQueryState::Finished
+    );
+    assert_eq!(
+        fixture.state.host.observation().snapshot().admitted_queries,
+        1
+    );
+    assert!(fixture.registry.heartbeat(&entry, token).await);
+    assert!(Arc::ptr_eq(
+        &data,
+        &get(&fixture.registry, &entry, token).await
+    ));
+    drop(owner);
+    drop(second);
+    fixture.assert_decided();
+    let terminal = get(&fixture.registry, &entry, next(&data)).await;
+    assert_eq!(json(&terminal)["updateCount"], 1);
+    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    drop(data);
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_get_observes_empty_completion_or_cancellation_after_buffered_end() {
+    for empty in [true, false] {
+        let mode = if empty {
+            OutputMode::Completion
+        } else {
+            OutputMode::InternalRows
+        };
+        let fixture = Fixture::configured(true, false, mode, Duration::from_secs(60), None);
+        let (entry, _) = fixture.register();
+        let registry = fixture.registry.clone();
+        let query = entry.clone();
+        let poll = tokio::spawn(async move { registry.get(&query, 0).await });
+        fixture.started().await;
+        poll.abort();
+        assert!(poll.await.err().unwrap().is_cancelled());
+        fixture.release_execute();
+        if !empty {
+            // End alone does not publish any row. A stopped client cannot
+            // prevent an original cancellation from ending this wait.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let progress = entry.progress.notified();
+                    tokio::pin!(progress);
+                    progress.as_mut().enable();
+                    if entry.production.lock().unwrap().outcome.is_some() {
+                        break;
+                    }
+                    progress.await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(fixture.registry.heartbeat(&entry, 0).await);
+            assert!(entry.state.lock().await.retained.is_none());
+            fixture.assert_live_original();
+            let (requester, owner) = fixture.management_requester();
+            fixture
+                .state
+                .control
+                .kill_client_query(
+                    requester.token(),
+                    entry.id.as_str(),
+                    None,
+                    ClientQueryTime::now(),
+                )
+                .unwrap();
+            drop(owner);
+            drop(requester);
+        }
+        wait_settled(&entry).await;
+        fixture.assert_decided();
+        let terminal = get(&fixture.registry, &entry, 0).await;
+        let wire = json(&terminal);
+        assert!(wire.get("data").is_none());
+        assert!(wire.get("nextUri").is_none());
+        if empty {
+            assert_eq!(wire["stats"]["state"], "FINISHED");
+            assert_eq!(wire["updateType"], "USE");
+        } else {
+            assert_eq!(wire["error"]["errorName"], ADMINISTRATIVELY_KILLED.name);
+        }
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn head_and_replay_do_not_delay_original_deadline_or_require_live_history() {
+    let fixture = Fixture::configured_with_history(
+        true,
+        false,
+        OutputMode::InternalRows,
+        Duration::from_secs(60),
+        Some(2500),
+        ClientQueryHistoryConfig {
+            max_history: 0,
+            min_expire_age: Duration::from_secs(1),
+        },
+    );
+    let (entry, _) = fixture.register();
+    let page = get(&fixture.registry, &entry, 0).await;
+    let token = next(&page);
+    assert!(fixture.registry.heartbeat(&entry, token).await);
+    assert!(Arc::ptr_eq(&page, &get(&fixture.registry, &entry, 0).await));
+    fixture.assert_live_original();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    fixture.state.host.expire_deadlines();
+    wait_settled(&entry).await;
+    fixture.assert_decided();
+    let history = fixture.observe(entry.id.as_str(), false).unwrap();
+    assert_eq!(history.error.unwrap().name, "EXCEEDED_TIME_LIMIT");
+    fixture
+        .state
+        .control
+        .evict_client_query_history(std::time::Instant::now() + Duration::from_secs(2));
+    assert!(fixture.observe(entry.id.as_str(), false).is_none());
+    assert!(Arc::ptr_eq(&page, &get(&fixture.registry, &entry, 0).await));
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["error"]["errorCode"], 131075);
+    assert!(Arc::ptr_eq(
+        &terminal,
+        &get(&fixture.registry, &entry, token).await
+    ));
+    assert!(!fixture.registry.heartbeat(&entry, 0).await);
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
 }

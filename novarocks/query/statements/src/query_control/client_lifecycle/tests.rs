@@ -898,3 +898,69 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
         Some(ClientQueryConclusion::Finished)
     );
 }
+
+#[tokio::test]
+async fn client_query_lifecycle_returns_one_running_place_after_original_history_handoff() {
+    let fixture = Fixture::with_workload(
+        Some(ClientQueryHistoryConfig::default()),
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            ..WorkloadConfig::default()
+        },
+    );
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let admission = fixture.workload.root_admission();
+    let owner = fixture
+        .service
+        .begin_queued_governed_query_statement(session.token(), &admission, None, None, None)
+        .await
+        .unwrap();
+    let waiting = fixture.post(None);
+    let second = fixture.session(&waiting);
+    let next = fixture.service.begin_queued_governed_query_statement(
+        second.token(),
+        &admission,
+        None,
+        None,
+        None,
+    );
+    tokio::pin!(next);
+    assert!(futures::poll!(&mut next).is_pending());
+    assert_eq!(fixture.workload.snapshot().queued_queries, 1);
+
+    // A driver failure can return its session before the HTTP registry has
+    // recorded the conclusion. This is still the original live statement.
+    drop(owner);
+    drop(session);
+    assert_eq!(fixture.workload.snapshot().admitted_queries, 1);
+    assert!(futures::poll!(&mut next).is_pending());
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&registration, user_canceled(), fixture.at(3)),
+        Some(user_canceled())
+    );
+    let next = tokio::time::timeout(Duration::from_secs(1), next)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fixture.observe(&registration, 4).error, Some(USER_CANCELED));
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(5)
+        ),
+        Some(user_canceled())
+    );
+    assert_eq!(fixture.workload.snapshot().admitted_queries, 1);
+    drop(next);
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&waiting, user_canceled(), fixture.at(6)),
+        Some(user_canceled())
+    );
+    assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
+}

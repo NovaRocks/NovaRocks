@@ -60,12 +60,17 @@ pub struct WorkerNodeMetricsSnapshot {
     pub participations: u64,
 }
 impl WorkerNodeMetricsSnapshot {
-    pub(super) fn sample(ledger: &RuntimeLedger, participations: usize, active_tasks: u64) -> Self {
+    pub(super) fn sample(
+        ledger: &RuntimeLedger,
+        participations: usize,
+        active_tasks: u64,
+        registered: usize,
+    ) -> Self {
         Self {
             active_tasks,
             preparing_tasks: ledger.used(Dimension::PreparingTasks.id()),
             preparing_bytes: ledger.used(Dimension::PreparingBytes.id()),
-            requests: ledger.used(Dimension::Requests.id()),
+            requests: u64::try_from(registered).expect("registered requests fit u64"),
             participations: u64::try_from(participations)
                 .expect("Participation metadata count fits u64"),
         }
@@ -167,6 +172,7 @@ pub struct WorkerExecutionQuiescenceSnapshot {
 impl WorkerExecutionQuiescenceSnapshot {
     pub(super) fn sample(
         ledger: &RuntimeLedger,
+        registered: usize,
         participations_with_execution_custody: u64,
         participation_records: usize,
         active_tasks: u64,
@@ -177,7 +183,6 @@ impl WorkerExecutionQuiescenceSnapshot {
                 [
                     Dimension::PreparingTasks.id(),
                     Dimension::PreparingBytes.id(),
-                    Dimension::Requests.id(),
                 ],
                 Dimension::PreparingTasks.id(),
             )
@@ -186,7 +191,7 @@ impl WorkerExecutionQuiescenceSnapshot {
             active_tasks,
             preparing_tasks: charges.used[0],
             preparing_bytes: charges.used[1],
-            requests: charges.used[2],
+            requests: u64::try_from(registered).ok()?,
             participation_records: u64::try_from(participation_records).ok()?,
             participations_with_execution_custody,
             root_producers_running: u64::try_from(root.producers_running).ok()?,

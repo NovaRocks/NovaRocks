@@ -25,6 +25,7 @@ use super::{
         HostExecutorHandle, HostExecutorLimits, HostExecutorPair, HostPairShutdownError,
         HostShutdownError, HostSubmitError,
     },
+    participation_host::task_io::TaskIoHostJob,
     participation_host_jobs::{ParticipationHostJob, ParticipationHostJobs},
     preparation::{HostFairnessGroup, QueuedPreparation},
     task_capacity::TaskCapacitySignal,
@@ -32,17 +33,39 @@ use super::{
 use novarocks_control_runtime::{actor_turn::ActorRuntime, transaction::RuntimeError};
 use novarocks_control_runtime_core::identity::{ActorId, ScopeId, WorkId};
 
-struct Queued(ParticipationHostJob);
+enum Queued {
+    Participation(ParticipationHostJob),
+    // Share the physical release workers, independent of Task preparation
+    // and opaque source destructors. No new queue or thread is created.
+    TaskControl(Box<TaskIoHostJob>),
+}
+impl Queued {
+    fn into_participation(self) -> ParticipationHostJob {
+        let Self::Participation(job) = self else {
+            unreachable!("only Participation jobs enter the materialization pool")
+        };
+        job
+    }
+}
 impl QueuedPreparation for Queued {
     fn queue_key(&self) -> (ScopeId, WorkId) {
-        self.0.queue_key()
+        match self {
+            Self::Participation(job) => job.queue_key(),
+            Self::TaskControl(job) => job.queue_key(),
+        }
     }
     fn fairness_group(&self, scope: ScopeId) -> HostFairnessGroup {
-        self.0.fairness_group(scope)
+        match self {
+            Self::Participation(job) => job.fairness_group(scope),
+            Self::TaskControl(job) => job.fairness_group(scope),
+        }
     }
 }
 fn run(original: Queued) {
-    original.0.run_on_host();
+    match original {
+        Queued::Participation(job) => job.run_on_host(),
+        Queued::TaskControl(job) => job.run_on_host(),
+    }
 }
 
 #[derive(Debug)]
@@ -209,6 +232,20 @@ impl ParticipationExecutorHandles {
     pub(super) fn accepts_owner(&self, owner: &ParticipationHostJobs) -> bool {
         owner.belongs_to(&self.runtime, self.control)
     }
+    pub(super) fn try_submit_task_control(
+        &self,
+        job: TaskIoHostJob,
+        group: HostFairnessGroup,
+    ) -> Result<(), (HostSubmitError, TaskIoHostJob)> {
+        self.cleanup
+            .try_submit_for_group(Queued::TaskControl(Box::new(job)), group)
+            .map_err(|(error, original)| {
+                let Queued::TaskControl(job) = original else {
+                    unreachable!("submission returns the original Task control job")
+                };
+                (error, *job)
+            })
+    }
     pub(crate) fn try_submit(
         &self,
         job: ParticipationHostJob,
@@ -221,8 +258,13 @@ impl ParticipationExecutorHandles {
         } else {
             &self.cleanup
         };
-        pool.try_submit(Queued(job))
-            .map_err(|(error, original)| (ParticipationSubmitError::Host(error), original.0))
+        pool.try_submit(Queued::Participation(job))
+            .map_err(|(error, original)| {
+                (
+                    ParticipationSubmitError::Host(error),
+                    original.into_participation(),
+                )
+            })
     }
     /// An already stopped queued M can leave a saturated ordinary pool without
     /// running business I/O. The monotonic actual Scope gate qualifies this
@@ -242,8 +284,13 @@ impl ParticipationExecutorHandles {
             }
         }
         self.cleanup
-            .try_submit(Queued(job))
-            .map_err(|(error, original)| (ParticipationSubmitError::Host(error), original.0))
+            .try_submit(Queued::Participation(job))
+            .map_err(|(error, original)| {
+                (
+                    ParticipationSubmitError::Host(error),
+                    original.into_participation(),
+                )
+            })
     }
     /// The actual Context owner supplies its still-counted original Work key.
     /// Refusal returns the same queued job; cancellation alone proves no exit.
@@ -263,7 +310,7 @@ impl ParticipationExecutorHandles {
         let (scope, work) = owner.materialization_key();
         self.materialization
             .cancel_queued(scope, work)
-            .map(|job| job.0)
+            .map(Queued::into_participation)
             .map_err(ParticipationCancelError::Queue)
     }
 }

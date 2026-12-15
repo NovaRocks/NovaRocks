@@ -977,7 +977,6 @@ fn start_node(
         rpc_root_data_holders: nz(2),
     })
     .unwrap();
-    let requests = geometry.request_positions().get();
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
@@ -992,13 +991,10 @@ fn start_node(
             health,
         ),
         control: NodeControlConfig {
-            max_pending_requests: requests,
             step_budget: NODE_CONTROL_STEP_BUDGET,
         },
         participation: NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_creation_waiters: requests,
-            max_pending_requests: requests,
             max_preparing: 1,
             max_task_bytes: 64 << 20,
             step_budget: NODE_PARTICIPATION_STEP_BUDGET,
@@ -1023,7 +1019,12 @@ fn start_node(
         None => WorkerNodeRuntime::start(config),
     }
     .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"));
-    (owner, Arc::new(tokio::sync::Semaphore::new(requests)))
+    (
+        owner,
+        Arc::new(tokio::sync::Semaphore::new(
+            policy.ingress.ordinary_running + policy.ingress.ordinary_waiting,
+        )),
+    )
 }
 fn observation_projection() -> ObservationProjection {
     use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;

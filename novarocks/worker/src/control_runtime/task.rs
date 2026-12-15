@@ -177,7 +177,6 @@ pub(crate) struct TaskHostBinding {
     /// It is neither a WorkId cast nor one independent source per role.
     pub task_source: ActorId,
     pub protocol_generation: Generation,
-    pub max_cuts: usize,
     pub pending: Arc<dyn TaskPendingNotice>,
     pub health: Arc<ExecutionHealth>,
 }
@@ -614,11 +613,6 @@ impl TaskHostRecord {
         }
         task.verify_participation(binding.participation)
             .map_err(|_| TaskHostError::WrongTaskOrPayload)?;
-        binding
-            .max_cuts
-            .checked_add(2)
-            .and_then(|segments| segments.checked_mul(2))
-            .ok_or(TaskHostError::InvalidGeometry)?;
         if !runtime
             .owns_scope(ticket.actor, participation_lifetime.scope())
             .map_err(TaskHostError::ActorTurn)?
@@ -809,36 +803,12 @@ impl TaskHostRecord {
                 std::process::abort();
             }
         };
-        let ingress = match TaskProposalIngress::from_admitted(
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
             task,
-            binding.max_cuts,
             sources,
             pending.clone(),
             binding.health.clone(),
-        ) {
-            Ok(ingress) => Arc::new(ingress),
-            Err((_error, sources)) => {
-                let mut refusal = unpublished(
-                    TaskHostError::InvalidGeometry,
-                    lifetime,
-                    active,
-                    sources,
-                    host_calls,
-                );
-                let original = refusal
-                    .unpublished
-                    .as_mut()
-                    .expect("original unpublished Task");
-                let unpublished_retirement::UnpublishedCustody::Bound(bound) =
-                    &mut original.custody
-                else {
-                    std::mem::forget(disposal);
-                    std::process::abort();
-                };
-                bound.disposal = Some(disposal);
-                return Err(refusal);
-            }
-        };
+        ));
         let port = Arc::new(TaskRuntimePort::from_admitted(
             task,
             &binding.registration,

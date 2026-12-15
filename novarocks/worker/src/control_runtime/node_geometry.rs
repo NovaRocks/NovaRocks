@@ -73,7 +73,6 @@ impl std::error::Error for NodeGeometryError {}
 pub struct NodeGeometry {
     pub(crate) limits: ResourceVector,
     pub(crate) admission: AdmissionStorage,
-    pub(crate) request_positions: NonZeroUsize,
     pub(crate) inputs: NodeGeometryInputs,
 }
 
@@ -82,25 +81,15 @@ fn units(value: usize) -> Result<u64, NodeGeometryError> {
 }
 
 impl NodeGeometry {
-    pub fn request_positions(&self) -> NonZeroUsize {
-        self.request_positions
-    }
-
     pub fn try_new(inputs: NodeGeometryInputs) -> Result<Self, NodeGeometryError> {
         let policy = inputs.policy;
-        let actual = ControlRuntimePolicy::try_new_with_request_sources(
-            policy.ingress,
-            policy.root_request_positions,
-            policy.observation_request_positions,
-        )?;
+        let actual = ControlRuntimePolicy::try_new(policy.ingress)?;
         if actual != policy {
             return Err(NodeGeometryError::PolicyMismatch);
         }
         if policy.ingress.root_read_holders != inputs.rpc_root_data_holders.get() {
             return Err(NodeGeometryError::RootHolderMismatch);
         }
-        let request_positions =
-            NonZeroUsize::new(policy.request_positions).ok_or(NodeGeometryError::PolicyMismatch)?;
         let limits = ResourceVector::new([
             (
                 Dimension::PreparingTasks.id(),
@@ -110,7 +99,6 @@ impl NodeGeometry {
                 Dimension::PreparingBytes.id(),
                 units(inputs.preparing_bytes.get())?,
             ),
-            (Dimension::Requests.id(), units(request_positions.get())?),
         ])
         .map_err(|_| NodeGeometryError::Overflow)?;
         let admission = AdmissionStorage {
@@ -121,7 +109,6 @@ impl NodeGeometry {
         Ok(Self {
             limits,
             admission,
-            request_positions,
             inputs,
         })
     }

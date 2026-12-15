@@ -60,7 +60,7 @@ impl SettlementOwner {
         }
     }
 
-    fn cancellation_view(&self) -> Option<QueryCancellationView> {
+    pub(crate) fn cancellation_view(&self) -> Option<QueryCancellationView> {
         match self {
             Self::Streaming(owner) => Some(owner.cancellation()),
             Self::Governed(owner) => Some(owner.cancellation()),

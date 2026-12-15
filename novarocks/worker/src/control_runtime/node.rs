@@ -539,6 +539,10 @@ impl WorkerNodeHost {
         }
     }
     #[cfg(test)]
+    pub(crate) fn registered_requests_for_test(&self) -> usize {
+        self.requests.registered()
+    }
+    #[cfg(test)]
     pub(crate) fn original_request_inventory_for_test(
         &self,
         participation: ParticipationRef,
@@ -897,8 +901,7 @@ impl WorkerNodeHost {
             let (work, handle) = match host.admit_task_update_inspection(
                 &self.requests,
                 self.next_source(),
-                task,
-                original.envelope().operation_id(),
+                &original,
                 deadline,
             ) {
                 Ok(admitted) => admitted,
@@ -960,53 +963,49 @@ impl WorkerNodeHost {
                 .into()),
             };
         }
-        let (work, handle) = match host.admit_task_domain_request(
-            &self.requests,
-            original.identity(),
-            original.envelope().operation_id(),
-            deadline,
-        ) {
-            Ok(admitted) => admitted,
-            Err(error)
-                if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
-            {
-                drop(host);
-                return Err(self.reject_failed_ingress(
-                    participation,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error) if error.partial.is_some() => {
-                return Err(Self::reject_failed_admission_partial(
-                    &mut host,
-                    error,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error)
-                if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
-            {
-                drop(host);
-                return Err(self.refuse_closed_ingress(
-                    participation,
-                    "Task domain original R admission",
-                    error,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error) => {
-                return Err(NodeHostRefusal::new(
-                    "Task domain original R admission",
-                    (error, original, ingress),
-                )
-                .into());
-            }
-        };
+        let (work, handle) =
+            match host.admit_task_domain_request(&self.requests, &original, deadline) {
+                Ok(admitted) => admitted,
+                Err(error)
+                    if error.partial.is_none()
+                        && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                {
+                    drop(host);
+                    return Err(self.reject_failed_ingress(
+                        participation,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error) if error.partial.is_some() => {
+                    return Err(Self::reject_failed_admission_partial(
+                        &mut host,
+                        error,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error)
+                    if error.partial.is_none()
+                        && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
+                {
+                    drop(host);
+                    return Err(self.refuse_closed_ingress(
+                        participation,
+                        "Task domain original R admission",
+                        error,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error) => {
+                    return Err(NodeHostRefusal::new(
+                        "Task domain original R admission",
+                        (error, original, ingress),
+                    )
+                    .into());
+                }
+            };
         match host.capture_task_domain(
             work,
             original,
@@ -1325,7 +1324,7 @@ impl WorkerNodeHost {
     pub(crate) fn from_started(
         mut root: ProcessControlOwner,
         participations: ParticipationExecutorHandles,
-        tasks: TaskIoPorts,
+        mut tasks: TaskIoPorts,
         establish: EstablishExecutorHandles,
         factory: Arc<dyn ParticipationHostFactory>,
         config: NodeParticipationConfig,
@@ -1407,6 +1406,9 @@ impl WorkerNodeHost {
                 ),
             ));
         }
+        // The original Participation cleanup workers share the validated
+        // capacity signal, independently of the Task disposal pool.
+        tasks.control = Some(participations.clone());
         Ok(Self {
             clock,
             runtime: root.runtime().clone(),
@@ -1810,7 +1812,6 @@ impl WorkerNodeHost {
             registration: host.registration().clone(),
             task_source: self.actor_ids.next(),
             protocol_generation,
-            max_cuts: self.config.policy.max_task_cuts,
             pending: Arc::new(NodeTaskNotice(host.ready_notice().clone())),
             health: self
                 .tasks
@@ -2791,6 +2792,7 @@ impl WorkerNodeHost {
             &self.metrics_ledger,
             self.directory.len(),
             self.directory.live_tasks(),
+            self.requests.registered(),
         )
     }
 }
@@ -2874,6 +2876,7 @@ impl WorkerNodeHost {
         }
         let sample = super::node_metrics::WorkerExecutionQuiescenceSnapshot::sample(
             &self.metrics_ledger,
+            self.requests.try_registered()?,
             active_participations,
             addresses.len(),
             self.directory.live_tasks(),

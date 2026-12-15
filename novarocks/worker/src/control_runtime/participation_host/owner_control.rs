@@ -43,7 +43,6 @@ pub(super) const OWNER_CONTROL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
     effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-    requests: 0,
     cuts: 0,
     replies: 0,
     completions: 0,

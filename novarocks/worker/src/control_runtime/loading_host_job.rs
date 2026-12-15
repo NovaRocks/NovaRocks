@@ -164,7 +164,7 @@ mod tests {
     ) {
         let mut f = Fixture::with_policy_byte_limits(4096);
         let task = task(f.identity, 1);
-        let host = f.adopt_task_host(task, 4);
+        let host = f.adopt_task_host(task);
         let request = Arc::new(
             CreateTask::try_new(
                 operation(1),

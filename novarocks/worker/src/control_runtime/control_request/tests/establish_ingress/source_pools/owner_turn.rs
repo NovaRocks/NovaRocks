@@ -92,14 +92,14 @@ fn original_ready_turn_submits_getter_return_and_disposes_rejected_source_before
         .unwrap()
         .retired
         == 0
-        && f.ledger.used(Dimension::Requests.id()) == 1;
+        && f.root.request_ready().registered() as u64 == 1;
     drop(delivery);
     drop(external);
     let retired = advance_until(&mut f, &handles, |f| f.root.resources().requests.is_empty());
     drop(handles);
     pools.finish();
     foreign_pools.finish();
-    let fees_zero = f.ledger.used(Dimension::Requests.id()) == 0;
+    let fees_zero = f.root.request_ready().registered() as u64 == 0;
     f.finish();
     foreign.finish();
     assert!(wrong_owner && untouched && gone && held_for_delivery && fees_zero);
@@ -174,7 +174,7 @@ fn original_ready_turn_publishes_getter_panic_failure_without_claiming_raw_exit(
         f.root.resources().requests[&input].submitted
     });
     let raw_still_owned =
-        drops.load(Ordering::SeqCst) == 0 && f.ledger.used(Dimension::Requests.id()) == 1;
+        drops.load(Ordering::SeqCst) == 0 && f.root.request_ready().registered() as u64 == 1;
     f.runtime.poll_one(Tick(1)).unwrap();
     f.root.index_control_effects(8).unwrap();
     let reply = f.root.take_control_effect(8).unwrap().unwrap();

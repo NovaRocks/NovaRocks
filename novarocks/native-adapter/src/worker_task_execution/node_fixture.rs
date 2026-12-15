@@ -137,7 +137,6 @@ impl RpcNodeFixture {
             rpc_root_data_holders: nz(2),
         })
         .unwrap();
-        let requests = geometry.request_positions().get();
         let clock = Arc::new(ManualClock::new());
         let owner = WorkerNodeRuntime::start(WorkerNodeConfig {
             observation: crate::worker_node_projection::observation_projection(),
@@ -154,13 +153,10 @@ impl RpcNodeFixture {
                 None,
             ),
             control: NodeControlConfig {
-                max_pending_requests: requests,
                 step_budget: NODE_CONTROL_STEP_BUDGET,
             },
             participation: NodeParticipationCoreConfig {
                 request_horizon: RequestHorizon::DEFAULT,
-                max_creation_waiters: requests,
-                max_pending_requests: requests,
                 max_preparing: preparing,
                 max_task_bytes: 64 << 20,
                 step_budget: NODE_PARTICIPATION_STEP_BUDGET,
@@ -185,7 +181,9 @@ impl RpcNodeFixture {
             control: owner.task_control(),
             owner: Some(owner),
             clock,
-            ingress: Arc::new(tokio::sync::Semaphore::new(requests)),
+            ingress: Arc::new(tokio::sync::Semaphore::new(
+                policy.ingress.ordinary_running + policy.ingress.ordinary_waiting,
+            )),
         }
     }
     /// A real component ingress position follows the original rich input.

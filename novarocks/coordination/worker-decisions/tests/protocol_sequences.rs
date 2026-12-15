@@ -17,262 +17,43 @@
 
 //! Contract sequences use explicit identities, time and an inline reservation
 //! observer. Driver synchronization and actual holder teardown are separate tests.
+#[path = "it/fixtures.rs"]
+mod fixtures;
 #[path = "it/task_statistics.rs"]
 mod task_statistics;
 
+use fixtures::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_control_runtime_core::identity::{
-    Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
-};
+use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId};
 use novarocks_execution_types::{
     AbortCause, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelReason, LeaseReceipt,
     LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationConvergenceReceipt,
     ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationRef,
-    ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
-    TaskStatus, TaskStatusVersion, TerminationDetail,
+    ParticipationState, TaskConclusion, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
+    TaskStatusVersion, TerminationDetail,
 };
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_worker_decisions::{
     admission::{
         AdmissionCore, AdmissionTicketConfig, AdmissionTicketObservation, AdmissionTicketRedemption,
     },
-    creation::{
-        AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId, RequestReplyTag,
-    },
-    lease::{LeaseBounds, MonotonicInstant, RequestHorizon},
+    creation::{AdmissionRefusal, PayloadId, RequestReplyTag},
+    lease::{MonotonicInstant, RequestHorizon},
     observation::{
         CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionError,
         ObservationSource, SubscriptionId,
     },
     participation::{
-        ParticipationAbortOrigin, ParticipationClose, ParticipationCommand, ParticipationConfig,
-        ParticipationCore, ParticipationEffect, ParticipationEstablishment,
-        ParticipationEstablishmentDecision, ParticipationInput, ParticipationMaterialized,
-        ParticipationReplyBody, ParticipationRequestSettlement, ParticipationStep, PhysicalFact,
-        RequestResult,
+        ParticipationAbortOrigin, ParticipationClose, ParticipationCommand, ParticipationCore,
+        ParticipationEffect, ParticipationEstablishment, ParticipationEstablishmentDecision,
+        ParticipationInput, ParticipationMaterialized, ParticipationReplyBody,
+        ParticipationRequestSettlement, ParticipationStep, PhysicalFact, RequestResult,
     },
     proposal_summary::Proposal,
     retention::RetentionOrigin,
 };
 use std::time::Duration;
-fn bytes(n: u8) -> [u8; 16] {
-    let mut bytes = [n; 16];
-    bytes[6] = 0x70;
-    bytes[8] = 0x80;
-    bytes
-}
-// One explicit model process owns these requests. The fixture's non-reused
-// input issuance ordinal also names its original R Work; this is plain protocol
-// metadata and cannot create runtime Work, capacity or an InputAuthor proof.
-fn model_request_author(token: InputId) -> ScopedWorkRef {
-    ScopedWorkRef {
-        scope: ScopeId::new(1).expect("the model process Scope"),
-        work: WorkId::new(token.get()).expect("the original model request ordinal"),
-    }
-}
 
-fn at(n: u64) -> MonotonicInstant {
-    MonotonicInstant::from_origin(Duration::from_secs(n))
-}
-fn operation(n: u8) -> TaskOperationId {
-    TaskOperationId::try_from_bytes(bytes(n)).unwrap()
-}
-fn participation() -> ParticipationRef {
-    ParticipationRef::new(
-        QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
-        WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
-    )
-}
-fn task(n: u32) -> TaskIdentity {
-    let c = participation();
-    TaskIdentity::new(
-        c.query_execution_id(),
-        StageId::new(1).unwrap(),
-        TaskId::new(n).unwrap(),
-        c.worker_process_id(),
-    )
-}
-fn core(max_preparing: usize) -> ParticipationCore {
-    core_with_initial_lease(max_preparing, at(0))
-}
-fn core_with_initial_lease(
-    max_preparing: usize,
-    elected_at: MonotonicInstant,
-) -> ParticipationCore {
-    core_with_establishment(
-        ParticipationEstablishment {
-            operation: operation(2),
-            ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-            payload: PayloadId(1),
-            semantics: semantics(),
-            elected_at,
-        },
-        max_preparing,
-    )
-}
-fn core_with_establishment(
-    establishment: ParticipationEstablishment,
-
-    max_preparing: usize,
-) -> ParticipationCore {
-    core_from_original_establishment(
-        participation(),
-        Generation::new(1).unwrap(),
-        establishment,
-        max_preparing,
-    )
-}
-fn core_from_original_establishment(
-    identity: ParticipationRef,
-    generation: Generation,
-    establishment: ParticipationEstablishment,
-
-    max_preparing: usize,
-) -> ParticipationCore {
-    ParticipationCore::new(
-        identity,
-        generation,
-        establishment,
-        ParticipationConfig {
-            max_creation_waiters: 8,
-            max_pending_requests: 64,
-            max_preparing,
-            max_task_bytes: 100,
-            step_budget: ParticipationCore::MAX_STEP_WORK,
-            lease_bounds: LeaseBounds::DEFAULT,
-            metric_publish_interval: Duration::from_millis(100),
-            request_horizon: novarocks_worker_decisions::lease::RequestHorizon::DEFAULT,
-        },
-    )
-    .unwrap()
-}
-#[derive(Default)]
-struct Port {
-    calls: Vec<AdmissionNeed>,
-    next: u64,
-    reject: Option<OperationOutcome>,
-    typed_reject: Option<AdmissionRefusal>,
-    next_participation_input: u64,
-    participation_tokens: std::collections::BTreeMap<TaskOperationId, InputId>,
-}
-impl AdmissionPort for Port {
-    fn try_reserve(&mut self, need: AdmissionNeed) -> Result<ReservationId, AdmissionRefusal> {
-        self.calls.push(need);
-        if let Some(refusal) = &self.typed_reject {
-            return Err(refusal.clone());
-        }
-        if let Some(reject) = self.reject {
-            return Err(reject.into());
-        }
-        self.next += 1;
-        Ok(ReservationId::new(self.next).unwrap())
-    }
-}
-
-#[derive(Debug)]
-enum FixtureInput {
-    Fact(Box<ParticipationInput>),
-    Rpc(TaskOperationId, Box<ParticipationCommand>),
-}
-impl From<ParticipationInput> for FixtureInput {
-    fn from(input: ParticipationInput) -> Self {
-        Self::Fact(Box::new(input))
-    }
-}
-fn rpc(operation: TaskOperationId, command: ParticipationCommand) -> FixtureInput {
-    FixtureInput::Rpc(operation, Box::new(command))
-}
-impl Port {
-    fn request_token(&self, operation: TaskOperationId) -> InputId {
-        *self
-            .participation_tokens
-            .get(&operation)
-            .expect("the fixture issued this actual request")
-    }
-}
-trait FixtureParticipation {
-    fn apply_fixture(
-        &mut self,
-        now: MonotonicInstant,
-        input: impl Into<FixtureInput>,
-        port: &mut Port,
-    ) -> Result<ParticipationStep, novarocks_worker_decisions::participation::CoreError>;
-}
-impl FixtureParticipation for ParticipationCore {
-    fn apply_fixture(
-        &mut self,
-        now: MonotonicInstant,
-        input: impl Into<FixtureInput>,
-        port: &mut Port,
-    ) -> Result<ParticipationStep, novarocks_worker_decisions::participation::CoreError> {
-        match input.into() {
-            FixtureInput::Fact(input) => self.handle(now, *input, port),
-            FixtureInput::Rpc(operation, command) => {
-                // The external fixture issues every token, even for the same wire operation.
-                port.next_participation_input += 1;
-                let token = InputId::new(1_000_000 + port.next_participation_input).unwrap();
-                port.participation_tokens.insert(operation, token);
-                self.handle_request(
-                    now,
-                    RequestReplyTag {
-                        author: model_request_author(token),
-                        token,
-                        operation,
-                        deadline: at(10_000),
-                    },
-                    *command,
-                    port,
-                )
-            }
-        }
-    }
-}
-
-fn cost() -> CreationCost {
-    CreationCost {
-        input_retained_bytes: 3,
-        ingress_retained_bytes: 4,
-        structural_bytes: 7,
-    }
-}
-fn activate(core: &mut ParticipationCore, port: &mut Port) {
-    core.handle(
-        at(0),
-        ParticipationInput::MaterializationFinished {
-            result: Ok(ParticipationMaterialized {
-                initial_credential_resource: 101,
-            }),
-        },
-        port,
-    )
-    .unwrap();
-}
-fn create(core: &mut ParticipationCore, port: &mut Port, n: u8) {
-    core.apply_fixture(
-        at(0),
-        rpc(
-            operation(n),
-            ParticipationCommand::Create {
-                task: task(n.into()),
-                payload: PayloadId(n.into()),
-            },
-        ),
-        port,
-    )
-    .unwrap();
-}
-struct LoadedSteps {
-    steps: Vec<ParticipationStep>,
-}
-impl LoadedSteps {
-    fn iter(&self) -> impl Iterator<Item = &ParticipationEffect> {
-        self.steps.iter().flat_map(|step| &step.effects)
-    }
-    fn requests(&self) -> impl Iterator<Item = &ParticipationRequestSettlement> {
-        self.steps.iter().flat_map(|step| &step.requests)
-    }
-}
 fn has_verdict(
     replies: &[ParticipationRequestSettlement],
     token: InputId,
@@ -365,29 +146,6 @@ fn final_info_reply(
         _ => panic!("the same request retains the original final information"),
     }
 }
-fn loaded(core: &mut ParticipationCore, port: &mut Port, n: u8) -> LoadedSteps {
-    let mut all = Vec::new();
-    let mut input = ParticipationInput::Loaded {
-        task: task(n.into()),
-        result: Ok(cost()),
-    };
-    loop {
-        let step = core.handle(at(0), input, port).unwrap();
-        assert!(step.charged_work() <= ParticipationCore::MAX_BODY_WORK);
-        let more = step
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, ParticipationEffect::ContinueReplies { .. }));
-        all.push(step);
-        if !more {
-            return LoadedSteps { steps: all };
-        }
-        input = ParticipationInput::ContinueReplies {
-            task: task(n.into()),
-        };
-    }
-}
-
 fn proposal(conclusion: TaskConclusion) -> Proposal {
     Proposal {
         conclusion,
@@ -477,80 +235,6 @@ fn settlement_flushes_its_predecessors_without_freezing_later_conclusions_or_cla
     );
 }
 
-#[test]
-fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_cost() {
-    let mut core = core(2);
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    core.apply_fixture(
-        at(0),
-        rpc(
-            operation(2),
-            ParticipationCommand::Create {
-                task: task(1),
-                payload: PayloadId(999),
-            },
-        ),
-        &mut port,
-    )
-    .unwrap();
-    assert!(port.calls.is_empty());
-    let effects = loaded(&mut core, &mut port, 1);
-    assert!(matches!(
-        port.calls[0],
-        AdmissionNeed::Preparation { bytes: 14, .. }
-    ));
-    assert_eq!(
-        effects
-            .iter()
-            .filter(|e| matches!(e, ParticipationEffect::EnqueuePreparation { .. }))
-            .count(),
-        1
-    );
-    let published = effects
-        .iter()
-        .position(|e| matches!(e, ParticipationEffect::PublishTask { .. }))
-        .unwrap();
-    let enqueue = effects
-        .iter()
-        .position(|effect| matches!(effect, ParticipationEffect::EnqueuePreparation { .. }))
-        .unwrap();
-    assert!(
-        published < enqueue,
-        "preparation starts only after the Accepted publication commits"
-    );
-    let enqueue_step = effects
-        .steps
-        .iter()
-        .position(|step| {
-            step.effects
-                .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::EnqueuePreparation { .. }))
-        })
-        .unwrap();
-    let replies: Vec<_> = effects
-        .steps
-        .iter()
-        .enumerate()
-        .flat_map(|(index, step)| step.requests.iter().map(move |reply| (index, reply)))
-        .collect();
-    assert_eq!(replies.len(), 2);
-    assert!(replies.iter().all(|(index, reply)| *index >= enqueue_step
-        && reply.result == RequestResult::Outcome(OperationOutcome::Accepted)
-        && reply.body.matches(reply.result)));
-    assert_eq!(
-        replies
-            .iter()
-            .map(|(_, reply)| reply.request.token)
-            .collect::<Vec<_>>(),
-        vec![
-            port.request_token(operation(1)),
-            port.request_token(operation(2))
-        ]
-    );
-    assert_eq!(core.tasks().count(), 1);
-}
 #[test]
 fn quiesce_counts_retired_tasks_without_scanning_them() {
     fn visits_with_history(retired: u32) -> usize {
@@ -761,50 +445,6 @@ fn abort_predecessor_is_applied_before_a_late_loader_result() {
         )));
     }
     assert!(core.status(task(1)).is_none());
-}
-#[test]
-fn installed_and_body_exit_do_not_return_the_preparation_position() {
-    let mut core = core(1);
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    loaded(&mut core, &mut port, 1);
-    core.handle(
-        at(0),
-        ParticipationInput::Installed { task: task(1) },
-        &mut port,
-    )
-    .unwrap();
-    core.handle(
-        at(0),
-        ParticipationInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::PreparationBodyExited,
-        },
-        &mut port,
-    )
-    .unwrap();
-    create(&mut core, &mut port, 2);
-    let settled = loaded(&mut core, &mut port, 2);
-    assert!(settled.requests().any(|reply| reply.request.token
-        == port.request_token(operation(2))
-        && reply.result == RequestResult::Outcome(OperationOutcome::PreparationBusy)
-        && reply.body.matches(reply.result)));
-    core.handle(
-        at(0),
-        ParticipationInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::PreparationExited,
-        },
-        &mut port,
-    )
-    .unwrap();
-    create(&mut core, &mut port, 3);
-    let settled = loaded(&mut core, &mut port, 3);
-    assert!(settled.requests().any(|reply| reply.request.token
-        == port.request_token(operation(3))
-        && reply.result == RequestResult::Outcome(OperationOutcome::Accepted)
-        && reply.body.matches(reply.result)));
 }
 #[test]
 fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_custody_exit() {
@@ -1873,19 +1513,9 @@ fn forgotten_admission_cannot_reissue_while_retained_replay_and_recent_capabilit
         )
         .expect("the replacement accepts its own original issuer");
 }
-fn status(version: u64) -> TaskStatus {
-    TaskStatus::try_new(
-        task(1),
-        TaskStatusVersion::new(version).unwrap(),
-        TaskState::Planned,
-        None,
-        TaskOutputFacts::new(false),
-    )
-    .unwrap()
-}
 #[test]
 fn covered_selection_is_not_delivery_and_a_newer_selected_key_remains_owed() {
-    let mut source = ObservationSource::new(participation(), 2, 1024);
+    let mut source = ObservationSource::new(participation(), 1024);
     let id = SubscriptionId(1);
     source
         .publish(CoveredObservationFact::Status(status(1)), 100)
@@ -1946,7 +1576,7 @@ fn covered_selection_is_not_delivery_and_a_newer_selected_key_remains_owed() {
 
 #[test]
 fn catchup_preserves_the_moving_initial_key_before_fanout_visits_it() {
-    let mut source = ObservationSource::new(participation(), 2, 1024);
+    let mut source = ObservationSource::new(participation(), 1024);
     source
         .publish(CoveredObservationFact::Status(status(1)), 100)
         .unwrap();
@@ -1996,7 +1626,7 @@ fn catchup_preserves_the_moving_initial_key_before_fanout_visits_it() {
 
 #[test]
 fn reconnect_recovers_selected_fact_and_later_keys_wait_for_live_delivery() {
-    let mut source = ObservationSource::new(participation(), 2, 1024);
+    let mut source = ObservationSource::new(participation(), 1024);
     let first = SubscriptionId(1);
     source.begin_covered_subscription(first, 1, 0).unwrap();
     let complete = source.select_next(first).unwrap().unwrap();
@@ -2068,7 +1698,7 @@ fn source_fence_follows_first_status_and_survives_replay() {
     use novarocks_execution_types::QuiesceParticipationReceipt;
     use std::sync::Arc;
 
-    let mut source = ObservationSource::new(participation(), 1, 1024);
+    let mut source = ObservationSource::new(participation(), 1024);
     let quiesce =
         |count, state| {
             CoveredObservationFact::Quiesce(Arc::new(
@@ -2106,37 +1736,6 @@ fn source_fence_follows_first_status_and_survives_replay() {
     assert_eq!(receipt.state(), ParticipationState::Releasing);
     assert_eq!(receipt.accepted_count(), 1);
     assert_eq!(receipt.fence_revision().unwrap().get(), fence);
-}
-
-#[test]
-fn publication_does_not_advance_a_subscriber_cut_before_bounded_fanout_visits_it() {
-    let mut source = ObservationSource::new(participation(), 2, 1024);
-    let a = SubscriptionId(1);
-    let b = SubscriptionId(2);
-    for id in [a, b] {
-        source.begin_covered_subscription(id, 1, 0).unwrap();
-        while !source.continue_subscribe(id, 1).unwrap().complete {}
-        let complete = source.select_next(id).unwrap().unwrap();
-        source.note_delivered(id, complete.delivery_id).unwrap();
-    }
-    source
-        .publish(CoveredObservationFact::Status(status(1)), 100)
-        .unwrap();
-    assert_eq!(
-        source.publish(CoveredObservationFact::Status(status(2)), 100),
-        Err(CoveredSubscriptionError::PublicationPending)
-    );
-    assert_eq!(
-        source.continue_publication(1),
-        novarocks_worker_decisions::observation::ObservationProgress {
-            work: 1,
-            complete: false
-        }
-    );
-    assert_eq!(source.bookmark(a).unwrap().source_cut, 1);
-    assert_eq!(source.bookmark(b).unwrap().source_cut, 0);
-    assert!(source.continue_publication(1).complete);
-    assert_eq!(source.bookmark(b).unwrap().source_cut, 1);
 }
 
 #[test]
@@ -2785,55 +2384,6 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
     assert_eq!(info.operator_statistics(), statistics);
     assert!(info.operator_statistics_truncated());
 }
-fn control() -> novarocks_worker_decisions::control::ControlCore {
-    control_with_pending_limit(16)
-}
-fn control_with_pending_limit(
-    max_pending_requests: usize,
-) -> novarocks_worker_decisions::control::ControlCore {
-    use novarocks_worker_decisions::control::{ControlConfig, ControlCore};
-    ControlCore::new(
-        participation().worker_process_id(),
-        ControlConfig {
-            max_pending_requests,
-            step_budget: ControlCore::MAX_STEP_WORK,
-        },
-        AdmissionTicketConfig::DEFAULT,
-        [1; 8],
-        at(0),
-    )
-    .unwrap()
-}
-fn semantics() -> novarocks_worker_decisions::control::EstablishSemanticFacts {
-    use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
-    novarocks_worker_decisions::control::EstablishSemanticFacts {
-        requires_task_catalogs: false,
-        catalog: ContentFingerprint::from_bytes([1; 16]),
-        shared_filter: ContentFingerprint::from_bytes([2; 16]),
-        query_options: ContentFingerprint::from_bytes([3; 16]),
-        credential_domain_id: CredentialDomainId::new(1),
-        credential_epoch: CredentialEpoch::new(1).unwrap(),
-        initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
-    }
-}
-fn grant(
-    control: &mut novarocks_worker_decisions::control::ControlCore,
-    port: &mut Port,
-) -> AdmissionTicketId {
-    use novarocks_worker_decisions::control::ControlInput;
-    let ticket = AdmissionTicketId::try_from_bytes([4; 16]).unwrap();
-    let request = AcquireParticipationAdmissionTicket::new(
-        operation(1),
-        participation(),
-        LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        control.admission().capability(),
-    );
-    control
-        .handle(at(0), ControlInput::Acquire { request, ticket }, port)
-        .unwrap();
-    ticket
-}
-
 fn another_control_participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
@@ -2841,80 +2391,14 @@ fn another_control_participation() -> ParticipationRef {
         participation().worker_process_id(),
     )
 }
-fn active_establish_input(
-    ticket: AdmissionTicketId,
-    payload: u64,
-) -> novarocks_worker_decisions::control::ControlInput {
-    novarocks_worker_decisions::control::ControlInput::Establish {
-        request: operation(2),
-        participation: participation(),
-        ticket,
-        payload: PayloadId(payload),
-        semantics: semantics(),
-        generation: Generation::new(1).unwrap(),
-    }
-}
-
-fn routed_establish_request(
-    step: &novarocks_worker_decisions::control::ControlStep,
-) -> (
-    ParticipationRef,
-    novarocks_worker_decisions::participation::EstablishReplayRequest,
-) {
-    let routes: Vec<_> = step
-        .effects
-        .iter()
-        .filter_map(|effect| match effect {
-            novarocks_worker_decisions::control::ControlEffect::RouteEstablish {
-                participation,
-                request,
-            } => Some((*participation, *request)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        routes.len(),
-        1,
-        "one actual neutral route for this original R"
-    );
-    assert!(step.charged_work() <= novarocks_worker_decisions::control::ControlCore::MAX_STEP_WORK);
-    assert!(step.requests.is_empty());
-    routes[0]
-}
-fn finish_routed_establish(
-    control: &mut novarocks_worker_decisions::control::ControlCore,
-    port: &mut Port,
-    route: &novarocks_worker_decisions::control::ControlStep,
-    now: u64,
-    decided_at: u64,
-    result: Result<OperationOutcome, novarocks_worker_decisions::participation::DomainRefusal>,
-) -> novarocks_worker_decisions::control::ControlStep {
-    let (participation, request) = routed_establish_request(route);
-    let step = control
-        .handle(
-            at(now),
-            novarocks_worker_decisions::control::ControlInput::RoutedEstablishFinished {
-                participation,
-                request: request.request,
-                result,
-                acknowledgement: None,
-                decided_at: at(decided_at),
-            },
-            port,
-        )
-        .unwrap();
-    assert!(step.charged_work() <= control.max_step_work());
-    step
-}
-
 struct ActiveControlFixture {
     control: novarocks_worker_decisions::control::ControlCore,
     port: Port,
     ticket: AdmissionTicketId,
 }
 impl ActiveControlFixture {
-    fn new(max_pending_requests: usize, deadline: u64) -> Self {
-        let mut control = control_with_pending_limit(max_pending_requests);
+    fn new(deadline: u64) -> Self {
+        let mut control = control();
         let mut port = Port::default();
         let ticket = grant(&mut control, &mut port);
         let first = control
@@ -3032,7 +2516,7 @@ impl ActiveControlFixture {
 fn root_routes_existing_establish_fields_without_interpreting_entity_equality() {
     use novarocks_worker_decisions::control::ControlInput;
     for changed in 0..8 {
-        let mut f = ActiveControlFixture::new(16, 100);
+        let mut f = ActiveControlFixture::new(100);
         let mut candidate = active_establish_input(f.ticket, 2);
         let ControlInput::Establish {
             ticket, semantics, ..
@@ -3116,7 +2600,7 @@ fn root_routes_existing_establish_fields_without_interpreting_entity_equality() 
 #[test]
 fn an_absent_other_participation_cannot_reuse_a_live_creation_operation() {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(8, 100);
+    let mut f = ActiveControlFixture::new(100);
     let mut candidate = active_establish_input(f.ticket, 2);
     let ControlInput::Establish {
         participation: target,
@@ -3137,7 +2621,7 @@ fn an_absent_other_participation_cannot_reuse_a_live_creation_operation() {
 #[test]
 fn active_establish_cannot_be_joined_by_an_acquire_of_the_same_operation() {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(16, 100);
+    let mut f = ActiveControlFixture::new(100);
     let request = AcquireParticipationAdmissionTicket::new(
         operation(2),
         another_control_participation(),
@@ -3158,7 +2642,7 @@ fn active_establish_cannot_be_joined_by_an_acquire_of_the_same_operation() {
 
 #[test]
 fn same_operation_routed_requests_have_independent_results_and_settle_once() {
-    let mut f = ActiveControlFixture::new(16, 100);
+    let mut f = ActiveControlFixture::new(100);
     let second = f.request(2, 80, active_establish_input(f.ticket, 20));
     let third = f.request(3, 90, active_establish_input(f.ticket, 30));
     assert_eq!(routed_establish_request(&second).1.payload, PayloadId(20));
@@ -3198,7 +2682,7 @@ fn same_operation_routed_requests_have_independent_results_and_settle_once() {
 #[test]
 fn a_different_operation_routes_its_own_payload_instead_of_joining_the_directory_body() {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(16, 100);
+    let mut f = ActiveControlFixture::new(100);
     let mut candidate = active_establish_input(f.ticket, 30);
     let ControlInput::Establish { request, .. } = &mut candidate else {
         unreachable!()
@@ -3237,7 +2721,7 @@ fn a_different_operation_routes_its_own_payload_instead_of_joining_the_directory
 
 #[test]
 fn an_expired_existing_request_neither_routes_nor_replays_another_requests_body() {
-    let mut f = ActiveControlFixture::new(16, 100);
+    let mut f = ActiveControlFixture::new(100);
     let timed_out = f.request(2, 0, active_establish_input(f.ticket, 2));
     assert_eq!(timed_out.requests.len(), 1);
     assert_eq!(
@@ -3254,7 +2738,7 @@ fn an_expired_existing_request_neither_routes_nor_replays_another_requests_body(
 
 #[test]
 fn a_routed_conflict_does_not_take_or_replace_the_original_creation_success() {
-    let mut f = ActiveControlFixture::new(16, 100);
+    let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     let first = f.materialized();
     assert_eq!(first.requests.len(), 1);
@@ -3285,42 +2769,9 @@ fn a_routed_conflict_does_not_take_or_replace_the_original_creation_success() {
 }
 
 #[test]
-fn existing_routes_share_the_original_r_inventory_and_overflow_is_owner_failure() {
-    use novarocks_worker_decisions::participation::CoreError;
-    for materialized in [false, true] {
-        let mut f = ActiveControlFixture::new(1, 100);
-        if materialized {
-            f.finish_original();
-            let route = f.request(3, 100, active_establish_input(f.ticket, 3));
-            assert_eq!(
-                routed_establish_request(&route).1.request.token,
-                InputId::new(3).unwrap()
-            );
-        }
-        let failed = f
-            .control
-            .handle_request(
-                at(0),
-                RequestReplyTag {
-                    author: model_request_author(InputId::new(4).unwrap()),
-                    token: InputId::new(4).unwrap(),
-                    operation: operation(2),
-                    deadline: at(100),
-                },
-                active_establish_input(f.ticket, 4),
-                &mut f.port,
-            )
-            .unwrap_err();
-        assert_eq!(failed, CoreError::IllegalFact);
-        assert_eq!(f.port.calls.len(), 1);
-        // This invalid owner must follow S7; it is not reused as healthy.
-    }
-}
-
-#[test]
 fn active_control_shape_dies_with_the_last_waiter_without_revoking_materialization() {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(1, 1);
+    let mut f = ActiveControlFixture::new(1);
     let expired = f
         .control
         .handle(at(1), ControlInput::Tick, &mut f.port)
@@ -3581,54 +3032,6 @@ fn active_establishment_decision() -> ParticipationEstablishmentDecision {
         )
         .unwrap();
     establishment_decision(&step).1
-}
-fn active_decision_from_original_materialization(
-    step: &novarocks_worker_decisions::control::ControlStep,
-) -> (ParticipationRef, ParticipationEstablishmentDecision) {
-    use novarocks_worker_decisions::control::ControlEffect;
-    let mut original = step.effects.iter().filter_map(|effect| match effect {
-        ControlEffect::Materialize {
-            participation,
-            generation,
-            establishment,
-            ..
-        } => Some((*participation, *generation, *establishment)),
-        _ => None,
-    });
-    let (identity, generation, establishment) =
-        original.next().expect("the original Materialize handoff");
-    assert!(
-        original.next().is_none(),
-        "one Participation per original handoff"
-    );
-    let mut core = core_from_original_establishment(identity, generation, establishment, 1);
-    let completed = core
-        .handle(
-            at(0),
-            ParticipationInput::MaterializationFinished {
-                result: Ok(ParticipationMaterialized {
-                    initial_credential_resource: 101,
-                }),
-            },
-            &mut Port::default(),
-        )
-        .unwrap();
-    let mut decisions = completed.effects.iter().filter_map(|effect| match effect {
-        ParticipationEffect::EstablishmentDecided {
-            participation,
-            decision,
-            ..
-        } => {
-            assert_eq!(*participation, identity);
-            Some(decision.clone())
-        }
-        _ => None,
-    });
-    let decision = decisions
-        .next()
-        .expect("the same original Participation decided materialization");
-    assert!(decisions.next().is_none());
-    (identity, decision)
 }
 fn closed_establishment_decision(
     state: ParticipationState,
@@ -4250,7 +3653,7 @@ fn establish_reply_expiry_does_not_undo_the_redeemed_ticket_or_participation_mat
 #[test]
 fn coordinator_fence_blocks_late_materialization_and_new_entity_routing() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
-    let mut f = ActiveControlFixture::new(8, 100);
+    let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     routed_establish_request(&route);
     f.control
@@ -4311,7 +3714,7 @@ fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
         ParticipationConvergenceReceipt, ParticipationConvergenceState,
         ParticipationConvergenceVersion, TaskConvergenceReceipt, TaskConvergenceVersion,
     };
-    let mut source = ObservationSource::new(participation(), 2, 1024);
+    let mut source = ObservationSource::new(participation(), 1024);
     let convergence = TaskConvergenceReceipt::actual_stopped(
         task(1),
         TaskConvergenceVersion::FIRST,
@@ -4371,34 +3774,6 @@ fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
         source.bookmark(future).is_none(),
         "future resume must not add a subscriber"
     );
-}
-
-#[test]
-fn retiring_subscriber_keeps_its_bounded_storage_slot_until_incremental_cleanup_exits() {
-    let mut source = ObservationSource::new(participation(), 1, 1024);
-    source
-        .publish(CoveredObservationFact::Status(status(1)), 100)
-        .unwrap();
-    assert!(source.continue_publication(1).complete);
-    let id = SubscriptionId(1);
-    source.begin_covered_subscription(id, 1, 0).unwrap();
-    assert!(source.continue_subscribe(id, 1).unwrap().complete);
-    assert!(source.unsubscribe(id));
-    assert!(source.bookmark(id).is_none());
-    assert_eq!(
-        source.begin_covered_subscription(SubscriptionId(2), 2, 0),
-        Err(CoveredSubscriptionError::SubscriberLimitExceeded)
-    );
-    loop {
-        let progress = source.continue_unsubscribe(id, 1).unwrap();
-        assert_eq!(progress.work, 1);
-        if progress.complete {
-            break;
-        }
-    }
-    source
-        .begin_covered_subscription(SubscriptionId(2), 2, 0)
-        .unwrap();
 }
 
 #[test]
@@ -4876,95 +4251,9 @@ fn expired_repeated_abort_reply_roles_do_not_leave_ghost_waiters_behind_a_slow_t
     );
 }
 #[test]
-fn expired_creation_reply_positions_do_not_fill_the_waiter_bound_or_cancel_the_loader() {
-    let mut core = core(2);
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    core.handle_request(
-        at(0),
-        RequestReplyTag {
-            author: model_request_author(InputId::new(1).unwrap()),
-            token: InputId::new(1).unwrap(),
-            operation: operation(1),
-            deadline: at(1),
-        },
-        ParticipationCommand::Create {
-            task: task(1),
-            payload: PayloadId(1),
-        },
-        &mut port,
-    )
-    .unwrap();
-    core.handle(at(1), ParticipationInput::Tick, &mut port)
-        .unwrap();
-    for n in 0..13u8 {
-        let now = u64::from(n) + 1;
-        let op = operation(n + 10);
-        let admitted = core
-            .handle_request(
-                at(now),
-                RequestReplyTag {
-                    author: model_request_author(InputId::new(u64::from(n) + 2).unwrap()),
-                    token: InputId::new(u64::from(n) + 2).unwrap(),
-                    operation: op,
-                    deadline: at(now + 1),
-                },
-                ParticipationCommand::Create {
-                    task: task(1),
-                    payload: PayloadId(99),
-                },
-                &mut port,
-            )
-            .unwrap();
-        assert!(admitted.requests.is_empty());
-        core.handle(at(now + 1), ParticipationInput::Tick, &mut port)
-            .unwrap();
-        assert!(core.task(task(1)).unwrap().waiting_replies.is_empty());
-        assert!(!core.task(task(1)).unwrap().loader_exited);
-    }
-    core.handle_request(
-        at(20),
-        RequestReplyTag {
-            author: model_request_author(InputId::new(100).unwrap()),
-            token: InputId::new(100).unwrap(),
-            operation: operation(50),
-            deadline: at(25),
-        },
-        ParticipationCommand::Create {
-            task: task(1),
-            payload: PayloadId(99),
-        },
-        &mut port,
-    )
-    .unwrap();
-    let loaded = core
-        .handle(
-            at(20),
-            ParticipationInput::Loaded {
-                task: task(1),
-                result: Ok(cost()),
-            },
-            &mut port,
-        )
-        .unwrap();
-    assert_eq!(loaded.requests.len(), 1);
-    assert_eq!(loaded.requests[0].request.operation, operation(50));
-    assert_eq!(
-        loaded.requests[0].result,
-        RequestResult::Outcome(OperationOutcome::Accepted)
-    );
-    assert_eq!(core.task(task(1)).unwrap().payload, PayloadId(1));
-    assert!(!core.task(task(1)).unwrap().loader_exited);
-    assert_eq!(
-        port.calls.len(),
-        1,
-        "one original loader reaches the original preparation reservation"
-    );
-}
-#[test]
 fn expired_establish_routes_do_not_fill_the_request_bound_or_revoke_materialization() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
-    let mut f = ActiveControlFixture::new(2, 1);
+    let mut f = ActiveControlFixture::new(1);
     let first = f
         .control
         .handle(at(1), ControlInput::Tick, &mut f.port)
@@ -5707,7 +4996,6 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
         let mut control = ControlCore::new(
             participation().worker_process_id(),
             ControlConfig {
-                max_pending_requests: 16,
                 step_budget: ControlCore::MAX_STEP_WORK,
             },
             AdmissionTicketConfig::new(Duration::from_secs(10), Duration::from_secs(120)).unwrap(),
@@ -7670,7 +6958,7 @@ fn next_internal_fairly_services_fences_and_due_maintenance_without_taking_route
 #[test]
 fn a_routed_deadline_cancels_only_that_route_without_a_reply_selector_loop() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
-    let mut f = ActiveControlFixture::new(4, 100);
+    let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
     let original = routed_establish_request(&route).1.request;
     let timed = f
@@ -7841,7 +7129,6 @@ fn next_internal_empty_coordinator_fences_each_take_one_step_without_a_global_fe
     let mut control = ControlCore::new(
         participation().worker_process_id(),
         ControlConfig {
-            max_pending_requests: 2,
             step_budget: ControlCore::MAX_STEP_WORK,
         },
         AdmissionTicketConfig::DEFAULT,
@@ -7906,7 +7193,7 @@ fn next_internal_empty_coordinator_fences_each_take_one_step_without_a_global_fe
 
 #[test]
 fn a_routed_decision_uses_its_participation_time_instead_of_root_delivery_time() {
-    let mut f = ActiveControlFixture::new(4, 1);
+    let mut f = ActiveControlFixture::new(1);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
     let first = f.materialized();
     assert_eq!(first.requests[0].request.token, InputId::new(1).unwrap());
@@ -7955,7 +7242,7 @@ fn typed_materialization_failure_is_original_and_does_not_decide_a_routed_reques
         unreachable!()
     };
     let expected = DomainRefusal { outcome, failure };
-    let mut f = ActiveControlFixture::new(4, 1);
+    let mut f = ActiveControlFixture::new(1);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
     let mut participation_core = core(1);
     let finished = participation_core
@@ -8174,7 +7461,7 @@ fn root_fence_blocks_late_active_without_erasing_typed_failure_or_lease_expiry()
     for (branch, scanned) in
         (0..3).flat_map(|branch| [false, true].map(|scanned| (branch, scanned)))
     {
-        let mut f = ActiveControlFixture::new(4, 100);
+        let mut f = ActiveControlFixture::new(100);
         f.control
             .handle(
                 at(0),
@@ -8274,7 +7561,7 @@ fn release_while_materialization_is_outstanding(core: &mut ParticipationCore, po
 fn late_materialization_error_reports_actual_releasing_or_terminal_state_without_rollback() {
     use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
     for host_released in [false, true] {
-        let mut f = ActiveControlFixture::new(4, 100);
+        let mut f = ActiveControlFixture::new(100);
         let mut participation_core = core(1);
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         if host_released {
@@ -8348,7 +7635,7 @@ fn late_materialization_error_reports_actual_releasing_or_terminal_state_without
 fn original_participation_materialization_failure_keeps_its_reply_and_a_pending_route_is_independent()
  {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput, ControlReplyBody};
-    let mut f = ActiveControlFixture::new(4, 100);
+    let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     let calls = f.port.calls.len();
     let mut participation_core = core(1);
@@ -8420,7 +7707,7 @@ fn a_routed_typed_decision_keeps_its_own_time_without_reusing_the_creation_body(
         control::{ControlInput, ControlReplyBody},
         participation::DomainRefusal,
     };
-    let mut f = ActiveControlFixture::new(4, 1);
+    let mut f = ActiveControlFixture::new(1);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
     let first = f.materialized();
     let AdmissionRefusal::Domain(outcome, failure) = materialization_refusal() else {
@@ -8454,7 +7741,7 @@ fn a_routed_typed_decision_keeps_its_own_time_without_reusing_the_creation_body(
 fn original_participation_expiry_and_execution_retirement_keep_one_horizon_in_either_root_order() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for execution_first in [false, true] {
-        let mut f = ActiveControlFixture::new(4, 200);
+        let mut f = ActiveControlFixture::new(200);
         let mut participation_core = core(1);
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         participation_core
@@ -8618,7 +7905,7 @@ fn original_participation_expiry_and_execution_retirement_keep_one_horizon_in_ei
 #[test]
 fn materialization_decisions_reject_impossible_shapes_and_unknown_participations() {
     use novarocks_worker_decisions::{control::ControlInput, participation::CoreError};
-    let mut f = ActiveControlFixture::new(4, 100);
+    let mut f = ActiveControlFixture::new(100);
     let unknown = f
         .control
         .handle(
@@ -8701,7 +7988,7 @@ fn a_quiesced_participation_does_not_accept_a_success_disguised_as_host_refusal(
 #[test]
 fn original_execution_retirement_does_not_backdate_a_delayed_materialization_reply() {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(4, 1);
+    let mut f = ActiveControlFixture::new(1);
     let mut participation_core = core(1);
     release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
     participation_core
@@ -8769,7 +8056,7 @@ fn original_execution_retirement_does_not_backdate_a_delayed_materialization_rep
 
 fn creation_and_routed_request_with_deadlines(first: u64, second: u64) -> ActiveControlFixture {
     use novarocks_worker_decisions::control::ControlInput;
-    let mut f = ActiveControlFixture::new(8, first);
+    let mut f = ActiveControlFixture::new(first);
     let mut input = active_establish_input(f.ticket, 2);
     let ControlInput::Establish { request, .. } = &mut input else {
         unreachable!()
@@ -8809,7 +8096,7 @@ fn terminal_typed_establishment_decision() -> ParticipationEstablishmentDecision
 #[test]
 fn retained_host_removal_preserves_an_independent_routed_reply_without_restarting_retention() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput, ControlReplyBody};
-    let mut f = ActiveControlFixture::new(8, 200);
+    let mut f = ActiveControlFixture::new(200);
     let route = f.request(2, 200, active_establish_input(f.ticket, 2));
     let first = f
         .control
@@ -8924,7 +8211,7 @@ fn retained_host_removal_preserves_an_independent_routed_reply_without_restartin
 #[test]
 fn an_expired_new_r_cannot_copy_a_creation_domain_body_or_consume_another_route() {
     use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
-    let mut f = ActiveControlFixture::new(8, 100);
+    let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     let first = f
         .control
@@ -8980,7 +8267,7 @@ fn an_expired_new_r_cannot_copy_a_creation_domain_body_or_consume_another_route(
 #[test]
 fn pending_retained_removal_and_a_routed_deadline_keep_separate_obligations() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
-    let mut f = ActiveControlFixture::new(8, 200);
+    let mut f = ActiveControlFixture::new(200);
     let route = f.request(2, 121, active_establish_input(f.ticket, 2));
     let original = routed_establish_request(&route).1.request;
     f.control
@@ -9300,7 +8587,7 @@ fn an_ingress_owner_failure_settles_only_its_original_token_without_business_adm
 fn an_ingress_failure_cannot_consume_an_original_creation_or_independent_routed_result() {
     use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
     for phase in 0..3 {
-        let mut f = ActiveControlFixture::new(8, 100);
+        let mut f = ActiveControlFixture::new(100);
         let route = f.request(2, 1, active_establish_input(f.ticket, 2));
         let mut first = if phase == 0 {
             None
@@ -9405,7 +8692,7 @@ fn an_ingress_failure_cannot_consume_an_original_creation_or_independent_routed_
 #[test]
 fn an_ingress_failure_requires_a_valid_unique_rpc_token_and_monotonic_time() {
     use novarocks_worker_decisions::{control::ControlInput, participation::CoreError};
-    let mut f = ActiveControlFixture::new(4, 100);
+    let mut f = ActiveControlFixture::new(100);
     let calls = f.port.calls.len();
     assert_eq!(
         f.control

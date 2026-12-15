@@ -82,7 +82,7 @@ fn finish_original_task(
             .node
             .retired_task_contract_for_test(participation, task)
             == Some((false, true))
-            && scene.ledger.used(Dimension::Requests.id()) == 0
+            && scene.node.registered_requests_for_test() == 0
             && resources
                 .host
                 .observed
@@ -163,9 +163,9 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
                     ) {
                         failures.push(format!("late UpdateTask returned {:?}", delivery.body()));
                     }
-                    if scene.ledger.used(Dimension::Requests.id()) != 1 {
+                    if scene.node.registered_requests_for_test() != 1 {
                         failures.push(
-                            "the original terminal reply did not retain exactly one paid R".into(),
+                            "the original terminal reply did not retain exactly one registered request".into(),
                         );
                     }
                     drop(failures);
@@ -197,7 +197,7 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
             if !wait_until(|| {
                 observed.drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
                     "the original late-update payload, ingress or R did not actually retire",
@@ -291,8 +291,10 @@ fn record_original_terminal_reply(
             delivery.body()
         ));
     }
-    if scene.ledger.used(Dimension::Requests.id()) != 1 {
-        failures.push("the held actual late-update delivery did not retain one paid R".into());
+    if scene.node.registered_requests_for_test() != 1 {
+        failures.push(
+            "the held actual late-update delivery did not retain one registered request".into(),
+        );
     }
 }
 
@@ -337,7 +339,7 @@ fn real_node_retired_update_keeps_original_r_and_ingress_until_blocked_rich_drop
             // actual 64-byte Vec remains owned inside this blocked Drop.
             if observed.drops.load(Ordering::SeqCst) != 0
                 || ingress_gate.available_permits() != 0
-                || scene.ledger.used(Dimension::Requests.id()) != 1
+                || scene.node.registered_requests_for_test() != 1
             {
                 recorded.lock().unwrap().push(
                     "blocked original rich Drop refunded its bytes, ingress or R early".into(),
@@ -347,7 +349,7 @@ fn real_node_retired_update_keeps_original_r_and_ingress_until_blocked_rich_drop
             if !wait_until(|| {
                 observed.drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
                     "the unblocked original rich Drop, ingress and R did not really retire",
@@ -434,7 +436,7 @@ fn real_node_retired_update_caller_drop_before_raw_disposal_keeps_original_custo
             // original disposal job, before that job enters the destructor.
             if observed.drops.load(Ordering::SeqCst) != 0
                 || ingress_gate.available_permits() != 0
-                || scene.ledger.used(Dimension::Requests.id()) != 1
+                || scene.node.registered_requests_for_test() != 1
             {
                 recorded
                     .lock()
@@ -445,7 +447,7 @@ fn real_node_retired_update_caller_drop_before_raw_disposal_keeps_original_custo
             if !wait_until(|| {
                 observed.drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
                     "the same original capture did not finish after its caller was gone",
@@ -479,7 +481,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                     // The original preparing GetDynamicFilters delivery is still
                     // alive with its actual non-final-info Task-causal route;
                     // no additional Source, Work, counter or Core fact is minted.
-                    if scene.ledger.used(Dimension::Requests.id()) != 1 {
+                    if scene.node.registered_requests_for_test() != 1 {
                         return Err(Box::new(
                             "the original preparing Task read did not retain its actual R",
                         ));
@@ -539,7 +541,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                             }
                             // Both actual independent deliveries are still held:
                             // one old Task-read R plus this newly paid direct Update R.
-                            if scene.ledger.used(Dimension::Requests.id()) != 2 {
+                            if scene.node.registered_requests_for_test() != 2 {
                                 failures.push("the two held original deliveries did not retain their actual two Rs".into());
                             }
                             drop(failures);
@@ -580,7 +582,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                     if !wait_until(|| {
                         held_observation.drops.load(Ordering::SeqCst) == 1
                             && ingress_gate.available_permits() == 1
-                            && scene.ledger.used(Dimension::Requests.id()) == 1
+                            && scene.node.registered_requests_for_test() == 1
                     }) {
                         return Err(Box::new(
                             "the actual late-update rich body and R did not return to the still-held original Task-read R",
@@ -603,7 +605,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                 participation.worker_process_id(),
             );
             if !wait_until(|| {
-                scene.ledger.used(Dimension::Requests.id()) == 0
+                scene.node.registered_requests_for_test() == 0
                     && scene
                         .node
                         .retired_task_contract_for_test(participation, task)
@@ -621,4 +623,162 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
     assert_eq!(disposed.host_drops.load(Ordering::SeqCst), 1);
     let mismatches = mismatches.lock().unwrap();
     assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[test]
+fn cancel_and_close_update_reach_their_original_targets_while_raw_disposal_is_blocked() {
+    use novarocks_execution_types::{CancelTask, ExchangeEdgeId};
+    use novarocks_worker_decisions::participation::RequestResult;
+
+    run_node_lifecycle_with_task(
+        1,
+        NodeClose::Abort,
+        compiled_task_geometry(),
+        |root| start_tasks_with_bundle(root, Some(false)),
+        |scene, participation, resources| {
+            let task = compiled_root_task(participation);
+            let bundle = resources.host.bundle.as_ref().unwrap();
+            *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), participation));
+            let _prepare = ReleasePreparationGate(bundle.prepare.clone());
+            let _adoption = ReleasePreparationGate(bundle.adoption.clone());
+            submit_compiled_root_create(scene, participation, task)?;
+            if !wait_until(|| {
+                bundle.prepare.entered() && scene.node.registered_requests_for_test() == 0
+            }) {
+                return Err(Box::new(
+                    "original Task did not park in preparation after Create",
+                ));
+            }
+            // A different Task has no causal predecessor in this Participation.
+            // Its ordinary inspection can reply before its real destructor
+            // blocks the sole lifecycle worker.
+            let missing = TaskIdentity::new(
+                participation.query_execution_id(),
+                StageId::new(1).unwrap(),
+                TaskId::new(2).unwrap(),
+                participation.worker_process_id(),
+            );
+            let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
+            let control = scene.task_control(participation);
+            let observed = Arc::new(DisposalObservation::default());
+            let gate = Arc::new(PreparationGate::default());
+            let _release = ReleasePreparationGate(gate.clone());
+            let (ordinary, ingress) = original_ingress();
+            let update = original_update(
+                missing,
+                operation_number(163),
+                observed.clone(),
+                Some(gate.clone()),
+            );
+            let refused = resources._async_runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    control.update_task(participation, update, deadline, ingress),
+                )
+                .await
+            });
+            let Ok(Ok(delivery)) = refused else {
+                return Err(Box::new(
+                    "the original missing Task inspection did not answer",
+                ));
+            };
+            assert_eq!(delivery.operation(), operation_number(163));
+            assert!(matches!(
+                delivery.body(),
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::InvalidStateOrRequest
+                ))
+            ));
+            drop(delivery);
+            if !wait_until(|| gate.entered()) {
+                return Err(Box::new("the ordinary raw destructor never entered"));
+            }
+
+            let close = UpdateTask::try_new(
+                operation_number(164),
+                missing,
+                vec![TaskDomainUpdate::CloseExchangeDestination {
+                    version: DomainVersion::FIRST,
+                    edge: ExchangeEdgeId::new(1).unwrap(),
+                    destination: task,
+                }],
+            )
+            .unwrap();
+            let (closing, ingress) = original_ingress();
+            let reply = resources._async_runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    control.update_task(participation, close, deadline, ingress),
+                )
+                .await
+            });
+            let Ok(Ok(delivery)) = reply else {
+                return Err(Box::new(
+                    "the pure close inspection was parked behind ordinary disposal",
+                ));
+            };
+            assert_eq!(delivery.operation(), operation_number(164));
+            assert_eq!(delivery.request_deadline_for_test(), deadline);
+            assert!(matches!(
+                delivery.body(),
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::InvalidStateOrRequest
+                ))
+            ));
+            drop(delivery);
+            if !wait_until(|| closing.available_permits() == 1) {
+                return Err(Box::new(
+                    "the original close inspection did not retire independently",
+                ));
+            }
+
+            let cancel = CancelTask::new(
+                operation_number(165),
+                task,
+                CancelReason::UpstreamNoLongerNeeded,
+            );
+            let result = resources._async_runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), control.cancel(cancel, deadline)).await
+            });
+            let Ok(Ok(crate::WorkerCancelOutcome::Task(delivery))) = result else {
+                return Err(Box::new(
+                    "the original Cancel was parked behind ordinary disposal",
+                ));
+            };
+            assert_eq!(delivery.operation(), operation_number(165));
+            assert!(matches!(delivery.body(), ParticipationReplyBody::Task {
+                outcome: OperationOutcome::Accepted, status
+            } if status.identity() == task));
+            drop(delivery);
+            if !wait_until(|| {
+                scene
+                    .node
+                    .preparation_fixture_inventory(participation, task)
+                    .is_some_and(|inventory| {
+                        inventory.stopped && inventory.stop_call_exited && !inventory.body_exited
+                    })
+            }) {
+                return Err(Box::new(
+                    "the original Task did not observe Stop while both workers were blocked",
+                ));
+            }
+            assert_eq!(ordinary.available_permits(), 0);
+            assert_eq!(observed.drops.load(Ordering::SeqCst), 0);
+            assert_eq!(bundle.host_entries.load(Ordering::SeqCst), 0);
+            gate.release();
+            bundle.prepare.release();
+            if !wait_until(|| {
+                ordinary.available_permits() == 1
+                    && scene.node.registered_requests_for_test() == 0
+                    && observed.host_drops.load(Ordering::SeqCst) == 1
+            }) {
+                return Err(Box::new(
+                    "the original disposal and Cancel did not retire after release",
+                ));
+            }
+            assert_eq!(observed.drops.load(Ordering::SeqCst), 1);
+            Ok(None)
+        },
+        shutdown,
+    );
 }

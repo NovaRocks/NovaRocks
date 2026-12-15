@@ -122,11 +122,10 @@ struct Fixture {
     ticket: AdmissionTicketId,
 }
 impl Fixture {
-    fn new(max_pending: usize, original_deadline: u64) -> Self {
+    fn new(original_deadline: u64) -> Self {
         let root = ControlCore::new(
             participation(1).worker_process_id(),
             ControlConfig {
-                max_pending_requests: max_pending,
                 step_budget: ControlCore::MAX_STEP_WORK,
             },
             AdmissionTicketConfig::DEFAULT,
@@ -341,7 +340,7 @@ fn assert_establishment_acknowledgement(
 #[test]
 fn same_operation_routes_each_existing_participation_request_without_joining_the_original_materialization()
  {
-    let mut f = Fixture::new(4, 8);
+    let mut f = Fixture::new(8);
     let second = request(3, f.original.operation, 6);
     let changed = EstablishSemanticFacts {
         requires_task_catalogs: false,
@@ -383,7 +382,7 @@ fn same_operation_routes_each_existing_participation_request_without_joining_the
 #[test]
 fn wrong_route_correlation_or_decision_time_cannot_consume_the_original_pending_token() {
     for wrong in 0..7 {
-        let mut f = Fixture::new(4, 100);
+        let mut f = Fixture::new(100);
         let second = request(3, f.original.operation, 20);
         f.route(2, second, f.ticket, PayloadId(1), semantics());
         let mut candidate = second;
@@ -437,7 +436,7 @@ fn wrong_route_correlation_or_decision_time_cannot_consume_the_original_pending_
 
 #[test]
 fn exact_deadline_cancels_only_the_original_route_and_late_returns_do_not_settle_a_new_rpc() {
-    let mut f = Fixture::new(4, 100);
+    let mut f = Fixture::new(100);
     let second = request(3, f.original.operation, 5);
     f.route(2, second, f.ticket, PayloadId(1), semantics());
     let expired = f.event(5, ControlInput::Tick);
@@ -476,7 +475,7 @@ fn exact_deadline_cancels_only_the_original_route_and_late_returns_do_not_settle
 
 #[test]
 fn a_participation_decision_at_the_exact_rpc_deadline_is_timeout_even_if_delivered_later() {
-    let mut f = Fixture::new(4, 100);
+    let mut f = Fixture::new(100);
     let second = request(3, f.original.operation, 5);
     f.route(2, second, f.ticket, PayloadId(1), semantics());
     let result = f.complete_route(6, second, 5, Ok(OperationOutcome::ParticipationConflict));
@@ -496,7 +495,7 @@ fn existing_closing_and_retained_participations_still_choose_their_own_replay_ve
         ParticipationState::Releasing,
         ParticipationState::TerminalRetained,
     ] {
-        let mut f = Fixture::new(4, 100);
+        let mut f = Fixture::new(100);
         let original = f.decide_original(2, state, OperationOutcome::ParticipationTerminalReceipt);
         assert_establishment_acknowledgement(
             &original,
@@ -525,7 +524,7 @@ fn existing_closing_and_retained_participations_still_choose_their_own_replay_ve
 
 #[test]
 fn permanent_fence_and_original_participation_expiry_win_until_actual_route_removal() {
-    let mut f = Fixture::new(1, 100);
+    let mut f = Fixture::new(100);
     f.event(
         2,
         ControlInput::FenceCoordinator {
@@ -546,7 +545,7 @@ fn permanent_fence_and_original_participation_expiry_win_until_actual_route_remo
     assert!(fenced.effects.is_empty());
     f.assert_original_admissions();
 
-    let mut f = Fixture::new(2, 100);
+    let mut f = Fixture::new(100);
     f.decide_original(
         2,
         ParticipationState::TerminalRetained,
@@ -613,50 +612,13 @@ fn permanent_fence_and_original_participation_expiry_win_until_actual_route_remo
 }
 
 #[test]
-fn routed_waiters_share_the_original_r_inventory_and_overflow_is_owner_failure() {
-    for acquire_overflow in [false, true] {
-        let mut f = Fixture::new(2, 100);
-        let second = request(3, f.original.operation, 20);
-        f.route(2, second, f.ticket, PayloadId(1), semantics());
-        let excess = if acquire_overflow {
-            request(4, operation(8), 20)
-        } else {
-            request(4, f.original.operation, 20)
-        };
-        let input = if acquire_overflow {
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    excess.operation,
-                    participation(2),
-                    LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    f.root.admission().capability(),
-                ),
-                ticket: ticket(8),
-            }
-        } else {
-            f.establish(excess, f.ticket, PayloadId(1), semantics())
-        };
-        let failure = f
-            .root
-            .handle_request(at(3), excess, input, &mut f.capacity)
-            .unwrap_err();
-        assert_eq!(
-            failure,
-            novarocks_worker_decisions::participation::CoreError::IllegalFact
-        );
-        f.assert_original_admissions();
-        // The invalid owner is not reused as a healthy request manager.
-    }
-}
-
-#[test]
 fn a_routed_domain_failure_keeps_its_exact_token_body_and_original_decision_time() {
     use novarocks_execution_types::{
         OperationDomainFailure, SafeDetail,
         failure::{FailureClass, FailureFact, FailureReason, domain},
         operation::DomainFailureOutcome,
     };
-    let mut f = Fixture::new(4, 100);
+    let mut f = Fixture::new(100);
     let second = request(3, f.original.operation, 5);
     f.route(2, second, f.ticket, PayloadId(1), semantics());
     let refusal = DomainRefusal {
@@ -689,7 +651,7 @@ fn a_routed_domain_failure_keeps_its_exact_token_body_and_original_decision_time
 
 #[test]
 fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() {
-    let mut f = Fixture::new(2, 100);
+    let mut f = Fixture::new(100);
     let local = participation(1);
     let foreign = ParticipationRef::new(
         local.query_execution_id(),
@@ -800,7 +762,7 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
 
 #[test]
 fn administrative_control_inputs_keep_the_same_process_fence() {
-    let mut f = Fixture::new(2, 100);
+    let mut f = Fixture::new(100);
     let local = participation(1);
     let foreign = ParticipationRef::new(
         local.query_execution_id(),

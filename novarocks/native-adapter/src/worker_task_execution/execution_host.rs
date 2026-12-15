@@ -8485,7 +8485,14 @@ pub(crate) mod tests {
                 let runtime = fixture.host.inner.task_runtime(root).unwrap();
                 (
                     runtime.root_channel.clone().unwrap(),
-                    runtime.root_session_observation.clone().unwrap(),
+                    // Observe the actual Session before opening the producer gate.
+                    // Its receiver can retire independently of the Stop callback.
+                    runtime
+                        .root_session_observation
+                        .as_ref()
+                        .unwrap()
+                        .upgrade()
+                        .expect("original paused Root producer"),
                 )
             };
             let original_control = fixture
@@ -8544,16 +8551,14 @@ pub(crate) mod tests {
             pause.open();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let producer_exited = loop {
-                let session = original_session
-                    .upgrade()
-                    .expect("the original Stop still holds its actual Receiver");
-                let actual = session.producer_exit_progress();
+                let actual = original_session.producer_exit_progress();
                 if actual != RootWorkExitProgress::Pending || std::time::Instant::now() >= deadline
                 {
                     break actual;
                 }
                 std::thread::sleep(Duration::from_millis(1));
             };
+            drop(original_session);
             let charged_before_stop_exit = fixture.node.control.metrics_snapshot().active_tasks;
             // Every final assertion follows actual fan-out exit and completion
             // cleanup, even when the intended observation would be RED.
@@ -8563,10 +8568,8 @@ pub(crate) mod tests {
             drop(stop_observer);
             drop(channel);
             drop(fanout_pause);
-            // The Participation's physical lifecycle jobs are serialized. Its held
-            // notification tail cannot be skipped by the same Task's finisher.
-            // Root CPU exit above is independent; terminal follows the tail.
-            // Both observations share this original five-second deadline.
+            // The callback uses a separate executor. Wait for the original
+            // terminal observation on the same deadline as producer exit.
             let terminal = loop {
                 let current = source.current().unwrap();
                 if current.is_terminal() || std::time::Instant::now() >= deadline {

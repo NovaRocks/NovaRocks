@@ -259,7 +259,6 @@ impl std::error::Error for PreparationStorageSplitError {
 /// the bounded host subtree below; it has no causal input, cut, reply, or RPC role.
 pub(crate) const PREPARATION_STORAGE: crate::control_runtime_policy::StorageNeed =
     crate::control_runtime_policy::StorageNeed {
-        requests: 0,
         inputs: 0,
         batches: 0,
         effects: 0,

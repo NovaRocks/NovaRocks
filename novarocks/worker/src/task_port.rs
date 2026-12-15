@@ -596,19 +596,31 @@ impl TaskRuntimePort {
     pub(crate) fn stop_observable(&self) -> Arc<Observable> {
         self.stop.clone()
     }
-    /// This is a host effect after the actual conclusion/status commits. The
-    /// poller only hands off its pending role, never invokes these observers.
-    pub(crate) fn notify_stopped(&self) {
+    /// This part of the committed Stop handoff cannot call foreign code.
+    /// Waiting producers see the conclusion before the stop bit, even when
+    /// every physical disposal worker is still inside a destructor.
+    pub(crate) fn signal_stopped(&self) {
         assert!(
-            self.published.read().neutral_accepted().is_some(),
+            self.published.borrow().neutral_accepted().is_some(),
             "stop notification follows actual conclusion publication"
         );
-        {
-            let _wait = self.wait.lock().expect("Task stop wait metadata");
-            self.stop_published.store(true, Ordering::Release);
+        let _wait = self.wait.lock().expect("Task stop wait metadata");
+        if !self.stop_published.swap(true, Ordering::AcqRel) {
             self.changed.notify_all();
         }
+    }
+    /// Run arbitrary observers only on the physical, generation-fenced host.
+    pub(crate) fn notify_stop_observers(&self) {
+        assert!(
+            self.is_stopped(),
+            "the original stop signal must precede observation"
+        );
         self.stop.notify_observers();
+    }
+    #[cfg(test)]
+    pub(crate) fn notify_stopped(&self) {
+        self.signal_stopped();
+        self.notify_stop_observers();
     }
     pub(crate) fn wait_until_stopped(&self, duration: Duration) -> bool {
         let wait = self.wait.lock().expect("Task stop wait metadata");
@@ -836,10 +848,12 @@ mod tests {
             .unwrap()
         });
         let health = Arc::new(ExecutionHealth::default());
-        let ingress = Arc::new(
-            TaskProposalIngress::from_admitted(identity, 2, roles, pending.clone(), health.clone())
-                .unwrap_or_else(|_| panic!("the original paid source roles fit")),
-        );
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
+            identity,
+            roles,
+            pending.clone(),
+            health.clone(),
+        ));
         let port = Arc::new(TaskRuntimePort::from_admitted(
             identity,
             &registration,

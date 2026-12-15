@@ -84,7 +84,7 @@ fn restore_and_retire(f: &Fixture, retired: RetiredCut) {
 
 #[test]
 fn a_lone_source_free_cut_recovers_its_exact_funding_and_leaves_the_base_open_pair() {
-    let f = Fixture::new(1);
+    let f = Fixture::new();
     let base = f
         .ingress
         .pair_inventory(PairRoute::Open)
@@ -136,8 +136,8 @@ fn a_lone_source_free_cut_recovers_its_exact_funding_and_leaves_the_base_open_pa
 
 #[test]
 fn another_ledgers_same_numeric_funding_or_pair_is_refused_without_losing_either_original() {
-    let f = Fixture::new(1);
-    let other = Fixture::new(1);
+    let f = Fixture::new();
+    let other = Fixture::new();
     f.reserve(CutId(1));
     other.reserve(CutId(1));
     let own = consume_source_free_cut(&f, CutId(1));
@@ -215,7 +215,7 @@ fn another_ledgers_same_numeric_funding_or_pair_is_refused_without_losing_either
 
 #[test]
 fn a_pending_cuts_funding_cannot_be_stolen_by_an_earlier_returned_pair() {
-    let f = Fixture::new(2);
+    let f = Fixture::new();
     f.reserve(CutId(1));
     f.reserve(CutId(2));
     let pending_funding = f.ingress.cut_funding(CutId(2)).unwrap();
@@ -278,7 +278,7 @@ fn a_pending_cuts_funding_cannot_be_stolen_by_an_earlier_returned_pair() {
 
 #[test]
 fn a_claimed_funding_source_waits_for_its_last_real_alias_and_cannot_match_a_rearmed_slot() {
-    let f = Fixture::new(1);
+    let f = Fixture::new();
     f.reserve(CutId(1));
     let retired = consume_source_free_cut(&f, CutId(1));
     let original_pair = retired.pair.keys().map(Clone::clone);
@@ -373,7 +373,7 @@ fn a_claimed_funding_source_waits_for_its_last_real_alias_and_cannot_match_a_rea
 
 #[test]
 fn repeated_fresh_request_funding_retires_without_accumulating_resident_source_positions() {
-    let f = Fixture::new(1);
+    let f = Fixture::new();
     let baseline = f.scope.snapshot().unwrap();
     let resident_baseline = f.ingress.state.lock().unwrap().sources.len();
     assert_eq!(resident_baseline, 4);
@@ -422,7 +422,7 @@ fn repeated_fresh_request_funding_retires_without_accumulating_resident_source_p
 
 #[test]
 fn funding_in_an_unclaimed_spare_waits_for_its_actual_summary_consumption() {
-    let f = Fixture::new(1);
+    let f = Fixture::new();
     f.reserve(CutId(1));
     let retired = consume_source_free_cut(&f, CutId(1));
     let original = retired.pair.keys().map(Clone::clone);
@@ -462,5 +462,46 @@ fn funding_in_an_unclaimed_spare_waits_for_its_actual_summary_consumption() {
             .all(|role| role.phase() == ExitCustodyPhase::Admitted)
     );
     retire_owned_unused_pair(&f, returned.pair, &returned.funding);
+    f.finish();
+}
+
+#[test]
+fn overlapping_cuts_keep_original_sources_until_exit_and_reject_duplicate_identity() {
+    let f = Fixture::new();
+    for id in 1..=8 {
+        f.reserve(CutId(id));
+    }
+    let roles = f.slot_roles();
+    let ids = roles.each_ref().map(|role| role.reported().work().id());
+    let version = f.ledger.change_version();
+    let (error, admission) = f
+        .ingress
+        .reserve_cut(CutId(8), 0, CutSourceAdmission::Fresh(roles))
+        .unwrap_err();
+    assert_eq!(error, IngressError::Cut(CutError::IdentityOrder));
+    assert_eq!(f.ledger.change_version(), version);
+    let CutSourceAdmission::Fresh(returned) = admission else {
+        panic!("same paid group")
+    };
+    assert_eq!(
+        returned.each_ref().map(|role| role.reported().work().id()),
+        ids
+    );
+    f.dispose_admissions(returned);
+    for id in (1..=8).rev() {
+        let cut = CutId(id);
+        f.ingress.observe_cut_exit(cut, true, true).unwrap();
+        f.ingress.revoke_unregistered_cut(cut).unwrap();
+        let reaped = f.reap(PairRoute::Cut(cut));
+        let retired = f
+            .ingress
+            .revoke_unused_cut(cut, reaped)
+            .unwrap_or_else(|_| panic!("unused source pair reaped"));
+        f.detach_retired(retired);
+        assert_eq!(
+            f.ingress.state.lock().unwrap().sources.len(),
+            4 + 2 * (id as usize - 1)
+        );
+    }
     f.finish();
 }

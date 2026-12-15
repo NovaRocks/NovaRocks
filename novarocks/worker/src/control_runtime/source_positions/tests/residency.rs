@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Released rows leave the resident bound without making an old original
+//! Actual source exit frees each row without making an old original
 //! reusable twice. These probes retain actual original reaper observations.
 use super::*;
 
@@ -63,7 +63,7 @@ fn reap_without_releasing(f: &Fixture, key: &SourcePositionKey) -> ReapedPositio
 
 #[test]
 fn a_second_old_witness_cannot_revive_a_replacement_after_final_slot_detach() {
-    let mut f = Fixture::new(1);
+    let mut f = Fixture::new();
     let id = f.append();
     let old_key = f.key(id);
     exit_used_source(&mut f, &old_key, SourceId(8101));
@@ -128,7 +128,7 @@ fn a_second_old_witness_cannot_revive_a_replacement_after_final_slot_detach() {
 
 #[test]
 fn a_pair_with_one_finally_detached_leg_returns_all_originals_even_when_residency_is_available() {
-    let mut f = Fixture::new(2);
+    let mut f = Fixture::new();
     let roles = [f.role(), f.role()];
     let pair = f.bank_mut().append_pair(roles.map(model)).unwrap();
     let addresses = pair.positions();
@@ -177,9 +177,53 @@ fn a_pair_with_one_finally_detached_leg_returns_all_originals_even_when_residenc
     for role in returned {
         f.dispose_role(role);
     }
-    // Only a fresh whole admission can acquire the free resident address.
+    // A fresh source does not reuse a detached address.
     let fresh = f.append();
     let monotonic = !addresses.contains(&fresh);
     f.finish();
     assert!(new_probe_refused && rejected && unchanged && monotonic);
+}
+
+#[test]
+fn pair_swaps_move_original_positions_and_address_exhaustion_preserves_both_roles() {
+    let mut f = Fixture::new();
+    let roles = [f.role(), f.role()];
+    let mut open = f
+        .bank_mut()
+        .append_pair(roles.map(model))
+        .unwrap_or_else(|_| panic!("paid open pair"));
+    let roles = [f.role(), f.role()];
+    let mut cut = f
+        .bank_mut()
+        .append_pair(roles.map(model))
+        .unwrap_or_else(|_| panic!("paid cut pair"));
+    let original_open = open.positions();
+    let original_cut = cut.positions();
+    let work_reports = [original_open, original_cut]
+        .map(|pair| pair.map(|id| f.bank().custody(id).unwrap().report().id()));
+    open.swap_with(&mut cut).unwrap();
+    assert_eq!(open.positions(), original_cut);
+    assert_eq!(cut.positions(), original_open);
+    assert_eq!(
+        open.positions()
+            .map(|id| f.bank().custody(id).unwrap().report().id()),
+        work_reports[1]
+    );
+    assert_eq!(
+        cut.positions()
+            .map(|id| f.bank().custody(id).unwrap().report().id()),
+        work_reports[0]
+    );
+    let roles = [f.role(), f.role()];
+    let ids = roles.each_ref().map(|role| role.work.id());
+    f.bank_mut().next_position = usize::MAX - 1;
+    let (error, returned) = f.bank_mut().append_pair(roles.map(model)).unwrap_err();
+    let returned = returned.map(raw_admission);
+    assert_eq!(error, SourcePositionError::IdentityExhausted);
+    assert_eq!(f.bank().len(), 4);
+    assert_eq!(returned.each_ref().map(|role| role.work.id()), ids);
+    for role in returned {
+        f.dispose_role(role);
+    }
+    f.finish();
 }

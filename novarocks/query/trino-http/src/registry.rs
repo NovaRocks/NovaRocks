@@ -155,15 +155,7 @@ impl TrinoQueryRegistry {
                 next_token: 0,
                 retained: None,
             }),
-            production: Mutex::new(Production {
-                pipeline: None,
-                columns: None,
-                outcome: None,
-                retained: false,
-                admission: None,
-                selected_count: None,
-                update_count: None,
-            }),
+            production: Mutex::new(Production::default()),
             external_effect: Mutex::new(None),
             #[cfg(test)]
             delivery_panic: Mutex::new(None),
@@ -225,6 +217,7 @@ impl TrinoQueryRegistry {
                 if entry.touched.lock().expect("query clock").elapsed() < timeout {
                     continue;
                 }
+                reconcile(&registry.control, &entry, &mut state);
                 match state.phase {
                     Phase::Registered => {
                         registry.control.request_unstarted_client_cancel(
@@ -241,7 +234,10 @@ impl TrinoQueryRegistry {
                         registered_terminal(&registry.control, &entry, &mut state, error);
                         state.phase = Phase::Expired;
                     }
-                    Phase::Settled { .. } => state.phase = Phase::Expired,
+                    Phase::Settled { .. } => {
+                        state.retained.take();
+                        state.phase = Phase::Expired;
+                    }
                     Phase::Finishing { .. } => {
                         let completed = entry.progress.notified();
                         tokio::pin!(completed);
@@ -297,9 +293,15 @@ impl TrinoQueryRegistry {
             .touch_client_query(entry.registration(), ClientQueryTime::now());
     }
 
-    pub(crate) async fn heartbeat(&self, entry: &QueryEntry) -> bool {
+    pub(crate) async fn heartbeat(&self, entry: &QueryEntry, token: u64) -> bool {
         let state = entry.state.lock().await;
-        if matches!(state.phase, Phase::Expired) {
+        if matches!(state.phase, Phase::Expired)
+            || (token != state.next_token
+                && state
+                    .retained
+                    .as_ref()
+                    .is_none_or(|(last, _)| *last != token))
+        {
             return false;
         }
         self.client_activity(entry);
@@ -315,12 +317,23 @@ impl TrinoQueryRegistry {
         if matches!(state.phase, Phase::Expired) {
             return Err(StatusCode::NOT_FOUND);
         }
+        reconcile(&self.control, entry, &mut state);
+        if let Some((last, page)) = &state.retained {
+            if token == *last {
+                self.client_activity(entry);
+                return Ok(Arc::clone(page));
+            }
+            if token < *last {
+                return Err(StatusCode::GONE);
+            }
+        }
         if let Phase::Finishing {
             token: terminal_token,
         } = state.phase
         {
             validate_terminal_token(terminal_token, token)?;
             self.client_activity(entry);
+            state.retained.take();
             drop(state);
             return wait_for_terminal_page(entry).await;
         }
@@ -332,18 +345,11 @@ impl TrinoQueryRegistry {
         {
             if token == *terminal_token || *abandoned {
                 self.client_activity(entry);
-                return Ok(Arc::clone(page));
+                let page = Arc::clone(page);
+                state.retained.take();
+                return Ok(page);
             }
             return validate_terminal_token(*terminal_token, token).map(|()| Arc::clone(page));
-        }
-        if let Some((last, page)) = &state.retained {
-            if token == *last {
-                self.client_activity(entry);
-                return Ok(Arc::clone(page));
-            }
-            if token < *last {
-                return Err(StatusCode::GONE);
-            }
         }
         if token != state.next_token {
             return Err(StatusCode::NOT_FOUND);
@@ -394,6 +400,7 @@ impl TrinoQueryRegistry {
             *entry.started.lock().expect("query start clock") = Some(Instant::now());
             let task_entry = Arc::clone(entry);
             let sessions = Arc::clone(&self.sessions);
+            let control = self.control.clone();
             let join = tokio::spawn(async move {
                 let guard_entry = Arc::clone(&task_entry);
                 if std::panic::AssertUnwindSafe(crate::driver::run(
@@ -406,6 +413,10 @@ impl TrinoQueryRegistry {
                     tracing::error!(query_id = %guard_entry.id, "Trino query driver panicked");
                     crate::driver::publish_panic(&guard_entry);
                 }
+                // The producer has already published and notified the long poll
+                // before competing for its request lock. An interrupted GET
+                // therefore cannot suppress settlement or hold up a command.
+                reconcile_after_production(&control, &guard_entry).await;
             });
             *entry.driver.lock().expect("query driver") = Some(join);
         }
@@ -426,19 +437,21 @@ impl TrinoQueryRegistry {
                 break;
             }
         }
-        let (columns, outcome) = {
+        let published = {
             let mut production = entry.production.lock().expect("query pipeline");
-            let rows = production
-                .pipeline
-                .as_mut()
-                .and_then(|pipeline| pipeline.take_rows());
-            if rows.is_some() || production.outcome.is_none() {
+            if production.terminal_ready() {
+                None
+            } else {
+                let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
+                let rows = production
+                    .pipeline
+                    .as_mut()
+                    .and_then(|pipeline| pipeline.take_rows());
                 if rows.is_some()
                     && let Some(count) = production.selected_count.take()
                 {
                     production.update_count = Some(count);
                 }
-                let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
                 let window = production.pipeline.as_ref().map(|p| {
                     (
                         p.window.clone(),
@@ -456,38 +469,16 @@ impl TrinoQueryRegistry {
                     production.admission.and_then(command_update_type),
                     production.update_count,
                 );
-                production.retained = true;
-                state.next_token = next;
-                state.retained = Some((token, Arc::clone(&page)));
-                return Ok(page);
+                state.publish_page(&mut production, next, Arc::clone(&page));
+                Some(page)
             }
-            let mut outcome = production
-                .outcome
-                .take()
-                .expect("terminal outcome was ready");
-            let columns = production.columns.take();
-            if let Some(pipeline) = production.pipeline.take() {
-                outcome.replay_budget = Some(pipeline.window.replay_budget());
-            }
-            (columns, outcome)
         };
-        let delivery = settle_outcome(&self.control, entry, columns, outcome);
-        let ready = if delivery.error.is_some() {
-            Some(execution_snapshot(entry))
-        } else {
-            entry
-                .registration()
-                .finished_execution_snapshot()
-                .now_or_never()
-                .flatten()
-        };
-        if let Some(snapshot) = ready {
-            let page = delivery.encode(entry, &snapshot);
-            install_terminal(entry, &mut state, token, Arc::clone(&page), false);
+        // The token and immutable page are now reachable together. Observe
+        // the remaining rows only after that publication, never at ACK.
+        reconcile(&self.control, entry, &mut state);
+        if let Some(page) = published {
             return Ok(page);
         }
-        state.phase = Phase::Finishing { token };
-        finish_success_page(entry, token, delivery);
         drop(state);
         wait_for_terminal_page(entry).await
     }
@@ -497,6 +488,7 @@ impl TrinoQueryRegistry {
             return false;
         }
         self.client_activity(entry);
+        reconcile(&self.control, entry, &mut state);
         if matches!(state.phase, Phase::Registered | Phase::Executing) {
             cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel).await;
             tracing::debug!(query_id = %entry.id, "Trino query canceled by DELETE");
@@ -546,10 +538,12 @@ impl TrinoQueryRegistry {
         for entry in entries {
             let abort_finisher = {
                 let mut state = entry.state.lock().await;
+                reconcile(&self.control, &entry, &mut state);
                 if matches!(state.phase, Phase::Registered | Phase::Executing) {
                     cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon).await;
                 }
                 let abort = matches!(state.phase, Phase::Finishing { .. });
+                state.retained.take();
                 if abort {
                     state.phase = Phase::Expired;
                     entry.progress.notify_waiters();
@@ -576,6 +570,70 @@ impl TrinoQueryRegistry {
         }
     }
 }
+async fn reconcile_after_production(control: &QueryControlService, entry: &Arc<QueryEntry>) {
+    loop {
+        let progress = entry.progress.notified();
+        tokio::pin!(progress);
+        progress.as_mut().enable();
+        let stop = {
+            let mut state = entry.state.lock().await;
+            reconcile(control, entry, &mut state);
+            if !matches!(state.phase, Phase::Executing) {
+                return;
+            }
+            let production = entry.production.lock().expect("query pipeline");
+            production
+                .outcome
+                .as_ref()
+                .and_then(|outcome| outcome.settlement.as_ref())
+                .and_then(|settlement| settlement.owner.cancellation_view())
+        };
+        // End arrived before the last page. GET can publish and settle it,
+        // but a deadline or original cancellation must also make progress.
+        let Some(stop) = stop else {
+            return;
+        };
+        tokio::select! {
+            () = &mut progress => {}
+            _ = stop.cancelled() => {}
+        }
+    }
+}
+
+fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut EntryState) {
+    if !matches!(state.phase, Phase::Executing) {
+        return;
+    }
+    let terminal = entry
+        .production
+        .lock()
+        .expect("query pipeline")
+        .take_terminal();
+    let Some((columns, mut outcome)) = terminal else {
+        return;
+    };
+    crate::driver::seal_outcome(entry, &mut outcome);
+    let delivery = settle_outcome(control, entry, columns, outcome);
+    let token = state.next_token;
+    let ready = if delivery.error.is_some() {
+        Some(execution_snapshot(entry))
+    } else {
+        entry
+            .registration()
+            .finished_execution_snapshot()
+            .now_or_never()
+            .flatten()
+    };
+    if let Some(snapshot) = ready {
+        let page = delivery.encode(entry, &snapshot);
+        install_terminal(entry, state, token, page, false);
+    } else {
+        state.phase = Phase::Finishing { token };
+        entry.progress.notify_waiters();
+        finish_success_page(entry, token, delivery);
+    }
+}
+
 fn settle_outcome(
     control: &QueryControlService,
     entry: &QueryEntry,

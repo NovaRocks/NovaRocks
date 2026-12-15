@@ -284,11 +284,11 @@ async fn heartbeat(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path((id, slug, token)): Path<(String, String, String)>,
 ) -> StatusCode {
-    if token.parse::<u64>().is_err() {
+    let Ok(token) = token.parse::<u64>() else {
         return StatusCode::NOT_FOUND;
-    }
+    };
     if let Some(entry) = registry.lookup(&id, &slug)
-        && registry.heartbeat(&entry).await
+        && registry.heartbeat(&entry, token).await
     {
         StatusCode::OK
     } else {

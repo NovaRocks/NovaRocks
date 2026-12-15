@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-fn charges(fixture: &Harness) -> [u64; 3] {
+fn charges(fixture: &Harness) -> [u64; 2] {
     actual_admission_usage(fixture)
 }
 

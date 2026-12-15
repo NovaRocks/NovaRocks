@@ -84,7 +84,6 @@ use std::sync::Arc;
 /// Direct RPCs have one actual input and no Task cut. Task-causal RPCs must
 /// separately fund their original prefix/event and Source2 escrow.
 pub(crate) const PARTICIPATION_REQUEST_STORAGE: StorageNeed = StorageNeed {
-    requests: 1,
     inputs: 1,
     batches: 1,
     effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
@@ -282,7 +281,7 @@ pub(crate) struct ParticipationRequestAdmissionRefusal {
 enum RequestAdmissionKind {
     Business(InputClass),
     CreationInspection,
-    TaskUpdateInspection,
+    TaskUpdateInspection(InputClass),
 }
 pub(crate) enum ParticipationCreationInspectionRefusal {
     Admission(ParticipationRequestAdmissionRefusal),
@@ -564,6 +563,8 @@ pub(crate) struct ParticipationRequestCustody {
     /// after that actor's execution Scope has been removed.
     core_consumer: ActorReportConsumer,
     actor: ActorId,
+    // Frozen at admission, including through feedback, refusal or a lost reply.
+    class: InputClass,
     work: ScopedWorkRef,
     endpoint: ParticipationRequestEndpoint,
     request: Option<RequestReplyTag>,
@@ -788,7 +789,7 @@ impl ParticipationRequestCustody {
             Err(error) => return Err((ParticipationRequestError::Runtime(error), Some(partial))),
         };
         partial.report = Some(report.clone());
-        let permit = match host.control_runtime.reserve_admitted_input_for(
+        let permit = match host.control_runtime.reserve_owned_input_for(
             host.registration(),
             source,
             class,
@@ -876,6 +877,7 @@ impl ParticipationRequestCustody {
                     )
                     .unwrap_or_else(|_| std::process::abort()),
                 actor: host.actor,
+                class,
                 work,
                 endpoint: endpoint_kind(endpoint),
                 request: Some(request),
@@ -1327,12 +1329,13 @@ impl ParticipationRequestCustody {
             .map_err(ParticipationRequestError::ActorTurn)?
             .ok_or(ParticipationRequestError::MissingCoreReceipt)?;
         let refused_create = self.is_refused_create_input(*error, message);
-        let expected_class =
-            if refused_create || self.is_refused_task_update_inspection(*error, message) {
-                InputClass::Ordinary
-            } else {
-                InputClass::Control
-            };
+        let expected_class = if self.is_refused_task_update_inspection(*error, message) {
+            self.class
+        } else if refused_create {
+            InputClass::Ordinary
+        } else {
+            InputClass::Control
+        };
         if (self.is_refused_root_ack(*error, message) && actual.source != self.actor)
             || actual.class != expected_class
             || (refused_create && actual.runtime_metadata)
@@ -1913,9 +1916,9 @@ impl ParticipationHostRecord {
         kind: RequestAdmissionKind,
     ) -> Result<InputClass, ParticipationRequestAdmissionRefusal> {
         let class = match kind {
-            RequestAdmissionKind::Business(class) => class,
-            RequestAdmissionKind::CreationInspection
-            | RequestAdmissionKind::TaskUpdateInspection => InputClass::Ordinary,
+            RequestAdmissionKind::Business(class)
+            | RequestAdmissionKind::TaskUpdateInspection(class) => class,
+            RequestAdmissionKind::CreationInspection => InputClass::Ordinary,
         };
         if self.resources.failure.is_some() {
             return Err(ParticipationRequestAdmissionRefusal {
@@ -1959,11 +1962,14 @@ impl ParticipationHostRecord {
         &mut self,
         ready: &ControlRequestReady,
         source: ActorId,
-        task: TaskIdentity,
-        operation: TaskOperationId,
+        original: &novarocks_execution_types::UpdateTask,
         deadline: MonotonicInstant,
     ) -> Result<(ScopedWorkRef, TaskRequestHandle), ParticipationRequestAdmissionRefusal> {
-        let class = self.check_request_admission(RequestAdmissionKind::TaskUpdateInspection)?;
+        let task = original.identity();
+        let operation = original.envelope().operation_id();
+        let class = self.check_request_admission(RequestAdmissionKind::TaskUpdateInspection(
+            task_route::task_update_class(original.domains()),
+        ))?;
         let (mut custody, handle) = ParticipationRequestCustody::admit_with_endpoint(
             self,
             ready,
@@ -2981,6 +2987,7 @@ impl ParticipationHostRecord {
                 .bind_actor_consumer(&self.control_runtime, self.registration(), core_consumer())
                 .unwrap_or_else(|_| std::process::abort()),
             actor: self.actor,
+            class: InputClass::Control,
             work,
             endpoint: ParticipationRequestEndpoint::Task(endpoint),
             request: None,
@@ -3183,7 +3190,7 @@ impl ParticipationHostRecord {
         let Some(job) = original.pending_notification.take() else {
             return Ok(());
         };
-        let Some(executor) = ports.lifecycle.as_ref() else {
+        let Some(executor) = ports.request_executor(original.class) else {
             original.pending_notification = Some(job);
             return Err(ParticipationRequestError::MissingNotificationPort);
         };
@@ -3343,7 +3350,7 @@ impl ParticipationHostRecord {
         let Some(job) = original.pending_protocol_observation.take() else {
             return Ok(());
         };
-        let Some(executor) = &ports.lifecycle else {
+        let Some(executor) = ports.request_executor(original.class) else {
             original.pending_protocol_observation = Some(job);
             return Err(ParticipationRequestError::MissingNotificationPort);
         };
@@ -3528,9 +3535,7 @@ impl ParticipationRequestCustody {
                                 }
                                 let error = match error {
                                     RpcAuthorAdmissionError::Causal(
-                                        CausalError::Cut(novarocks_worker_decisions::proposal_summary::CutError::Full)
-                                        | CausalError::Source(crate::control_runtime::source_positions::SourcePositionError::Full)
-                                        | CausalError::RequestAdmissionClosed
+                                        CausalError::RequestAdmissionClosed,
                                     ) => {
                                         // No cut/input was created. A closed issuer is
                                         // not proof that its existing prefix retired.
@@ -3539,8 +3544,12 @@ impl ParticipationRequestCustody {
                                         root.cut_waiting = true;
                                         return Ok(Some(false));
                                     }
-                                    RpcAuthorAdmissionError::Causal(error) => ParticipationRequestError::Causal(error),
-                                    RpcAuthorAdmissionError::Binding(error) => ParticipationRequestError::Binding(error),
+                                    RpcAuthorAdmissionError::Causal(error) => {
+                                        ParticipationRequestError::Causal(error)
+                                    }
+                                    RpcAuthorAdmissionError::Binding(error) => {
+                                        ParticipationRequestError::Binding(error)
+                                    }
                                 };
                                 return Err(error);
                             }
@@ -3583,7 +3592,7 @@ impl ParticipationRequestCustody {
                 // Only the installed token plus its actual Task-retired receipt
                 // proves that this same R no longer needs a live Task prefix.
                 let scope = funding.author.work.scope().clone();
-                let permit = match self.runtime.reserve_admitted_input_for(
+                let permit = match self.runtime.reserve_owned_input_for(
                     self.core_consumer.registration(),
                     self.actor,
                     InputClass::Control,

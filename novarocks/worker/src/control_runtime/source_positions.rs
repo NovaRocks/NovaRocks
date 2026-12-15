@@ -83,7 +83,6 @@ pub(crate) enum SourcePositionPhase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SourcePositionError {
-    Full,
     UnknownPosition,
     UnknownSource,
     InvalidPair,
@@ -236,9 +235,7 @@ impl Position {
     }
 }
 
-/// Only actual supplied roles add positions. `limit` bounds resident rows,
-/// independently of monotonic fresh addresses. It issues no funding and
-/// does not preallocate a per-Task maximum-cut pool.
+/// Only the sources of live operations need rows. Fresh addresses advance monotonically.
 #[must_use = "dispose original source/unused holders before retiring their inventory"]
 pub(crate) struct SourcePositions {
     identity: Arc<InventoryIdentity>,
@@ -247,14 +244,12 @@ pub(crate) struct SourcePositions {
     positions: BTreeMap<SourcePositionId, Arc<Position>>,
     next_position: usize,
     sources: BTreeMap<SourceId, SourcePositionId>,
-    limit: usize,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
 }
 impl SourcePositions {
     pub(crate) fn new(
         task: TaskIdentity,
-        limit: usize,
         pending: Arc<dyn TaskPendingNotice>,
         health: Arc<ExecutionHealth>,
     ) -> Self {
@@ -263,7 +258,6 @@ impl SourcePositions {
             positions: BTreeMap::new(),
             next_position: 0,
             sources: BTreeMap::new(),
-            limit,
             pending,
             health,
         }
@@ -276,9 +270,6 @@ impl SourcePositions {
         &mut self,
         role: SourceSlotAdmission,
     ) -> Result<SourcePositionKey, (SourcePositionError, SourceSlotAdmission)> {
-        if self.positions.len() >= self.limit {
-            return Err((SourcePositionError::Full, role));
-        }
         let Some(next) = self.next_position.checked_add(1) else {
             return Err((SourcePositionError::IdentityExhausted, role));
         };
@@ -300,14 +291,6 @@ impl SourcePositions {
         &mut self,
         roles: [SourceSlotAdmission; 2],
     ) -> Result<SourcePositionPair, (SourcePositionError, [SourceSlotAdmission; 2])> {
-        if self
-            .positions
-            .len()
-            .checked_add(2)
-            .is_none_or(|n| n > self.limit)
-        {
-            return Err((SourcePositionError::Full, roles));
-        }
         if self.next_position.checked_add(2).is_none() {
             return Err((SourcePositionError::IdentityExhausted, roles));
         }
@@ -713,9 +696,6 @@ impl SourcePositions {
         let Some(generation) = old.generation.checked_add(1) else {
             return Err((SourcePositionError::IdentityExhausted, role));
         };
-        if !self.positions.contains_key(&old.id) && self.positions.len() >= self.limit {
-            return Err((SourcePositionError::Full, role));
-        }
         let replacement = Position::from_admitted(
             self.identity.clone(),
             old.id,
@@ -769,19 +749,6 @@ impl SourcePositions {
                 {
                     return Err(SourcePositionError::ForeignInventory);
                 }
-            }
-            let missing = pair
-                .positions
-                .iter()
-                .filter(|key| !self.positions.contains_key(&key.address()))
-                .count();
-            if self
-                .positions
-                .len()
-                .checked_add(missing)
-                .is_none_or(|n| n > self.limit)
-            {
-                return Err(SourcePositionError::Full);
             }
             let mut generations = [0; 2];
             for (index, generation) in generations.iter_mut().enumerate() {
@@ -1184,7 +1151,7 @@ mod tests {
     }
     #[test]
     fn inventory_observes_the_original_role_without_acknowledging_or_starting_it() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -1237,7 +1204,7 @@ mod tests {
         bank: Option<SourcePositions>,
     }
     impl Fixture {
-        fn new(limit: usize) -> Self {
+        fn new() -> Self {
             let task = task();
             let generation = Generation::new(1).unwrap();
             let resources = ResourceVector::new([(dimension(), 1)]).unwrap();
@@ -1258,7 +1225,7 @@ mod tests {
             parent.start().unwrap();
             let pending = Arc::new(Pending(AtomicUsize::new(0)));
             let health = Arc::new(ExecutionHealth::default());
-            let bank = SourcePositions::new(task, limit, pending.clone(), health.clone());
+            let bank = SourcePositions::new(task, pending.clone(), health.clone());
             Self {
                 task,
                 ledger,
@@ -1518,7 +1485,7 @@ mod tests {
     }
     #[test]
     fn pending_requires_lock_free_original_binding_and_take_returns_the_entire_carrier() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let original_ptr = original.cause() as *const _;
@@ -1566,8 +1533,8 @@ mod tests {
     }
     #[test]
     fn foreign_inventory_refusal_preserves_original_source_and_both_capture_legs() {
-        let mut f = Fixture::new(2);
-        let mut foreign = Fixture::new(1);
+        let mut f = Fixture::new();
+        let mut foreign = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let pointer = original.cause() as *const _;
@@ -1603,7 +1570,7 @@ mod tests {
     }
     #[test]
     fn accepted_holder_and_early_and_late_aliases_retire_independently() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let early = original.clone();
@@ -1639,7 +1606,7 @@ mod tests {
     }
     #[test]
     fn a_reaped_witness_is_original_generation_bound_and_replacement_returns_refused_roles() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         f.take_unused(id).unwrap().exit();
         let custody = f.bank().custody(id).unwrap();
@@ -1684,7 +1651,7 @@ mod tests {
     }
     #[test]
     fn dropping_a_bound_return_under_a_cut_lock_keeps_the_actual_source_for_disposal() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let pointer = original.cause() as *const _;
@@ -1716,7 +1683,7 @@ mod tests {
     }
     #[test]
     fn a_claim_dropped_inside_the_cut_only_records_pending_unknown_until_real_host_drain() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         let cut = Mutex::new(());
@@ -1740,7 +1707,7 @@ mod tests {
     }
     #[test]
     fn a_claim_rejected_by_prior_metadata_unknown_cannot_run_unused_exit_under_the_cut() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         custody.note_inventory_abandoned();
@@ -1766,7 +1733,7 @@ mod tests {
 
     #[test]
     fn dropping_an_unused_inventory_under_the_cut_does_not_run_permit_exit_or_ledger_calls() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         let position = Arc::downgrade(f.bank().position(id).unwrap());
@@ -1796,7 +1763,7 @@ mod tests {
     }
     #[test]
     fn a_metadata_unknown_before_host_drain_cannot_install_a_ready_source() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let bound = f
@@ -1818,7 +1785,7 @@ mod tests {
     }
     #[test]
     fn a_source_destructor_unwind_preserves_unknown_and_never_refills_the_position() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, true);
         install(&mut f, id, SourceId(1), original);
@@ -1839,49 +1806,8 @@ mod tests {
         );
     }
     #[test]
-    fn pair_swaps_move_actual_paid_positions_and_full_refusal_returns_original_roles() {
-        let mut f = Fixture::new(4);
-        let roles = [f.role(), f.role()];
-        let mut open = f
-            .bank_mut()
-            .append_pair(roles.map(model))
-            .unwrap_or_else(|_| panic!("paid open pair"));
-        let roles = [f.role(), f.role()];
-        let mut cut = f
-            .bank_mut()
-            .append_pair(roles.map(model))
-            .unwrap_or_else(|_| panic!("paid cut pair"));
-        let original_open = open.positions();
-        let original_cut = cut.positions();
-        let work_reports = [original_open, original_cut]
-            .map(|pair| pair.map(|id| f.bank().custody(id).unwrap().report().id()));
-        open.swap_with(&mut cut).unwrap();
-        assert_eq!(open.positions(), original_cut);
-        assert_eq!(cut.positions(), original_open);
-        assert_eq!(
-            open.positions()
-                .map(|id| f.bank().custody(id).unwrap().report().id()),
-            work_reports[1]
-        );
-        assert_eq!(
-            cut.positions()
-                .map(|id| f.bank().custody(id).unwrap().report().id()),
-            work_reports[0]
-        );
-        let roles = [f.role(), f.role()];
-        let ids = roles.each_ref().map(|role| role.work.id());
-        let (error, returned) = f.bank_mut().append_pair(roles.map(model)).unwrap_err();
-        let returned = returned.map(raw_admission);
-        assert_eq!(error, SourcePositionError::Full);
-        assert_eq!(returned.each_ref().map(|role| role.work.id()), ids);
-        for role in returned {
-            f.dispose_role(role);
-        }
-        f.finish();
-    }
-    #[test]
     fn repeated_actual_cuts_rearm_the_same_pair_without_growing_addresses_or_work() {
-        let mut f = Fixture::new(6);
+        let mut f = Fixture::new();
         for _ in 0..4 {
             f.append();
         }
@@ -1956,7 +1882,7 @@ mod tests {
 
     #[test]
     fn pair_rearm_rejects_an_unreaped_second_leg_before_consuming_either_new_role() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -2028,7 +1954,7 @@ mod tests {
 
     #[test]
     fn stale_keys_and_misrouted_late_bound_metadata_preserve_the_new_original_role() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let stale = f.key(id);
         f.bank_mut().take_unused(&stale).unwrap().exit();
@@ -2079,7 +2005,7 @@ mod tests {
 
     #[test]
     fn accepted_source_pins_its_original_pair_until_alias_reports_and_common_reap_exit() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -2171,7 +2097,7 @@ mod tests {
     }
     #[test]
     fn a_pair_with_one_replaced_original_key_cannot_consume_replacement_roles() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()

@@ -314,7 +314,6 @@ impl LocalPages {
         self.at_row_boundary() && (self.publish_prefix || self.buffer.len() >= PAGE_TARGET)
     }
 
-    #[cfg(test)]
     pub(crate) fn has_rows(&self) -> bool {
         self.complete_rows != 0
     }
@@ -559,7 +558,6 @@ impl RootPages {
     fn ready(&self) -> bool {
         self.cut_at_completed_rows || self.complete_bytes >= PAGE_TARGET
     }
-    #[cfg(test)]
     fn has_rows(&self) -> bool {
         self.complete_rows != 0
     }
@@ -759,7 +757,6 @@ impl PagePipeline {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn has_rows(&self) -> bool {
         match &self.source {
             PageSource::Root(pages) => pages.has_rows(),

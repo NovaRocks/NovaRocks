@@ -120,8 +120,9 @@ fn hold_output_across_local_expiry(
     let _close_release = ReleaseTaskCloseGate(bundle.close.clone());
     bundle.close.arm(task);
     submit_compiled_root_create(scene, participation, task)?;
-    if !wait_until(|| bundle.prepare.entered() && scene.ledger.used(Dimension::Requests.id()) == 0)
-    {
+    if !wait_until(|| {
+        bundle.prepare.entered() && scene.node.registered_requests_for_test() as u64 == 0
+    }) {
         return Err(Box::new("the admitted Task's real preparation is not held"));
     }
 

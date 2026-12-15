@@ -25,14 +25,17 @@ use super::{ParticipationHostError, ParticipationHostRecord};
 use crate::control_runtime::{
     actors::{WorkerAction, WorkerActor},
     effect_dispatch::DispatchError,
-    host_executor::HostExecutorHandle,
+    host_executor::{HostExecutorHandle, HostSubmitError},
     loading_host_job::LoadingHostJob,
+    participation_executors::ParticipationExecutorHandles,
+    preparation::HostFairnessGroup,
     task::TaskHostError,
 };
 use novarocks_control_runtime::actor_turn::{ActorTurnError, EffectTicket};
 use novarocks_control_runtime_core::{
     fair_queue::{FairQueueError, FairWorkQueue},
     identity::{ActorId, Generation, InputId},
+    mailbox::InputClass,
 };
 use novarocks_execution_types::{ParticipationRef, TaskIdentity};
 use novarocks_worker_decisions::participation::ParticipationEffect;
@@ -53,6 +56,7 @@ pub(crate) struct TaskIoPorts {
     pub loading: Option<HostExecutorHandle<LoadingHostJob>>,
     pub preparation: Option<HostExecutorHandle<TaskIoHostJob>>,
     pub lifecycle: Option<HostExecutorHandle<TaskIoHostJob>>,
+    pub control: Option<ParticipationExecutorHandles>,
     pub capacity: Option<crate::control_runtime::task_capacity::TaskCapacitySignal>,
 }
 /// Test custody never owns a ticket: the original paid actor-effect slot does.
@@ -120,12 +124,38 @@ impl TaskCloseHandoffGate {
         }
     }
 }
+pub(super) enum RequestExecutor<'a> {
+    Lifecycle(&'a HostExecutorHandle<TaskIoHostJob>),
+    Control(&'a ParticipationExecutorHandles),
+}
+impl RequestExecutor<'_> {
+    pub(super) fn try_submit_for_group(
+        self,
+        job: TaskIoHostJob,
+        group: HostFairnessGroup,
+    ) -> Result<(), (HostSubmitError, TaskIoHostJob)> {
+        match self {
+            Self::Lifecycle(executor) => executor.try_submit_for_group(job, group),
+            Self::Control(executor) => executor.try_submit_task_control(job, group),
+        }
+    }
+}
 impl TaskIoPorts {
+    pub(super) fn request_executor(&self, class: InputClass) -> Option<RequestExecutor<'_>> {
+        match class {
+            InputClass::Control => self.control.as_ref().map(RequestExecutor::Control),
+            InputClass::Ordinary | InputClass::Lifecycle => {
+                self.lifecycle.as_ref().map(RequestExecutor::Lifecycle)
+            }
+            InputClass::Timer => None,
+        }
+    }
     pub(crate) fn intake_open(&self) -> bool {
         self.execution.is_some()
             && self.loading.is_some()
             && self.preparation.is_some()
             && self.lifecycle.is_some()
+            && self.control.is_some()
             && self.capacity.is_some()
     }
 }
@@ -137,6 +167,7 @@ pub(crate) enum TaskIoError {
     MissingLoadingPort,
     MissingPreparationPort,
     MissingLifecyclePort,
+    CleanupSubmit(HostSubmitError),
     Capacity(crate::control_runtime::task_capacity::TaskCapacityError),
     HostCall(crate::control_runtime::task_host_call::TaskHostCallError),
     Settlement(crate::settlement::SettlementDispatchError),
@@ -168,6 +199,7 @@ impl std::fmt::Display for TaskIoError {
             Self::MissingLoadingPort => f.write_str("Task driver loading port is missing"),
             Self::MissingPreparationPort => f.write_str("Task driver preparation port is missing"),
             Self::MissingLifecyclePort => f.write_str("Task driver lifecycle port is missing"),
+            Self::CleanupSubmit(error) => write!(f, "Task cleanup submission failed: {error:?}"),
             Self::Capacity(error) => {
                 write!(f, "Task driver capacity notification failed: {error:?}")
             }
@@ -232,6 +264,7 @@ impl std::error::Error for TaskIoError {
             | Self::MissingLoadingPort
             | Self::MissingPreparationPort
             | Self::MissingLifecyclePort
+            | Self::CleanupSubmit(_)
             | Self::Capacity(_)
             | Self::Publication
             | Self::PublicationRefused(_)
@@ -341,6 +374,9 @@ pub(super) struct TaskIoState {
     jobs: BTreeMap<TaskIdentity, TaskIoHostJob>,
     jobs_retry_after: Option<TaskIdentity>,
     physical_pending: VecDeque<TaskIoHostJob>,
+    // Only original Stop callbacks that found the control pool full.
+    // Never park them behind a lifecycle destructor waiting for capacity.
+    pending_stops: VecDeque<TaskIoHostJob>,
     retirements: BTreeMap<TaskIdentity, TaskRetirement>,
     // Original payload disambiguates a physically retired rejected creation
     // from a later same-identity attempt admitted after its Core release fact.
@@ -379,6 +415,7 @@ impl TaskIoState {
             jobs: BTreeMap::new(),
             jobs_retry_after: None,
             physical_pending: VecDeque::new(),
+            pending_stops: VecDeque::new(),
             retirements: BTreeMap::new(),
             retiring_tasks: BTreeMap::new(),
             disposal_cursor: None,
@@ -407,6 +444,7 @@ impl TaskIoState {
                 .is_empty()
             && self.jobs.is_empty()
             && self.physical_pending.is_empty()
+            && self.pending_stops.is_empty()
             && self.retirements.is_empty()
             && self.retiring_tasks.is_empty()
             && self.member_inputs.is_empty()
@@ -424,6 +462,7 @@ impl TaskIoState {
                 && ready.is_empty()
                 && self.jobs.is_empty()
                 && self.physical_pending.is_empty()
+                && self.pending_stops.is_empty()
                 && self.retirements.is_empty()
                 && self.retiring_tasks.is_empty()
                 && self.member_inputs.is_empty()
@@ -435,7 +474,7 @@ impl TaskIoState {
 impl ParticipationHostRecord {
     #[cfg(test)]
     pub(crate) fn original_physical_pending_for_test(&self) -> usize {
-        self.task_io.physical_pending.len()
+        self.task_io.physical_pending.len() + self.task_io.pending_stops.len()
     }
     #[cfg(test)]
     pub(crate) fn hold_normal_retire_handoff_for_test(&mut self, task: TaskIdentity) -> bool {
@@ -555,7 +594,13 @@ impl ParticipationHostRecord {
         // Bound diagnostics by the same caller budget; counts describe only
         // this prefix of the original inventory, never all queued captures.
         let mut pending_kinds = [0usize; 6];
-        for job in self.task_io.physical_pending.iter().take(budget) {
+        for job in self
+            .task_io
+            .pending_stops
+            .iter()
+            .chain(&self.task_io.physical_pending)
+            .take(budget)
+        {
             let index = match job {
                 TaskIoHostJob::Activate { .. } => 0,
                 TaskIoHostJob::DisposeProjection { .. } => 1,
@@ -576,9 +621,9 @@ impl ParticipationHostRecord {
             release_root_cursor = ?self.resources.pending_host_jobs.root_release_after,
             release_roots_finished = self.resources.pending_host_jobs.root_release_finished,
             tasks = self.tasks.len(), jobs = self.task_io.jobs.len(),
-            cleanup = self.task_io.physical_pending.len(), retirements = self.task_io.retirements.len(),
+            cleanup = (self.task_io.physical_pending.len() + self.task_io.pending_stops.len()), retirements = self.task_io.retirements.len(),
             pending_kinds_activate_projection_retire_dispose_rollback_other = ?pending_kinds,
-            pending_kinds_complete = self.task_io.physical_pending.len() <= budget,
+            pending_kinds_complete = (self.task_io.physical_pending.len() + self.task_io.pending_stops.len()) <= budget,
             close_fanouts = ?self.resources.pending_host_jobs.close_fanouts.iter()
                 .filter_map(|f| f.ticket.as_ref().map(|t| (t.input, t.descriptor.id, t.descriptor.work)))
                 .collect::<Vec<_>>(),
@@ -1248,7 +1293,7 @@ impl ParticipationHostRecord {
         {
             let task = *task;
             let notice = self.request_notice_for_input(ticket.input);
-            let Some(executor) = ports.lifecycle.as_ref() else {
+            if ports.request_executor(InputClass::Control).is_none() {
                 return Err(reject(TaskIoError::MissingLifecyclePort, ticket));
             };
             let Some(owner) = self.task(task) else {
@@ -1266,24 +1311,12 @@ impl ParticipationHostRecord {
                     return Err(reject(TaskIoError::HostCall(error), ticket));
                 }
             };
-            let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-            if let Err((_, job)) = executor.try_submit_for_group(
-                job,
-                crate::control_runtime::preparation::HostFairnessGroup::Participation(
-                    self.identity,
-                ),
-            ) {
-                self.task_io.physical_pending.push_back(job);
-                if let (Some(capacity), Some(before)) = (&ports.capacity, before) {
-                    capacity
-                        .register_waiter(self.registration(), before)
-                        .map_err(|error| TaskIoRefusal {
-                            error: TaskIoError::Capacity(error),
-                            ticket: None,
-                        })?;
-                }
-            }
-            return Ok(());
+            return self
+                .queue_task_cleanup(job, ports)
+                .map_err(|error| TaskIoRefusal {
+                    error,
+                    ticket: None,
+                });
         }
         if let WorkerAction::Participation(ParticipationEffect::SettlementBarrier { task, work }) =
             &ticket.effect
@@ -1437,31 +1470,7 @@ impl ParticipationHostRecord {
             }
         }
 
-        for _ in 0..budget {
-            let Some(job) = self.task_io.physical_pending.pop_front() else {
-                break;
-            };
-            if let Some(executor) = &ports.lifecycle {
-                let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-                if let Err((_, original)) = executor.try_submit_for_group(
-                    job,
-                    crate::control_runtime::preparation::HostFairnessGroup::Participation(
-                        self.identity,
-                    ),
-                ) {
-                    self.task_io.physical_pending.push_front(original);
-                    if let (Some(capacity), Some(before)) = (&ports.capacity, before) {
-                        capacity
-                            .register_waiter(self.registration(), before)
-                            .map_err(TaskIoError::Capacity)?;
-                    }
-                    break;
-                }
-            } else {
-                self.task_io.physical_pending.push_front(job);
-                break;
-            }
-        }
+        self.flush_task_cleanup_pending(ports, budget)?;
 
         for _ in 0..budget {
             let Some(task) = self
@@ -2284,18 +2293,25 @@ impl ParticipationHostRecord {
         job: TaskIoHostJob,
         ports: &TaskIoPorts,
     ) -> Result<(), TaskIoError> {
-        let Some(executor) = ports.lifecycle.as_ref() else {
-            // The same original physical job remains owned even when startup
-            // supplied no lifecycle executor; refusal cannot drop its captures.
-            self.task_io.physical_pending.push_back(job);
+        let stop = matches!(&job, TaskIoHostJob::Stop { .. })
+            || matches!(&job, TaskIoHostJob::FailedTask(action) if action.is_stop());
+        let (class, pending) = if stop {
+            (InputClass::Control, &mut self.task_io.pending_stops)
+        } else {
+            (InputClass::Lifecycle, &mut self.task_io.physical_pending)
+        };
+        let Some(executor) = ports.request_executor(class) else {
+            pending.push_back(job);
             return Err(TaskIoError::MissingLifecyclePort);
         };
         let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-        if let Err((_, job)) = executor.try_submit_for_group(
-            job,
-            crate::control_runtime::preparation::HostFairnessGroup::Participation(self.identity),
-        ) {
-            self.task_io.physical_pending.push_back(job);
+        if let Err((error, job)) =
+            executor.try_submit_for_group(job, HostFairnessGroup::Participation(self.identity))
+        {
+            pending.push_back(job);
+            if !crate::control_runtime::request_endpoint::notification_submit_busy(&error) {
+                return Err(TaskIoError::CleanupSubmit(error));
+            }
             if let (Some(capacity), Some(before)) = (&ports.capacity, before) {
                 capacity
                     .register_waiter(self.registration(), before)
@@ -2318,14 +2334,39 @@ impl ParticipationHostRecord {
         ports: &TaskIoPorts,
         budget: usize,
     ) -> Result<(), TaskIoError> {
-        for _ in 0..budget {
-            let Some(job) = self.task_io.physical_pending.pop_front() else {
-                break;
-            };
-            let retained = self.task_io.physical_pending.len();
-            self.queue_task_cleanup(job, ports)?;
-            if self.task_io.physical_pending.len() > retained {
-                break;
+        // A full pool only suspends its own FIFO. The shared capacity
+        // revision wakes this same owner after either executor advances.
+        if self.task_io.pending_stops.is_empty() && self.task_io.physical_pending.is_empty() {
+            return Ok(());
+        }
+        let registration = self.registration().clone();
+        for (class, pending) in [
+            (InputClass::Control, &mut self.task_io.pending_stops),
+            (InputClass::Lifecycle, &mut self.task_io.physical_pending),
+        ] {
+            for _ in 0..budget {
+                let Some(job) = pending.pop_front() else {
+                    break;
+                };
+                let Some(executor) = ports.request_executor(class) else {
+                    pending.push_front(job);
+                    return Err(TaskIoError::MissingLifecyclePort);
+                };
+                let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
+                if let Err((error, original)) = executor
+                    .try_submit_for_group(job, HostFairnessGroup::Participation(self.identity))
+                {
+                    pending.push_front(original);
+                    if !crate::control_runtime::request_endpoint::notification_submit_busy(&error) {
+                        return Err(TaskIoError::CleanupSubmit(error));
+                    }
+                    if let (Some(capacity), Some(before)) = (&ports.capacity, before) {
+                        capacity
+                            .register_waiter(&registration, before)
+                            .map_err(TaskIoError::Capacity)?;
+                    }
+                    break;
+                }
             }
         }
         Ok(())
@@ -3052,7 +3093,7 @@ impl ParticipationHostRecord {
             "Participation Task retirement task={task:?} retirement_flags={flags:?} ready={} pending_business={} pending_lifecycle={} disposal={:?} source_index={} notice_active={:?}",
             ready,
             self.task_io.jobs.contains_key(&task),
-            self.task_io.physical_pending.len(),
+            self.task_io.physical_pending.len() + self.task_io.pending_stops.len(),
             self.task_io
                 .retiring_tasks
                 .iter()

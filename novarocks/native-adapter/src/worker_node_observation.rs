@@ -458,12 +458,11 @@ fn observation_status(error: WorkerObservationError) -> Status {
     use NodeCoveredSubscriptionError as E;
     if let Some(refusal) = error.source_refusal() {
         return match refusal {
-            E::FrameTooLarge { .. } | E::SubscriberLimitExceeded => {
-                Status::resource_exhausted(refusal.to_string())
-            }
-            E::InvalidGeneration | E::MismatchedParticipation | E::FutureResumeRevision => {
-                Status::invalid_argument(refusal.to_string())
-            }
+            E::FrameTooLarge { .. } => Status::resource_exhausted(refusal.to_string()),
+            E::DuplicateSubscription
+            | E::InvalidGeneration
+            | E::MismatchedParticipation
+            | E::FutureResumeRevision => Status::invalid_argument(refusal.to_string()),
             _ => Status::internal(refusal.to_string()),
         };
     }

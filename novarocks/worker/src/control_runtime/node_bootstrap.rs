@@ -214,20 +214,10 @@ impl NodeExecutorGeometry {
     fn checked(config: &NodeBootstrapConfig) -> Result<Self, NodeGeometryError> {
         let g = &config.geometry;
         let p = g.inputs.preparing_tasks.get();
-        let r = g.request_positions.get();
-        // Participation queues share the configured ingress window, not a limit on
-        // live or retained directory records. Full retains the same pending
-        // job. N covers actual running tails after their original report.
-        let participation_limits = |workers: NonZeroUsize, roles: usize| {
-            Ok::<_, NodeGeometryError>(HostExecutorLimits {
-                jobs: nz(add(mul(r, roles)?, workers.get())?)?,
-                per_group: nz(add(roles, workers.get())?)?,
-                workers,
-            })
-        };
         let participation_materialization =
-            participation_limits(config.workers.participation_materialization, 1)?;
-        let participation_cleanup = participation_limits(config.workers.participation_cleanup, 2)?;
+            HostExecutorLimits::for_workers(config.workers.participation_materialization);
+        let participation_cleanup =
+            HostExecutorLimits::for_workers(config.workers.participation_cleanup);
         let per_preparing = p.min(config.participation.max_preparing);
         let loading =
             HostExecutorLimits::for_loading(p, per_preparing, config.workers.loading.get())?;
@@ -238,15 +228,7 @@ impl NodeExecutorGeometry {
             per_group: nz(add(per_preparing, config.workers.preparation.get())?)?,
             workers: config.workers.preparation,
         };
-        // The physical executor window follows configured ingress and
-        // preparation. Full leaves the exact lifecycle job with its Task or
-        // Participation owner until a worker advances the queue.
-        let lifecycle_workers = config.workers.lifecycle.get();
-        let lifecycle = HostExecutorLimits {
-            jobs: nz(add(add(mul(r, 2)?, p)?, lifecycle_workers)?)?,
-            per_group: nz(add(add(mul(r, 2)?, per_preparing)?, lifecycle_workers)?)?,
-            workers: config.workers.lifecycle,
-        };
+        let lifecycle = HostExecutorLimits::for_workers(config.workers.lifecycle);
         Ok(Self {
             participation_materialization,
             participation_cleanup,
@@ -345,10 +327,7 @@ impl OwnedNodeRuntime {
             pollers: None,
             refused: None,
         };
-        let g = &state.config.geometry;
-        let invalid = if state.config.control.max_pending_requests != g.request_positions.get()
-            || state.config.participation.max_pending_requests != g.request_positions.get()
-            || state.config.control.step_budget != ControlCore::MAX_STEP_WORK
+        let invalid = if state.config.control.step_budget != ControlCore::MAX_STEP_WORK
             || state.config.participation.step_budget != ParticipationCore::MAX_STEP_WORK
             || state.config.participation.max_preparing == 0
             || state.config.next_actor.get() <= state.config.root_actor.get()
@@ -411,12 +390,11 @@ impl OwnedNodeRuntime {
         // count is observation, not a prepaid admission quota or startup gate.
         state.runtime = Some(runtime.clone());
         state.ledger = Some(ledger.clone());
-        let r = state.config.geometry.request_positions.get();
         let root_config = (|| -> Result<ActorConfig, NodeGeometryError> {
             let step = ControlActor::MAX_STEP_WORK;
             Ok(ActorConfig {
-                mailbox: [1, 1, r, 1],
-                max_batches: add(r, 3)?,
+                mailbox: [1; 4],
+                max_batches: 4,
                 max_effects_per_step: ControlActor::MAX_STEP_ACTIONS,
                 max_dependencies_per_effect: ControlActor::MAX_STEP_ACTIONS,
                 turn_budget: mul(add(step, 1)?, 4)?,
@@ -440,7 +418,6 @@ impl OwnedNodeRuntime {
                 actor: state.config.root_actor,
                 generation: state.config.generation,
                 actor_config,
-                request_positions: state.config.geometry.request_positions,
                 admission_storage: state.config.geometry.admission.clone(),
             },
         ) {
@@ -541,6 +518,7 @@ impl OwnedNodeRuntime {
             .and_then(ParticipationExecutors::handles)
             .expect("complete original Participation pools");
         let ports = TaskIoPorts {
+            control: None,
             #[cfg(test)]
             close_handoff_gate: None,
             protocol_events: Some(state.config.execution_ports.clone()),

@@ -884,7 +884,7 @@ mod tests {
         (
             CoveredFixture {
                 participation,
-                source: ObservationSource::new(participation, 8, projection.max_frame_bytes.get()),
+                source: ObservationSource::new(participation, projection.max_frame_bytes.get()),
                 next_subscription: 1,
             },
             identity(1),

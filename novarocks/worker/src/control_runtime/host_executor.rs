@@ -49,6 +49,16 @@ pub(crate) struct HostExecutorLimits {
     pub workers: NonZeroUsize,
 }
 impl HostExecutorLimits {
+    /// Each physical worker can own one queued or running job. Full leaves
+    /// the original with its producer until the executor signals progress.
+    pub(crate) fn for_workers(workers: NonZeroUsize) -> Self {
+        Self {
+            jobs: workers,
+            per_group: workers,
+            workers,
+        }
+    }
+
     /// The physical loading window follows preparation and actual workers.
     /// A full loader queue leaves the same pending job in its Task host.
     pub(crate) fn for_loading(

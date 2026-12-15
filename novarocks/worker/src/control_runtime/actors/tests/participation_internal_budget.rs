@@ -97,16 +97,12 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
         SourceSlotPayer::Retained(payer),
     )
     .unwrap();
-    let ingress = Arc::new(
-        TaskProposalIngress::from_admitted(
-            task,
-            1,
-            originals,
-            Arc::new(CausalPending),
-            Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-        )
-        .unwrap_or_else(|_| panic!("the actual four paid original source slots")),
-    );
+    let ingress = Arc::new(TaskProposalIngress::from_admitted(
+        task,
+        originals,
+        Arc::new(CausalPending),
+        Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
+    ));
     let inbox = TaskCausalInbox::new(
         f.runtime.clone(),
         f.registration.clone(),

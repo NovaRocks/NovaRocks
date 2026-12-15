@@ -123,15 +123,11 @@ impl ResolvedWorkerNodeConfig {
             rpc_root_data_holders: root_holders,
         })
         .map_err(WorkerNodeConfigError::Geometry)?;
-        let request_positions = geometry.request_positions().get();
         let control = NodeControlConfig {
-            max_pending_requests: request_positions,
             step_budget: NODE_CONTROL_STEP_BUDGET,
         };
         let participation = NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_creation_waiters: request_positions,
-            max_pending_requests: request_positions,
             max_preparing: preparation.per_participation(),
             max_task_bytes: u64::try_from(preparation.bytes()).map_err(|_| {
                 WorkerNodeConfigError::Invalid("preparation bytes do not fit the protocol width")

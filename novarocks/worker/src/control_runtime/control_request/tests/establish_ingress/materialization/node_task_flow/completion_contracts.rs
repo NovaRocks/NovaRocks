@@ -109,7 +109,7 @@ impl CompletionFixture {
         }
         let _release = ReleasePreparationGate(self.disposal.clone());
         if !wait_until(|| {
-            self.disposal.entered() && scene.ledger.used(Dimension::Requests.id()) == 0
+            self.disposal.entered() && scene.node.registered_requests_for_test() as u64 == 0
         }) {
             return Err(Box::new(
                 "the original completion capture destructor did not enter",

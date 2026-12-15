@@ -118,7 +118,6 @@ const CALLBACKS: [Step; 5] = [
 const OBSERVER: ConsumerId = ConsumerId::new(2).unwrap();
 const HOST_WORK_STORAGE: crate::control_runtime_policy::StorageNeed =
     crate::control_runtime_policy::StorageNeed {
-        requests: 0,
         inputs: 0,
         batches: 0,
         effects: 0,

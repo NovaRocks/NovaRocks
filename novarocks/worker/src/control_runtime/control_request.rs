@@ -74,7 +74,6 @@ use novarocks_worker_decisions::{
 use std::sync::Arc;
 
 pub(crate) const CONTROL_REQUEST_STORAGE: StorageNeed = StorageNeed {
-    requests: 1,
     inputs: 1,
     batches: 1,
     effects: ControlCore::MAX_STEP_WORK,
@@ -117,7 +116,6 @@ pub(crate) enum ControlRequestError {
     HeaderReady(HeaderReadyError),
     Binding(ReportedWorkBindingError),
     Exit(ExitCustodyError),
-    ReadyFull,
     DuplicateReadySlot,
     UnknownReadySlot,
     WrongRoot,
@@ -157,7 +155,6 @@ impl std::fmt::Display for ControlRequestError {
                 f,
                 "Control request physical exit observation failed: {error}"
             ),
-            Self::ReadyFull => f.write_str("Control request ready positions are full"),
             Self::DuplicateReadySlot => {
                 f.write_str("Control request ready position is already registered")
             }
@@ -208,8 +205,7 @@ impl std::error::Error for ControlRequestError {
             Self::Binding(error) => Some(error),
             Self::Exit(error) => Some(error),
             Self::HostJob(error) => Some(error),
-            Self::ReadyFull
-            | Self::DuplicateReadySlot
+            Self::DuplicateReadySlot
             | Self::UnknownReadySlot
             | Self::WrongRoot
             | Self::WrongOperation
@@ -544,7 +540,7 @@ impl ControlRequestCustody {
                 });
             }
         };
-        let permit = match root.runtime().reserve_admitted_input_for(
+        let permit = match root.runtime().reserve_owned_input_for(
             root.registration(),
             source,
             InputClass::Ordinary,
@@ -1837,7 +1833,6 @@ mod tests {
             let core = ControlCore::new(
                 backend,
                 ControlConfig {
-                    max_pending_requests: positions,
                     step_budget: ControlCore::MAX_STEP_WORK,
                 },
                 AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10))
@@ -1854,7 +1849,6 @@ mod tests {
                 ProcessControlBinding {
                     actor: actor(),
                     generation: generation(),
-                    request_positions: NonZeroUsize::new(positions).unwrap(),
                     actor_config: ActorConfig {
                         mailbox: [4, 4, 4, 1],
                         max_batches: 8,
@@ -2204,7 +2198,7 @@ mod tests {
         let mut f = Fixture::new(1, 1);
         let (input, mut handle) = f.admit();
         assert_eq!(handle.request().token, input);
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(f.root.request_ready().registered() as u64, 1);
         assert!(!f.retire(input));
         f.submit(input);
         f.runtime.poll_one(Tick(1)).unwrap();
@@ -2231,17 +2225,17 @@ mod tests {
             !f.retire(input),
             "taking moves the original external obligation into delivery"
         );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(f.root.request_ready().registered() as u64, 1);
         let observed_runtime = f.runtime.change_version();
         drop(delivery);
         assert_ne!(f.runtime.change_version(), observed_runtime);
         assert!(f.retire(input));
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+        assert_eq!(f.root.request_ready().registered() as u64, 0);
         f.finish();
     }
 
     #[test]
-    fn external_cancel_does_not_retire_the_internal_rpc_or_finance_another_request() {
+    fn external_cancel_does_not_retire_the_internal_rpc() {
         let mut f = Fixture::new(2, 1);
         let (input, handle) = f.admit();
         let observed = f.root.request_ready().change_version();
@@ -2252,20 +2246,7 @@ mod tests {
         assert_eq!(f.root.request_ready().next_ready(), Some(input));
         assert_eq!(f.root.request_ready().next_ready(), None);
         assert!(!f.retire(input));
-        let refusal = ControlRequestCustody::admit(
-            &f.root,
-            ActorId::new(2).unwrap(),
-            operation(),
-            MonotonicInstant::from_origin(Duration::from_secs(10)),
-        )
-        .err()
-        .unwrap();
-        assert!(matches!(refusal.error, ControlRequestError::Runtime(_)));
-        assert!(
-            refusal.partial.is_none(),
-            "actual ledger quota denial preceded every new holder"
-        );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(f.root.request_ready().registered() as u64, 1);
         f.submit(input);
         f.runtime.poll_one(Tick(1)).unwrap();
         f.body(input);
@@ -2320,7 +2301,7 @@ mod tests {
         drop(delivery_a);
         assert!(f.retire(first));
         assert!(!f.retire(second));
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(f.root.request_ready().registered() as u64, 1);
         drop(delivery_b);
         assert!(f.retire(second));
         drop((handle_a, handle_b));
@@ -2328,39 +2309,21 @@ mod tests {
     }
 
     #[test]
-    fn request_capacity_denial_is_atomic_before_any_partial_holder_or_consumption() {
-        let mut f = Fixture::new(2, 1);
-        let (input, external) = f.admit();
-        let before = f.root.resources().scope.snapshot().unwrap();
-        let refusal = ControlRequestCustody::admit(
-            &f.root,
-            ActorId::new(2).unwrap(),
-            operation(),
-            MonotonicInstant::from_origin(Duration::from_secs(10)),
-        )
-        .err()
-        .unwrap();
-        assert!(matches!(
-            refusal.error,
-            ControlRequestError::Runtime(RuntimeError::CapacityDenied(denial))
-                if denial.dimension == Dimension::Requests.id()
-                    && denial.requested == 1
-                    && denial.committed == 1
-                    && denial.limit == 1
-        ));
-        assert!(refusal.partial.is_none());
-        assert_eq!(f.root.resources().scope.snapshot().unwrap(), before);
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
-        assert_eq!(f.root.request_ready().registered(), 1);
-        drop(external);
-        f.submit(input);
-        f.runtime.poll_one(Tick(1)).unwrap();
-        f.body(input);
-        let reply = f.reply(input);
-        f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
-        assert!(f.retire(input));
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
-        assert_eq!(f.root.request_ready().registered(), 0);
+    fn original_requests_outlive_their_caller_without_blocking_another_request() {
+        let mut f = Fixture::new(1, 1);
+        let requests = (0..12).map(|_| f.admit()).collect::<Vec<_>>();
+        assert_eq!(f.root.request_ready().registered(), requests.len());
+        for (step, (input, handle)) in requests.into_iter().enumerate() {
+            drop(handle);
+            f.submit(input);
+            f.runtime.poll_one(Tick(step as u64 + 1)).unwrap();
+            f.body(input);
+            let reply = f.reply(input);
+            f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
+            assert!(f.retire(input));
+            assert!(f.runtime.input_custody(actor(), input).unwrap().is_none());
+            assert_eq!(f.root.request_ready().registered(), 11 - step);
+        }
         f.finish();
     }
 
@@ -2414,59 +2377,6 @@ mod tests {
         drop((handle_a, handle_b));
         first.finish();
         second.finish();
-    }
-
-    #[test]
-    fn a_full_address_index_returns_the_original_reserved_input_and_report_for_unused_cleanup() {
-        let mut f = Fixture::new(1, 2);
-        let (input, handle) = f.admit();
-        let refusal = ControlRequestCustody::admit(
-            &f.root,
-            ActorId::new(2).unwrap(),
-            operation(),
-            MonotonicInstant::from_origin(Duration::from_secs(10)),
-        )
-        .err()
-        .unwrap();
-        assert!(matches!(refusal.error, ControlRequestError::ReadyFull));
-        let mut partial = refusal.partial.unwrap();
-        let permit = partial.permit.take().unwrap();
-        let unused_input = permit.id();
-        assert_ne!(unused_input, input);
-        assert_eq!(f.root.request_ready().registered(), 1);
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 2);
-        permit.revoke_unused().unwrap();
-        let report = partial.report.take().unwrap();
-        report.revoke_unused().unwrap();
-        partial.work.body_exited().unwrap();
-        partial.work.captures_exited().unwrap();
-        report.body_exited().unwrap();
-        report.captures_exited().unwrap();
-        assert!(report.try_retire().unwrap());
-        partial
-            .capacity
-            .release_quota(&partial.capacity.resources().unwrap().quota)
-            .and_then(|()| partial.capacity.finish())
-            .unwrap();
-        f.ledger
-            .reap_scope_ready(f.root.resources().scope.id(), 16)
-            .unwrap();
-        drop(partial);
-        assert!(
-            f.runtime
-                .input_custody(actor(), unused_input)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
-        drop(handle);
-        f.submit(input);
-        f.runtime.poll_one(Tick(1)).unwrap();
-        f.body(input);
-        let reply = f.reply(input);
-        f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
-        assert!(f.retire(input));
-        f.finish();
     }
 
     #[test]
@@ -2567,7 +2477,7 @@ mod tests {
         assert!(f.retire(acquire));
         drop(acquire_handle);
 
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+        assert_eq!(f.root.request_ready().registered() as u64, 0);
 
         let mut bytes = [12; 16];
         bytes[6] = 0x70;
@@ -2778,7 +2688,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(f.root.request_ready().registered() as u64, 1);
         assert_eq!(
             f.requests[&establish]
                 .report
@@ -2808,7 +2718,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+        assert_eq!(f.root.request_ready().registered() as u64, 0);
 
         // The unpublished bootstrap Scope actually joined above. The failed
         // host has no child left to stop; its retained/removal facts retire the

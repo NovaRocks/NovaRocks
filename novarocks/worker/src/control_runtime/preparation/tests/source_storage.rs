@@ -152,11 +152,7 @@ fn invalid_and_failed_splits_keep_the_original_storage_and_single_transfer_oppor
     let mut wrong_profile = valid.clone();
     wrong_profile.owned_slots.completions += 1;
     invalid.push(wrong_profile);
-    for dimension in [
-        Dimension::PreparingTasks,
-        Dimension::PreparingBytes,
-        Dimension::Requests,
-    ] {
+    for dimension in [Dimension::PreparingTasks, Dimension::PreparingBytes] {
         let mut wrong_quota = valid.clone();
         wrong_quota.quota = ResourceVector::new([(dimension.id(), 1)]).unwrap();
         invalid.push(wrong_quota);

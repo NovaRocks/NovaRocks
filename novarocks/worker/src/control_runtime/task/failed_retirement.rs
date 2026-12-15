@@ -120,6 +120,9 @@ enum Physical {
     },
 }
 impl FailedTaskAction {
+    pub(crate) fn is_stop(&self) -> bool {
+        matches!(self.kind, Physical::Stop(_))
+    }
     pub(crate) fn queue_key(&self) -> (ScopeId, WorkId) {
         self.key
     }

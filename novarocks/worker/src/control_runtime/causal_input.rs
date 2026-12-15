@@ -588,8 +588,6 @@ mod tests {
                 generation(),
                 crate::control_runtime::actors::tests::initial_establishment(),
                 ParticipationConfig {
-                    max_creation_waiters: 4,
-                    max_pending_requests: 16,
                     max_preparing: 1,
                     max_task_bytes: bytes,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
@@ -1010,16 +1008,12 @@ mod tests {
         .unwrap();
         let health = Arc::new(ExecutionHealth::default());
         let pending = Arc::new(Pending(AtomicUsize::new(0)));
-        let ingress = Arc::new(
-            TaskProposalIngress::from_admitted(
-                task,
-                1,
-                source_roles(&runtime.scope, parent),
-                pending.clone(),
-                health.clone(),
-            )
-            .unwrap_or_else(|_| panic!("the four actual base Source roles fit")),
-        );
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
+            task,
+            source_roles(&runtime.scope, parent),
+            pending.clone(),
+            health.clone(),
+        ));
         let mut inbox = TaskCausalInbox::new(
             runtime.runtime.clone(),
             runtime.registration.clone(),

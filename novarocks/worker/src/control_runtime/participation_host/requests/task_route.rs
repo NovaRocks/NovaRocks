@@ -21,6 +21,7 @@
 //! rotate into open/spare; their actual exit still joins the same parent R.
 
 use super::*;
+pub(super) use crate::control_runtime::process_control::rejected_ingress::task_update_class;
 use crate::control_runtime::{
     causal::{
         CausalDelivery, CausalRetirementBank, CausalRetirementRefusal, CausalSourceProgress,
@@ -779,7 +780,7 @@ impl ParticipationRequestPartial {
 #[derive(Clone, Copy)]
 enum TaskRequestAdmissionKind {
     Causal(InputClass),
-    Domain,
+    Domain(InputClass),
 }
 
 impl ParticipationHostRecord {
@@ -805,15 +806,14 @@ impl ParticipationHostRecord {
     pub(crate) fn admit_task_domain_request(
         &mut self,
         ready: &ControlRequestReady,
-        task: TaskIdentity,
-        operation: TaskOperationId,
+        original: &novarocks_execution_types::UpdateTask,
         deadline: MonotonicInstant,
     ) -> Result<(ScopedWorkRef, TaskRequestHandle), ParticipationRequestAdmissionRefusal> {
         self.admit_task_request_kind(
             ready,
-            task,
-            TaskRequestAdmissionKind::Domain,
-            operation,
+            original.identity(),
+            TaskRequestAdmissionKind::Domain(task_update_class(original.domains())),
+            original.envelope().operation_id(),
             deadline,
         )
     }
@@ -842,11 +842,12 @@ impl ParticipationHostRecord {
         deadline: MonotonicInstant,
     ) -> Result<(ScopedWorkRef, TaskRequestHandle), ParticipationRequestAdmissionRefusal> {
         let class = match kind {
-            TaskRequestAdmissionKind::Causal(class) => class,
-            TaskRequestAdmissionKind::Domain => InputClass::Ordinary,
+            TaskRequestAdmissionKind::Causal(class) | TaskRequestAdmissionKind::Domain(class) => {
+                class
+            }
         };
         // Quiesce closes external admission, not an installed Task's domain
-        // protocol. Such updates retain their original ordinary FIFO/cut.
+        // protocol. Both classes seal the same ordered Task prefix.
         use crate::control_runtime::causal::{RpcAuthorAdmissionError, RpcAuthorAdmissionRefusal};
         use crate::task_proposal_ingress::CutSourceAdmission;
         let no_partial = |error| ParticipationRequestAdmissionRefusal {
@@ -1010,6 +1011,7 @@ impl ParticipationHostRecord {
                 .bind_actor_consumer(&self.control_runtime, self.registration(), core_consumer())
                 .unwrap_or_else(|_| std::process::abort()),
             actor: self.actor,
+            class,
             work,
             endpoint: ParticipationRequestEndpoint::Task(endpoint),
             request: None,

@@ -363,9 +363,6 @@ impl RetainedParticipation {
             step.records_visited = 1;
             return Ok(step);
         }
-        if self.replies.requests.len() >= self.config.max_pending_requests {
-            return Err(CoreError::IllegalFact);
-        }
         if let Some(task) = task {
             self.replies.request_tasks.insert(request.token, task);
         }

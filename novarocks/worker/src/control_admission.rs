@@ -40,8 +40,6 @@ use std::collections::BTreeMap;
 pub(crate) enum Dimension {
     PreparingTasks = 2,
     PreparingBytes = 3,
-    /// One actually admitted external request, independent of reply cells.
-    Requests = 16,
 }
 impl Dimension {
     pub(crate) const fn id(self) -> DimensionId {
@@ -51,13 +49,8 @@ impl Dimension {
 
 impl StorageNeed {
     pub(crate) fn resources(self) -> Result<ReservationResources, PolicyError> {
-        let quota = ResourceVector::new([(
-            Dimension::Requests.id(),
-            u64::try_from(self.requests).map_err(|_| PolicyError::Overflow)?,
-        )])
-        .map_err(|_| PolicyError::Overflow)?;
         Ok(ReservationResources::new(
-            quota,
+            ResourceVector::default(),
             OwnedSlotNeed {
                 inputs: self.inputs,
                 batches: self.batches,
@@ -216,12 +209,7 @@ mod tests {
     }
     fn limits(preparing: u64) -> ResourceVector {
         ResourceVector::new(
-            [
-                Dimension::PreparingTasks,
-                Dimension::PreparingBytes,
-                Dimension::Requests,
-            ]
-            .map(|d| {
+            [Dimension::PreparingTasks, Dimension::PreparingBytes].map(|d| {
                 (
                     d.id(),
                     match d {
@@ -329,19 +317,13 @@ mod tests {
     }
 
     #[test]
-    fn external_requests_in_two_scopes_share_one_physical_request_dimension() {
+    fn external_requests_in_two_scopes_own_independent_storage() {
         use crate::control_runtime::control_request::CONTROL_REQUEST_STORAGE;
-        // Keep every other storage dimension slack. Only the one actual
-        // process-wide request position can refuse the competing scope.
-        let budget = StorageNeed {
-            requests: 1,
-            ..CONTROL_REQUEST_STORAGE.checked_mul(2).unwrap()
-        };
-        let ledger = RuntimeLedger::new(budget.resources().unwrap().quota);
+        let ledger = RuntimeLedger::new(ResourceVector::default());
         let first = ledger.open_scope_next(None, generation()).unwrap();
         let second = ledger.open_scope_next(None, generation()).unwrap();
         let resources = CONTROL_REQUEST_STORAGE.resources().unwrap();
-        let (mut work, mut capacity) = first
+        let (mut work, capacity) = first
             .reserve_next(
                 generation(),
                 resources.clone(),
@@ -352,42 +334,7 @@ mod tests {
             .bind(WorkKind::Cleanup)
             .unwrap();
         work.start().unwrap();
-        assert_eq!(ledger.used(Dimension::Requests.id()), 1);
-        let before = second.snapshot().unwrap();
-        let denied = match second.reserve_next(
-            generation(),
-            resources.clone(),
-            WorkKind::Cleanup,
-            WorkAdmission::External,
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("the same process request dimension must refuse this scope"),
-        };
-        assert!(
-            matches!(denied, RuntimeError::CapacityDenied(denial) if denial.dimension == Dimension::Requests.id() && denial.requested == 1 && denial.committed == 1 && denial.limit == 1)
-        );
-        assert_eq!(second.snapshot().unwrap(), before);
-        // This is a quota-container probe, not a full RPC/report lifecycle.
-        // Even genuine Work reaping cannot silently refund the held bundle.
-        work.body_exited().unwrap();
-        work.captures_exited().unwrap();
-        assert_eq!(ledger.reap_scope_ready(first.id(), 1).unwrap(), 1);
-        assert_eq!(ledger.used(Dimension::Requests.id()), 1);
-        let denied = match second.reserve_next(
-            generation(),
-            resources.clone(),
-            WorkKind::Cleanup,
-            WorkAdmission::External,
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("the same process request dimension must refuse this scope"),
-        };
-        assert!(
-            matches!(denied, RuntimeError::CapacityDenied(denial) if denial.dimension == Dimension::Requests.id())
-        );
-        capacity.release_quota(&resources.quota).unwrap();
-        capacity.finish().unwrap();
-        assert_eq!(ledger.used(Dimension::Requests.id()), 0);
+        let (mut first_work, mut first_storage) = (work, capacity);
         let (mut work, mut capacity) = second
             .reserve_next(
                 generation(),
@@ -399,7 +346,10 @@ mod tests {
             .bind(WorkKind::Cleanup)
             .unwrap();
         work.start().unwrap();
-        assert_eq!(ledger.used(Dimension::Requests.id()), 1);
+        first_work.body_exited().unwrap();
+        first_work.captures_exited().unwrap();
+        assert_eq!(ledger.reap_scope_ready(first.id(), 1).unwrap(), 1);
+        first_storage.finish().unwrap();
         work.body_exited().unwrap();
         work.captures_exited().unwrap();
         assert_eq!(ledger.reap_scope_ready(second.id(), 1).unwrap(), 1);

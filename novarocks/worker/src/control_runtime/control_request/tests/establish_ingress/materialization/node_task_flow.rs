@@ -1218,6 +1218,7 @@ fn start_tasks_with_lifecycle_gate(
         completion_contract: Mutex::new(None),
     });
     let ports = TaskIoPorts {
+        control: None,
         close_handoff_gate: host.bundle.as_ref().map(|bundle| bundle.close.clone()),
         protocol_events: Some(crate::TaskExecutionPorts::new(
             host.observed.clone(),
@@ -1270,7 +1271,7 @@ fn trace_original_preparation_stage(
         bundle.prepare.entered(),
         bundle.prepare.released.load(Ordering::Acquire),
         bundle.host_entries.load(Ordering::SeqCst),
-        scene.ledger.used(Dimension::Requests.id()),
+        scene.node.registered_requests_for_test() as u64,
         scene.ledger.used(Dimension::PreparingTasks.id()),
         scene.ledger.used(Dimension::PreparingBytes.id()),
         scene
@@ -1427,7 +1428,7 @@ fn exercise_root_with_preparing_read_hook(
             "before preparation-entry/Create-R-retirement wait",
         );
         if !wait_until(|| {
-            bundle.prepare.entered() && scene.ledger.used(Dimension::Requests.id()) == 0
+            bundle.prepare.entered() && scene.node.registered_requests_for_test() as u64 == 0
         }) {
             trace_original_preparation_stage(
                 scene,
@@ -1527,7 +1528,7 @@ fn exercise_root_with_preparing_read_hook(
                 )));
             }
             drop(read);
-            if scene.ledger.used(Dimension::Requests.id()) != 1 {
+            if scene.node.registered_requests_for_test() as u64 != 1 {
                 return Err(Box::new((
                     "the original preparing read did not retain one real R",
                     delivery,
@@ -1754,7 +1755,7 @@ fn exercise_root_with_preparing_read_hook(
             assert_eq!(original_request.0.deadline, original_metadata.deadline);
             assert_eq!(original_request.1, task);
             drop(final_info); // Only the actual delivery now owns its external leg.
-            assert_eq!(scene.ledger.used(Dimension::Requests.id()), 1);
+            assert_eq!(scene.node.registered_requests_for_test() as u64, 1);
             let mut cancel = scene
                 .node
                 .submit_task_command(
@@ -1834,7 +1835,7 @@ fn exercise_root_with_preparing_read_hook(
             if !wait_until(|| {
                 scene.ledger.used(Dimension::PreparingTasks.id()) == 0
                 && scene.ledger.used(Dimension::PreparingBytes.id()) == 0
-                && scene.ledger.used(Dimension::Requests.id()) == 1
+                && scene.node.registered_requests_for_test() as u64 == 1
                 && resources.host.observed.protocol_events.lock().unwrap().iter().any(|event|
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, state }
                         if *identity == task && *state == TaskState::Canceled))
@@ -1858,7 +1859,7 @@ fn exercise_root_with_preparing_read_hook(
             assert!(resources.host.tasks.lock().unwrap().is_empty());
             // The compiled Task and its real preparation are now gone; this
             // one original Task-causal delivery remains physically held.
-            assert_eq!(scene.ledger.used(Dimension::Requests.id()), 1);
+            assert_eq!(scene.node.registered_requests_for_test() as u64, 1);
             return Ok(Some((final_delivery, original_request.0)));
         }
         bundle.prepare.release();
@@ -1983,14 +1984,14 @@ fn exercise_root_with_preparing_read_hook(
         if let Err(original) = hook(scene, participation, resources, task, old_request) {
             return Err(Box::new((original, old_delivery)));
         }
-        if scene.ledger.used(Dimension::Requests.id()) != 1 {
+        if scene.node.registered_requests_for_test() as u64 != 1 {
             return Err(Box::new((
                 "the same original preparing R must remain after its held hook",
                 old_delivery,
             )));
         }
         drop(old_delivery);
-        if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == 0) {
+        if !wait_until(|| scene.node.registered_requests_for_test() as u64 == 0) {
             return Err(Box::new(
                 "the original preparing Task R did not really retire before Root reading",
             ));
@@ -2049,7 +2050,7 @@ fn exercise_root_with_preparing_read_hook(
     // The response's physical holder exits independently of the test client
     // deciding it has consumed End. Its original unused R must really retire.
     drop(end_delivery);
-    if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == 0) {
+    if !wait_until(|| scene.node.registered_requests_for_test() as u64 == 0) {
         return Err(Box::new("original End R did not physically retire"));
     }
 
@@ -2126,14 +2127,14 @@ fn exercise_root_with_preparing_read_hook(
         )));
     }
     drop(original_drain);
-    if scene.ledger.used(Dimension::Requests.id()) != 1 {
+    if scene.node.registered_requests_for_test() as u64 != 1 {
         return Err(Box::new((
             "ACK delivery must retain its original R",
             ack_delivery,
         )));
     }
     drop(ack_delivery);
-    if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == 0) {
+    if !wait_until(|| scene.node.registered_requests_for_test() as u64 == 0) {
         return Err(Box::new("original ACK R did not physically retire"));
     }
     Ok(None)
@@ -2200,8 +2201,7 @@ pub(super) fn compiled_task_geometry() -> ReservationResources {
         (std::mem::size_of::<TaskCreationInput>() + 4 + std::mem::size_of::<CreateTask>()) as u64;
     policy
         .task_base
-        .checked_add(policy.request_pool)
-        .and_then(|storage| storage.checked_add(policy.root_read_pool_per_root))
+        .checked_add(policy.root_read_pool_per_root)
         .unwrap()
         .resources()
         .unwrap()
@@ -2337,7 +2337,7 @@ fn exercise_retired_task_update(
             drop(handle);
             if !wait_until(|| drop_entered.load(Ordering::Acquire)) {
                 failures.push("the original late Update raw destructor did not enter".into());
-            } else if scene.ledger.used(Dimension::Requests.id()) != 1
+            } else if scene.node.registered_requests_for_test() as u64 != 1
                 || ingress_gate.available_permits() != 0
                 || drops.load(Ordering::SeqCst) != 0
             {
@@ -2360,7 +2360,7 @@ fn exercise_retired_task_update(
     disposal.release();
     if !wait_until(|| {
         drops.load(Ordering::SeqCst) == 1
-            && scene.ledger.used(Dimension::Requests.id()) == 0
+            && scene.node.registered_requests_for_test() as u64 == 0
             && ingress_gate.available_permits() == 1
     }) {
         failures

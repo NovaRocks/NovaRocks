@@ -1656,7 +1656,11 @@ impl GovernedQueryStatementOwner {
     }
 
     fn release_terminal_concurrency(&mut self) {
-        self.query_concurrency.take();
+        if let Some(permit) = self.query_concurrency.take()
+            && let Some(lifecycle) = self.service.port().client_query_lifecycle()
+        {
+            lifecycle.retain_until_settlement(self.registration.token(), permit);
+        }
         self.business.take();
     }
 

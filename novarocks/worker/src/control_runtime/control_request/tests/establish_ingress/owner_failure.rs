@@ -211,7 +211,7 @@ fn an_observed_getter_panic_drains_one_return_and_reply_but_waits_for_actual_raw
     let cleaner = thread::spawn(move || disposal.unwrap().run());
     dropping.entered.wait();
     let retired_while_dropping = f.root.reap_ready_requests(8).unwrap();
-    let fee_while_dropping = f.ledger.used(Dimension::Requests.id());
+    let fee_while_dropping = f.root.request_ready().registered() as u64;
     let still_registered = f.root.request_ready().registered();
     // Unblock and join the actual destructor before any behavioral assertion.
     dropping.resume.wait();
@@ -219,7 +219,7 @@ fn an_observed_getter_panic_drains_one_return_and_reply_but_waits_for_actual_raw
     let no_second_reply = f.root.take_control_effect(64).unwrap().is_none();
     let retired = f.root.reap_ready_requests(8).unwrap();
     let input_retired = f.runtime.input_custody(actor(), input).unwrap().is_none();
-    let fee_after_exit = f.ledger.used(Dimension::Requests.id());
+    let fee_after_exit = f.root.request_ready().registered() as u64;
     let registered_after_exit = f.root.request_ready().registered();
     f.finish();
 
@@ -293,7 +293,7 @@ fn five_observed_getter_panics_reuse_one_paid_rpc_position_after_actual_retireme
             .unwrap();
         retired += f.root.reap_ready_requests(8).unwrap();
         all_positions_released &= f.root.request_ready().registered() == 0
-            && f.ledger.used(Dimension::Requests.id()) == 0
+            && f.root.request_ready().registered() as u64 == 0
             && f.runtime.input_custody(actor(), input).unwrap().is_none();
         getter_count += getters.load(Ordering::SeqCst);
         drop_count += drops.load(Ordering::SeqCst);
@@ -339,7 +339,7 @@ fn a_lost_original_job_remains_unknown_after_its_failure_reply_without_fake_raw_
     drop(external);
     let retired = f.root.reap_ready_requests(8).unwrap();
     let input_retired = f.runtime.input_custody(actor(), input).unwrap().is_none();
-    let fee = f.ledger.used(Dimension::Requests.id());
+    let fee = f.root.request_ready().registered() as u64;
     let registered = f.root.request_ready().registered();
     // Only the real outbox/input/external legs drained. The untouched raw
     // fields and their source role remain in one bounded self-retained owner.

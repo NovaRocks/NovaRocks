@@ -23,7 +23,7 @@ use crate::session_control::{
     ClientQueryId, QueryCancelOutcome, QueryControlError, SessionIdentity, SessionToken,
     StatementToken,
 };
-use novarocks_workload_control::WorkError;
+use novarocks_workload_control::{QueryConcurrencyPermit, WorkError};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -553,6 +553,7 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         &self,
         registration: &ClientQueryRegistration,
     ) -> Option<ClientQueryCancellation>;
+    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit);
     fn settle_client_query(
         &self,
         registration: &ClientQueryRegistration,
@@ -706,6 +707,9 @@ struct LiveQuery {
     claimed: Option<ClientQueryTime>,
     session: Option<SessionToken>,
     statement: Option<StatementToken>,
+    // A protocol command or unwind can close the statement before its original
+    // conclusion reaches history. Keep that same running place until then.
+    terminal_permit: Option<QueryConcurrencyPermit>,
     success_sealed: bool,
     last_heartbeat: Option<ClientQueryTime>,
     events: EventTimes,
@@ -872,6 +876,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             claimed: None,
             session: None,
             statement: None,
+            terminal_permit: None,
             success_sealed: false,
             last_heartbeat: Some(time),
             events: EventTimes::default(),
@@ -971,6 +976,24 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         }
     }
 
+    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let Some(session) = state.sessions.get(&statement.session().key()) else {
+            return;
+        };
+        let crate::session_control::SessionOrigin::ClientStatement(id) = &session.origin;
+        if let Some(query) = state.client_queries.active.get_mut(id)
+            && query.statement == Some(statement)
+        {
+            assert!(
+                query.terminal_permit.is_none(),
+                "one original statement permit"
+            );
+            query.terminal_permit = Some(permit);
+        }
+    }
+
     fn settle_client_query(
         &self,
         registration: &ClientQueryRegistration,
@@ -1000,7 +1023,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             }
             _ => proposed,
         };
-        let live = queries
+        let mut live = queries
             .active
             .remove(registration.id())
             .expect("verified original registration");
@@ -1015,10 +1038,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .conclusion
             .set(conclusion.clone())
             .expect("single protocol conclusion");
+        let permit = live.terminal_permit.take();
         let released = queries
             .history
             .retain(live, conclusion.failure(), time, execution);
         drop(state);
+        drop(permit);
         drop(released);
         Some(conclusion)
     }
