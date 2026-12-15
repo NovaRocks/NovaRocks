@@ -634,3 +634,164 @@ fn json_probe_and_return_value_neither_disable_broadcast_nor_admit_json_keys() {
         }
     }
 }
+
+fn declared_empty_map(value: &FunctionValueType, sorted: bool) -> FunctionValueType {
+    let storage = ValueTypeStorageLifetime::pure();
+    let kind = ValueKind::Map {
+        key: FunctionValueType::new(DataType::Null, false)
+            .value_type()
+            .clone(),
+        value: value.value_type().clone(),
+    };
+    let fields = vec![
+        Field::new("declared-key", DataType::Null, false),
+        Field::new(
+            "declared-value",
+            value.data_type().clone(),
+            value.nullable(),
+        )
+        .with_metadata(std::collections::HashMap::<String, String>::from([(
+            "opaque-value".into(),
+            "preserve".into(),
+        )])),
+    ];
+    let entries = Arc::new(
+        Field::new("declared-entries", DataType::Struct(fields.into()), false).with_metadata(
+            std::collections::HashMap::<String, String>::from([(
+                "opaque-entries".into(),
+                "preserve".into(),
+            )]),
+        ),
+    );
+    FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&DataType::Map(entries, sorted), storage).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn empty_map_replay_preserves_the_declared_value_and_independent_probe() {
+    use novarocks_functions::{
+        FunctionFailureBehavior, FunctionResultType, authoring::ArgumentControl,
+    };
+    use novarocks_scalar_types::FunctionArgumentTypes;
+
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let nested = FunctionValueType::from_legacy_declared_projection(
+        DataType::List(Arc::new(Field::new("nested-item", DataType::Int32, false))),
+        false,
+    );
+    let probes = [
+        FunctionValueType::new(DataType::Utf8, false),
+        FunctionValueType::new(DataType::Int64, true),
+        FunctionValueType::new(DataType::Null, true),
+        nested.clone(),
+        json.clone(),
+    ];
+    let name = "__map_element_at";
+    for value in [
+        FunctionValueType::new(DataType::Null, true),
+        FunctionValueType::new(DataType::Int32, false),
+        nested,
+        json,
+        FunctionValueType::try_with_logical_type(
+            DataType::FixedSizeBinary(16),
+            true,
+            ValueLogicalType::LargeInt,
+        )
+        .unwrap(),
+    ] {
+        for sorted in [false, true] {
+            let map = declared_empty_map(&value, sorted);
+            for probe in &probes {
+                let types = [map.clone(), probe.clone()];
+                let pair = prepare(name, &types);
+                let args = types.clone().map(argument);
+                let bound = pair.bound();
+                assert_eq!(
+                    &*bound.selected.argument_types,
+                    &types.map(FunctionArgumentType::Value)
+                );
+                assert_eq!(
+                    bound.selected.result_type,
+                    FunctionResultType::Scalar(value.with_nullable(true).unwrap())
+                );
+                assert_eq!(
+                    pair.call_effects().argument_control,
+                    ArgumentControl::OrderedNull
+                );
+                assert_eq!(
+                    pair.call_effects().failure_behavior,
+                    FunctionFailureBehavior::Propagate
+                );
+                let exact = CallBinding::Exact {
+                    function: &bound.function_id,
+                    overload: &bound.selected.overload,
+                };
+                let case = CallCase::scalar(name, catalogue(), exact, &args);
+                let control = CompileRecorder::new(None);
+                let mut stale = case.bind(&control).unwrap();
+                assert_eq!(stale.selected, bound.selected);
+                let mut changed = stale.selected.argument_types.to_vec();
+                changed[1] =
+                    FunctionArgumentType::Value(FunctionValueType::new(DataType::Int16, false));
+                Arc::make_mut(&mut stale.selected).argument_types =
+                    FunctionArgumentTypes::from_pure_boxed(changed.into_boxed_slice());
+                assert!(
+                    case.prepare_frozen(&stale, pair.call_effects(), &control)
+                        .is_err()
+                );
+                let mut stale = case.bind(&control).unwrap();
+                let wrong = if value.logical_type() != ValueLogicalType::Physical {
+                    FunctionValueType::new(value.data_type().clone(), true)
+                } else {
+                    FunctionValueType::new(DataType::Utf8, true)
+                };
+                Arc::make_mut(&mut stale.selected).result_type = FunctionResultType::Scalar(wrong);
+                assert!(
+                    case.prepare_frozen(&stale, pair.call_effects(), &control)
+                        .is_err()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_map_overload_rejects_inhabited_keys_and_scalar_nulls() {
+    let name = "__map_element_at";
+    let probe = FunctionValueType::new(DataType::Utf8, false);
+    let values = Arc::new(Int32Array::from(Vec::<i32>::new()));
+    let empty = map(
+        Arc::new(NullArray::new(0)),
+        values.clone(),
+        vec![0, 0],
+        None,
+    );
+    let ordinary = map(values.clone(), values.clone(), vec![0, 0], None);
+    let pair = prepare(name, &[ty(&empty), probe.clone()]);
+    let bound = pair.bound();
+    for invalid in [ty(&ordinary), FunctionValueType::new(DataType::Null, true)] {
+        let args = [invalid, probe.clone()].map(argument);
+        let exact = CallBinding::Exact {
+            function: &bound.function_id,
+            overload: &bound.selected.overload,
+        };
+        let case = CallCase::scalar(name, catalogue(), exact, &args);
+        assert!(case.bind(&CompileRecorder::new(None)).is_err());
+    }
+    let args = [ty(&ordinary), probe].map(argument);
+    let case = CallCase::scalar(name, catalogue(), CallBinding::User(name), &args);
+    assert!(case.bind(&CompileRecorder::new(None)).is_err());
+    let ordinary = prepare(
+        name,
+        &[ty(&ordinary), FunctionValueType::new(DataType::Int32, true)],
+    );
+    assert_ne!(bound.selected.overload, ordinary.bound().selected.overload);
+}
