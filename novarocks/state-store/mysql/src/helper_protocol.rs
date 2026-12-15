@@ -525,11 +525,11 @@ impl HelperState {
             .remove(&handle)
             .ok_or_else(|| invalid_order(id))?;
         let outcome = if lose_response {
-            let control = MysqlCommitTestApi::arm_shared_post_dispatch(true);
+            let control = MysqlCommitTestApi::arm_shared_in_flight_commit(true);
             let mut owner = tokio::spawn(async move { transaction.commit().await });
             tokio::select! {
                 result = &mut owner => supervised_commit_result(id, result)?,
-                () = control.wait_dispatched() => {
+                () = control.wait_reached() => {
                     control.allow_provider_progress();
                     match tokio::time::timeout(COMMIT_OWNER_DEADLINE, &mut owner).await {
                         Ok(result) => supervised_commit_result(id, result)?,

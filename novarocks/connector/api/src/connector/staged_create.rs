@@ -977,12 +977,12 @@ pub enum ConnectorStagedCreatePublicationAdjudicationOutcome {
     },
 }
 
-/// One original publication, not a new dispatch or cleanup authority.
+/// One original publication, not a new send or cleanup authority.
 /// The caller installs the returned strong Source before polling it.
 pub trait ConnectorStagedCreatePublicationSource: Send + Sync {
-    /// The same journal crossed its actual dispatch-start cut. No conclusion,
+    /// The same journal crossed its actual send-start cut. No conclusion,
     /// retry, abort or finalization authority follows from this observation.
-    fn dispatch_started(&self) -> bool;
+    fn catalog_send_started(&self) -> bool;
     fn poll_progress(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()>;
     fn poll_closed(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()>;
 }
@@ -996,13 +996,13 @@ pub struct ConnectorStagedCreateNeededCommitted {
 struct PublicationIdentity {
     staged_session: ConnectorStagedCreateSession,
     operation: ConnectorStagedCreateOperationId,
-    dispatch: ConnectorStagedCreateOperationId,
+    request_operation: ConnectorStagedCreateOperationId,
     digest: [u8; 32],
     write: BoundWriteProof,
 }
 #[derive(Default)]
 struct PublicationFacts {
-    confirmed_not_dispatched: bool,
+    confirmed_not_sent: bool,
     applied: Option<ConnectorStagedCreateReceipt>,
     needed: Option<ConnectorStagedCreateNeededCommitted>,
     context: Option<Result<ConnectorRequestContext, ConnectorError>>,
@@ -1033,13 +1033,13 @@ impl Default for ConnectorStagedCreatePublicationObservation {
 }
 impl ConnectorStagedCreatePublicationObservation {
     /// A read-only loan of the installed original Source, outside facts locks.
-    /// False is not proof of non-dispatch; only its explicit negative fact is.
-    pub fn dispatch_started(&self) -> bool {
+    /// False is not proof of non-send; only its explicit negative fact is.
+    pub fn catalog_send_started(&self) -> bool {
         self.0
             .source
             .get()
             .and_then(std::sync::Weak::upgrade)
-            .is_some_and(|source| source.dispatch_started())
+            .is_some_and(|source| source.catalog_send_started())
     }
     fn identity(&self) -> Result<&PublicationIdentity, ConnectorError> {
         self.0
@@ -1054,19 +1054,19 @@ impl ConnectorStagedCreatePublicationObservation {
         let identity = self.identity()?;
         identity.staged_session.validate_receipt(
             receipt,
-            identity.dispatch,
+            identity.request_operation,
             ConnectorStagedCreateReceiptPhase::Published,
         )
     }
     /// Negative knowledge recorded by the same preparation-refusal author.
     /// An empty observation, missing Applied or a raw error proves nothing.
     /// This observation grants no abort right without the lease's exact proof.
-    pub fn confirmed_not_dispatched(&self) -> bool {
+    pub fn confirmed_not_sent(&self) -> bool {
         self.0
             .facts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .confirmed_not_dispatched
+            .confirmed_not_sent
     }
     pub fn applied_receipt(&self) -> Option<ConnectorStagedCreateReceipt> {
         self.0
@@ -1120,7 +1120,7 @@ impl ConnectorStagedCreatePublicationObservation {
     }
 }
 /// Only the selected Provider factory receives this recorder. Public readers
-/// cannot manufacture dispatch, finite-context, or actual-exit observations.
+/// cannot manufacture send, finite-context, or actual-exit observations.
 #[derive(Clone)]
 pub struct ConnectorStagedCreatePublicationRecorder {
     observation: ConnectorStagedCreatePublicationObservation,
@@ -1266,7 +1266,7 @@ impl ConnectorStagedCreatePublicationRecorder {
     fn record_raw_in(
         &self,
         raw: Result<ConnectorStagedCreatePublishOutcome, ConnectorError>,
-        before_dispatch: bool,
+        before_send: bool,
     ) {
         {
             let mut facts = self
@@ -1287,7 +1287,7 @@ impl ConnectorStagedCreatePublicationRecorder {
         let mut validation = match &raw {
             Ok(outcome) => identity
                 .staged_session
-                .validate_publish_outcome(identity.dispatch, outcome),
+                .validate_publish_outcome(identity.request_operation, outcome),
             Err(error) => Err(error.clone()),
         };
         match &raw {
@@ -1327,8 +1327,8 @@ impl ConnectorStagedCreatePublicationRecorder {
                 ));
             }
         }
-        if before_dispatch && raw.is_err() {
-            identity.staged_session.record_after_dispatch(
+        if before_send && raw.is_err() {
+            identity.staged_session.record_after_call(
                 identity.operation,
                 Some(StagedCreateOperationState::Unpublished {
                     handle_digest: identity.digest,
@@ -1354,7 +1354,7 @@ impl ConnectorStagedCreatePublicationRecorder {
             };
             identity
                 .staged_session
-                .record_after_dispatch(identity.operation, Some(state));
+                .record_after_call(identity.operation, Some(state));
         } else {
             identity.staged_session.set_unknown_without_evidence(
                 identity.operation,
@@ -1370,7 +1370,7 @@ impl ConnectorStagedCreatePublicationRecorder {
             .unwrap_or_else(|p| p.into_inner());
         // Publish only after the exact original Unpublished/bound-write row
         // has been restored above; no consumer reconstructs this from absence.
-        facts.confirmed_not_dispatched = before_dispatch && raw.is_err();
+        facts.confirmed_not_sent = before_send && raw.is_err();
         facts.validation = Some(validation);
     }
 }
@@ -1877,7 +1877,7 @@ impl ConnectorStagedCreateSession {
         let outcome = match original_outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.record_after_dispatch(
+                self.record_after_call(
                     operation_id,
                     Some(StagedCreateOperationState::Unknown {
                         handle_digest: None,
@@ -1888,7 +1888,7 @@ impl ConnectorStagedCreateSession {
             }
         };
         if let Err(error) = self.validate_prepare_outcome(&retained_request, &outcome) {
-            self.record_after_dispatch(
+            self.record_after_call(
                 operation_id,
                 Some(StagedCreateOperationState::Unknown {
                     handle_digest: None,
@@ -1916,7 +1916,7 @@ impl ConnectorStagedCreateSession {
             ConnectorStagedCreatePrepareOutcome::Conflict { .. }
             | ConnectorStagedCreatePrepareOutcome::KnownUncommitted { .. } => None,
         };
-        self.record_after_dispatch(operation_id, state);
+        self.record_after_call(operation_id, state);
         Ok(outcome)
     }
 
@@ -1943,7 +1943,7 @@ impl ConnectorStagedCreateSession {
         let identity = PublicationIdentity {
             staged_session: self.clone(),
             operation: request.handle.operation_id(),
-            dispatch: request.operation_id,
+            request_operation: request.operation_id,
             digest: request.handle.digest(),
             write,
         };
@@ -2014,7 +2014,7 @@ impl ConnectorStagedCreateSession {
         }
         let operation_id = request.handle.operation_id();
         let handle_digest = request.handle.digest();
-        let dispatch_operation_id = request.operation_id;
+        let request_operation_id = request.operation_id;
         let original_outcome = {
             let mut original = self.capability.publish_async(request);
             let outcome =
@@ -2048,7 +2048,7 @@ impl ConnectorStagedCreateSession {
                 return Err(error);
             }
         };
-        if let Err(error) = self.validate_publish_outcome(dispatch_operation_id, &outcome) {
+        if let Err(error) = self.validate_publish_outcome(request_operation_id, &outcome) {
             self.set_unknown_without_evidence(operation_id, Some(handle_digest), Some(bound_write));
             return Err(error);
         }
@@ -2072,7 +2072,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2092,7 +2092,7 @@ impl ConnectorStagedCreateSession {
         let bound_write = self.bound_write_for_abort(&request.handle, request.write.as_ref())?;
         let operation_id = request.handle.operation_id();
         let handle_digest = request.handle.digest();
-        let dispatch_operation_id = request.operation_id;
+        let request_operation_id = request.operation_id;
         let original_outcome = {
             let mut original = self.capability.abort_async(request);
             let outcome =
@@ -2122,7 +2122,7 @@ impl ConnectorStagedCreateSession {
                 return Err(error);
             }
         };
-        if let Err(error) = self.validate_abort_outcome(dispatch_operation_id, &outcome) {
+        if let Err(error) = self.validate_abort_outcome(request_operation_id, &outcome) {
             self.set_unknown_without_evidence(operation_id, Some(handle_digest), bound_write);
             return Err(error);
         }
@@ -2143,7 +2143,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2163,10 +2163,10 @@ impl ConnectorStagedCreateSession {
         }
 
         let operation_id = request.target_operation_id;
-        let dispatch_operation_id = request.evidence.operation_id();
+        let request_operation_id = request.evidence.operation_id();
         self.validate_evidence_for(
             &request.evidence,
-            dispatch_operation_id,
+            request_operation_id,
             "staged-create-publish",
         )?;
         let (unresolved_handle_digest, unresolved_bound_write) = {
@@ -2227,7 +2227,7 @@ impl ConnectorStagedCreateSession {
                 // The sole observation attempt was consumed once the provider
                 // call began. Do not retain evidence that could authorize a
                 // second adjudication after a transport failure.
-                self.record_after_dispatch(
+                self.record_after_call(
                     operation_id,
                     Some(StagedCreateOperationState::Unknown {
                         handle_digest: Some(unresolved_handle_digest),
@@ -2241,7 +2241,7 @@ impl ConnectorStagedCreateSession {
             ConnectorStagedCreatePublicationAdjudicationOutcome::Published { receipt, .. } => {
                 self.validate_receipt(
                     receipt,
-                    dispatch_operation_id,
+                    request_operation_id,
                     ConnectorStagedCreateReceiptPhase::Published,
                 )?;
                 StagedCreateOperationState::Published
@@ -2251,7 +2251,7 @@ impl ConnectorStagedCreateSession {
             } => {
                 self.validate_evidence_for(
                     evidence,
-                    dispatch_operation_id,
+                    request_operation_id,
                     "staged-create-publish",
                 )?;
                 StagedCreateOperationState::Unknown {
@@ -2260,7 +2260,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2419,7 +2419,7 @@ impl ConnectorStagedCreateSession {
         let outcome = match self.capability.prepare(request) {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.record_after_dispatch(
+                self.record_after_call(
                     operation_id,
                     Some(StagedCreateOperationState::Unknown {
                         handle_digest: None,
@@ -2430,7 +2430,7 @@ impl ConnectorStagedCreateSession {
             }
         };
         if let Err(error) = self.validate_prepare_outcome(&retained_request, &outcome) {
-            self.record_after_dispatch(
+            self.record_after_call(
                 operation_id,
                 Some(StagedCreateOperationState::Unknown {
                     handle_digest: None,
@@ -2458,7 +2458,7 @@ impl ConnectorStagedCreateSession {
             ConnectorStagedCreatePrepareOutcome::Conflict { .. }
             | ConnectorStagedCreatePrepareOutcome::KnownUncommitted { .. } => None,
         };
-        self.record_after_dispatch(operation_id, state);
+        self.record_after_call(operation_id, state);
         Ok(outcome)
     }
 
@@ -2471,7 +2471,7 @@ impl ConnectorStagedCreateSession {
         let target_operation_id = handle.operation_id();
         let proof = BoundWriteProof::of(&write);
         if let Err(error) = self.capability.bind_write(handle.clone(), write) {
-            self.record_after_dispatch(
+            self.record_after_call(
                 target_operation_id,
                 Some(StagedCreateOperationState::Unknown {
                     handle_digest: Some(handle.digest()),
@@ -2480,7 +2480,7 @@ impl ConnectorStagedCreateSession {
             );
             return Err(error);
         }
-        self.record_after_dispatch(
+        self.record_after_call(
             target_operation_id,
             Some(StagedCreateOperationState::Unpublished {
                 handle_digest: handle.digest(),
@@ -2504,7 +2504,7 @@ impl ConnectorStagedCreateSession {
         let binding = match self.capability.plan_write(request) {
             Ok(binding) => binding,
             Err(error) => {
-                self.record_after_dispatch(
+                self.record_after_call(
                     target_operation_id,
                     Some(StagedCreateOperationState::Unpublished {
                         handle_digest: target_handle_digest,
@@ -2527,7 +2527,7 @@ impl ConnectorStagedCreateSession {
                 "staged writer planning binding drifted from its exact target request",
             ));
         }
-        self.record_after_dispatch(
+        self.record_after_call(
             target_operation_id,
             Some(StagedCreateOperationState::Unpublished {
                 handle_digest: target_handle_digest,
@@ -2556,7 +2556,7 @@ impl ConnectorStagedCreateSession {
         }
         let operation_id = request.handle.operation_id();
         let handle_digest = request.handle.digest();
-        let dispatch_operation_id = request.operation_id;
+        let request_operation_id = request.operation_id;
         let outcome = match self.capability.publish(request) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -2568,7 +2568,7 @@ impl ConnectorStagedCreateSession {
                 return Err(error);
             }
         };
-        if let Err(error) = self.validate_publish_outcome(dispatch_operation_id, &outcome) {
+        if let Err(error) = self.validate_publish_outcome(request_operation_id, &outcome) {
             self.set_unknown_without_evidence(operation_id, Some(handle_digest), Some(bound_write));
             return Err(error);
         }
@@ -2592,7 +2592,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2638,7 +2638,7 @@ impl ConnectorStagedCreateSession {
 
     /// Restore an unpublished staged target after the write session proves its
     /// sealed write complete. This is an explicit recovery path for
-    /// write-staging uncertainty; it never dispatches a catalog mutation and
+    /// write-staging uncertainty; it never sends a catalog mutation and
     /// cannot substitute a different write.
     pub fn reconcile_write_proof(
         &self,
@@ -2669,7 +2669,7 @@ impl ConnectorStagedCreateSession {
             }
         }
         if let Err(error) = self.capability.bind_write(handle.clone(), write) {
-            self.record_after_dispatch(
+            self.record_after_call(
                 target_operation_id,
                 Some(StagedCreateOperationState::Unknown {
                     handle_digest: Some(handle.digest()),
@@ -2678,7 +2678,7 @@ impl ConnectorStagedCreateSession {
             );
             return Err(error);
         }
-        self.record_after_dispatch(
+        self.record_after_call(
             target_operation_id,
             Some(StagedCreateOperationState::Unpublished {
                 handle_digest: handle.digest(),
@@ -2695,7 +2695,7 @@ impl ConnectorStagedCreateSession {
         let bound_write = self.bound_write_for_abort(&request.handle, request.write.as_ref())?;
         let operation_id = request.handle.operation_id();
         let handle_digest = request.handle.digest();
-        let dispatch_operation_id = request.operation_id;
+        let request_operation_id = request.operation_id;
         let outcome = match self.capability.abort(request) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -2703,7 +2703,7 @@ impl ConnectorStagedCreateSession {
                 return Err(error);
             }
         };
-        if let Err(error) = self.validate_abort_outcome(dispatch_operation_id, &outcome) {
+        if let Err(error) = self.validate_abort_outcome(request_operation_id, &outcome) {
             self.set_unknown_without_evidence(operation_id, Some(handle_digest), bound_write);
             return Err(error);
         }
@@ -2724,7 +2724,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2736,10 +2736,10 @@ impl ConnectorStagedCreateSession {
         request: ConnectorStagedCreatePublicationAdjudicationRequest,
     ) -> Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError> {
         let operation_id = request.target_operation_id;
-        let dispatch_operation_id = request.evidence.operation_id();
+        let request_operation_id = request.evidence.operation_id();
         self.validate_evidence_for(
             &request.evidence,
-            dispatch_operation_id,
+            request_operation_id,
             "staged-create-publish",
         )?;
         let (unresolved_handle_digest, unresolved_bound_write) = {
@@ -2778,7 +2778,7 @@ impl ConnectorStagedCreateSession {
                 // The sole observation attempt was consumed once the provider
                 // call began. Do not retain evidence that could authorize a
                 // second adjudication after a transport failure.
-                self.record_after_dispatch(
+                self.record_after_call(
                     operation_id,
                     Some(StagedCreateOperationState::Unknown {
                         handle_digest: Some(unresolved_handle_digest),
@@ -2792,7 +2792,7 @@ impl ConnectorStagedCreateSession {
             ConnectorStagedCreatePublicationAdjudicationOutcome::Published { receipt, .. } => {
                 self.validate_receipt(
                     receipt,
-                    dispatch_operation_id,
+                    request_operation_id,
                     ConnectorStagedCreateReceiptPhase::Published,
                 )?;
                 StagedCreateOperationState::Published
@@ -2802,7 +2802,7 @@ impl ConnectorStagedCreateSession {
             } => {
                 self.validate_evidence_for(
                     evidence,
-                    dispatch_operation_id,
+                    request_operation_id,
                     "staged-create-publish",
                 )?;
                 StagedCreateOperationState::Unknown {
@@ -2811,7 +2811,7 @@ impl ConnectorStagedCreateSession {
                 }
             }
         };
-        self.record_after_dispatch(operation_id, Some(state));
+        self.record_after_call(operation_id, Some(state));
         Ok(outcome)
     }
 
@@ -2906,7 +2906,7 @@ impl ConnectorStagedCreateSession {
         handle_digest: Option<[u8; 32]>,
         bound_write: Option<BoundWriteProof>,
     ) {
-        self.record_after_dispatch(
+        self.record_after_call(
             operation_id,
             Some(StagedCreateOperationState::Unknown {
                 handle_digest,
@@ -2915,12 +2915,12 @@ impl ConnectorStagedCreateSession {
         );
     }
 
-    fn record_after_dispatch(
+    fn record_after_call(
         &self,
         operation_id: ConnectorStagedCreateOperationId,
         state: Option<StagedCreateOperationState>,
     ) {
-        // Once provider dispatch has happened, a poisoned process-local lease
+        // Once the provider has been called, a poisoned process-local lease
         // mutex must not downgrade an authoritative typed outcome or discard
         // exact unknown evidence. Recover the retained map and record the
         // result before returning it to the caller.
@@ -3154,7 +3154,7 @@ mod tests {
                 .set(PublicationIdentity {
                     staged_session: lease.clone(),
                     operation,
-                    dispatch: operation,
+                    request_operation: operation,
                     digest: [7; 32],
                     write: BoundWriteProof {
                         receipt_digest: [8; 32],
@@ -3282,7 +3282,7 @@ mod tests {
         assert_eq!(noop.validation().unwrap(), Ok(()));
 
         let (unknown, lease, operation) = original_publication_observation();
-        assert!(!unknown.confirmed_not_dispatched());
+        assert!(!unknown.confirmed_not_sent());
         let evidence = ExternalMutationEvidence::try_new(
             1,
             lease.capability.descriptor().clone(),
@@ -3335,15 +3335,15 @@ mod tests {
             "finite refusal cannot erase actual Applied"
         );
 
-        assert!(!unknown.confirmed_not_dispatched());
+        assert!(!unknown.confirmed_not_sent());
         let (refused, lease, operation) = original_publication_observation();
-        assert!(!refused.confirmed_not_dispatched());
+        assert!(!refused.confirmed_not_sent());
         let cause = ConnectorError::new(
             ConnectorErrorKind::Cancelled,
-            "original preparation stopped before dispatch",
+            "original preparation stopped before send",
         );
         refused.record_preparation_refusal(cause.clone());
-        assert!(refused.confirmed_not_dispatched());
+        assert!(refused.confirmed_not_sent());
         assert_eq!(refused.raw_outcome().unwrap().unwrap_err(), cause);
         assert!(refused.needed_committed().is_none());
         assert!(refused.applied_receipt().is_none());
@@ -3383,9 +3383,9 @@ mod tests {
             Err(error) => error,
         };
         let observation = receiving.observation();
-        assert!(observation.confirmed_not_dispatched());
+        assert!(observation.confirmed_not_sent());
         assert_eq!(observation.raw_outcome().unwrap().unwrap_err(), error);
-        assert!(!observation.dispatch_started());
+        assert!(!observation.catalog_send_started());
         assert!(observation.applied_receipt().is_none());
         assert!(receiving.original_owner().is_none());
         // This is an actual lease check, not a rule inferred from no receipt.
@@ -3408,7 +3408,7 @@ mod tests {
             finished: std::sync::atomic::AtomicBool,
         }
         impl ConnectorStagedCreatePublicationSource for HeldOriginal {
-            fn dispatch_started(&self) -> bool {
+            fn catalog_send_started(&self) -> bool {
                 self.received.load(Ordering::Acquire)
             }
             fn poll_progress(&self, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
@@ -3467,13 +3467,13 @@ mod tests {
             receiving: receiving.clone(),
         };
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(!observation.dispatch_started());
+        assert!(!observation.catalog_send_started());
         assert!(matches!(
             execution.poll_result(&mut cx),
             std::task::Poll::Ready(Ok(ConnectorStagedCreatePublishOutcome::Applied { .. }))
         ));
         assert!(observation.needed_committed().is_some());
-        assert!(observation.dispatch_started());
+        assert!(observation.catalog_send_started());
         assert!(!observation.provider_exited());
         assert!(execution.poll_closed(&mut cx).is_pending());
         actual.finished.store(true, Ordering::Release);
@@ -3784,7 +3784,7 @@ mod tests {
             if self.fail_prepare {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Unavailable,
-                    "prepare dispatch failed",
+                    "prepare call failed",
                 ));
             }
             if self.unusable_prepare {
@@ -4175,7 +4175,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_staged_writer_plan_can_recover_unknown_staging_without_catalog_dispatch() {
+    fn exact_staged_writer_plan_can_recover_unknown_staging_without_catalog_send() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4311,7 +4311,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_prepare_forbids_abort_without_provider_dispatch() {
+    fn unknown_prepare_forbids_abort_without_provider_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4366,7 +4366,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_operation_id_is_rejected_before_provider_dispatch() {
+    fn duplicate_operation_id_is_rejected_before_provider_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4405,7 +4405,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_rejects_a_child_operation_identity_before_provider_dispatch() {
+    fn prepare_rejects_a_child_operation_identity_before_provider_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4445,7 +4445,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_dispatch_error_locks_reservation_without_redispatch() {
+    fn prepare_call_error_locks_reservation_without_reinvocation() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4486,7 +4486,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_prepare_outcome_locks_reservation_without_redispatch() {
+    fn malformed_prepare_outcome_locks_reservation_without_reinvocation() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4653,7 +4653,7 @@ mod tests {
     }
 
     #[test]
-    fn post_dispatch_recording_recovers_poisoned_lease_state() {
+    fn post_call_recording_recovers_poisoned_lease_state() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4685,11 +4685,11 @@ mod tests {
             panic!("poison staged-create lease state");
         }));
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
-        lease.record_after_dispatch(operation_id, Some(StagedCreateOperationState::Published));
+        lease.record_after_call(operation_id, Some(StagedCreateOperationState::Published));
         let operations = lease
             .operations
             .lock()
-            .expect("post-dispatch recording clears poison");
+            .expect("post-call recording clears poison");
         assert!(matches!(
             operations.get(&operation_id),
             Some(StagedCreateOperationState::Published)
@@ -4697,7 +4697,7 @@ mod tests {
     }
 
     #[test]
-    fn abort_dispatch_records_authoritative_outcome_and_clears_poison() {
+    fn abort_call_records_authoritative_outcome_and_clears_poison() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(PoisoningCapability {
             inner: FakeCapability {
@@ -4760,7 +4760,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_write_dispatch_clears_poison_before_bind() {
+    fn plan_write_call_clears_poison_before_bind() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(PoisoningCapability {
             inner: FakeCapability {
@@ -4829,9 +4829,9 @@ mod tests {
         };
         let target_operation_id =
             novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let dispatch_operation_id =
+        let request_operation_id =
             novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let evidence = inner.evidence_for(dispatch_operation_id, "staged-create-publish");
+        let evidence = inner.evidence_for(request_operation_id, "staged-create-publish");
         let (entered_send, entered_receive) = std::sync::mpsc::channel();
         let (exit_send, exit_receive) = std::sync::mpsc::channel();
         let exit = Mutex::new(exit_receive);
@@ -4959,9 +4959,9 @@ mod tests {
         .unwrap();
         let target_operation_id =
             novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let dispatch_operation_id =
+        let request_operation_id =
             novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let evidence = capability.evidence_for(dispatch_operation_id, "staged-create-publish");
+        let evidence = capability.evidence_for(request_operation_id, "staged-create-publish");
         lease.operations.lock().unwrap().insert(
             target_operation_id,
             StagedCreateOperationState::PublicationUnknown {
@@ -4974,8 +4974,7 @@ mod tests {
             },
         );
 
-        let wrong_evidence =
-            capability.evidence_for(dispatch_operation_id, "staged-create-prepare");
+        let wrong_evidence = capability.evidence_for(request_operation_id, "staged-create-prepare");
         assert!(
             lease
                 .adjudicate_publication(ConnectorStagedCreatePublicationAdjudicationRequest {
@@ -5002,7 +5001,7 @@ mod tests {
                 .adjudicate_publication(ConnectorStagedCreatePublicationAdjudicationRequest {
                     target_operation_id,
                     evidence: capability
-                        .evidence_for(dispatch_operation_id, "staged-create-publish"),
+                        .evidence_for(request_operation_id, "staged-create-publish"),
                     context: context(),
                 })
                 .is_err()

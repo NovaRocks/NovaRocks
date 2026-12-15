@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Canonical create staging and one-dispatch publication observation.
+//! Canonical create staging and one-send publication observation.
 
 use super::*;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_dispatch::{PreparationResult, PreparedPublication};
+use crate::catalog::publication_send::{PreparationResult, PreparedPublication};
 use crate::commit::attempt::observation::PublicationJournal;
 use crate::commit::attempt::prepared::PublicationPreparer;
 use crate::commit::attempt::{self, RetryPolicy};
@@ -250,7 +250,7 @@ impl PublicationPreparer for CreatePublisher {
                 Bytes::from(payload),
             )
             .map_err(|error| iceberg_error(error.to_string()))?;
-        // UUID and snapshot are already frozen before dispatch, so receipt
+        // UUID and snapshot are already frozen before send, so receipt
         // construction cannot fail after a committed owner result.
         let receipt = publication_receipt(
             &self.adapter,
@@ -275,7 +275,7 @@ impl PublicationPreparer for CreatePublisher {
     fn evidence_policy(&self) -> CatalogEvidencePolicy {
         self.adapter.runtime.novarocks_catalog().evidence_policy()
     }
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
@@ -701,7 +701,7 @@ mod tests {
     // Observe the actual frozen create request and its retained attribution entry.
     #[tokio::test]
     async fn managed_create_publishes_at_the_staged_location_without_a_snapshot() {
-        use crate::commit::attempt::observation::{DispatchEvidence, MemoryDispatchBarrier};
+        use crate::commit::attempt::observation::{CatalogSendEvidence, MemoryCatalogSendBarrier};
 
         let metadata_path = "s3://warehouse/base/final-metadata";
         let file_uri = "s3://warehouse/base/final-metadata/00000-unit.metadata.json";
@@ -792,14 +792,14 @@ mod tests {
         publisher.preflight_recovery(&request, &operation).unwrap();
         let entry = journal.current_entry().unwrap();
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&fixture.context, &MemoryDispatchBarrier)
+            .begin_send(&fixture.context, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
                     novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                     "lost custom-location response",
@@ -1249,7 +1249,7 @@ mod tests {
 
     #[tokio::test]
     async fn positive_observation_appends_only_to_the_retained_final_frontier() {
-        use crate::commit::attempt::observation::{DispatchEvidence, MemoryDispatchBarrier};
+        use crate::commit::attempt::observation::{CatalogSendEvidence, MemoryCatalogSendBarrier};
         use crate::commit::publication_descriptor::AttributionPlan;
         for with_data in [false, true] {
             let mut fixture = Fixture::new(with_data);
@@ -1268,14 +1268,14 @@ mod tests {
                 .unwrap();
             stage
                 .journal
-                .claim_dispatch()
+                .claim_send()
                 .unwrap()
-                .begin_dispatch(&fixture.context, &MemoryDispatchBarrier)
+                .begin_send(&fixture.context, &MemoryCatalogSendBarrier)
                 .await
                 .unwrap();
             stage.journal.conclude_entry(
                 stage_entry,
-                DispatchEvidence::Applied {
+                CatalogSendEvidence::Applied {
                     proof: crate::catalog::transaction::CommitProof::applied(None),
                 },
             );
@@ -1314,14 +1314,14 @@ mod tests {
             publisher.preflight_recovery(&request, &operation).unwrap();
             let entry = journal.current_entry().unwrap();
             journal
-                .claim_dispatch()
+                .claim_send()
                 .unwrap()
-                .begin_dispatch(&fixture.context, &MemoryDispatchBarrier)
+                .begin_send(&fixture.context, &MemoryCatalogSendBarrier)
                 .await
                 .unwrap();
             journal.conclude_entry(
                 entry,
-                DispatchEvidence::Unknown {
+                CatalogSendEvidence::Unknown {
                     failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
                         novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                         "injected lost final response",
@@ -1479,8 +1479,8 @@ mod tests {
                         .any(|update| matches!(update, TableUpdate::SetStatistics { .. }))
                 );
                 publisher.preflight_recovery(&request, &operation).unwrap();
-                let outcome = journal
-                    .bridge_failure(&operation, "injected before-dispatch bridge stop".into());
+                let outcome =
+                    journal.bridge_failure(&operation, "injected before-send bridge stop".into());
                 assert!(matches!(
                     outcome,
                     ExternalMutationOutcome::KnownUncommitted { .. }
@@ -1574,10 +1574,10 @@ mod tests {
     }
 
     #[test]
-    fn create_large_owned_ledger_passes_preflight_and_dispatches_once() {
+    fn create_large_owned_ledger_passes_preflight_and_sends_once() {
         struct ControlledCreatePublisher {
             inner: CreatePublisher,
-            dispatches: std::sync::atomic::AtomicUsize,
+            sends: std::sync::atomic::AtomicUsize,
         }
         #[async_trait]
         impl crate::commit::attempt::Publisher for ControlledCreatePublisher {
@@ -1594,13 +1594,12 @@ mod tests {
             ) -> crate::iceberg::Result<()> {
                 self.inner.preflight_recovery(request, operation)
             }
-            async fn dispatch_once(
+            async fn send_once(
                 &self,
                 request: FrozenRequest,
             ) -> crate::catalog::error::CatalogOutcome<crate::catalog::transaction::CommitProof>
             {
-                self.dispatches
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 crate::catalog::error::CatalogOutcome::committed(
                     crate::catalog::transaction::CommitProof::applied(
                         request.ref_snapshot_after("main"),
@@ -1634,7 +1633,7 @@ mod tests {
                     operation_id,
                     journal: journal.clone(),
                 },
-                dispatches: std::sync::atomic::AtomicUsize::new(0),
+                sends: std::sync::atomic::AtomicUsize::new(0),
             });
             let observed = journal.observe(publisher.clone());
             let stages = CreateStages::new(&fixture.prepared, &operation);
@@ -1655,12 +1654,7 @@ mod tests {
                 ),
                 "{report:?}"
             );
-            assert_eq!(
-                publisher
-                    .dispatches
-                    .load(std::sync::atomic::Ordering::SeqCst),
-                1
-            );
+            assert_eq!(publisher.sends.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert!(matches!(
                 report.cleanup,
                 crate::commit::model::IcebergCleanupReport::Complete { .. }

@@ -30,7 +30,7 @@ mod registration_checks;
 #[cfg(test)]
 use crate::catalog::error::CatalogOutcome;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_dispatch::{PreparationResult, PreparedPublication};
+use crate::catalog::publication_send::{PreparationResult, PreparedPublication};
 #[cfg(test)]
 use crate::catalog::transaction::CommitProof;
 use crate::commit::attempt;
@@ -106,7 +106,7 @@ impl PublicationPreparer for MutationPublisher {
     fn evidence_policy(&self) -> CatalogEvidencePolicy {
         self.inner.evidence_policy()
     }
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
@@ -114,7 +114,7 @@ impl PublicationPreparer for MutationPublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         Arc::clone(&self.inner)
-            .prepare_dispatch(request, descriptor, generation, preparation)
+            .prepare_send(request, descriptor, generation, preparation)
             .await
     }
 }
@@ -273,7 +273,7 @@ impl RegisteredIcebergDataMutationBackend {
             Ok(operation) => operation,
             Err(error) => {
                 return Ok(ExternalMutationOutcome::KnownUncommitted {
-                    failure: attempt::before_dispatch_failure(&error),
+                    failure: attempt::before_send_failure(&error),
                     cleanup: ExternalMutationFinalization::Complete,
                 });
             }
@@ -312,13 +312,13 @@ impl RegisteredIcebergDataMutationBackend {
                     };
                     Ok::<_, ConnectorError>((intent, policy))
                 },
-                |error| attempt::before_dispatch_failure(&format_error(error.clone())),
+                |error| attempt::before_send_failure(&format_error(error.clone())),
             );
         let (intent, policy) = match setup {
             Ok(setup) => setup,
             Err(error) => {
                 let rejected_operation = operation.clone();
-                let failure = attempt::before_dispatch_failure(&format_error(error));
+                let failure = attempt::before_send_failure(&format_error(error));
                 let result = operation
                     .runtime()
                     .block_on(async move { attempt::rejected(&rejected_operation, failure).await });
@@ -458,7 +458,7 @@ impl RegisteredIcebergDataMutationBackend {
             Ok(MarkerLookup::Matching { .. } | MarkerLookup::Conflicting) => {
                 return Ok(ExternalMutationOutcome::CommitUnknown {
                     failure: registration_unknown(
-                        "An existing data mutation marker has no original local dispatch journal",
+                        "An existing data mutation marker has no original local send journal",
                     ),
                     evidence: recovery.evidence(RecoveryPublication::MarkerOnly {})?,
                 });
@@ -578,7 +578,7 @@ impl RegisteredIcebergDataMutationBackend {
             move |request: &FrozenRequest, operation: &IcebergCommitOperation| {
                 let facts = FrozenPublicationFacts::from_request(request, operation)?;
                 let evidence = template
-                    .evidence(RecoveryPublication::Dispatched {
+                    .evidence(RecoveryPublication::WithPublicationFacts {
                         facts: Box::new(facts),
                     })
                     .map_err(format_error)?;

@@ -17,7 +17,7 @@
 
 //! Provider-neutral application bridge for one FE-only metadata maintenance operation.
 //!
-//! The bridge owns the exact-generation lease, dispatch certainty and original
+//! The bridge owns the exact-generation lease, send certainty and original
 //! terminal outcome. Provider-specific maintenance planning, durable
 //! artifacts, markers and external mutation all remain behind the SPI.
 
@@ -126,7 +126,7 @@ pub struct CompletedMetadataMaintenance {
     pub cleanup: ExternalMutationFinalization,
 }
 
-/// Planning never crosses the dispatch boundary, whereas an explicit provider
+/// Planning never crosses the send boundary, whereas an explicit provider
 /// outcome did. Preserve this distinction for the durable operation owner.
 #[derive(Clone, Debug)]
 pub enum KnownUncommittedMetadataMaintenance {
@@ -144,14 +144,14 @@ impl fmt::Display for KnownUncommittedMetadataMaintenance {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MetadataMaintenanceDispatchState {
-    ConfirmedNotDispatched,
-    PossiblyDispatched,
+pub enum MetadataMaintenanceSendState {
+    ConfirmedNotSent,
+    PossiblySent,
 }
 
 /// Terminal application view after a single execute, or an exact-generation
 /// reconcile. `CommitUnknown` remains durable-operation work; it is not an
-/// invitation to dispatch the maintenance action again.
+/// invitation to send the maintenance action again.
 #[derive(Clone, Debug)]
 pub enum ResolvedMetadataMaintenance {
     KnownCommitted(Box<CompletedMetadataMaintenance>),
@@ -164,7 +164,7 @@ pub enum ResolvedMetadataMaintenance {
     },
     ContractFailure {
         error: ConnectorError,
-        dispatch: MetadataMaintenanceDispatchState,
+        send_state: MetadataMaintenanceSendState,
     },
 }
 
@@ -210,16 +210,13 @@ impl MetadataMaintenanceCall {
                     ConnectorErrorKind::InvalidRequest,
                     "connector metadata maintenance table does not belong to requested instance",
                 ),
-                MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
         let maintenance_session = resolver
             .acquire_current_metadata_maintenance(instance_id)
             .map_err(|error| {
-                contract_failure(
-                    error,
-                    MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
-                )
+                contract_failure(error, MetadataMaintenanceSendState::ConfirmedNotSent)
             })?;
         Self::try_new_on_session(maintenance_session, operation_id, table, intent, context)
     }
@@ -237,7 +234,7 @@ impl MetadataMaintenanceCall {
                     ConnectorErrorKind::InvalidRequest,
                     "connector metadata maintenance table does not belong to retained instance",
                 ),
-                MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
         let preparation = Box::pin(MetadataMaintenanceSession::plan_on_session(
@@ -283,7 +280,7 @@ impl MetadataMaintenanceCall {
             if let Some(execution) = &session.execution {
                 return execution.cleanup_responsibility();
             }
-            // Only a proven pre-dispatch failure without an execution can
+            // Only a proven pre-send failure without an execution can
             // have no produced objects. Absence alone is not that proof.
             return match &session.resolved {
                 Some(
@@ -292,7 +289,7 @@ impl MetadataMaintenanceCall {
                         ..
                     }
                     | ResolvedMetadataMaintenance::ContractFailure {
-                        dispatch: MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                        send_state: MetadataMaintenanceSendState::ConfirmedNotSent,
                         ..
                     },
                 ) => R::Disposed,
@@ -306,7 +303,7 @@ impl MetadataMaintenanceCall {
                     ..
                 }
                 | ResolvedMetadataMaintenance::ContractFailure {
-                    dispatch: MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                    send_state: MetadataMaintenanceSendState::ConfirmedNotSent,
                     ..
                 },
             ) if self.preparation.is_none() && !self.preparation_poll_unproven => R::Disposed,
@@ -356,7 +353,7 @@ impl MetadataMaintenanceCall {
                     ConnectorErrorKind::Internal,
                     "metadata maintenance preparation did not prove actual exit",
                 ),
-                MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                MetadataMaintenanceSendState::ConfirmedNotSent,
             )));
         }
         if let Some(failure) = &self.failure {
@@ -403,7 +400,7 @@ impl MetadataMaintenanceCall {
             .await
     }
 
-    /// Original provider facts remain inspectable after an interrupted owner frame. They never authorize another physical dispatch.
+    /// Original provider facts remain inspectable after an interrupted owner frame. They never authorize another physical send.
     pub fn retained_outcome(
         &self,
     ) -> Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>> {
@@ -412,7 +409,7 @@ impl MetadataMaintenanceCall {
             .and_then(MetadataMaintenanceSession::retained_outcome)
     }
     /// Publication classification from the original retained provider fact.
-    /// It grants no cleanup/exit proof and never dispatches another operation.
+    /// It grants no cleanup/exit proof and never sends another operation.
     pub fn publication_disposition(
         &self,
     ) -> Option<novarocks_connector_types::LakePublicationDisposition> {
@@ -425,7 +422,7 @@ impl MetadataMaintenanceCall {
             });
         }
         // Retained provider terminal above wins even after frame/Drop failure.
-        // Installed execution or an interrupted begin is possibly dispatched.
+        // Installed execution or an interrupted begin is possibly sent.
         if self
             .session
             .as_ref()
@@ -442,7 +439,7 @@ impl MetadataMaintenanceCall {
             ResolvedMetadataMaintenance::KnownUncommitted { .. } => Some(D::KnownUncommitted),
             ResolvedMetadataMaintenance::CommitUnknown { .. } => Some(D::CommitUnknown),
             ResolvedMetadataMaintenance::ContractFailure {
-                dispatch: MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                send_state: MetadataMaintenanceSendState::ConfirmedNotSent,
                 ..
             } => Some(D::KnownUncommitted),
             ResolvedMetadataMaintenance::ContractFailure { .. } => Some(D::CommitUnknown),
@@ -585,7 +582,7 @@ impl MetadataMaintenanceSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector metadata returned a table handle for a different exact owner",
                 ),
-                MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
         let operation = intent.into_operation(metadata.table).map_err(|error| {
@@ -633,9 +630,9 @@ impl MetadataMaintenanceSession {
             return contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::Internal,
-                    "metadata maintenance begin did not prove non-dispatch",
+                    "metadata maintenance begin did not prove non-send",
                 ),
-                MetadataMaintenanceDispatchState::PossiblyDispatched,
+                MetadataMaintenanceSendState::PossiblySent,
             );
         }
         if self.execution.is_none() {
@@ -645,15 +642,13 @@ impl MetadataMaintenanceSession {
             ) {
                 Ok(request) => request,
                 Err(error) => {
-                    let failure = contract_failure(
-                        error,
-                        MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
-                    );
+                    let failure =
+                        contract_failure(error, MetadataMaintenanceSendState::ConfirmedNotSent);
                     self.resolved = Some(failure.clone());
                     return failure;
                 }
             };
-            // A panic after this call entered cannot prove non-dispatch.
+            // A panic after this call entered cannot prove non-send.
             // The same session retains that fact before any foreign callback.
             self.execution_begin_unproven = true;
             match self.session.begin_execute(request) {
@@ -662,10 +657,8 @@ impl MetadataMaintenanceSession {
                     self.execution_begin_unproven = false;
                 }
                 Err(error) => {
-                    let failure = contract_failure(
-                        error,
-                        MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
-                    );
+                    let failure =
+                        contract_failure(error, MetadataMaintenanceSendState::ConfirmedNotSent);
                     self.resolved = Some(failure.clone());
                     self.execution_begin_unproven = false;
                     return failure;
@@ -695,10 +688,7 @@ impl MetadataMaintenanceSession {
             {
                 Some(Ok(outcome)) => outcome_after_frame_failure(outcome, &error),
                 _ => {
-                    return contract_failure(
-                        error,
-                        MetadataMaintenanceDispatchState::PossiblyDispatched,
-                    );
+                    return contract_failure(error, MetadataMaintenanceSendState::PossiblySent);
                 }
             },
         };
@@ -779,9 +769,9 @@ fn project_terminal_outcome(
 
 fn contract_failure(
     error: ConnectorError,
-    dispatch: MetadataMaintenanceDispatchState,
+    send_state: MetadataMaintenanceSendState,
 ) -> ResolvedMetadataMaintenance {
-    ResolvedMetadataMaintenance::ContractFailure { error, dispatch }
+    ResolvedMetadataMaintenance::ContractFailure { error, send_state }
 }
 
 #[cfg(test)]
@@ -1474,7 +1464,7 @@ mod tests {
     }
 
     // Neither the finite value Source nor the default refusal creates CPU work.
-    // Any dispatch or exit observation through this port is a fixture error.
+    // Any send or exit observation through this port is a fixture error.
     struct UnusedObservationCpu;
     impl novarocks_connector_api::connector::ProviderMetadataCpuPort for UnusedObservationCpu {
         fn submit_metadata_in(
@@ -1708,7 +1698,7 @@ mod tests {
     async fn original_cleanup_observation_keeps_failed_and_unknown_responsibility_without_reexecution()
      {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
-        for (mode, expected, dispatches) in [
+        for (mode, expected, calls) in [
             (Mode::Committed, R::Disposed, 1),
             (Mode::CommittedCleanupFailed, R::Retained, 1),
             (Mode::UnknownStaysUnknown, R::Retained, 1),
@@ -1731,12 +1721,12 @@ mod tests {
             for _ in 0..3 {
                 assert_eq!(call.cleanup_responsibility(), expected);
             }
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), dispatches);
+            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), calls);
         }
     }
 
     #[tokio::test]
-    async fn planning_failure_is_known_uncommitted_without_dispatch() {
+    async fn planning_failure_is_known_uncommitted_without_send() {
         let provider = FakeProvider::new(Mode::PlanningFailure);
         let resolver = Resolver::new(provider.clone());
 
@@ -1758,7 +1748,7 @@ mod tests {
         assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
     }
     #[tokio::test]
-    async fn cancelled_execution_wait_resumes_same_installed_session_without_redispatch() {
+    async fn cancelled_execution_wait_resumes_same_installed_session_without_resend() {
         let provider = FakeProvider::new(Mode::Pending);
         let resolver = Resolver::new(provider.clone());
 
@@ -1823,7 +1813,7 @@ mod tests {
         assert!(matches!(
             call.resolve().await,
             ResolvedMetadataMaintenance::ContractFailure {
-                dispatch: MetadataMaintenanceDispatchState::PossiblyDispatched,
+                send_state: MetadataMaintenanceSendState::PossiblySent,
                 ..
             }
         ));
@@ -1832,7 +1822,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_execution_publication_fact_becomes_actual_terminal_without_redispatch() {
+    async fn pending_execution_publication_fact_becomes_actual_terminal_without_resend() {
         let provider = FakeProvider::new(Mode::Pending);
         let resolver = Resolver::new(provider.clone());
 

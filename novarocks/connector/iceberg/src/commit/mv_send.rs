@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Same-dispatch facts for a full materialized view refresh.
+//! Same-send facts for a full materialized view refresh.
 
 use super::{
     commit_failure::validation_failure,
@@ -35,7 +35,7 @@ use crate::iceberg::{
     spec::{Operation, Snapshot, TableMetadata},
 };
 use novarocks_connector_api::connector::{
-    ConnectorMarkerKey, KeyedDispatchDeleteStage, KeyedDispatchRecord, KeyedSnapshotDispatch,
+    ConnectorMarkerKey, KeyedSendDeleteStage, KeyedSendRecord, KeyedSnapshotSend,
     UnknownCommitEvidence, UnknownCommitIdentity,
 };
 use novarocks_connector_types::ConnectorTableObjectId;
@@ -159,7 +159,7 @@ impl FullRefreshStageWitness {
             || request.ref_snapshot_after("main") != Some(append.snapshot_id())
         {
             return Err(invalid(
-                "full refresh selection differs from the frozen dispatch",
+                "full refresh selection differs from the frozen send",
             ));
         }
         let witness = Self::new(
@@ -303,19 +303,19 @@ impl KeyedSnapshotSelection {
         for (key, digest) in &self.records {
             let frame = frames
                 .get(key)
-                .ok_or_else(|| invalid("keyed dispatch lost its exact record frame"))?;
+                .ok_or_else(|| invalid("keyed send lost its exact record frame"))?;
             let actual: [u8; 32] = Sha256::digest(frame).into();
             if &actual != digest {
                 return Err(invalid(
-                    "keyed dispatch record does not match the original frozen request",
+                    "keyed send record does not match the original frozen request",
                 ));
             }
             let Some(DocumentKey::Record { owner, name }) =
                 parse_key(key, true).map_err(|error| invalid(error.to_string()))?
             else {
-                return Err(invalid("keyed dispatch record has no exact snapshot key"));
+                return Err(invalid("keyed send record has no exact snapshot key"));
             };
-            records.push(KeyedDispatchRecord {
+            records.push(KeyedSendRecord {
                 owner,
                 name,
                 envelope: bytes::Bytes::copy_from_slice(frame.as_bytes()),
@@ -326,18 +326,18 @@ impl KeyedSnapshotSelection {
             .map(|value| Sha256::digest(value).into());
         if refresh_state_digest != self.refresh_state_digest {
             return Err(invalid(
-                "keyed dispatch refresh-state does not match the original frozen request",
+                "keyed send refresh-state does not match the original frozen request",
             ));
         }
         Ok(UnknownCommitEvidence {
             asserted_parent: self.parent,
             preselected_snapshot: self.snapshot,
-            identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
+            identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
                 target,
                 operation_id: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                     operation_id,
                 ),
-                delete_stage: self.delete.as_ref().map(|stage| KeyedDispatchDeleteStage {
+                delete_stage: self.delete.as_ref().map(|stage| KeyedSendDeleteStage {
                     snapshot: stage.snapshot,
                     witness: stage.witness.clone(),
                 }),

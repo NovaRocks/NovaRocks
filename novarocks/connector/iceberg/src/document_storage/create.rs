@@ -324,7 +324,7 @@ mod tests {
             let error = storage.admit_management(request).unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
             catalog.assert_no_io();
-            file_io.assert_no_dispatch();
+            file_io.assert_no_send();
             assert!(warehouse.path().read_dir().unwrap().next().is_none());
             assert_eq!(
                 metastore.accept().unwrap_err().kind(),

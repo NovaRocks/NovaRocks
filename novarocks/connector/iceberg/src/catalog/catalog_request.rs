@@ -197,7 +197,7 @@ impl FrozenCatalogPublication {
     pub(super) fn namespace_no_op(
         &self,
         exists: bool,
-    ) -> super::publication_dispatch::PreparationResult<bool> {
+    ) -> super::publication_send::PreparationResult<bool> {
         use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind,
         };
@@ -205,7 +205,7 @@ impl FrozenCatalogPublication {
             CatalogOperation::CreateNamespace => exists,
             CatalogOperation::DropNamespace => !exists,
             _ => {
-                return Err(super::publication_dispatch::PreparationFailure(
+                return Err(super::publication_send::PreparationFailure(
                     ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::InvalidRequest,
                         "Namespace precondition requires an actual namespace operation",
@@ -219,7 +219,7 @@ impl FrozenCatalogPublication {
         if self.namespace_no_op == Some(true) {
             return Ok(true);
         }
-        Err(super::publication_dispatch::PreparationFailure(
+        Err(super::publication_send::PreparationFailure(
             ConnectorMutationFailure::new(
                 if exists {
                     ConnectorMutationFailureKind::AlreadyExists

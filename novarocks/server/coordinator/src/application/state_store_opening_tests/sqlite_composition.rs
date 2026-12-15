@@ -248,7 +248,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     root.business.release();
     // Run the host's actual sweep on the selected SQLite evidence owner.
     let (abandoned, witness) = store.attempts().reserve().unwrap();
-    abandoned.mark_dispatched().unwrap();
+    abandoned.mark_write_possible().unwrap();
     drop(abandoned);
     drop(witness);
     assert_eq!(store.attempts().abandoned(), 1);
@@ -266,10 +266,10 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     drop(sweep);
 
     // This real instance-issued observation pins the real evidence connection
-    // and file lifetime. It has never been dispatched, so cancellation is exact.
+    // and file lifetime. A write is still impossible, so cancellation is exact.
     let (attempt, pin) = store.attempts().reserve().unwrap();
     assert_eq!(attempt.id().scope(), instance);
-    attempt.cancel_before_dispatch().unwrap();
+    attempt.cancel_before_write().unwrap();
     drop(attempt);
     drop(repository);
     drop(store);

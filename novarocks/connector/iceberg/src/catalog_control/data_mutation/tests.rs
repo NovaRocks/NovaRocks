@@ -124,7 +124,7 @@ impl IcebergDataMutationBackend for FakeBackend {
         self.execute_count.fetch_add(1, Ordering::SeqCst);
         self.context_calls.fetch_add(1, Ordering::SeqCst);
         use crate::commit::{
-            attempt::observation::{DispatchEvidence, ProtocolObservation, PublicationJournal},
+            attempt::observation::{CatalogSendEvidence, ProtocolObservation, PublicationJournal},
             model::OperationToken,
             publication_descriptor::AttributionPlan,
         };
@@ -139,7 +139,7 @@ impl IcebergDataMutationBackend for FakeBackend {
                 recovery.evidence(RecoveryPublication::MarkerOnly {})?,
                 recovery.publication_receipt(42)?,
                 vec![format!("{}.{}", payload.namespace, payload.table)],
-                b"independent fake mutation dispatch".to_vec(),
+                b"independent fake mutation send".to_vec(),
                 AttributionPlan::Snapshot {
                     table_uuid,
                     snapshot_id: 42,
@@ -151,15 +151,15 @@ impl IcebergDataMutationBackend for FakeBackend {
             .map_err(|error| internal(error.to_string()))?;
         // Exercise the real journal executor with one independent backend
         // reply. This fixture has no catalog transport or second verdict.
-        struct UnresolvedDispatch;
+        struct UnresolvedSend;
         #[async_trait::async_trait]
-        impl crate::catalog::publication_dispatch::PreparedCatalogDispatch for UnresolvedDispatch {
-            async fn dispatch_once(
+        impl crate::catalog::publication_send::PreparedCatalogSend for UnresolvedSend {
+            async fn send_once(
                 self: Box<Self>,
                 _: crate::catalog::publication::EvidenceContext,
-            ) -> crate::catalog::publication_dispatch::DispatchCompletion {
-                crate::catalog::publication_dispatch::DispatchCompletion::evidence(
-                    DispatchEvidence::Unknown {
+            ) -> crate::catalog::publication_send::CatalogSendCompletion {
+                crate::catalog::publication_send::CatalogSendCompletion::evidence(
+                    CatalogSendEvidence::Unknown {
                         failure: failure(
                             ConnectorMutationFailureKind::Unavailable,
                             "marker response unresolved",
@@ -179,9 +179,9 @@ impl IcebergDataMutationBackend for FakeBackend {
                 crate::catalog::publication::CatalogEvidencePolicy::default(),
                 |_, _, _| async {
                     Ok(
-                        crate::catalog::publication_dispatch::PreparedPublication::Mutation {
+                        crate::catalog::publication_send::PreparedPublication::Mutation {
                             binding: None,
-                            dispatch: Box::new(UnresolvedDispatch),
+                            send: Box::new(UnresolvedSend),
                         },
                     )
                 },
@@ -603,13 +603,32 @@ fn mutation_recovery_rejects_changed_source_sequence_and_nested_unknown_fields()
             cached.private.truncate_parts().expect("truncate plan").0,
         )
         .unwrap();
-    let mut decoded: IcebergDataMutationEvidenceV3 =
+    let mut decoded: IcebergDataMutationEvidenceV4 =
         decode_canonical_json(evidence.provider_payload(), "recovery").unwrap();
+    for (schema, version) in [(3, 4), (4, 3)] {
+        let mut incompatible = decoded.clone();
+        incompatible.version = version;
+        let wire = ExternalMutationEvidence::try_new(
+            schema,
+            evidence.descriptor().clone(),
+            evidence.incarnation(),
+            evidence.operation_id(),
+            evidence.operation_kind(),
+            canonical_json(&incompatible, "recovery").unwrap(),
+        )
+        .unwrap();
+        let request =
+            ConnectorDataMutationReconcileRequest::try_new(&plan, wire, test_context()).unwrap();
+        assert_eq!(
+            adapter.reconcile(request).unwrap_err().kind(),
+            ConnectorErrorKind::InvalidRequest
+        );
+    }
     decoded.base_sequence_number = Some(5);
     assert!(validate_recovery_facts(&decoded, plan.operation_id()).is_err());
     let mut value = serde_json::to_value(&decoded).unwrap();
     value["publication"]["cleanup_authority"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<IcebergDataMutationEvidenceV3>(value).is_err());
+    assert!(serde_json::from_value::<IcebergDataMutationEvidenceV4>(value).is_err());
 }
 
 #[tokio::test]

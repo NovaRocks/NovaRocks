@@ -1452,7 +1452,7 @@ fn frozen_mv_target_routing_preserves_exact_provider_facts_and_generic_history()
             "db.orders",
         )
         .is_err(),
-        "a foreign selection must fail before provider dispatch"
+        "a foreign selection must fail before provider call"
     );
     assert!(provider.read_opens.lock().unwrap().is_empty());
     assert!(Arc::ptr_eq(

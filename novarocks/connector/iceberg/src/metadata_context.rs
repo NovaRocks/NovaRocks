@@ -272,7 +272,7 @@ impl Drop for AttemptMetadataLoad<'_> {
 /// have two pieces of in-memory state that disagree about the same lake.
 ///
 /// Publication callers hand a complete frozen request to this owner; the
-/// journal retains its single dispatch conclusion and independent finalization.
+/// journal retains its single send conclusion and independent finalization.
 #[derive(Clone)]
 pub struct IcebergMetadataContext {
     control_state: IcebergCatalogControlState,
@@ -436,7 +436,7 @@ impl IcebergMetadataContext {
 
     /// Pure facts of the current original generation. Actual requests may
     /// discover further vended/configured routes and must extend the same Root
-    /// before those routes' first credential/network dispatch.
+    /// before those routes' first credential/network send.
     pub(crate) fn metadata_action_initial_dependencies(
         &self,
     ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
@@ -1631,7 +1631,7 @@ impl IcebergMetadataContext {
 
     /// The routed acquisition path for one vended observation (L15), or the
     /// refusal that keeps a query an execution node could not serve from
-    /// being dispatched at all (L25).
+    /// being sent at all (L25).
     pub(crate) fn vended_renewal_path(
         &self,
         renewal: &IcebergVendedS3RenewalCapability,

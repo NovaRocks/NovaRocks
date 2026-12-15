@@ -42,7 +42,7 @@ pub enum IcebergCleanupReport {
         deleted: usize,
         remaining: Vec<RemainingArtifact>,
     },
-    /// A possibly dispatched publication keeps every object until adjudication.
+    /// A possibly sent publication keeps every object until adjudication.
     NotAttempted,
     /// An ambiguous stage ID observation permanently withholds deletion authority.
     Withheld {

@@ -29,7 +29,7 @@ use novarocks_table_maintenance::{
     MaintenanceEffectId, MaintenanceTarget,
 };
 
-/// Dispatch one automatic metadata effect with the identity already frozen by
+/// Run one automatic metadata effect with the identity already frozen by
 /// MV management. Keep the provider's terminal classification intact.
 pub(crate) async fn execute_automatic_metadata_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
@@ -40,7 +40,7 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<AutomaticMaintenanceOutcome, TerminalError> {
     use crate::connector::metadata_maintenance::{
-        MetadataMaintenanceDispatchState, MetadataMaintenanceIntent, ResolvedMetadataMaintenance,
+        MetadataMaintenanceIntent, MetadataMaintenanceSendState, ResolvedMetadataMaintenance,
     };
     use novarocks_connector_api::connector::ExternalMutationFinalization;
     use novarocks_connector_types::{
@@ -51,13 +51,13 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
         MaintenanceActionRequest::RewriteManifests { target, .. }
         | MaintenanceActionRequest::ExpireSnapshots { target, .. } => target,
         _ => {
-            return Err(TerminalError::pre_dispatch_failed(
+            return Err(TerminalError::pre_effect_failed(
                 "unsupported automatic metadata action",
             ));
         }
     };
     let instance_id = ConnectorInstanceId::parse(&target.catalog)
-        .map_err(|error| TerminalError::pre_dispatch_failed(error.to_string()))?;
+        .map_err(|error| TerminalError::pre_effect_failed(error.to_string()))?;
     let identity = ConnectorTableIdentity {
         instance_id: instance_id.clone(),
         namespace: target.namespace.clone().into(),
@@ -75,7 +75,7 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
             ..
         } => MetadataMaintenanceIntent::expire_table_versions(*older_than_ms, *retain_last),
         _ => {
-            return Err(TerminalError::pre_dispatch_failed(
+            return Err(TerminalError::pre_effect_failed(
                 "unsupported automatic metadata action",
             ));
         }
@@ -94,7 +94,7 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
         Err(failure) => {
             return Err(match failure {
                 ResolvedMetadataMaintenance::ContractFailure { error, .. } => {
-                    TerminalError::pre_dispatch_failed(error.to_string())
+                    TerminalError::pre_effect_failed(error.to_string())
                 }
                 _ => unreachable!("pure call construction only returns contract failure"),
             });
@@ -111,12 +111,12 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
             ResolvedMetadataMaintenance::CommitUnknown { failure, .. } => {
                 return Err(TerminalError::commit_unknown(failure.to_string()));
             }
-            ResolvedMetadataMaintenance::ContractFailure { error, dispatch } => {
-                return Err(match dispatch {
-                    MetadataMaintenanceDispatchState::ConfirmedNotDispatched => {
+            ResolvedMetadataMaintenance::ContractFailure { error, send_state } => {
+                return Err(match send_state {
+                    MetadataMaintenanceSendState::ConfirmedNotSent => {
                         TerminalError::known_uncommitted(error.to_string())
                     }
-                    MetadataMaintenanceDispatchState::PossiblyDispatched => {
+                    MetadataMaintenanceSendState::PossiblySent => {
                         TerminalError::commit_unknown(error.to_string())
                     }
                 });
@@ -220,7 +220,7 @@ pub(crate) async fn execute_action_with_ports(
             _ => false,
         };
         if !matches {
-            return Err(TerminalError::pre_dispatch_failed(
+            return Err(TerminalError::pre_effect_failed(
                 "EXECUTE differs from its retained metadata call",
             ));
         }
@@ -257,7 +257,7 @@ async fn run_trino_metadata_procedure(
     call: &mut MetadataMaintenanceCall,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     use crate::connector::metadata_maintenance::{
-        KnownUncommittedMetadataMaintenance, MetadataMaintenanceDispatchState,
+        KnownUncommittedMetadataMaintenance, MetadataMaintenanceSendState,
         ResolvedMetadataMaintenance,
     };
     use novarocks_connector_api::connector::ExternalMutationFinalization;
@@ -273,7 +273,7 @@ async fn run_trino_metadata_procedure(
         } => {
             return Err(procedure_connector_terminal(
                 error,
-                TerminalError::pre_dispatch_failed,
+                TerminalError::pre_effect_failed,
             ));
         }
         ResolvedMetadataMaintenance::KnownUncommitted {
@@ -297,16 +297,16 @@ async fn run_trino_metadata_procedure(
         }
         ResolvedMetadataMaintenance::ContractFailure {
             error,
-            dispatch: MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+            send_state: MetadataMaintenanceSendState::ConfirmedNotSent,
         } => {
             return Err(procedure_connector_terminal(
                 error,
-                TerminalError::pre_dispatch_failed,
+                TerminalError::pre_effect_failed,
             ));
         }
         ResolvedMetadataMaintenance::ContractFailure {
             error,
-            dispatch: MetadataMaintenanceDispatchState::PossiblyDispatched,
+            send_state: MetadataMaintenanceSendState::PossiblySent,
         } => {
             return Err(procedure_connector_terminal(
                 error,
@@ -351,8 +351,7 @@ pub(crate) fn retention_format_error(
     use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
     use std::error::Error as _;
 
-    if terminal.state
-        != novarocks_table_maintenance::runtime::MaintenanceJobState::PreDispatchFailed
+    if terminal.state != novarocks_table_maintenance::runtime::MaintenanceJobState::PreEffectFailed
     {
         return terminal;
     }
@@ -375,7 +374,7 @@ pub(crate) fn retention_format_error(
         "{procedure} is not supported for Iceberg table format version > 3. Table {}.{} format version is {version}.",
         target.namespace, target.table,
     );
-    TerminalError::pre_dispatch_failed(detail.clone()).with_failure_cause(Some(
+    TerminalError::pre_effect_failed(detail.clone()).with_failure_cause(Some(
         SharedFailureCause::from_bounded_detail(
             ConnectorTableFormatVersionUnsupported(version),
             BoundedDetail::truncating(&detail),
@@ -388,7 +387,7 @@ pub(crate) fn invalid_procedure_error(
 ) -> Option<novarocks_query::session_error::QueryServiceError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_table_maintenance::runtime::MaintenanceJobState;
-    if terminal.state != MaintenanceJobState::PreDispatchFailed {
+    if terminal.state != MaintenanceJobState::PreEffectFailed {
         return None;
     }
     let cause = terminal.failure_cause.as_ref()?;
@@ -504,7 +503,7 @@ fn original_call<'a>(
                 error:novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     "maintenance wait changes the original action identity"),
-                dispatch:crate::connector::metadata_maintenance::MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
+                send_state:crate::connector::metadata_maintenance::MetadataMaintenanceSendState::ConfirmedNotSent,
             });
         }
     } else {

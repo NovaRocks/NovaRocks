@@ -62,7 +62,7 @@ pub(super) struct Deletions(Mutex<DeleteEvidence>);
 
 #[derive(Default)]
 struct DeleteEvidence {
-    dispatched: bool,
+    sent: bool,
     uncertain: bool,
     files: u64,
     bytes: u64,
@@ -71,7 +71,7 @@ struct DeleteEvidence {
 impl Deletions {
     fn begin(&self) {
         let mut evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        evidence.dispatched = true;
+        evidence.sent = true;
         evidence.uncertain = true;
     }
 
@@ -94,7 +94,7 @@ impl Deletions {
         let evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let disposition = if evidence.uncertain {
             Some(LakePublicationDisposition::CommitUnknown)
-        } else if evidence.dispatched {
+        } else if evidence.sent {
             Some(LakePublicationDisposition::KnownCommitted)
         } else {
             None
@@ -435,7 +435,7 @@ impl OrphanScan<'_> {
         operator: &Operator,
         candidates: &[Candidate],
     ) -> Result<(), ConnectorError> {
-        // Recheck the exact full location at the dispatch boundary.
+        // Recheck the exact full location at the send boundary.
         for candidate in candidates {
             storage.validate_candidate_location(&candidate.path, &candidate.full)?;
         }

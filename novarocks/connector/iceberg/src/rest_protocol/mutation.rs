@@ -43,8 +43,8 @@ use crate::rest_protocol::endpoints::RestEndpoints;
 #[cfg(test)]
 use crate::rest_protocol::endpoints::VENDED_CREDENTIALS;
 use crate::rest_protocol::evidence::{
-    AttributionExpectation, BodyRead, BodyReadFailure, DispatchStage, NotWrittenCause,
-    ResponseShape, RestEvidence, classify,
+    AttributionExpectation, BodyRead, BodyReadFailure, NotWrittenCause, ResponseShape,
+    RestEvidence, RestSendStage, classify,
 };
 use crate::rest_protocol::http::{BodyReadError, RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ScanError, ViewSink};
@@ -457,7 +457,7 @@ impl RestEndpoints {
 
 fn not_written(cause: NotWrittenCause, expect: &AttributionExpectation) -> MutationOutcome {
     MutationOutcome {
-        evidence: classify(&DispatchStage::NotWritten(cause), BodyRead::NotRead, expect),
+        evidence: classify(&RestSendStage::NotWritten(cause), BodyRead::NotRead, expect),
         document: None,
     }
 }
@@ -652,7 +652,7 @@ mod tests {
     /// What spec 5.7 prescribes for a status line, independent of the code.
     #[derive(Debug, Eq, PartialEq)]
     enum Expected {
-        NotDispatched(Kind),
+        NotSent(Kind),
         Rejected(Kind),
         Applied,
         Unknown,
@@ -678,7 +678,7 @@ mod tests {
 
     fn observed(evidence: &RestEvidence) -> Expected {
         match evidence {
-            RestEvidence::NotDispatched { kind, .. } => Expected::NotDispatched(*kind),
+            RestEvidence::NotSent { kind, .. } => Expected::NotSent(*kind),
             RestEvidence::Rejected { kind, .. } => Expected::Rejected(*kind),
             RestEvidence::RejectedStagedTableExists(_) => Expected::Rejected(Kind::AlreadyExists),
             RestEvidence::Applied { .. } => Expected::Applied,
@@ -779,7 +779,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn dispatch(endpoints: &RestEndpoints, endpoint: Endpoint) -> MutationOutcome {
+    async fn send(endpoints: &RestEndpoints, endpoint: Endpoint) -> MutationOutcome {
         let db = NamespaceIdent::new("db".to_string());
         let snapshot = || Some(ExpectedSnapshot::new(SNAPSHOT, Some("main".to_string())));
         match endpoint {
@@ -843,7 +843,7 @@ mod tests {
                 .on("POST", "/redirected", Reply::status(200)),
         );
         let endpoints = endpoints(&server, &[]).await;
-        let outcome = dispatch(&endpoints, endpoint).await;
+        let outcome = send(&endpoints, endpoint).await;
         (outcome, server)
     }
 
@@ -855,7 +855,7 @@ mod tests {
             .permits_cleanup();
         let proven_not_applied = matches!(
             outcome.evidence,
-            RestEvidence::NotDispatched { .. }
+            RestEvidence::NotSent { .. }
                 | RestEvidence::Rejected { .. }
                 | RestEvidence::RejectedStagedTableExists(_)
         );
@@ -1037,28 +1037,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn establishment_failures_are_not_dispatched_with_their_step_kind() {
+    async fn establishment_failures_are_not_sent_with_their_step_kind() {
         let cases: Vec<(&str, Script, Expected)> = vec![
             (
                 "token rejected",
                 Script::new()
                     .on("GET", "/v1/config", Reply::config(&[], &[], None))
                     .on("POST", "/v1/oauth/tokens", Reply::status(401)),
-                Expected::NotDispatched(Kind::Unauthenticated),
+                Expected::NotSent(Kind::Unauthenticated),
             ),
             (
                 "token unavailable",
                 Script::new()
                     .on("GET", "/v1/config", Reply::config(&[], &[], None))
                     .on("POST", "/v1/oauth/tokens", Reply::status(503)),
-                Expected::NotDispatched(Kind::Unavailable),
+                Expected::NotSent(Kind::Unavailable),
             ),
             (
                 "config failure",
                 Script::new()
                     .on("POST", "/v1/oauth/tokens", Reply::token("tok"))
                     .on("GET", "/v1/config", Reply::status(500)),
-                Expected::NotDispatched(Kind::Unavailable),
+                Expected::NotSent(Kind::Unavailable),
             ),
             (
                 "server-sent token",
@@ -1069,7 +1069,7 @@ mod tests {
                         "/v1/config",
                         Reply::config(&[("token", "x")], &[], None),
                     ),
-                Expected::NotDispatched(Kind::Unsupported),
+                Expected::NotSent(Kind::Unsupported),
             ),
         ];
         for (label, script, expected) in cases {
@@ -1089,7 +1089,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let outcome = dispatch(&endpoints, Endpoint::TableCommit).await;
+            let outcome = send(&endpoints, Endpoint::TableCommit).await;
             assert_eq!(observed(&outcome.evidence), expected, "{label}");
             assert_eq!(
                 server.count("POST", "/v1/namespaces/db/tables/t"),
@@ -1500,7 +1500,7 @@ mod scratch_probe {
             ),
         };
         let evidence = crate::rest_protocol::evidence::classify(
-            &crate::rest_protocol::evidence::DispatchStage::Status {
+            &crate::rest_protocol::evidence::RestSendStage::Status {
                 code: 200,
                 header_names: vec![],
             },

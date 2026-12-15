@@ -549,7 +549,7 @@ pub(crate) fn position_mutation_base(
 /// A ContentApply writer can share its physical base with an independent
 /// writer that adds its Pending marker on the same main. The application
 /// still validates its exact marker and the complete Current contract before
-/// dispatch. The position read itself pins the observed metadata object.
+/// send. The position read itself pins the observed metadata object.
 pub(crate) fn mv_content_position_base(
     metadata: &TableMetadata,
     target_ref: &str,

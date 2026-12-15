@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One journal owns each request's dispatch fact, evidence and finalization.
+//! One journal owns each request's send fact, evidence and finalization.
 
-mod dispatch;
-pub(crate) use dispatch::{PendingPublicationFinalization, PreparedObservedPublisher};
+mod send;
+pub(crate) use send::{PendingPublicationFinalization, PreparedObservedPublisher};
 #[cfg(test)]
 mod lifecycle_contract_tests;
 
@@ -51,17 +51,17 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-/// Mechanisms return dispatch facts. Ordinary error kinds never decide effect.
+/// Mechanisms return send facts. Ordinary error kinds never decide effect.
 #[derive(Clone, Debug)]
-pub(crate) enum DispatchEvidence {
-    NotDispatched {
+pub(crate) enum CatalogSendEvidence {
+    NotSent {
         failure: ConnectorMutationFailure,
     },
     Rejected {
         failure: ConnectorMutationFailure,
         #[expect(
             dead_code,
-            reason = "Retain the exact protocol observation alongside the typed rejection for dispatch diagnostics."
+            reason = "Retain the exact protocol observation alongside the typed rejection for send diagnostics."
         )]
         observation: ProtocolObservation,
     },
@@ -74,7 +74,7 @@ pub(crate) enum DispatchEvidence {
             not(test),
             expect(
                 dead_code,
-                reason = "Retain the exact protocol observation alongside an indeterminate dispatch for diagnostics."
+                reason = "Retain the exact protocol observation alongside an indeterminate send for diagnostics."
             )
         )]
         observation: ProtocolObservation,
@@ -89,7 +89,7 @@ pub(crate) struct ProtocolObservation {
     pub adapter: &'static str,
     #[expect(
         dead_code,
-        reason = "The dispatch stage is retained as protocol diagnostic evidence."
+        reason = "The send stage is retained as protocol diagnostic evidence."
     )]
     pub stage: &'static str,
     #[cfg_attr(
@@ -119,7 +119,7 @@ impl AppliedDropWitness {
     }
 }
 
-/// Both valid receipt projections are built before dispatch. The recorded
+/// Both valid receipt projections are built before send. The recorded
 /// effect selects facts; receipt projection never decides publication.
 #[derive(Clone)]
 pub(crate) struct PublicationReceipts<R> {
@@ -159,14 +159,14 @@ struct Checked<R> {
 enum EntryPhase {
     Prepared,
     Claimed,
-    Dispatching,
-    Concluded(DispatchEvidence),
+    Sending,
+    Concluded(CatalogSendEvidence),
 }
 struct JournalEntry<R> {
     checked: Checked<R>,
     phase: EntryPhase,
     // Independent dimensions: attaching finalization or positive observation
-    // never replaces the original dispatch evidence.
+    // never replaces the original send evidence.
     finalization: ExternalMutationFinalization,
     cleanup: ExternalMutationFinalization,
     // The original entry, not the public diagnostic, owns exact remaining
@@ -175,7 +175,7 @@ struct JournalEntry<R> {
     finalization_grant:
         Option<std::result::Result<crate::catalog::publication::EvidenceContext, ConnectorError>>,
     // The original entry captures its caller's necessary-finalization cap
-    // before dispatch. It never uses the ordinary business deadline as a cap.
+    // before send. It never uses the ordinary business deadline as a cap.
     finalization_deadline_cap: Option<std::time::Instant>,
     positive_proof: Option<CommitProof>,
     negative_slot_proof: Option<KeyedSlotWriterObservation>,
@@ -229,7 +229,7 @@ struct RetainedJournalEvidence<R> {
 // A read-only bridge projection, never an independently writable state machine.
 #[derive(Clone)]
 enum Phase<R> {
-    Undispatched,
+    Unsent,
     Ready,
     Waiting,
     Issued(Checked<R>),
@@ -375,9 +375,9 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             !matches!(
                 entry.phase,
                 EntryPhase::Concluded(
-                    DispatchEvidence::Applied { .. }
-                        | DispatchEvidence::Rejected { .. }
-                        | DispatchEvidence::NotDispatched { .. }
+                    CatalogSendEvidence::Applied { .. }
+                        | CatalogSendEvidence::Rejected { .. }
+                        | CatalogSendEvidence::NotSent { .. }
                 )
             )
         }) {
@@ -419,9 +419,9 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             !matches!(
                 entry.phase,
                 EntryPhase::Concluded(
-                    DispatchEvidence::NotDispatched { .. }
-                        | DispatchEvidence::Rejected { .. }
-                        | DispatchEvidence::Applied { .. }
+                    CatalogSendEvidence::NotSent { .. }
+                        | CatalogSendEvidence::Rejected { .. }
+                        | CatalogSendEvidence::Applied { .. }
                 )
             )
         }) {
@@ -470,7 +470,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     ) -> Result<()> {
         self.record_receipts(evidence, PublicationReceipts::same(receipt), request)
     }
-    /// The exact dispatch effect, never a receipt/snapshot guess, selects one
+    /// The exact send effect, never a receipt/snapshot guess, selects one
     /// of the two receipts frozen before publication.
     pub(crate) fn record_for_effects(
         &self,
@@ -587,7 +587,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         Ok(())
     }
     /// Synchronize the claim before returning a future or yielding to another caller.
-    pub(crate) fn claim_dispatch(&self) -> Result<DispatchClaim<R>> {
+    pub(crate) fn claim_send(&self) -> Result<CatalogSendClaim<R>> {
         let mut state = self
             .state
             .lock()
@@ -599,11 +599,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         if !matches!(entry.phase, EntryPhase::Prepared) {
             return Err(Error::new(
                 ErrorKind::DataInvalid,
-                "Publication entry cannot be dispatched twice",
+                "Publication entry cannot be sent twice",
             ));
         }
         entry.phase = EntryPhase::Claimed;
-        Ok(DispatchClaim {
+        Ok(CatalogSendClaim {
             state: Arc::clone(&self.state),
             key,
             completed: false,
@@ -623,7 +623,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         }
         let entry = state.entries.get(&entry.0)?;
         match &entry.phase {
-            EntryPhase::Concluded(DispatchEvidence::Applied { proof })
+            EntryPhase::Concluded(CatalogSendEvidence::Applied { proof })
                 if proof.effect
                     == novarocks_connector_api::connector::ExternalMutationEffect::Applied =>
             {
@@ -634,10 +634,10 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             _ => None,
         }
     }
-    /// Copy-only observation of the original dispatch evidence. This borrows
+    /// Copy-only observation of the original send evidence. This borrows
     /// neither a receipt nor a cloned Checked graph and grants no retirement,
-    /// finalization or I/O authority. None means no dispatch conclusion exists.
-    pub(crate) fn catalog_dispatch_started(&self) -> bool {
+    /// finalization or I/O authority. None means no send conclusion exists.
+    pub(crate) fn catalog_send_started(&self) -> bool {
         let state = self
             .state
             .lock()
@@ -646,11 +646,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .current
             .get(&self.frontier)
             .and_then(|id| state.entries.get(id))
-            .is_some_and(|entry| entry.checked.descriptor.first_dispatch_ms.is_some())
+            .is_some_and(|entry| entry.checked.descriptor.first_send_started_ms.is_some())
     }
-    /// Copy-only conclusion; an in-flight actual dispatch remains None.
+    /// Copy-only conclusion; an in-flight actual send remains None.
     #[cfg(test)]
-    pub(crate) fn catalog_dispatch_fact(&self) -> Option<(LakePublicationDisposition, bool)> {
+    pub(crate) fn catalog_send_fact(&self) -> Option<(LakePublicationDisposition, bool)> {
         let state = self
             .state
             .lock()
@@ -660,14 +660,14 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .get(&self.frontier)
             .and_then(|id| state.entries.get(id))?;
         match &entry.phase {
-            EntryPhase::Concluded(DispatchEvidence::Applied { proof }) => Some((
+            EntryPhase::Concluded(CatalogSendEvidence::Applied { proof }) => Some((
                 LakePublicationDisposition::KnownCommitted,
                 proof.effect == ExternalMutationEffect::Applied,
             )),
             EntryPhase::Concluded(
-                DispatchEvidence::NotDispatched { .. } | DispatchEvidence::Rejected { .. },
+                CatalogSendEvidence::NotSent { .. } | CatalogSendEvidence::Rejected { .. },
             ) => Some((LakePublicationDisposition::KnownUncommitted, false)),
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. }) => {
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. }) => {
                 match &entry.positive_proof {
                     Some(proof) => Some((
                         LakePublicationDisposition::KnownCommitted,
@@ -676,7 +676,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                     None => Some((LakePublicationDisposition::CommitUnknown, false)),
                 }
             }
-            EntryPhase::Prepared | EntryPhase::Claimed | EntryPhase::Dispatching => None,
+            EntryPhase::Prepared | EntryPhase::Claimed | EntryPhase::Sending => None,
         }
     }
     /// Whether the current journal entry supplies the original failure.
@@ -695,17 +695,17 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         };
         match &entry.phase {
             EntryPhase::Concluded(
-                DispatchEvidence::NotDispatched { .. } | DispatchEvidence::Rejected { .. },
+                CatalogSendEvidence::NotSent { .. } | CatalogSendEvidence::Rejected { .. },
             ) => true,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
                 if entry.positive_proof.is_none() =>
             {
                 true
             }
             EntryPhase::Concluded(
-                DispatchEvidence::Applied { .. } | DispatchEvidence::Unknown { .. },
+                CatalogSendEvidence::Applied { .. } | CatalogSendEvidence::Unknown { .. },
             ) => matches!(entry.finalization, ExternalMutationFinalization::Failed(_)),
-            EntryPhase::Prepared | EntryPhase::Claimed | EntryPhase::Dispatching => false,
+            EntryPhase::Prepared | EntryPhase::Claimed | EntryPhase::Sending => false,
         }
     }
     pub(crate) fn current_entry(&self) -> Option<JournalEntryRef> {
@@ -717,7 +717,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .copied()
             .map(JournalEntryRef)
     }
-    pub(crate) fn conclude_entry(&self, entry_ref: JournalEntryRef, evidence: DispatchEvidence) {
+    pub(crate) fn conclude_entry(&self, entry_ref: JournalEntryRef, evidence: CatalogSendEvidence) {
         let mut state = self
             .state
             .lock()
@@ -725,15 +725,15 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let entry = state
             .entries
             .get_mut(&entry_ref.0)
-            .expect("dispatch entry remains owned");
+            .expect("send entry remains owned");
         assert!(
-            matches!(entry.phase, EntryPhase::Dispatching),
-            "Publication conclusion requires its single dispatch permit"
+            matches!(entry.phase, EntryPhase::Sending),
+            "Publication conclusion requires its single send permit"
         );
         entry.phase = EntryPhase::Concluded(evidence);
     }
     /// After the original execution exits, retained data-mutation evidence
-    /// needs passive receipts and dispatch facts, not the preparation scope.
+    /// needs passive receipts and send facts, not the preparation scope.
     pub(crate) fn retire_concluded_preparations(&self) {
         let retired: Vec<_> = self
             .state
@@ -759,10 +759,10 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let entry = state.entries.get(&entry_ref.0)?;
         if matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Applied { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Applied { .. })
         ) || (matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ) && entry.positive_proof.is_some())
         {
             self.activity.as_ref().map(|owner| {
@@ -791,10 +791,10 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         })?;
         let positively_applied = matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Applied { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Applied { .. })
         ) || (matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ) && entry.positive_proof.is_some());
         if !positively_applied {
             return Err(ConnectorError::new(
@@ -835,7 +835,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .expect("finalization entry remains owned");
         assert!(
             matches!(entry.phase, EntryPhase::Concluded(_)),
-            "Finalization follows recorded dispatch evidence"
+            "Finalization follows recorded send evidence"
         );
         entry.finalization = merge_finalization(entry.finalization.clone(), finalization);
     }
@@ -862,13 +862,13 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             && state.entries.values().all(|entry| {
                 match &entry.phase {
                     EntryPhase::Concluded(
-                        DispatchEvidence::Applied { .. }
-                        | DispatchEvidence::NotDispatched { .. }
-                        | DispatchEvidence::Rejected { .. },
+                        CatalogSendEvidence::Applied { .. }
+                        | CatalogSendEvidence::NotSent { .. }
+                        | CatalogSendEvidence::Rejected { .. },
                     ) => true,
                     // Exact positive observation may prove the effect while
-                    // preserving the original Unknown dispatch evidence.
-                    EntryPhase::Concluded(DispatchEvidence::Unknown { .. }) => {
+                    // preserving the original Unknown send evidence.
+                    EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. }) => {
                         entry.positive_proof.is_some() || entry.negative_slot_proof.is_some()
                     }
                     _ => false,
@@ -895,11 +895,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             Some(IcebergCleanupReport::Complete { .. })
         ) && state.entries.values().all(|entry| match &entry.phase {
             EntryPhase::Concluded(
-                DispatchEvidence::Applied { .. }
-                | DispatchEvidence::NotDispatched { .. }
-                | DispatchEvidence::Rejected { .. },
+                CatalogSendEvidence::Applied { .. }
+                | CatalogSendEvidence::NotSent { .. }
+                | CatalogSendEvidence::Rejected { .. },
             ) => true,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. }) => {
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. }) => {
                 entry.positive_proof.is_some() || entry.negative_slot_proof.is_some()
             }
             _ => false,
@@ -1013,7 +1013,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             ));
         }
         // The original Unknown did not authorize an attempt. The actual later
-        // report supersedes that unattempted status while preserving dispatch.
+        // report supersedes that unattempted status while preserving send.
         same.cleanup = report.finalization();
         same.cleanup_report = Some(report);
         Ok(())
@@ -1035,7 +1035,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .expect("cleanup entry remains owned");
         assert!(
             matches!(entry.phase, EntryPhase::Concluded(_)),
-            "Cleanup follows recorded dispatch evidence"
+            "Cleanup follows recorded send evidence"
         );
         entry.cleanup = merge_finalization(entry.cleanup.clone(), cleanup);
     }
@@ -1056,8 +1056,8 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                 .entries
                 .get_mut(&entry_ref.0)
                 .expect("cleanup entry remains owned");
-            // A real report may also conclude a pre-dispatch rejection. It
-            // records cleanup, never authorizes dispatch or changes its verdict.
+            // A real report may also conclude a pre-send rejection. It
+            // records cleanup, never authorizes send or changes its verdict.
             if matches!(report, IcebergCleanupReport::NotAttempted)
                 && entry.cleanup_report.is_some()
             {
@@ -1113,10 +1113,9 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 
     /// The adapter has returned. No await, cancellation or fallible receipt I/O.
     #[cfg(test)]
-    pub(crate) fn conclude_dispatch(&self, evidence: DispatchEvidence) {
+    pub(crate) fn conclude_send(&self, evidence: CatalogSendEvidence) {
         self.conclude_entry(
-            self.current_entry()
-                .expect("publication has a dispatch entry"),
+            self.current_entry().expect("publication has a send entry"),
             evidence,
         );
     }
@@ -1127,20 +1126,20 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         outcome: &CatalogOutcome<CommitProof>,
     ) {
         let evidence = match outcome {
-            CatalogOutcome::KnownCommitted { receipt, .. } => DispatchEvidence::Applied {
+            CatalogOutcome::KnownCommitted { receipt, .. } => CatalogSendEvidence::Applied {
                 proof: receipt.clone(),
             },
-            CatalogOutcome::KnownUncommitted { failure } => DispatchEvidence::Rejected {
+            CatalogOutcome::KnownUncommitted { failure } => CatalogSendEvidence::Rejected {
                 failure: failure.clone(),
                 observation: ProtocolObservation::default(),
             },
-            CatalogOutcome::Unsupported(error) => DispatchEvidence::NotDispatched {
+            CatalogOutcome::Unsupported(error) => CatalogSendEvidence::NotSent {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unsupported,
                     error.message(),
                 ),
             },
-            CatalogOutcome::CommitUnknown { failure, .. } => DispatchEvidence::Unknown {
+            CatalogOutcome::CommitUnknown { failure, .. } => CatalogSendEvidence::Unknown {
                 failure: failure.clone(),
                 observation: ProtocolObservation::default(),
             },
@@ -1150,29 +1149,29 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             self.record_entry_finalization(entry_ref, finalization.clone());
         }
     }
-    // Removed when all adapters use DispatchEvidence directly in T3.
+    // Removed when all adapters use CatalogSendEvidence directly in T3.
     #[cfg(test)]
     pub(crate) fn conclude(&self, outcome: &CatalogOutcome<CommitProof>) {
         let evidence = match outcome {
-            CatalogOutcome::KnownCommitted { receipt, .. } => DispatchEvidence::Applied {
+            CatalogOutcome::KnownCommitted { receipt, .. } => CatalogSendEvidence::Applied {
                 proof: receipt.clone(),
             },
-            CatalogOutcome::KnownUncommitted { failure } => DispatchEvidence::Rejected {
+            CatalogOutcome::KnownUncommitted { failure } => CatalogSendEvidence::Rejected {
                 failure: failure.clone(),
                 observation: ProtocolObservation::default(),
             },
-            CatalogOutcome::Unsupported(error) => DispatchEvidence::NotDispatched {
+            CatalogOutcome::Unsupported(error) => CatalogSendEvidence::NotSent {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unsupported,
                     error.message(),
                 ),
             },
-            CatalogOutcome::CommitUnknown { failure, .. } => DispatchEvidence::Unknown {
+            CatalogOutcome::CommitUnknown { failure, .. } => CatalogSendEvidence::Unknown {
                 failure: failure.clone(),
                 observation: ProtocolObservation::default(),
             },
         };
-        self.conclude_dispatch(evidence);
+        self.conclude_send(evidence);
         if let CatalogOutcome::KnownCommitted { finalization, .. } = outcome {
             self.record_finalization(finalization.clone());
         }
@@ -1221,7 +1220,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         })?;
         if !matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ) || entry.positive_proof.is_some()
             || entry.negative_slot_proof.is_some()
         {
@@ -1276,7 +1275,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         entry.positive_proof = Some(proof);
         Ok(())
     }
-    /// Keep the Unknown dispatch fact and independently record the original
+    /// Keep the Unknown send fact and independently record the original
     /// slot operation's exact D14 negative ancestry proof.
     pub(crate) fn append_negative_slot_proof(
         &self,
@@ -1295,7 +1294,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         })?;
         if !matches!(
             entry.phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ) || entry.positive_proof.is_some()
             || entry.negative_slot_proof.is_some()
             || !entry.checked.descriptor.attribution.matches_observation(
@@ -1316,7 +1315,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     }
     fn phase(&self) -> Phase<R> {
         self.current_entry()
-            .map_or(Phase::Undispatched, |key| self.entry_phase(key))
+            .map_or(Phase::Unsent, |key| self.entry_phase(key))
     }
     fn entry_phase(&self, entry_ref: JournalEntryRef) -> Phase<R> {
         let state = self
@@ -1324,21 +1323,21 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = state.entries.get(&entry_ref.0) else {
-            return Phase::Undispatched;
+            return Phase::Unsent;
         };
         let checked = entry.checked.clone();
         match &entry.phase {
             EntryPhase::Prepared => Phase::Ready,
             EntryPhase::Claimed => Phase::Waiting,
-            EntryPhase::Dispatching => Phase::Issued(checked),
-            EntryPhase::Concluded(DispatchEvidence::Applied { proof }) => {
+            EntryPhase::Sending => Phase::Issued(checked),
+            EntryPhase::Concluded(CatalogSendEvidence::Applied { proof }) => {
                 Phase::Committed(proof.clone(), checked, entry.finalization.clone())
             }
             EntryPhase::Concluded(
-                DispatchEvidence::NotDispatched { failure }
-                | DispatchEvidence::Rejected { failure, .. },
+                CatalogSendEvidence::NotSent { failure }
+                | CatalogSendEvidence::Rejected { failure, .. },
             ) => Phase::Rejected(failure.clone(), entry.finalization.clone()),
-            EntryPhase::Concluded(DispatchEvidence::Unknown { failure, .. }) => match &entry
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { failure, .. }) => match &entry
                 .positive_proof
             {
                 Some(proof) => Phase::Committed(proof.clone(), checked, entry.finalization.clone()),
@@ -1413,14 +1412,14 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             Phase::Issued(checked) => ExternalMutationOutcome::CommitUnknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
-                    "Publication dispatch has no conclusion",
+                    "Publication send has no conclusion",
                 ),
                 evidence: self.retained_evidence(checked),
             },
             _ => ExternalMutationOutcome::KnownUncommitted {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
-                    "Publication has not been dispatched",
+                    "Publication has not been sent",
                 ),
                 cleanup: ExternalMutationFinalization::Complete,
             },
@@ -1466,7 +1465,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             }
             PublicationOutcome::Committed(_) => {
                 let Phase::Committed(proof, checked, finalization) = self.phase() else {
-                    panic!("Committed publication follows its checked dispatch")
+                    panic!("Committed publication follows its checked send")
                 };
                 ExternalMutationOutcome::KnownCommitted {
                     cleanup: self.entry_cleanup(entry.expect("committed publication has an entry")),
@@ -1497,7 +1496,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                         self.current_checked().expect("active publication entry"),
                     ),
                 },
-                _ => panic!("Unknown publication follows its checked dispatch"),
+                _ => panic!("Unknown publication follows its checked send"),
             },
         }
     }
@@ -1564,7 +1563,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                     ),
                 }
             }
-            Phase::Undispatched | Phase::Ready | Phase::Waiting => {
+            Phase::Unsent | Phase::Ready | Phase::Waiting => {
                 let cleanup = operation
                     .cleanup_in(CleanupScope::EntireOperation, current)
                     .await;
@@ -1645,28 +1644,28 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 }
 
 #[async_trait]
-pub(crate) trait DispatchBarrier: Send + Sync {
+pub(crate) trait CatalogSendBarrier: Send + Sync {
     async fn wait(&self, preparation: &ConnectorRequestContext) -> Result<()>;
 }
-pub(crate) struct MemoryDispatchBarrier;
+pub(crate) struct MemoryCatalogSendBarrier;
 #[async_trait]
-impl DispatchBarrier for MemoryDispatchBarrier {
+impl CatalogSendBarrier for MemoryCatalogSendBarrier {
     async fn wait(&self, preparation: &ConnectorRequestContext) -> Result<()> {
         preparation.check_active().map_err(|error| {
             Error::new(ErrorKind::Unexpected, "Publication preparation stopped").with_source(error)
         })
     }
 }
-pub(crate) struct DispatchClaim<R> {
+pub(crate) struct CatalogSendClaim<R> {
     state: Arc<Mutex<JournalState<R>>>,
     key: Uuid,
     completed: bool,
 }
-impl<R> DispatchClaim<R> {
-    pub(crate) async fn begin_dispatch(
+impl<R> CatalogSendClaim<R> {
+    pub(crate) async fn begin_send(
         mut self,
         preparation: &ConnectorRequestContext,
-        barrier: &dyn DispatchBarrier,
+        barrier: &dyn CatalogSendBarrier,
     ) -> Result<JournalEntryRef> {
         let admitted: Result<()> = async {
             preparation.check_active().map_err(|error| {
@@ -1684,7 +1683,7 @@ impl<R> DispatchClaim<R> {
             })
         }.await;
         if let Err(error) = admitted {
-            self.refuse(super::before_dispatch_failure(&error));
+            self.refuse(super::before_send_failure(&error));
             return Err(error);
         }
         let mut state = self
@@ -1697,7 +1696,7 @@ impl<R> DispatchClaim<R> {
             .expect("claim entry remains owned");
         assert!(
             matches!(entry.phase, EntryPhase::Claimed),
-            "Dispatch claim lost its entry"
+            "Send claim lost its entry"
         );
         if let Some(cap) = preparation.necessary_finalization_deadline_cap() {
             entry.finalization_deadline_cap = Some(
@@ -1706,12 +1705,12 @@ impl<R> DispatchClaim<R> {
                     .map_or(cap, |original| original.min(cap)),
             );
         }
-        entry.phase = EntryPhase::Dispatching;
+        entry.phase = EntryPhase::Sending;
         self.completed = true;
         Ok(JournalEntryRef(self.key))
     }
 }
-impl<R> Drop for DispatchClaim<R> {
+impl<R> Drop for CatalogSendClaim<R> {
     fn drop(&mut self) {
         if !self.completed {
             let mut state = self
@@ -1721,10 +1720,10 @@ impl<R> Drop for DispatchClaim<R> {
             if let Some(entry) = state.entries.get_mut(&self.key)
                 && matches!(entry.phase, EntryPhase::Claimed)
             {
-                entry.phase = EntryPhase::Concluded(DispatchEvidence::NotDispatched {
+                entry.phase = EntryPhase::Concluded(CatalogSendEvidence::NotSent {
                     failure: ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::Unavailable,
-                        "Publication barrier did not grant external dispatch",
+                        "Publication barrier did not grant external send",
                     ),
                 });
             }
@@ -1836,7 +1835,7 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
             .preflight_recovery_in(request, operation)
             .bind_preparation(&self.journal, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         let preparation = self
             .journal
             .current_checked()
@@ -1847,7 +1846,7 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
                 "Publication has no preparation context",
             );
         };
-        let claim = match self.journal.claim_dispatch() {
+        let claim = match self.journal.claim_send() {
             Ok(claim) => claim,
             Err(error) => {
                 return CatalogOutcome::uncommitted(
@@ -1857,7 +1856,7 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
             }
         };
         let entry_ref = match claim
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
         {
             Ok(entry_ref) => entry_ref,
@@ -1868,8 +1867,8 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
                 );
             }
         };
-        self.journal.mark_dispatch_start(entry_ref);
-        let outcome = self.inner.dispatch_once(request).await;
+        self.journal.mark_send_start(entry_ref);
+        let outcome = self.inner.send_once(request).await;
         self.journal.conclude_outcome_entry(entry_ref, &outcome);
         outcome
     }
@@ -1907,7 +1906,7 @@ mod tests {
         metadata: TableMetadata,
         metadata_location: String,
         journal: PublicationJournal<String>,
-        dispatches: Arc<AtomicUsize>,
+        sends: Arc<AtomicUsize>,
         behavior: Behavior,
     }
     #[async_trait]
@@ -1946,8 +1945,8 @@ mod tests {
             self.journal
                 .record(evidence, "preflight receipt".into(), request)
         }
-        async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-            self.dispatches.fetch_add(1, Ordering::SeqCst);
+        async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
             match self.behavior {
                 Behavior::PanicAfterIssue => panic!("injected issued bridge panic"),
                 Behavior::Unknown => CatalogOutcome::unknown(
@@ -1976,8 +1975,8 @@ mod tests {
     #[tokio::test]
     async fn prepared_journal_preserves_refs_loading_and_pinned_expiry_observation() {
         use crate::catalog::publication::{CatalogEvidencePolicy, EvidenceContext};
-        use crate::catalog::publication_dispatch::{
-            DispatchCompletion, PreparationResult, PreparedCatalogDispatch, PreparedPublication,
+        use crate::catalog::publication_send::{
+            CatalogSendCompletion, PreparationResult, PreparedCatalogSend, PreparedPublication,
         };
         use crate::commit::attempt::prepared::{PinnedExpiryPreparer, PublicationPreparer};
         use crate::commit::model::{
@@ -1995,10 +1994,10 @@ mod tests {
             snapshot: Option<i64>,
         }
         #[async_trait]
-        impl PreparedCatalogDispatch for Mutation {
-            async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
+        impl PreparedCatalogSend for Mutation {
+            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                DispatchCompletion::evidence(DispatchEvidence::Applied {
+                CatalogSendCompletion::evidence(CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(self.snapshot),
                 })
             }
@@ -2027,7 +2026,7 @@ mod tests {
             fn evidence_policy(&self) -> CatalogEvidencePolicy {
                 CatalogEvidencePolicy::default()
             }
-            async fn prepare_dispatch(
+            async fn prepare_send(
                 self: Arc<Self>,
                 request: FrozenRequest,
                 descriptor: PublicationDescriptor,
@@ -2038,8 +2037,8 @@ mod tests {
                 descriptor.validate_frozen(&request)?;
                 Ok(PreparedPublication::Mutation {
                     binding: None,
-                    dispatch: Box::new(Mutation {
-                        calls: self.facts.dispatches.clone(),
+                    send: Box::new(Mutation {
+                        calls: self.facts.sends.clone(),
                         snapshot: request.ref_snapshot_after(request.target_ref()),
                     }),
                 })
@@ -2056,14 +2055,14 @@ mod tests {
             let operation = fixture.operation.clone();
             let journal = PublicationJournal::new(operation.token());
             let modes = Arc::new(Mutex::new(Vec::new()));
-            let dispatches = Arc::new(AtomicUsize::new(0));
+            let sends = Arc::new(AtomicUsize::new(0));
             let inner: Arc<dyn PublicationPreparer> = Arc::new(TracedPreparedOwner {
                 facts: Fake {
                     operation: operation.clone(),
                     metadata: metadata.clone(),
                     metadata_location: location.clone(),
                     journal: journal.clone(),
-                    dispatches: dispatches.clone(),
+                    sends: sends.clone(),
                     behavior: Behavior::Commit,
                 },
                 modes: modes.clone(),
@@ -2129,7 +2128,7 @@ mod tests {
                 journal.project(report),
                 ExternalMutationOutcome::KnownCommitted { .. }
             ));
-            assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
             assert_eq!(
                 *modes.lock().unwrap(),
                 if expiry {
@@ -2144,8 +2143,8 @@ mod tests {
     #[tokio::test]
     async fn retry_policy_deadline_bounds_delayed_owner_preparation_before_evidence() {
         use crate::catalog::publication::{CatalogEvidencePolicy, EvidenceContext};
-        use crate::catalog::publication_dispatch::{
-            DispatchCompletion, PreparationResult, PreparedCatalogDispatch, PreparedPublication,
+        use crate::catalog::publication_send::{
+            CatalogSendCompletion, PreparationResult, PreparedCatalogSend, PreparedPublication,
         };
         use crate::commit::attempt::prepared::PublicationPreparer;
         use crate::iceberg::spec::TableProperties;
@@ -2168,10 +2167,10 @@ mod tests {
             snapshot: Option<i64>,
         }
         #[async_trait]
-        impl PreparedCatalogDispatch for CountedMutation {
-            async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
+        impl PreparedCatalogSend for CountedMutation {
+            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                DispatchCompletion::evidence(DispatchEvidence::Applied {
+                CatalogSendCompletion::evidence(CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(self.snapshot),
                 })
             }
@@ -2191,7 +2190,7 @@ mod tests {
             fn evidence_policy(&self) -> CatalogEvidencePolicy {
                 CatalogEvidencePolicy::default()
             }
-            async fn prepare_dispatch(
+            async fn prepare_send(
                 self: Arc<Self>,
                 request: FrozenRequest,
                 _: PublicationDescriptor,
@@ -2207,8 +2206,8 @@ mod tests {
                 preparation.check_active()?;
                 Ok(PreparedPublication::Mutation {
                     binding: None,
-                    dispatch: Box::new(CountedMutation {
-                        calls: self.facts.dispatches.clone(),
+                    send: Box::new(CountedMutation {
+                        calls: self.facts.sends.clone(),
                         snapshot: request.ref_snapshot_after(request.target_ref()),
                     }),
                 })
@@ -2230,7 +2229,7 @@ mod tests {
         let release = Arc::new(Notify::new());
         let actual_exits = Arc::new(AtomicUsize::new(0));
         let received_deadline = Arc::new(Mutex::new(None));
-        let dispatches = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
         let publisher = journal.observe_prepared(Arc::new(DelayedOwner {
             facts: Fake {
                 operation: operation.clone(),
@@ -2240,7 +2239,7 @@ mod tests {
                     fixture.directory.path().display()
                 ),
                 journal: journal.clone(),
-                dispatches: dispatches.clone(),
+                sends: sends.clone(),
                 behavior: Behavior::Commit,
             },
             entered: entered.clone(),
@@ -2275,7 +2274,10 @@ mod tests {
             "policy expiry must not detach the owner"
         );
         assert_eq!(actual_exits.load(Ordering::SeqCst), 0);
-        assert_eq!(waiting.phases[P::PreDispatch as usize].inflight, 1);
+        assert_eq!(
+            waiting.phases[P::PublicationPreparation as usize].inflight,
+            1
+        );
         assert_eq!(waiting.phases[P::Evidence as usize].started, 0);
         assert!(
             original.check_active().is_ok(),
@@ -2291,13 +2293,16 @@ mod tests {
         ));
         assert!(received_deadline.lock().unwrap().unwrap() < original.deadline());
         assert_eq!(actual_exits.load(Ordering::SeqCst), 1);
-        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
         let exited = root.snapshot();
-        assert_eq!(exited.phases[P::PreDispatch as usize].inflight, 0);
-        assert_eq!(exited.phases[P::PreDispatch as usize].started, 2);
-        assert_eq!(exited.phases[P::PreDispatch as usize].exited, 2);
-        assert_eq!(exited.events.pre_dispatch_timed_out, 1);
-        assert_eq!(exited.phases[P::Dispatch as usize].started, 0);
+        assert_eq!(
+            exited.phases[P::PublicationPreparation as usize].inflight,
+            0
+        );
+        assert_eq!(exited.phases[P::PublicationPreparation as usize].started, 2);
+        assert_eq!(exited.phases[P::PublicationPreparation as usize].exited, 2);
+        assert_eq!(exited.events.publication_preparation_timed_out, 1);
+        assert_eq!(exited.phases[P::PublicationExecution as usize].started, 0);
         assert_eq!(exited.phases[P::Evidence as usize].started, 0);
     }
 
@@ -2329,7 +2334,7 @@ mod tests {
             let metadata = fixture.metadata(FormatVersion::V3);
             let intent = fixture.intent(&metadata, "main", vec![]);
             let journal = PublicationJournal::new(fixture.operation.token());
-            let dispatches = Arc::new(AtomicUsize::new(0));
+            let sends = Arc::new(AtomicUsize::new(0));
             let publisher = journal.observe(Arc::new(Fake {
                 operation: fixture.operation.clone(),
                 metadata: metadata.clone(),
@@ -2338,7 +2343,7 @@ mod tests {
                     fixture.directory.path().display()
                 ),
                 journal: journal.clone(),
-                dispatches: dispatches.clone(),
+                sends: sends.clone(),
                 behavior,
             }));
             let mut report = crate::commit::attempt::run_to_committed_frontier(
@@ -2430,9 +2435,9 @@ mod tests {
                         .any(|record| record.object == item.object)
                 );
             }
-            assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
             assert!(
-                journal.claim_dispatch().is_err(),
+                journal.claim_send().is_err(),
                 "cleanup failure cannot authorize another publication"
             );
         }
@@ -2459,7 +2464,7 @@ mod tests {
                 )
                 .unwrap();
             let journal = PublicationJournal::new(operation.token());
-            let dispatches = Arc::new(AtomicUsize::new(0));
+            let sends = Arc::new(AtomicUsize::new(0));
             let publisher = journal.observe(Arc::new(Fake {
                 operation: operation.clone(),
                 metadata: metadata.clone(),
@@ -2468,7 +2473,7 @@ mod tests {
                     fixture.directory.path().display()
                 ),
                 journal: journal.clone(),
-                dispatches: Arc::clone(&dispatches),
+                sends: Arc::clone(&sends),
                 behavior,
             }));
             let run_operation = operation.clone();
@@ -2487,7 +2492,7 @@ mod tests {
                 Ok(report) => journal.project(report),
                 Err(error) => executor.block_on(journal.recover_bridge(&operation, error)),
             };
-            assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
             assert!(provenance.exists());
             match behavior {
                 Behavior::Unknown | Behavior::PanicAfterIssue => {
@@ -2569,7 +2574,7 @@ mod tests {
         }
     }
     #[test]
-    fn bridge_before_dispatch_cleans_owned_objects_and_keeps_definite_verdict() {
+    fn bridge_before_send_cleans_owned_objects_and_keeps_definite_verdict() {
         let executor = tokio::runtime::Runtime::new().unwrap();
         let fixture = executor.block_on(async { Fixture::new() });
         let metadata = fixture.metadata(FormatVersion::V3);
@@ -2584,13 +2589,13 @@ mod tests {
             .unwrap();
         let operation = fixture.operation.clone();
         let journal = PublicationJournal::new(operation.token());
-        let dispatches = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
         let publisher = journal.observe(Arc::new(Fake {
             operation: operation.clone(),
             metadata: metadata.clone(),
             metadata_location: "file:///base.metadata.json".into(),
             journal: journal.clone(),
-            dispatches: Arc::clone(&dispatches),
+            sends: Arc::clone(&sends),
             behavior: Behavior::PanicBeforeLoad,
         }));
         let run_operation = operation.clone();
@@ -2616,7 +2621,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
         assert!(!path.exists());
         assert!(operation.artifacts().unwrap().is_empty());
     }
@@ -2638,25 +2643,25 @@ mod tests {
         let (stage, preparation) =
             catalog_journal_for_operation(operation.token(), AttributionPlan::ObserveOnly);
         let stage_entry = stage.current_entry().unwrap();
-        let claim = stage.claim_dispatch().unwrap();
+        let claim = stage.claim_send().unwrap();
         executor
-            .block_on(claim.begin_dispatch(&preparation, &MemoryDispatchBarrier))
+            .block_on(claim.begin_send(&preparation, &MemoryCatalogSendBarrier))
             .unwrap();
         stage.conclude_entry(
             stage_entry,
-            DispatchEvidence::Applied {
+            CatalogSendEvidence::Applied {
                 proof: CommitProof::applied(None),
             },
         );
         let journal = stage.next_frontier().unwrap();
         assert!(journal.current_entry().is_none());
-        let dispatches = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
         let publisher = journal.observe(Arc::new(Fake {
             operation: operation.clone(),
             metadata: metadata.clone(),
             metadata_location: "file:///base.metadata.json".into(),
             journal: journal.clone(),
-            dispatches: dispatches.clone(),
+            sends: sends.clone(),
             behavior: Behavior::PanicBeforeLoad,
         }));
         let run_operation = operation.clone();
@@ -2682,10 +2687,10 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
         assert!(
             !path.exists(),
-            "undispatched final publication cleans its actual owned artifacts"
+            "unsent final publication cleans its actual owned artifacts"
         );
         assert!(operation.artifacts().unwrap().is_empty());
         assert!(matches!(
@@ -2811,20 +2816,20 @@ mod tests {
             let request = engine.freeze().unwrap();
             let retained = request.artifacts().references().clone();
             let journal = PublicationJournal::new(operation.token());
-            let dispatches = Arc::new(AtomicUsize::new(0));
+            let sends = Arc::new(AtomicUsize::new(0));
             let publisher = journal.observe(Arc::new(Fake {
                 operation: operation.clone(),
                 metadata,
                 metadata_location: "file:///base.metadata.json".into(),
                 journal: journal.clone(),
-                dispatches: dispatches.clone(),
+                sends: sends.clone(),
                 behavior,
             }));
             publisher.preflight_recovery(&request, &operation).unwrap();
-            publisher.dispatch_once(request).await;
+            publisher.send_once(request).await;
             let before = operation.recovery_artifacts();
             let first = journal
-                .recover_bridge(&operation, "first post-dispatch bridge failure".into())
+                .recover_bridge(&operation, "first post-send bridge failure".into())
                 .await;
             let second =
                 journal.bridge_failure(&operation, "second recovery bridge failure".into());
@@ -2895,11 +2900,7 @@ mod tests {
                     assert!(first_cleanup.message().contains(record.object.path()));
                     assert!(second_cleanup.message().contains(record.object.path()));
                 }
-                assert!(
-                    first
-                        .message()
-                        .contains("first post-dispatch bridge failure")
-                );
+                assert!(first.message().contains("first post-send bridge failure"));
                 assert!(second.message().contains("second recovery bridge failure"));
                 assert!(first_cleanup.message().contains("DeleteFailed"));
                 assert!(second_cleanup.message().contains("BridgeInterrupted"));
@@ -2942,12 +2943,12 @@ mod tests {
             for object in &retained {
                 assert!(std::path::Path::new(object.path().trim_start_matches("file://")).exists());
             }
-            assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
         }
     }
 
     #[tokio::test]
-    async fn undispatched_second_bridge_failure_reports_actual_owned_objects_without_io() {
+    async fn unsent_second_bridge_failure_reports_actual_owned_objects_without_io() {
         let fixture = Fixture::new();
         let path = fixture.directory.path().join("owned.parquet");
         std::fs::write(&path, b"owned").unwrap();
@@ -2960,7 +2961,7 @@ mod tests {
         let before = fixture.operation.recovery_artifacts();
         let outcome = journal.bridge_failure(
             &fixture.operation,
-            "second bridge failed before dispatch".into(),
+            "second bridge failed before send".into(),
         );
         let ExternalMutationOutcome::KnownUncommitted {
             cleanup: ExternalMutationFinalization::Failed(failure),
@@ -3089,14 +3090,14 @@ mod tests {
             }));
             let entry = journal.current_entry().unwrap();
             journal
-                .claim_dispatch()
+                .claim_send()
                 .unwrap()
-                .begin_dispatch(&context, &MemoryDispatchBarrier)
+                .begin_send(&context, &MemoryCatalogSendBarrier)
                 .await
                 .unwrap();
             journal.conclude_entry(
                 entry,
-                DispatchEvidence::Unknown {
+                CatalogSendEvidence::Unknown {
                     failure: ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::Unavailable,
                         "lost original slot result",
@@ -3184,14 +3185,14 @@ mod tests {
             let state = &journal.state.lock().unwrap().entries[&entry.0];
             assert!(matches!(
                 state.phase,
-                EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+                EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
             ));
         }
     }
 
     struct FailingBarrier;
     #[async_trait]
-    impl DispatchBarrier for FailingBarrier {
+    impl CatalogSendBarrier for FailingBarrier {
         async fn wait(&self, _: &ConnectorRequestContext) -> Result<()> {
             Err(Error::new(
                 ErrorKind::Unexpected,
@@ -3203,11 +3204,11 @@ mod tests {
     async fn synchronous_claim_excludes_duplicates_and_failed_barrier_never_issues() {
         let (journal, preparation) = catalog_journal();
         let key = journal.descriptor().unwrap().key;
-        let claim = journal.claim_dispatch().unwrap();
-        assert!(journal.claim_dispatch().is_err());
+        let claim = journal.claim_send().unwrap();
+        assert!(journal.claim_send().is_err());
         assert!(
             claim
-                .begin_dispatch(&preparation, &FailingBarrier)
+                .begin_send(&preparation, &FailingBarrier)
                 .await
                 .is_err()
         );
@@ -3217,19 +3218,19 @@ mod tests {
         ));
         let descriptor = journal.descriptor().unwrap();
         assert_eq!(descriptor.key, key);
-        assert!(descriptor.first_dispatch_ms.is_none());
+        assert!(descriptor.first_send_started_ms.is_none());
     }
     #[tokio::test]
-    async fn actual_dispatch_start_is_distinct_from_claim_and_pending_finalization() {
+    async fn actual_send_start_is_distinct_from_claim_and_pending_finalization() {
         use crate::catalog::publication::{CatalogEvidencePolicy, EvidenceContext};
-        use crate::catalog::publication_dispatch::{
-            DispatchCompletion, FinalizationWork, PreparedCatalogDispatch, PreparedPublication,
+        use crate::catalog::publication_send::{
+            CatalogSendCompletion, FinalizationWork, PreparedCatalogSend, PreparedPublication,
         };
         use std::task::{Context, Poll, Waker};
         struct Mutation {
             journal: PublicationJournal<String>,
             issued: Arc<AtomicUsize>,
-            dispatch: tokio::sync::oneshot::Receiver<()>,
+            send: tokio::sync::oneshot::Receiver<()>,
             finalize: tokio::sync::oneshot::Receiver<()>,
         }
         struct Finalize(tokio::sync::oneshot::Receiver<()>);
@@ -3241,16 +3242,16 @@ mod tests {
             }
         }
         #[async_trait]
-        impl PreparedCatalogDispatch for Mutation {
-            async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
+        impl PreparedCatalogSend for Mutation {
+            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
                 assert!(
-                    self.journal.catalog_dispatch_started(),
-                    "actual dispatch author marked first"
+                    self.journal.catalog_send_started(),
+                    "actual send author marked first"
                 );
                 self.issued.fetch_add(1, Ordering::SeqCst);
-                self.dispatch.await.unwrap();
-                DispatchCompletion {
-                    evidence: DispatchEvidence::Applied {
+                self.send.await.unwrap();
+                CatalogSendCompletion {
+                    evidence: CatalogSendEvidence::Applied {
                         proof: CommitProof::applied(None),
                     },
                     finalization: Some(Box::new(Finalize(self.finalize))),
@@ -3258,23 +3259,23 @@ mod tests {
             }
         }
         let (journal, preparation) = catalog_journal();
-        assert!(!journal.catalog_dispatch_started());
-        // The old claim/Dispatching state is earlier than physical publication.
+        assert!(!journal.catalog_send_started());
+        // The old claim/Sending state is earlier than physical publication.
         let (other, context) = catalog_journal();
         let _entry = other
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&context, &MemoryDispatchBarrier)
+            .begin_send(&context, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
-        assert!(!other.catalog_dispatch_started());
-        let (dispatch_tx, dispatch_rx) = tokio::sync::oneshot::channel();
+        assert!(!other.catalog_send_started());
+        let (send_tx, send_rx) = tokio::sync::oneshot::channel();
         let (finalize_tx, finalize_rx) = tokio::sync::oneshot::channel();
         let issued = Arc::new(AtomicUsize::new(0));
         let actual = Mutation {
             journal: journal.clone(),
             issued: issued.clone(),
-            dispatch: dispatch_rx,
+            send: send_rx,
             finalize: finalize_rx,
         };
         let policy = CatalogEvidencePolicy::default();
@@ -3284,23 +3285,23 @@ mod tests {
             |_, _, _| async move {
                 Ok(PreparedPublication::Mutation {
                     binding: None,
-                    dispatch: Box::new(actual),
+                    send: Box::new(actual),
                 })
             },
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(std::future::Future::poll(original.as_mut(), &mut cx).is_pending());
-        assert!(journal.catalog_dispatch_started());
+        assert!(journal.catalog_send_started());
         assert!(
-            journal.catalog_dispatch_fact().is_none(),
+            journal.catalog_send_fact().is_none(),
             "no conclusion while request is pending"
         );
         assert_eq!(issued.load(Ordering::SeqCst), 1);
-        assert!(journal.claim_dispatch().is_err());
-        dispatch_tx.send(()).unwrap();
+        assert!(journal.claim_send().is_err());
+        send_tx.send(()).unwrap();
         let pending = original.await.unwrap();
         assert_eq!(
-            journal.catalog_dispatch_fact(),
+            journal.catalog_send_fact(),
             Some((LakePublicationDisposition::KnownCommitted, true))
         );
         let mut finish = Box::pin(pending.finish(policy));
@@ -3309,22 +3310,22 @@ mod tests {
             Poll::Pending
         ));
         assert_eq!(
-            journal.catalog_dispatch_fact(),
+            journal.catalog_send_fact(),
             Some((LakePublicationDisposition::KnownCommitted, true)),
             "necessary finalization never erases Applied"
         );
         finalize_tx.send(()).unwrap();
         finish.await.unwrap();
-        assert!(journal.catalog_dispatch_started());
+        assert!(journal.catalog_send_started());
         assert_eq!(issued.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn retained_positive_frontier_does_not_invent_a_cleanup_report() {
         let (journal, preparation) = catalog_journal();
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude(&CatalogOutcome::committed(
@@ -3364,12 +3365,18 @@ mod tests {
     async fn catalog_proof_is_recorded_before_finalization_and_cannot_be_overwritten() {
         let (journal, preparation) = catalog_journal();
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
-        assert!(journal.descriptor().unwrap().first_dispatch_ms.is_none());
+        assert!(
+            journal
+                .descriptor()
+                .unwrap()
+                .first_send_started_ms
+                .is_none()
+        );
         journal.conclude(&CatalogOutcome::committed(
             CommitProof::applied(None),
             ExternalMutationEffect::Applied,
@@ -3387,7 +3394,7 @@ mod tests {
                 ..
             }
         ));
-        assert!(journal.claim_dispatch().is_err());
+        assert!(journal.claim_send().is_err());
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| journal.conclude(
                 &CatalogOutcome::committed(
@@ -3406,9 +3413,9 @@ mod tests {
     async fn latest_disposal_does_not_erase_historical_cleanup_failure() {
         let (journal, preparation) = catalog_journal();
         let entry = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         assert!(!journal.cleanup_inventory_is_disposed());
@@ -3439,9 +3446,9 @@ mod tests {
     async fn absent_cleanup_attempt_preserves_exact_completion_and_independent_failure() {
         let (journal, preparation) = catalog_journal();
         let entry = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude(&CatalogOutcome::committed(
@@ -3497,30 +3504,36 @@ mod tests {
                 .as_ref(),
             Some(&exact)
         );
-        assert!(journal.claim_dispatch().is_err());
+        assert!(journal.claim_send().is_err());
     }
 
     #[tokio::test]
-    async fn abandoned_barrier_claim_is_definitely_undispatched() {
+    async fn abandoned_barrier_claim_is_definitely_unsent() {
         let (journal, _) = catalog_journal();
-        let claim = journal.claim_dispatch().unwrap();
+        let claim = journal.claim_send().unwrap();
         drop(claim);
         assert!(matches!(
             journal.catalog_outcome(),
             ExternalMutationOutcome::KnownUncommitted { .. }
         ));
-        assert!(journal.descriptor().unwrap().first_dispatch_ms.is_none());
+        assert!(
+            journal
+                .descriptor()
+                .unwrap()
+                .first_send_started_ms
+                .is_none()
+        );
     }
     #[tokio::test]
     async fn rejected_evidence_keeps_independent_finalization_failure() {
         let (journal, preparation) = catalog_journal();
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
-        journal.conclude_dispatch(DispatchEvidence::Rejected {
+        journal.conclude_send(CatalogSendEvidence::Rejected {
             failure: ConnectorMutationFailure::new(
                 ConnectorMutationFailureKind::Conflict,
                 "server rejected CAS",
@@ -3551,14 +3564,14 @@ mod tests {
             value: "original".into(),
         });
         let entry = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
                     "lost reply",
@@ -3641,7 +3654,7 @@ mod tests {
         );
         assert!(matches!(
             journal.state.lock().unwrap().entries[&entry.0].phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ));
     }
 
@@ -3656,12 +3669,12 @@ mod tests {
         let (journal, preparation) = catalog_journal_with_attribution(plan);
         let key = journal.descriptor().unwrap().key;
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
-        journal.conclude_dispatch(DispatchEvidence::Unknown {
+        journal.conclude_send(CatalogSendEvidence::Unknown {
             failure: ConnectorMutationFailure::new(
                 ConnectorMutationFailureKind::Unavailable,
                 "original lost response",
@@ -3697,7 +3710,7 @@ mod tests {
         ));
         assert!(journal.append_positive_proof(key, observation).is_err());
         let state = journal.state.lock().unwrap();
-        let EntryPhase::Concluded(DispatchEvidence::Unknown {
+        let EntryPhase::Concluded(CatalogSendEvidence::Unknown {
             failure,
             observation,
         }) = &state.entries.get(&key).unwrap().phase
@@ -3708,13 +3721,13 @@ mod tests {
         assert_eq!(observation.status_code, Some(200));
     }
     #[tokio::test]
-    async fn cancellation_of_an_actually_pending_barrier_never_enters_dispatch() {
+    async fn cancellation_of_an_actually_pending_barrier_never_enters_send() {
         struct Held {
             entered: tokio::sync::Notify,
             release: tokio::sync::Notify,
         }
         #[async_trait]
-        impl DispatchBarrier for Held {
+        impl CatalogSendBarrier for Held {
             async fn wait(&self, _: &ConnectorRequestContext) -> Result<()> {
                 self.entered.notify_one();
                 self.release.notified().await;
@@ -3728,22 +3741,27 @@ mod tests {
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
         });
-        let claim = journal.claim_dispatch().unwrap();
+        let claim = journal.claim_send().unwrap();
         let task_barrier = Arc::clone(&barrier);
-        let task = tokio::spawn(async move {
-            claim
-                .begin_dispatch(&preparation, task_barrier.as_ref())
-                .await
-        });
+        let task =
+            tokio::spawn(
+                async move { claim.begin_send(&preparation, task_barrier.as_ref()).await },
+            );
         barrier.entered.notified().await;
-        assert!(journal.claim_dispatch().is_err());
+        assert!(journal.claim_send().is_err());
         stop.request_stop();
         assert!(task.await.unwrap().is_err());
         assert!(matches!(
             journal.catalog_outcome(),
             ExternalMutationOutcome::KnownUncommitted { .. }
         ));
-        assert!(journal.descriptor().unwrap().first_dispatch_ms.is_none());
+        assert!(
+            journal
+                .descriptor()
+                .unwrap()
+                .first_send_started_ms
+                .is_none()
+        );
     }
     #[tokio::test]
     async fn catalog_receipt_seeds_follow_recorded_effect_and_survive_late_bridge_failure() {
@@ -3769,15 +3787,15 @@ mod tests {
                 )
                 .unwrap();
             let issued = journal
-                .claim_dispatch()
+                .claim_send()
                 .unwrap()
-                .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+                .begin_send(&preparation, &MemoryCatalogSendBarrier)
                 .await
                 .unwrap();
             assert_eq!(issued, entry);
             let mut proof = CommitProof::applied(None);
             proof.effect = effect;
-            journal.conclude_entry(entry, DispatchEvidence::Applied { proof });
+            journal.conclude_entry(entry, CatalogSendEvidence::Applied { proof });
             let expected = if effect == ExternalMutationEffect::Applied {
                 "attempt UUID/digest"
             } else {
@@ -3819,14 +3837,14 @@ mod tests {
             )
             .unwrap();
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
                     "lost response",
@@ -3865,14 +3883,14 @@ mod tests {
     async fn delayed_finalization_is_bound_to_its_entry_after_next_request_is_prepared() {
         let (journal, preparation) = catalog_journal();
         let first = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             first,
-            DispatchEvidence::Applied {
+            CatalogSendEvidence::Applied {
                 proof: CommitProof::applied(None),
             },
         );
@@ -3897,16 +3915,16 @@ mod tests {
         assert!(
             matches!(journal.catalog_entry_outcome(first),ExternalMutationOutcome::KnownCommitted {receipt,finalization:ExternalMutationFinalization::Failed(_),..} if receipt=="namespace receipt")
         );
-        let second_dispatch = journal
-            .claim_dispatch()
+        let second_send = journal
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
-        assert_eq!(second, second_dispatch);
+        assert_eq!(second, second_send);
         journal.conclude_entry(
             second,
-            DispatchEvidence::Applied {
+            CatalogSendEvidence::Applied {
                 proof: CommitProof::applied(None),
             },
         );
@@ -3926,14 +3944,14 @@ mod tests {
         });
         let weak = Arc::downgrade(&journal.state);
         let entry = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&context, &MemoryDispatchBarrier)
+            .begin_send(&context, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
                     "lost reply",
@@ -3986,7 +4004,7 @@ mod tests {
             let record = state.entries.get(&entry.0).unwrap();
             assert!(matches!(
                 record.phase,
-                EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+                EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
             ));
             assert!(record.positive_proof.is_some());
         }
@@ -4002,14 +4020,14 @@ mod tests {
     async fn evidence_attachment_cannot_be_reused_for_another_operation() {
         let (journal, context) = catalog_journal();
         let entry = journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&context, &MemoryDispatchBarrier)
+            .begin_send(&context, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
                     "lost reply",

@@ -93,7 +93,7 @@ async fn keyed_owner_reports_a_lost_committed_response_without_retry_or_rollback
     let expected = tests_definition::projection_facts("unknown", b"unknown-object", 71, "orders");
     let candidate = expected.clone();
     let gate = FaultGate::new();
-    fault.lose_next_post_dispatch_response(gate.clone());
+    fault.lose_next_in_flight_commit_response(gate.clone());
     let task = tokio::spawn(async move {
         writer
             .install_keyed_projection(uuid::Uuid::now_v7(), candidate, None)
@@ -158,7 +158,7 @@ async fn keyed_owner_reports_a_lost_committed_response_without_retry_or_rollback
 }
 
 #[tokio::test]
-async fn keyed_owner_pre_dispatch_failure_is_unavailable_with_no_projection() {
+async fn keyed_owner_pre_write_failure_is_unavailable_with_no_projection() {
     use novarocks_state_store::{StateStoreError, StateStoreErrorKind};
     use novarocks_state_store_runtime::StateStoreRunPolicy;
     use novarocks_state_store_testkit::conformance::FaultInjectingStateStore;
@@ -169,7 +169,7 @@ async fn keyed_owner_pre_dispatch_failure_is_unavailable_with_no_projection() {
         .unwrap();
     fault.fail_next_begin(StateStoreError::new(
         StateStoreErrorKind::ProviderUnavailable,
-        "injected pre-dispatch failure",
+        "injected pre-write failure",
     ));
     let error = writer
         .install_keyed_projection(

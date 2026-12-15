@@ -112,21 +112,21 @@ pub(crate) async fn write_binding_marker(
         .check_active()
         .map_err(connector)?;
     management
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes(operation.to_bytes()),
             observed.management_target,
             entrance.incarnation().clone(),
             EffectScope::CATALOG_COMMIT,
             crate::mv::domain::staged_create::now_management_timestamp().map_err(engine)?,
         ))
-        .map_err(|error| engine(format!("Dispatch MV marker responsibility: {error:?}")))?;
+        .map_err(|error| engine(format!("Register MV marker responsibility: {error:?}")))?;
     let request = ConnectorCatalogMutationRequest {
         operation_id: operation,
         target: documents.owner().clone(),
         operation: ConnectorCatalogMutationOperation::KeyedDocuments { intent },
         context,
     };
-    let dispatched = mutation.execute_async_in(request.clone(), &receiving).await;
+    let call_result = mutation.execute_async_in(request.clone(), &receiving).await;
     let unknown = match receiving.observation().validated_outcome() {
         Some(Ok(ExternalMutationOutcome::CommitUnknown { evidence, failure })) if fenced => {
             Some((evidence.clone(), failure.clone()))
@@ -151,14 +151,14 @@ pub(crate) async fn write_binding_marker(
         None
     };
     let selected = reconciled.observation();
-    let (source, dispatched) = if matches!(
+    let (source, call_result) = if matches!(
         selected.validated_outcome(),
         Some(Ok(ExternalMutationOutcome::KnownCommitted { .. }
             | ExternalMutationOutcome::KnownUncommitted { .. }))
     ) {
         (&reconciled, reconciliation.unwrap())
     } else {
-        (&receiving, dispatched)
+        (&receiving, call_result)
     };
     drop(selected);
     let result = source.observation();
@@ -171,7 +171,7 @@ pub(crate) async fn write_binding_marker(
                     error.to_string(),
                 )
                 .with_original_failure(SharedFailureCause::new(error.clone()))),
-                _ => dispatched.map_err(connector),
+                _ => call_result.map_err(connector),
             },
         ),
         Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) => (
@@ -187,9 +187,9 @@ pub(crate) async fn write_binding_marker(
             )
             .with_original_failure(SharedFailureCause::new(failure.clone()))),
         ),
-        _ if !result.dispatched() => (
+        _ if !result.provider_call_started() => (
             EffectDisposition::KnownUncommitted,
-            Err(dispatched
+            Err(call_result
                 .err()
                 .map(connector)
                 .unwrap_or_else(|| engine("MV marker has no catalog outcome"))),

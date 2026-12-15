@@ -185,7 +185,7 @@ impl RestTestCatalog {
     }
 
     /// An independent REST SDK observer used by fixtures that exercise the
-    /// production catalog owner's real dispatch.
+    /// production catalog owner's real send.
     #[cfg(test)]
     pub(crate) async fn observer_catalog(&self) -> crate::iceberg_catalog_rest::RestCatalog {
         crate::iceberg_catalog_rest::RestCatalogBuilder::default()

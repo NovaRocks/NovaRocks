@@ -16,11 +16,13 @@
 // under the License.
 
 //! Kill an admitted writer while append is held. Only this fresh table and
-//! the failed statement's pre-dispatch terminal make a new INSERT safe.
+//! the failed statement's initial terminal and zero finish calls make a new INSERT safe.
 
 use super::connector;
 use super::declarations::DOCKER_ENVIRONMENT;
-use super::distributed_writer::{assert_commit_never_invoked, publication_terminals};
+use super::distributed_writer::{
+    assert_initial_uncommitted, assert_no_finish, publication_terminals,
+};
 use super::execution_failure::run_original_pending;
 use super::query_lifecycle::{self, single_attempt};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner};
@@ -110,7 +112,7 @@ impl Scenario for WriteAfterWorkerExit {
             // This FE has no other writer between the two publication samples.
             let before = publication_terminals(context, "write")?;
             let selected = self.intent.take(0)?;
-            let (id, (binding, error), terminal) =
+            let (id, (binding, error), terminal, calls) =
                 observed_insert(context, &selected, |context, session, pending| {
                     interrupt_writer(context, &selected, session, pending, &mut restore)
                 })?;
@@ -119,11 +121,12 @@ impl Scenario for WriteAfterWorkerExit {
             context.action(format!(
                 "original INSERT {id} publication before={before:?} after={after:?}"
             ));
-            assert_commit_never_invoked(before, after, "writer exit during append")?;
+            assert_no_finish(calls, "writer exit during append")?;
+            assert_initial_uncommitted(before, after, "writer exit during append")?;
 
             single_attempt::await_survivors(context, &binding)?;
             check_orders(context, &[])?;
-            let (new_id, (), next) =
+            let (new_id, (), next, next_calls) =
                 observed_insert(context, &self.intent.take(1)?, |_, mut session, pending| {
                     let id = pending.query_id.clone();
                     let result = session.run_pending(pending)?;
@@ -134,6 +137,10 @@ impl Scenario for WriteAfterWorkerExit {
                     );
                     sql::expect_update_count(&result, 2)
                 })?;
+            ensure!(
+                next_calls == 1,
+                "replacement INSERT must invoke finish once"
+            );
             single_attempt::check_resubmission(context, &id, &terminal, &new_id, &next)?;
             let participants = task_evidence::assert_query_completed_across_boundary(
                 context,
@@ -174,7 +181,7 @@ fn observed_insert<T>(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     drive: impl FnOnce(&mut ScenarioContext, SqlSession, PendingStatement) -> Result<T>,
-) -> Result<(String, T, Terminal)> {
+) -> Result<(String, T, Terminal, usize)> {
     let deadline = context.deadline();
     let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let pending = session.submit(INSERT)?;
@@ -196,7 +203,14 @@ fn observed_insert<T>(
             &details.context("INSERT omitted infoUri")?,
             &terminal,
         )?;
-        Ok((id, result, terminal))
+        Ok((
+            id,
+            result,
+            terminal,
+            context
+                .handle()
+                .statement_finish_invocations(&observation, deadline)?,
+        ))
     })();
     let cleanup = if primary.is_err() {
         combine(

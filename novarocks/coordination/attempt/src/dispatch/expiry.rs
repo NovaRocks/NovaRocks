@@ -17,7 +17,7 @@
 
 //! Original backend/lane/FIFO expiry order, traversed under the turn budget.
 //! Earliest deadline is only a wake index; it cannot select the first failure.
-use super::{ExpiredOperation, OperationDispatcher};
+use super::{ExpiredOperation, OperationSendQueue};
 use crate::capacity::StepContext;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
@@ -53,7 +53,7 @@ impl QueueExpiryCursor {
     }
     pub(crate) fn advance(
         &mut self,
-        dispatcher: &mut OperationDispatcher,
+        dispatcher: &mut OperationSendQueue,
         context: &mut dyn StepContext,
     ) -> ExpiryProgress {
         loop {

@@ -20,7 +20,7 @@
 //! only then runs independently bounded finalization.
 
 use crate::catalog::publication::EvidenceContext;
-use crate::commit::attempt::observation::DispatchEvidence;
+use crate::commit::attempt::observation::CatalogSendEvidence;
 use crate::commit::publication_descriptor::RecoveryBinding;
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ExternalMutationFinalization;
@@ -34,7 +34,7 @@ pub(crate) struct PreparationFailure(
 pub(crate) type PreparationResult<T> = std::result::Result<T, PreparationFailure>;
 impl From<crate::iceberg::Error> for PreparationFailure {
     fn from(error: crate::iceberg::Error) -> Self {
-        Self(crate::commit::attempt::before_dispatch_failure(&error))
+        Self(crate::commit::attempt::before_send_failure(&error))
     }
 }
 impl From<novarocks_connector_types::ConnectorError> for PreparationFailure {
@@ -51,7 +51,7 @@ impl From<novarocks_connector_types::ConnectorError> for PreparationFailure {
 pub(crate) enum PreparedPublication {
     Mutation {
         binding: Option<RecoveryBinding>,
-        dispatch: Box<dyn PreparedCatalogDispatch>,
+        send: Box<dyn PreparedCatalogSend>,
     },
     NoOp,
 }
@@ -69,12 +69,12 @@ impl std::fmt::Debug for PreparedPublication {
 
 /// The evidence is complete when the adapter returns. Finalization may not be
 /// awaited while deriving it, including cache acquisition or table construction.
-pub(crate) struct DispatchCompletion {
-    pub evidence: DispatchEvidence,
+pub(crate) struct CatalogSendCompletion {
+    pub evidence: CatalogSendEvidence,
     pub finalization: Option<Box<dyn FinalizationWork>>,
 }
-impl DispatchCompletion {
-    pub(crate) fn evidence(evidence: DispatchEvidence) -> Self {
+impl CatalogSendCompletion {
+    pub(crate) fn evidence(evidence: CatalogSendEvidence) -> Self {
         Self {
             evidence,
             finalization: None,
@@ -83,11 +83,11 @@ impl DispatchCompletion {
 }
 
 #[async_trait]
-pub(crate) trait PreparedCatalogDispatch: Send {
+pub(crate) trait PreparedCatalogSend: Send {
     /// Consumes the exact prepared request once. REST session/authentication
     /// and request encoding are complete; the retained filesystem protocol
     /// still loads, validates and encodes its metadata in this interval.
-    async fn dispatch_once(self: Box<Self>, evidence: EvidenceContext) -> DispatchCompletion;
+    async fn send_once(self: Box<Self>, evidence: EvidenceContext) -> CatalogSendCompletion;
 }
 
 #[async_trait]

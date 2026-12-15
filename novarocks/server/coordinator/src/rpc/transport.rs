@@ -39,7 +39,7 @@ pub(crate) use cold_dial::{RpcChannelSource, RpcDialHandoff};
 
 /// One best-effort response from a Backend catalog reachability prune.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum CatalogPruneDispatchOutcome {
+pub(crate) enum CatalogPruneSendOutcome {
     Accepted,
     Rejected { safe_detail: String },
 }
@@ -53,7 +53,7 @@ pub(crate) fn prune_catalogs(
     peer: WorkerProcessId,
     request: &PruneCatalogsRequest,
     timeout: Duration,
-) -> Result<CatalogPruneDispatchOutcome, String> {
+) -> Result<CatalogPruneSendOutcome, String> {
     let client = Client::for_endpoint(
         endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
@@ -75,9 +75,9 @@ pub(crate) fn prune_catalogs(
         .map_err(|error| format!("Backend returned an invalid PruneCatalogs response: {error}"))?
         .outcome()
     {
-        PruneCatalogsOutcome::Accepted => Ok(CatalogPruneDispatchOutcome::Accepted),
+        PruneCatalogsOutcome::Accepted => Ok(CatalogPruneSendOutcome::Accepted),
         PruneCatalogsOutcome::Rejected { safe_detail } => {
-            Ok(CatalogPruneDispatchOutcome::Rejected { safe_detail })
+            Ok(CatalogPruneSendOutcome::Rejected { safe_detail })
         }
     }
 }

@@ -791,11 +791,11 @@ impl MaintenanceEngine {
                 )
                 .map_err(iceberg_error)?;
             let catalog = Arc::clone(self.runtime.novarocks_catalog());
-            let dispatch_journal = journal.clone();
+            let send_journal = journal.clone();
             let preparation = context.clone();
             let evidence_policy = catalog.evidence_policy();
             let published = async move {
-                dispatch_journal
+                send_journal
                     .publish_once(
                         preparation,
                         evidence_policy,
@@ -1369,7 +1369,7 @@ fn rewrite_summary(
     Ok(summary)
 }
 fn connector_failure(error: &ConnectorError) -> ConnectorMutationFailure {
-    attempt::before_dispatch_failure(&as_iceberg_error(error.clone()))
+    attempt::before_send_failure(&as_iceberg_error(error.clone()))
 }
 fn rejected(error: ConnectorError) -> ExternalMutationOutcome<ConnectorMetadataMaintenanceReceipt> {
     ExternalMutationOutcome::KnownUncommitted {
@@ -1383,7 +1383,7 @@ fn as_iceberg_error(error: ConnectorError) -> crate::iceberg::Error {
 }
 fn iceberg_error(error: crate::iceberg::Error) -> ConnectorError {
     // Preserve typed cancellation/deadline facts instead of classifying text.
-    let failure = attempt::before_dispatch_failure(&error);
+    let failure = attempt::before_send_failure(&error);
     let kind = match failure.kind() {
         ConnectorMutationFailureKind::Cancelled => ConnectorErrorKind::Cancelled,
         ConnectorMutationFailureKind::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,

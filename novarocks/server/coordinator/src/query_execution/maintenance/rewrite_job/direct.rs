@@ -108,21 +108,21 @@ fn prepare_resolved_intent(
     >,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
-        TerminalError::pre_dispatch_failed("direct Rewrite has no original SQL Root capacity")
+        TerminalError::pre_effect_failed("direct Rewrite has no original SQL Root capacity")
     })?;
     let origin = capacity
         .try_window_alias()
         .map_err(TerminalError::from_original_cause)?;
     if !origin.is_for_scope(capacity.root_scope()) || origin.class() != ResultWindowClass::Internal
     {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "direct Rewrite requires its original SQL Internal declaration",
         ));
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(&target)
-        .map_err(TerminalError::pre_dispatch_failed)?;
+        .map_err(TerminalError::pre_effect_failed)?;
     if planning.binding().descriptor().instance_id != identity.instance_id {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "direct Rewrite target differs from its retained generation",
         ));
     }
@@ -148,7 +148,7 @@ fn prepare_resolved_intent(
     let host = kernel
         .service()
         .original_optimize_host()
-        .map_err(TerminalError::pre_dispatch_failed)?;
+        .map_err(TerminalError::pre_effect_failed)?;
     let product = host.product;
     Ok(Box::new(DirectRewriteAction {
         family,
@@ -182,7 +182,7 @@ async fn run_direct_product(
         let domain = upgrade_original(&source)?;
         let original = domain.lock().await;
         if original.stopping {
-            return Err(TerminalError::pre_dispatch_failed(
+            return Err(TerminalError::pre_effect_failed(
                 "direct Rewrite original Source is closing",
             ));
         }
@@ -202,7 +202,7 @@ async fn run_direct_product(
         .map_err(crate::query_execution::maintenance::rewrite_job::guard_terminal_error)?;
     {
         let identity = RequestScopedMaintenanceEngine::target_identity(&input.target)
-            .map_err(TerminalError::pre_dispatch_failed)?;
+            .map_err(TerminalError::pre_effect_failed)?;
         let metadata = input.rewrite.metadata().clone();
         let (binding, _snapshot) = metadata
             .capture_table_object_with_snapshot_cpu(
@@ -223,7 +223,7 @@ async fn run_direct_product(
             && let Some(nomination) = input.engine.execution.test_statement_nomination()
         {
             let capacity = input.engine.execution.result_capacity().ok_or_else(|| {
-                TerminalError::pre_dispatch_failed("OPTIMIZE lost its original result capacity")
+                TerminalError::pre_effect_failed("OPTIMIZE lost its original result capacity")
             })?;
             let observed = controls
                 .claim_statement(
@@ -232,14 +232,14 @@ async fn run_direct_product(
                     &binding.object_id,
                     capacity,
                 )
-                .map_err(TerminalError::pre_dispatch_failed)?;
+                .map_err(TerminalError::pre_effect_failed)?;
             let mut original = domain.lock().await;
             original.maintenance_observation = observed;
             if let Some(observed) = original.maintenance_observation.as_mut() {
                 observed
                     .wait_before_planning()
                     .await
-                    .map_err(TerminalError::pre_dispatch_failed)?;
+                    .map_err(TerminalError::pre_effect_failed)?;
             }
         }
     }

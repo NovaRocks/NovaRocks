@@ -50,8 +50,11 @@ async fn main_truncate_reprepares_for_the_concurrent_append() {
     let new_parent = raced.current_snapshot_id();
     let fixture = Fixture::new();
     let intent = truncate_intent(&fixture, &metadata);
-    let publisher =
-        ControlledPublisher::new(&fixture, metadata, Dispatch::ConflictThen(Box::new(raced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        metadata,
+        SendScenario::ConflictThen(Box::new(raced)),
+    );
     let report = run(
         &fixture.operation,
         &intent,
@@ -85,7 +88,7 @@ async fn main_truncate_open_retry_reports_typed_contention_when_exhausted() {
     let publisher = ControlledPublisher::new(
         &fixture,
         metadata.clone(),
-        Dispatch::ConflictSequence(vec![metadata]),
+        SendScenario::ConflictSequence(vec![metadata]),
     );
     let report = run(
         &fixture.operation,
@@ -113,7 +116,7 @@ async fn main_truncate_open_retry_reports_typed_contention_when_exhausted() {
 }
 
 #[tokio::test]
-async fn main_truncate_rejects_a_different_table_before_a_second_dispatch() {
+async fn main_truncate_rejects_a_different_table_before_a_second_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let replacement = fixture.metadata(FormatVersion::V3);
@@ -122,7 +125,7 @@ async fn main_truncate_rejects_a_different_table_before_a_second_dispatch() {
     let publisher = ControlledPublisher::new(
         &fixture,
         metadata,
-        Dispatch::ConflictThen(Box::new(replacement)),
+        SendScenario::ConflictThen(Box::new(replacement)),
     );
     let report = run(
         &fixture.operation,
@@ -144,11 +147,11 @@ async fn main_truncate_rejects_a_different_table_before_a_second_dispatch() {
 }
 
 #[tokio::test]
-async fn main_truncate_keeps_unknown_without_a_second_dispatch() {
+async fn main_truncate_keeps_unknown_without_a_second_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let intent = truncate_intent(&fixture, &metadata);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Unknown);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Unknown);
     let report = run(
         &fixture.operation,
         &intent,
@@ -167,7 +170,7 @@ async fn main_truncate_keeps_unknown_without_a_second_dispatch() {
     );
     assert_eq!(
         failure.connector_source().unwrap().public_failure_detail(),
-        Some("Failed to commit during truncate: [CommitUnknown] Lost dispatch response")
+        Some("Failed to commit during truncate: [CommitUnknown] Lost send response")
     );
     assert_eq!(publisher.requests.lock().unwrap().len(), 1);
 }

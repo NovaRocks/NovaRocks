@@ -113,7 +113,7 @@ impl StagePublication {
     }
 }
 
-/// What a staged-create preparation failure proves about dispatch.
+/// What a staged-create preparation failure proves about send.
 ///
 /// The arms deliberately mirror [`crate::catalog::error::CatalogOutcome`]:
 /// this path answers the same question every other publication family answers,
@@ -132,7 +132,7 @@ pub(crate) enum RestStagedPrepareFailure {
     Conflict(ConnectorMutationFailure),
     /// A local check refused before any request.
     KnownUncommitted(String),
-    /// The stage itself was never dispatched or was rejected before
+    /// The stage itself was never sent or was rejected before
     /// publication (D13); its failure keeps its kind.
     StageUncommitted(ConnectorMutationFailure),
     CommitUnknown(String),
@@ -531,7 +531,7 @@ fn prepare_rest_staged_table(
     let policy = stage.policy;
     let preparation = original.clone();
     let read_binding = runtime.resources().planning_binding().clone();
-    let dispatched = runtime.resources().catalog_runtime().block_on(async move {
+    let sent = runtime.resources().catalog_runtime().block_on(async move {
         journal
             .publish_once(
                 preparation,
@@ -551,11 +551,11 @@ fn prepare_rest_staged_table(
             )
             .await
     });
-    if let Err(error) = dispatched {
+    if let Err(error) = sent {
         let _ = stage
             .journal
             .catalog_bridge_failure(format!("REST staged create runtime: {error}"));
-    } else if let Ok(Err(error)) = dispatched {
+    } else if let Ok(Err(error)) = sent {
         let _ = stage
             .journal
             .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
@@ -1267,7 +1267,7 @@ async fn prepare_rest_staged_table_async(
     let policy = stage.policy;
     let preparation = original.clone();
     let read_binding = runtime.resources().planning_binding().clone();
-    let dispatched = async move {
+    let sent = async move {
         journal
             .publish_once(
                 preparation,
@@ -1288,7 +1288,7 @@ async fn prepare_rest_staged_table_async(
             .await
     }
     .await;
-    if let Err(error) = dispatched {
+    if let Err(error) = sent {
         let _ = stage
             .journal
             .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
@@ -1694,7 +1694,7 @@ impl IcebergStagedCreateAdapter {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&request.operation_id);
                 // The neutral outcome has no `Unsupported` arm, and it should
-                // not grow one: its arms answer a dispatch question — did
+                // not grow one: its arms answer a send question — did
                 // anything happen out there? — and a refusal answers "no",
                 // exactly like any other proven-uncommitted failure. The reason
                 // for the refusal rides in the failure kind, where callers that
@@ -1902,7 +1902,7 @@ impl IcebergStagedCreateAdapter {
             ));
         }
         let operation_id = request.target_operation_id;
-        let dispatch_operation_id = request.evidence.operation_id();
+        let request_operation_id = request.evidence.operation_id();
         let unknown = {
             let operations = self
                 .operations
@@ -1928,7 +1928,7 @@ impl IcebergStagedCreateAdapter {
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))
             })?;
-        validate_publish_evidence(&evidence, &prepared, dispatch_operation_id)?;
+        validate_publish_evidence(&evidence, &prepared, request_operation_id)?;
         if let Some(journal) = &prepared.final_publication
             && let Some(entry) = journal.current_entry()
             && let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
@@ -2452,7 +2452,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&request.operation_id);
                 // The neutral outcome has no `Unsupported` arm, and it should
-                // not grow one: its arms answer a dispatch question — did
+                // not grow one: its arms answer a send question — did
                 // anything happen out there? — and a refusal answers "no",
                 // exactly like any other proven-uncommitted failure. The reason
                 // for the refusal rides in the failure kind, where callers that
@@ -2762,7 +2762,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             ));
         }
         let operation_id = request.target_operation_id;
-        let dispatch_operation_id = request.evidence.operation_id();
+        let request_operation_id = request.evidence.operation_id();
         let unknown = {
             let operations = self
                 .operations
@@ -2788,7 +2788,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))
             })?;
-        validate_publish_evidence(&evidence, &prepared, dispatch_operation_id)?;
+        validate_publish_evidence(&evidence, &prepared, request_operation_id)?;
         if let Some(journal) = &prepared.final_publication
             && let Some(entry) = journal.current_entry()
             && let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
@@ -2893,14 +2893,14 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
 /// The single gate every driving operation passes through.
 ///
 /// `plan_write`, `bind_write`, `publish` and `abort` all start here, and only
-/// `Prepared` — the one state in which nothing has been dispatched for this
+/// `Prepared` — the one state in which nothing has been sent for this
 /// frontier — hands the aggregate out. Every other state, `Unknown` and
 /// `PublicationUnknown` among them, falls into the one catch-all arm below: it
 /// is put back untouched and the caller is refused. There is no per-state
 /// branch to get wrong, which is what makes "no abort, no cleanup, no second
-/// dispatch after a possibly-applied request" structural here rather than a
+/// send after a possibly-applied request" structural here rather than a
 /// rule each caller has to remember. The publication journal enforces the
-/// same single-dispatch rule for the external request itself.
+/// same single-send rule for the external request itself.
 fn take_prepared(
     operations: &Mutex<HashMap<ConnectorStagedCreateOperationId, OperationState>>,
     operation_id: ConnectorStagedCreateOperationId,
@@ -2944,13 +2944,13 @@ fn take_abortable(
 fn validate_publish_evidence(
     evidence: &PublishEvidenceV2,
     prepared: &PreparedOperation,
-    dispatch_operation_id: ConnectorStagedCreateOperationId,
+    request_operation_id: ConnectorStagedCreateOperationId,
 ) -> Result<(), ConnectorError> {
     let ident = prepared.staged.table.identifier();
     evidence
         .facts
         .validate_create_target(
-            crate::commit::model::OperationToken::from_mutation(dispatch_operation_id),
+            crate::commit::model::OperationToken::from_mutation(request_operation_id),
             ident,
             prepared.staged.table.metadata().uuid(),
             prepared.staged.table.metadata().location(),

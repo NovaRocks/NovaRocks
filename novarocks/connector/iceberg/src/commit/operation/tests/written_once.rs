@@ -47,7 +47,7 @@ async fn compact_stage_is_claimed_once_and_its_original_receipts_are_released() 
 }
 
 #[tokio::test]
-async fn undispatched_cleanup_releases_unclaimed_compact_inputs() {
+async fn unsent_cleanup_releases_unclaimed_compact_inputs() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V2);
     let live = install_appends(&fixture, &metadata, 4);
@@ -99,7 +99,7 @@ async fn wrong_compact_coverage_refuses_before_building_the_publication_list() {
             .await
             .unwrap_err();
         assert_eq!(
-            crate::commit::attempt::before_dispatch_failure(&error).kind(),
+            crate::commit::attempt::before_send_failure(&error).kind(),
             novarocks_connector_api::connector::ConnectorMutationFailureKind::Internal
         );
         assert_eq!(live.load(Ordering::SeqCst), 0);

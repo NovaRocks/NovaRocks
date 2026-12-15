@@ -520,7 +520,7 @@ pub(crate) struct AdmittedMvPublication {
     management: ManagementEntranceObligation,
     admission: ConnectorDocumentManagementAdmission,
     /// The exact target and incarnation this publication took responsibility
-    /// under, so the responsibility it dispatches cannot name another.
+    /// under, so the responsibility it registers cannot name another.
     managed_target: ManagedMvTarget,
     incarnation: ProcessIncarnation,
     /// The exact D/L generation the entrance admitted this publication
@@ -734,19 +734,19 @@ impl AdmittedMvPublication {
     /// is the moment after which nobody can say the effect did not happen.
     /// Until then a failed statement leaves the target untouched and still
     /// admitting; afterwards every path must reach an explicit terminal.
-    pub(crate) fn mark_dispatched(
+    pub(crate) fn mark_send_possible(
         &mut self,
         publication_id: LakePublicationId,
     ) -> Result<(), String> {
         self.management
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes(publication_id.to_bytes()),
                 self.managed_target.clone(),
                 self.incarnation.clone(),
                 EffectScope::CATALOG_COMMIT,
                 now_management_timestamp()?,
             ))
-            .map_err(|error| format!("dispatch the MV publication effect: {error:?}"))
+            .map_err(|error| format!("register possible MV publication: {error:?}"))
     }
 
     fn publication_binding(&self) -> &novarocks_mv::persistence::codec::BindingDocument {
@@ -898,8 +898,8 @@ impl AdmittedMvPublication {
         Ok((documents, refresh_state))
     }
 
-    /// Close either the local admission or the dispatched publication with
-    /// its actual outcome. A pre-dispatch refusal owns no external effect.
+    /// Close either the local admission or the possible publication with
+    /// its actual outcome. A local refusal before registration owns no external effect.
     pub(crate) fn record_unknown_publication(
         self,
         publication_id: LakePublicationId,
@@ -1052,11 +1052,11 @@ impl AdmittedMvDataPublication {
 
     /// Take responsibility for this publication's commit, immediately before
     /// the provider call that performs it.
-    pub(crate) fn mark_dispatched(
+    pub(crate) fn mark_send_possible(
         &mut self,
         publication_id: LakePublicationId,
     ) -> Result<(), String> {
-        self.publication.mark_dispatched(publication_id)
+        self.publication.mark_send_possible(publication_id)
     }
 
     pub(crate) async fn recheck_current_dependencies_async(
@@ -1576,7 +1576,7 @@ mod tests {
             .unwrap();
         let receiving = MvPublicationAdmissionReceiving::new();
         receiving.claim().unwrap();
-        // Exercise lease custody using a real, undispatched entrance turn;
+        // Exercise lease custody using a real, unstarted entrance turn;
         // this does not fabricate a publication admission or installed Current.
         receiving.body.lock().unwrap().management = Some(granted);
         let failure = MvApplicationError::from_connector(

@@ -242,6 +242,12 @@ impl WriterActor {
             .with_context(|| format!("cancel original writer query {}", self.client_query_id))
     }
 
+    pub(super) fn finish_invocations(&self, context: &mut ScenarioContext) -> Result<usize> {
+        context
+            .handle()
+            .statement_finish_invocations(&self.observation, self.deadline)
+    }
+
     /// Every known success/failure path settles the same original actor. Public
     /// cancellation and cluster shutdown are failure-only cleanup, never new admission.
     pub fn settle(

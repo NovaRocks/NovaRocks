@@ -530,9 +530,9 @@ pub struct FullKeyedDocumentView {
     pub diagnostics: Vec<String>,
     pub token: FullObservationToken,
 }
-/// The exact opaque snapshot record frame authored by a managed dispatch.
+/// The exact opaque snapshot record frame authored by a managed send.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedDispatchRecord {
+pub struct KeyedSendRecord {
     pub owner: String,
     pub name: String,
     pub envelope: Bytes,
@@ -540,7 +540,7 @@ pub struct KeyedDispatchRecord {
 
 /// The non-receipt snapshot selected alongside the final append.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedDispatchDeleteStage {
+pub struct KeyedSendDeleteStage {
     pub snapshot: i64,
     pub witness: String,
 }
@@ -548,11 +548,11 @@ pub struct KeyedDispatchDeleteStage {
 /// The original operation and group. Individual snapshot IDs do not prove
 /// publication. The sealed record or stage witness must also be observed.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedSnapshotDispatch {
+pub struct KeyedSnapshotSend {
     pub target: ConnectorTableObjectId,
     pub operation_id: crate::connector::ConnectorMutationOperationId,
-    pub delete_stage: Option<KeyedDispatchDeleteStage>,
-    pub records: Vec<KeyedDispatchRecord>,
+    pub delete_stage: Option<KeyedSendDeleteStage>,
+    pub records: Vec<KeyedSendRecord>,
     pub repartition_effect: Option<String>,
     pub refresh_state_digest: Option<[u8; 32]>,
 }
@@ -571,7 +571,7 @@ pub enum UnknownCommitIdentity {
         name: String,
         bytes: Bytes,
     },
-    SnapshotDispatch(Box<KeyedSnapshotDispatch>),
+    SnapshotSend(Box<KeyedSnapshotSend>),
     None,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]

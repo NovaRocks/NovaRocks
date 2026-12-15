@@ -2301,7 +2301,7 @@ mod metadata_log_tests {
     use super::*;
     use crate::catalog::transaction::MetadataPredecessorObservation;
     use crate::rest_protocol::evidence::{
-        AttributionExpectation, BodyRead, DispatchStage, RestEvidence, classify,
+        AttributionExpectation, BodyRead, RestEvidence, RestSendStage, classify,
     };
     use crate::rest_protocol::json::scan_complete;
 
@@ -2331,7 +2331,7 @@ mod metadata_log_tests {
         );
         let expect = AttributionExpectation::table_commit(uuid::Uuid::nil(), None).unwrap();
         let evidence = classify(
-            &DispatchStage::Status {
+            &RestSendStage::Status {
                 code: 200,
                 header_names: vec![],
             },
@@ -2370,7 +2370,7 @@ mod metadata_log_tests {
             let expect = AttributionExpectation::table_commit(uuid::Uuid::nil(), None).unwrap();
             assert!(matches!(
                 classify(
-                    &DispatchStage::Status {
+                    &RestSendStage::Status {
                         code: 200,
                         header_names: vec![]
                     },

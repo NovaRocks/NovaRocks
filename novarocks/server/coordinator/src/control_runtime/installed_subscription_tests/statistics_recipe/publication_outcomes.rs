@@ -46,7 +46,7 @@ pub(crate) enum PublicationOutcomeCase {
 #[derive(Default)]
 struct Observation {
     prepares: AtomicUsize,
-    dispatches: AtomicUsize,
+    finish_calls: AtomicUsize,
     finishes: AtomicUsize,
     closes: AtomicUsize,
     disposed: AtomicBool,
@@ -97,12 +97,12 @@ impl AsyncStatisticsCollectionSession for Session {
         Box::pin(async move {
             assert!(self.artifacts.is_some());
             assert_eq!(
-                self.observation.dispatches.fetch_add(1, Ordering::AcqRel),
+                self.observation.finish_calls.fetch_add(1, Ordering::AcqRel),
                 0
             );
             self.finish_gate
                 .take()
-                .expect("same first dispatch")
+                .expect("same first finish call")
                 .await
                 .unwrap();
             assert_eq!(self.observation.finishes.fetch_add(1, Ordering::AcqRel), 0);
@@ -274,7 +274,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
     run.publication_future = Some(run.publication.as_ref().unwrap().start(context.clone()));
     assert!(futures::poll!(run.publication_future.as_mut().unwrap().as_mut()).is_pending());
     assert_eq!(observation.prepares.load(Ordering::Acquire), 1);
-    assert_eq!(observation.dispatches.load(Ordering::Acquire), 1);
+    assert_eq!(observation.finish_calls.load(Ordering::Acquire), 1);
     assert_eq!(observation.finishes.load(Ordering::Acquire), 0);
     assert_eq!(observation.closes.load(Ordering::Acquire), 0);
     finish.send(()).unwrap();
@@ -367,7 +367,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
         Some(selected),
         "local disposal cannot rewrite the selected verdict"
     );
-    assert_eq!(observation.dispatches.load(Ordering::Acquire), 1);
+    assert_eq!(observation.finish_calls.load(Ordering::Acquire), 1);
     assert_eq!(observation.finishes.load(Ordering::Acquire), 1);
     assert_eq!(observation.closes.load(Ordering::Acquire), 1);
     run.ready = Some(original.take_ready().await);

@@ -207,7 +207,7 @@ async fn expired_bearer_uses_only_the_selected_renewal_grant() {
 }
 
 #[tokio::test]
-async fn disabled_refresh_and_unrenewable_expired_bearer_dispatch_nothing() {
+async fn disabled_refresh_and_unrenewable_expired_bearer_send_nothing() {
     let expired = bearer_jwt(1);
     let server = TestServer::start(Script::new());
     for (credential, refresh) in [(Some("secret"), Some(false)), (None, None)] {

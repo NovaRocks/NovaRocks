@@ -19,32 +19,32 @@
 //! Typed fault mechanisms isolate lifecycle rules; real catalog publication,
 //! artifact cleanup and actual-exit behavior have independent owner tests.
 use super::*;
-use crate::catalog::publication_dispatch::{
-    DispatchCompletion, PreparedCatalogDispatch, PreparedPublication,
+use crate::catalog::publication_send::{
+    CatalogSendCompletion, PreparedCatalogSend, PreparedPublication,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Fault {
-    evidence: DispatchEvidence,
+    evidence: CatalogSendEvidence,
     calls: Arc<AtomicUsize>,
 }
 #[async_trait]
-impl PreparedCatalogDispatch for Fault {
-    async fn dispatch_once(
+impl PreparedCatalogSend for Fault {
+    async fn send_once(
         self: Box<Self>,
         _: crate::catalog::publication::EvidenceContext,
-    ) -> DispatchCompletion {
+    ) -> CatalogSendCompletion {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        DispatchCompletion::evidence(self.evidence)
+        CatalogSendCompletion::evidence(self.evidence)
     }
 }
-fn applied() -> DispatchEvidence {
-    DispatchEvidence::Applied {
+fn applied() -> CatalogSendEvidence {
+    CatalogSendEvidence::Applied {
         proof: CommitProof::applied(Some(99)),
     }
 }
-fn rejected(kind: ConnectorMutationFailureKind) -> DispatchEvidence {
-    DispatchEvidence::Rejected {
+fn rejected(kind: ConnectorMutationFailureKind) -> CatalogSendEvidence {
+    CatalogSendEvidence::Rejected {
         failure: ConnectorMutationFailure::new(kind, "explicit adapter rejection"),
         observation: ProtocolObservation {
             adapter: "test-journal",
@@ -53,8 +53,8 @@ fn rejected(kind: ConnectorMutationFailureKind) -> DispatchEvidence {
         },
     }
 }
-fn unknown(kind: ConnectorMutationFailureKind) -> DispatchEvidence {
-    DispatchEvidence::Unknown {
+fn unknown(kind: ConnectorMutationFailureKind) -> CatalogSendEvidence {
+    CatalogSendEvidence::Unknown {
         failure: ConnectorMutationFailure::new(kind, "explicit inconclusive observation"),
         observation: ProtocolObservation {
             adapter: "test-journal",
@@ -66,7 +66,7 @@ fn unknown(kind: ConnectorMutationFailureKind) -> DispatchEvidence {
 async fn publish(
     journal: &PublicationJournal<String>,
     context: &ConnectorRequestContext,
-    evidence: DispatchEvidence,
+    evidence: CatalogSendEvidence,
     calls: Arc<AtomicUsize>,
 ) -> Result<JournalEntryRef> {
     journal
@@ -76,7 +76,7 @@ async fn publish(
             move |_, _, _| async move {
                 Ok(PreparedPublication::Mutation {
                     binding: None,
-                    dispatch: Box::new(Fault { evidence, calls }),
+                    send: Box::new(Fault { evidence, calls }),
                 })
             },
         )
@@ -124,7 +124,7 @@ async fn journal_advances_only_on_typed_adapter_evidence() {
     }
 }
 #[tokio::test]
-async fn success_commits_with_exactly_one_dispatch() {
+async fn success_commits_with_exactly_one_send() {
     let (journal, context) = super::tests::catalog_journal();
     let calls = Arc::new(AtomicUsize::new(0));
     let entry = publish(&journal, &context, applied(), Arc::clone(&calls))
@@ -137,7 +137,7 @@ async fn success_commits_with_exactly_one_dispatch() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn definite_rejection_remains_uncommitted_and_never_grants_a_second_dispatch() {
+async fn definite_rejection_remains_uncommitted_and_never_grants_a_second_send() {
     let (journal, context) = super::tests::catalog_journal();
     let calls = Arc::new(AtomicUsize::new(0));
     let entry = publish(
@@ -152,11 +152,11 @@ async fn definite_rejection_remains_uncommitted_and_never_grants_a_second_dispat
         matches!(journal.catalog_entry_outcome(entry),ExternalMutationOutcome::KnownUncommitted{failure,cleanup:ExternalMutationFinalization::Complete}
         if failure.kind()==ConnectorMutationFailureKind::Conflict)
     );
-    assert!(journal.claim_dispatch().is_err());
+    assert!(journal.claim_send().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn definite_conflict_retry_requires_a_fresh_one_dispatch_entry() {
+async fn definite_conflict_retry_requires_a_fresh_one_send_entry() {
     let (journal, context) = super::tests::catalog_journal();
     let calls = Arc::new(AtomicUsize::new(0));
     let first = publish(
@@ -214,7 +214,7 @@ async fn lost_response_closes_mutation_authority() {
             .is_err()
     );
     assert!(journal.next_frontier().is_err());
-    assert!(journal.claim_dispatch().is_err());
+    assert!(journal.claim_send().is_err());
     assert!(matches!(
         journal.catalog_entry_outcome(entry),
         ExternalMutationOutcome::CommitUnknown { .. }
@@ -266,7 +266,7 @@ async fn adjudication_upgrades_only_on_exact_positive_evidence() {
     assert!(
         matches!(
             &state.entries[&entry.0].phase,
-            EntryPhase::Concluded(DispatchEvidence::Unknown { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. })
         ),
         "positive proof must preserve the original observation"
     );
@@ -301,9 +301,9 @@ async fn adjudication_is_refused_outside_the_unknown_state() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn abandoning_the_pre_dispatch_claim_releases_authority_without_dispatch() {
+async fn abandoning_the_pre_send_claim_releases_authority_without_send() {
     let (journal, _) = super::tests::catalog_journal();
-    let claim = journal.claim_dispatch().unwrap();
+    let claim = journal.claim_send().unwrap();
     drop(claim);
     assert!(matches!(
         journal.catalog_outcome(),
@@ -312,11 +312,11 @@ async fn abandoning_the_pre_dispatch_claim_releases_authority_without_dispatch()
             ..
         }
     ));
-    assert!(journal.claim_dispatch().is_err());
+    assert!(journal.claim_send().is_err());
     let entry = journal.current_entry().unwrap();
     assert!(matches!(
         &journal.state.lock().unwrap().entries[&entry.0].phase,
-        EntryPhase::Concluded(DispatchEvidence::NotDispatched { .. })
+        EntryPhase::Concluded(CatalogSendEvidence::NotSent { .. })
     ));
 }
 #[tokio::test]
@@ -326,7 +326,7 @@ async fn a_proven_commit_cannot_be_aborted_or_replaced_by_a_fresh_stage() {
     let entry = publish(&journal, &context, applied(), Arc::clone(&calls))
         .await
         .unwrap();
-    assert!(journal.claim_dispatch().is_err());
+    assert!(journal.claim_send().is_err());
     let fresh = journal.next_frontier().unwrap();
     assert!(fresh.current_entry().is_none());
     assert!(matches!(

@@ -22,12 +22,12 @@
 //! Two rules shape everything in this module.
 //!
 //! First, `Unsupported` is an admission result, not an error class. It is only
-//! constructible through [`CatalogUnsupported`], which no post-dispatch code
+//! constructible through [`CatalogUnsupported`], which no post-send code
 //! path can reach: once a request may have left this process the classifier
 //! can only produce `KnownUncommitted` or `CommitUnknown`. The zero-side-effect
 //! promise is therefore carried by the type, not by a comment.
 //!
-//! Second, a mutation error is classified by what it proves about *dispatch*,
+//! Second, a mutation error is classified by what it proves about *send*,
 //! never by whether it looks transient. The vendored catalog reports a lost or
 //! ambiguous response as `ErrorKind::Unexpected` with `retryable == true`; for
 //! a mutation that is precisely the state in which the request may already have
@@ -45,7 +45,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 /// A refusal proven to have produced no external side effect.
 ///
 /// Construction is deliberately restricted to admission paths. See the module
-/// comment: reaching this type after a request may have been dispatched would
+/// comment: reaching this type after a request may have been sent would
 /// break the contract it exists to encode.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CatalogUnsupported {
@@ -71,7 +71,7 @@ impl std::fmt::Display for CatalogUnsupported {
 }
 
 /// Bounded, provider-owned facts retained when a catalog request may have been
-/// dispatched but its outcome is not known.
+/// sent but its outcome is not known.
 ///
 /// This deliberately holds only lake-side identity. Connector identity
 /// (descriptor, incarnation, neutral operation id) belongs to the metadata
@@ -225,11 +225,11 @@ impl<T> CatalogOutcome<T> {
 /// Classify an error raised **before** the request could reach the catalog.
 ///
 /// Callers must only use this where the surrounding code proves nothing was
-/// dispatched — argument validation, local metadata construction, or an
+/// sent — argument validation, local metadata construction, or an
 /// admission check that runs ahead of any network or storage write.
 // No production caller yet: the wired paths build their own failures.
 #[allow(dead_code)]
-pub(crate) fn predispatch_failure(
+pub(crate) fn presend_failure(
     kind: ConnectorMutationFailureKind,
     message: impl Into<Arc<str>>,
 ) -> ConnectorMutationFailure {
@@ -268,8 +268,8 @@ pub(crate) fn read_error_kind(kind: crate::iceberg::ErrorKind) -> ConnectorError
     }
 }
 
-/// Map a preparation error whose caller already proves no dispatch occurred.
-/// This conversion grants no post-dispatch verdict or retry authority.
+/// Map a preparation error whose caller already proves no send occurred.
+/// This conversion grants no post-send verdict or retry authority.
 pub(crate) fn preparation_failure_kind(
     error: &crate::iceberg::Error,
 ) -> ConnectorMutationFailureKind {
@@ -293,7 +293,7 @@ pub(crate) fn preparation_failure_kind(
 #[cfg(test)]
 mod tests {
     //! Immutable outcome projections preserve typed protocol evidence and
-    //! cleanup boundaries. Dispatch-once and bridge failures are tested on the
+    //! cleanup boundaries. Send-once and bridge failures are tested on the
     //! actual publication journal, without an SDK error carrier.
     use super::*;
     use crate::iceberg::{Error as IcebergError, ErrorKind};
@@ -322,12 +322,12 @@ mod tests {
     }
 
     #[test]
-    fn typed_not_dispatched_and_server_rejection_permit_cleanup() {
-        use crate::rest_protocol::evidence::{NotDispatchedCause, NotWrittenCause, RestEvidence};
+    fn typed_not_sent_and_server_rejection_permit_cleanup() {
+        use crate::rest_protocol::evidence::{NotSentCause, NotWrittenCause, RestEvidence};
         for evidence in [
-            RestEvidence::NotDispatched {
+            RestEvidence::NotSent {
                 kind: ConnectorMutationFailureKind::Unavailable,
-                cause: NotDispatchedCause::NotWritten(NotWrittenCause::Connect),
+                cause: NotSentCause::NotWritten(NotWrittenCause::Connect),
             },
             RestEvidence::Rejected {
                 status: 401,
@@ -354,7 +354,7 @@ mod tests {
         use crate::rest_protocol::evidence::*;
         let original = CatalogCommitEvidence::for_target("db.t").with_commit_uuid("commit-uuid");
         let evidence = classify(
-            &DispatchStage::WrittenNoStatus(NoStatusCause::Closed),
+            &RestSendStage::WrittenNoStatus(NoStatusCause::Closed),
             BodyRead::NotRead,
             &AttributionExpectation::drop_table(),
         );
@@ -372,7 +372,7 @@ mod tests {
         use crate::rest_protocol::evidence::*;
         for status in [400, 404, 409, 500] {
             let evidence = classify(
-                &DispatchStage::Status {
+                &RestSendStage::Status {
                     code: status,
                     header_names: vec![],
                 },

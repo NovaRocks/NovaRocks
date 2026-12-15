@@ -502,7 +502,7 @@ enum CoreCtasCatalogActionKind {
 
 struct CoreCtasCatalogAction {
     kind: CoreCtasCatalogActionKind,
-    dispatched: AtomicBool,
+    call_started: AtomicBool,
 }
 
 impl CtasPreparedCatalogAction for CoreCtasCatalogAction {
@@ -512,13 +512,13 @@ impl CtasPreparedCatalogAction for CoreCtasCatalogAction {
 }
 
 impl CoreCtasCatalogAction {
-    fn begin_dispatch(&self) -> Result<(), CtasFailure> {
-        self.dispatched
+    fn begin_call(&self) -> Result<(), CtasFailure> {
+        self.call_started
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
             .map_err(|_| CtasFailure {
                 kind: CtasFailureKind::InvalidRequest,
-                message: "prepared CTAS catalog action has already been dispatched".into(),
+                message: "prepared CTAS catalog action has already been invoked".into(),
                 user_error: None,
             })
     }
@@ -1000,7 +1000,7 @@ impl CtasEngine for DmlExecutionKernel {
                     request: Box::new(request),
                     target_slot: Arc::clone(&source.target_session),
                 },
-                dispatched: AtomicBool::new(false),
+                call_started: AtomicBool::new(false),
             }),
         })
     }
@@ -1040,7 +1040,7 @@ impl CtasEngine for DmlExecutionKernel {
                     }),
                     request: Box::new(request),
                 },
-                dispatched: AtomicBool::new(false),
+                call_started: AtomicBool::new(false),
             }),
         })
     }
@@ -1563,7 +1563,7 @@ impl DmlExecutionKernel {
                 "CTAS catalog action is not a standard stage action",
             ));
         };
-        action.begin_dispatch()?;
+        action.begin_call()?;
         match preflight
             .staged_session
             .prepare_async(request.as_ref().clone(), &receiving.stage)
@@ -1631,8 +1631,8 @@ impl DmlExecutionKernel {
                 "CTAS catalog action is not a standard publish action",
             ));
         };
-        // This is the once-call guard, not evidence of external dispatch.
-        action.begin_dispatch()?;
+        // This is the once-call guard, not evidence of an external send.
+        action.begin_call()?;
         let execution = match target
             .staged_session
             .begin_publish_original(request.as_ref().clone(), &receiving.publication_original)
@@ -1640,7 +1640,7 @@ impl DmlExecutionKernel {
             Ok(execution) => execution,
             Err(error) => {
                 // This exact factory is pure validation/construction, with no
-                // F or dispatch. Do not infer this fact from an empty observer.
+                // F or send. Do not infer this fact from an empty observer.
                 receiving
                     .publication_factory_refused
                     .store(true, Ordering::Release);
@@ -2271,12 +2271,9 @@ impl GovernedCtasControlReceiving {
         self.publication_factory_refused.load(Ordering::Acquire)
     }
 
-    pub(crate) fn publication_confirmed_not_dispatched(&self) -> bool {
+    pub(crate) fn publication_confirmed_not_sent(&self) -> bool {
         self.publication_factory_refused()
-            || self
-                .publication_original
-                .observation()
-                .confirmed_not_dispatched()
+            || self.publication_original.observation().confirmed_not_sent()
     }
     fn receive_publication_raw(&self) {
         if let Some(raw) = self.publication_original.observation().raw_outcome() {

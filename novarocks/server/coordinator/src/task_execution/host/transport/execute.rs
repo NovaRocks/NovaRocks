@@ -102,7 +102,7 @@ pub(crate) async fn send_operations_in(
         unreachable!("only ready instances pass the handoff")
     };
     let call = async {
-        let mut grpc = client.grpc_for_dispatch(reserved, &acquired, method, expires_at, || {
+        let mut grpc = client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);
             }

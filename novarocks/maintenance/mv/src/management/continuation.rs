@@ -19,7 +19,7 @@
 //!
 //! A management entrance that has lost the outcome of an effect stays closed,
 //! and nothing inside this process can reopen it: only evidence that the old
-//! dispatch can no longer land is admissible, and that evidence comes from
+//! send can no longer land is admissible, and that evidence comes from
 //! outside. This module is the one place that turns such evidence into a
 //! readmission, and the one place that reports why a target is closed.
 //!
@@ -115,9 +115,9 @@ impl RemoteEffectPolicy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvUnsettledEffectStatus {
     pub effect: super::EffectIdentity,
-    pub dispatching_incarnation: ProcessIncarnation,
+    pub originating_incarnation: ProcessIncarnation,
     pub scope: EffectScope,
-    pub last_possible_dispatch_at: ManagementTimestamp,
+    pub last_possible_send_at: ManagementTimestamp,
     pub mode: ReadmissionMode,
 }
 
@@ -209,9 +209,9 @@ impl ManagementContinuationService {
                 let responsibility = effect.responsibility();
                 MvUnsettledEffectStatus {
                     effect: responsibility.identity(),
-                    dispatching_incarnation: responsibility.dispatching_incarnation().clone(),
+                    originating_incarnation: responsibility.originating_incarnation().clone(),
                     scope: responsibility.scope(),
-                    last_possible_dispatch_at: responsibility.last_possible_dispatch_at(),
+                    last_possible_send_at: responsibility.last_possible_send_at(),
                     mode: self.policy.mode_for(responsibility.scope()),
                 }
             })
@@ -244,7 +244,7 @@ impl ManagementContinuationService {
     ///
     /// One statement, one challenge, and every effect it covers: an operator
     /// declares a fact about a writer, not about an effect identity they have
-    /// no way to know. An effect dispatched by some other incarnation is not
+    /// no way to know. An effect potentially sent by some other incarnation is not
     /// covered by that fact, so the whole statement is refused rather than
     /// partially applied -- half a resumed target is a target whose remaining
     /// barrier nobody knows about.
@@ -261,7 +261,7 @@ impl ManagementContinuationService {
             return Err(ReadmissionError::ManualMode);
         }
         if unsettled.iter().any(|effect| {
-            *effect.responsibility().dispatching_incarnation() != declaration.old_incarnation
+            *effect.responsibility().originating_incarnation() != declaration.old_incarnation
         }) {
             return Err(ReadmissionError::IncarnationMismatch);
         }
@@ -296,7 +296,7 @@ impl ManagementContinuationService {
     /// startup isolation statement.
     ///
     /// The statement says when the old writer stopped being able to act; the
-    /// configured remote-effect guarantee says how long after that a dispatch
+    /// configured remote-effect guarantee says how long after that a send
     /// could still land. Only both together retire a barrier, which is why a
     /// deployment without a guarantee stays operator-only however confident
     /// its statement is.
@@ -314,7 +314,7 @@ impl ManagementContinuationService {
         let mut permits = Vec::with_capacity(unsettled.len());
         for effect in &unsettled {
             let responsibility = effect.responsibility();
-            let incarnation = responsibility.dispatching_incarnation();
+            let incarnation = responsibility.originating_incarnation();
             // One statement covers one writer. A target holding effects from
             // two incarnations is not something a single isolation claim can
             // speak for, and settling half of it would leave a barrier nobody
@@ -361,7 +361,7 @@ impl ManagementContinuationService {
     }
 
     /// Continue one unresolved effect on an operator's declaration that the
-    /// old dispatch has been isolated and can no longer land.
+    /// old send has been isolated and can no longer land.
     ///
     /// The declaration does not decide what the effect did. It only permits
     /// the exact re-observation that will find out, which is why a permit that
@@ -455,7 +455,7 @@ fn required_evidence(unsettled: &[MvUnsettledEffectStatus]) -> String {
         return "the guaranteed remote lifetime of each unresolved effect has elapsed".to_string();
     }
     format!(
-        "an operator statement that the dispatching incarnation is isolated and its {operator_only} \
+        "an operator statement that the originating incarnation is isolated and its {operator_only} \
          unresolved effect(s) can no longer land"
     )
 }

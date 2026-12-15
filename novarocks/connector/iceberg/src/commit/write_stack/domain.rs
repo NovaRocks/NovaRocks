@@ -2318,8 +2318,8 @@ struct IcebergWritePublication {
     journal: crate::commit::attempt::observation::PublicationJournal<
         novarocks_connector_api::connector::ConnectorWriteReceipt,
     >,
-    // Rejection can precede the first dispatch entry. Preserve its actual
-    // report here; reports after dispatch stay in the SAME original journal.
+    // Rejection can precede the first send entry. Preserve its actual
+    // report here; reports after send stay in the SAME original journal.
     early_cleanup: Option<crate::commit::model::IcebergCleanupReport>,
     // The same positive entry's finite context, received before necessary
     // awaits. It is neither a new grant nor a restartable deadline.
@@ -2655,7 +2655,7 @@ impl IcebergWriteCommitSession {
         let target_ref = self.table.target_ref();
         // A private aggregate write may finish without changing state when its
         // original computation produces no rows. Check its retained snapshot
-        // here. A dispatched write still asserts the original main parent.
+        // here. A sent write still asserts the original main parent.
         let source = match fixed_state_head.flatten() {
             Some(snapshot_id) => metadata.snapshot_by_id(snapshot_id),
             None => metadata.snapshot_for_ref(target_ref),
@@ -3273,7 +3273,7 @@ impl IcebergWriteCommitSession {
         Ok((observed, Some(std::mem::take(&mut progress.receiving))))
     }
 
-    /// Refuse the claimed finish before an operation can dispatch. A competing
+    /// Refuse the claimed finish before an operation can send. A competing
     /// abort sees a retained inventory until the finish author settles cleanup.
     pub(crate) fn reject_claimed_finish(
         &self,

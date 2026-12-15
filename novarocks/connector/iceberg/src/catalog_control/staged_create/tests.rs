@@ -867,7 +867,7 @@ fn an_attributed_stage_with_unusable_full_metadata_preserves_applied_and_refuses
             ExternalMutationFinalization::Failed(_)
         ));
         let descriptor = stage.journal.entry_descriptor(entry).unwrap();
-        assert!(descriptor.first_dispatch_ms.is_some());
+        assert!(descriptor.first_send_started_ms.is_some());
         let body: serde_json::Value = serde_json::from_slice(&descriptor.request).unwrap();
         assert_eq!(body["stage-create"], true);
     }
@@ -1290,7 +1290,7 @@ fn ordinary_typed_ctas_preserves_pre_source_and_bound_schema_failures() {
         }
         .unwrap();
         let ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure } = outcome else {
-            panic!("missing real output source cannot dispatch a stage");
+            panic!("missing real output source cannot send a stage");
         };
         let marker =
             InvalidTableProperty::from_connector_error(failure.connector_source().unwrap())
@@ -1492,7 +1492,7 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
         }
         .unwrap();
         let ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure } = outcome else {
-            panic!("A JSON output column must fail before dispatch");
+            panic!("A JSON output column must fail before send");
         };
         assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
         assert!(failure.message().contains("column id.element"));
@@ -1508,7 +1508,7 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
         }
         .unwrap();
         let ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure } = outcome else {
-            panic!("An invisible partition field must fail before dispatch");
+            panic!("An invisible partition field must fail before send");
         };
         let property =
             InvalidTableProperty::from_connector_error(failure.connector_source().unwrap())

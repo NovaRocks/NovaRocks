@@ -86,6 +86,7 @@ pub(crate) struct StatementObservationResponse {
     pub attempt_id: Option<u64>,
     pub snapshot: Option<serde_json::Value>,
     pub root_status: Option<StatementRootStatusResponse>,
+    pub finish_invocations: Option<usize>,
 }
 
 /// Scalar facts copied only by the original attempt's root-status author.
@@ -135,6 +136,7 @@ struct StatementObserver {
     execution: Option<QueryExecutionId>,
     snapshot: Option<Box<QueryLifecycleConvergenceSnapshot>>,
     root_status: Option<StatementRootStatusObservation>,
+    finish_invocations: Option<usize>,
 }
 
 #[derive(Default)]
@@ -206,6 +208,7 @@ impl StatementObservers {
                 execution: None,
                 snapshot: None,
                 root_status: None,
+                finish_invocations: None,
             },
         );
         Ok(())
@@ -370,6 +373,7 @@ impl StatementObservers {
             query_local_sequence: attribution.map(|attribution| attribution.sequence().get()),
             attempt_id: run.execution.map(|execution| execution.attempt_id().get()),
             snapshot,
+            finish_invocations: run.finish_invocations,
             root_status: run.root_status.map(|fact| {
                 let execution = fact.root.query_execution_id();
                 StatementRootStatusResponse {
@@ -922,6 +926,20 @@ impl StatementObservationHandle {
             request.consumed(),
             installed,
         );
+    }
+
+    /// The bound statement copies the original write session's count at settlement.
+    pub(crate) fn observe_finish_invocations(&self, count: usize) {
+        let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Ok(mut state) = owner.state.lock()
+            && owner.active(&mut state)
+            && let Some(run) = state.run_mut(self)
+            && run.statement.is_some()
+        {
+            run.finish_invocations.get_or_insert(count);
+        }
     }
 
     pub(crate) fn bind_attempt(&self, execution: QueryExecutionId) {
@@ -2059,8 +2077,16 @@ mod session_owner_tests {
             .bind_statement(first.token(), "SELECT 1")
             .unwrap()
             .unwrap();
+        assert_eq!(
+            fixture.owner.peek("reused").unwrap().finish_invocations,
+            None
+        );
+        old_handle.observe_finish_invocations(0);
         first.finish();
-        fixture.owner.drain("reused").unwrap();
+        assert_eq!(
+            fixture.owner.drain("reused").unwrap().finish_invocations,
+            Some(0)
+        );
         assert!(old_handle.statement_target().is_none());
         drop(original);
         let replacement = fixture.arm_session("reused", "SELECT 2");
@@ -2078,8 +2104,17 @@ mod session_owner_tests {
             Some(("reused".into(), next.token()))
         );
         assert_ne!(next.token().session(), original_session);
+        old_handle.observe_finish_invocations(0);
+        assert_eq!(
+            fixture.owner.peek("reused").unwrap().finish_invocations,
+            None
+        );
+        new_handle.observe_finish_invocations(1);
         next.finish();
-        fixture.owner.drain("reused").unwrap();
+        assert_eq!(
+            fixture.owner.drain("reused").unwrap().finish_invocations,
+            Some(1)
+        );
         assert_eq!(
             fixture
                 .role

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Verifies the atomic INSERT requirements and pre-dispatch identity checks.
+//! Verifies the atomic INSERT requirements and pre-send identity checks.
 
 use super::*;
 use crate::commit::model::CommitProtocol;
@@ -75,7 +75,7 @@ async fn insert_does_not_assert_the_writer_schema() {
     let publisher = ControlledPublisher::new(
         &fixture,
         original,
-        Dispatch::UpdateBeforeRequirements(Box::new(altered)),
+        SendScenario::UpdateBeforeRequirements(Box::new(altered)),
     );
 
     let report = run(
@@ -138,7 +138,7 @@ async fn insert_rechecks_default_spec_after_an_atomic_conflict() {
     let publisher = ControlledPublisher::new(
         &fixture,
         original,
-        Dispatch::UpdateBeforeRequirements(Box::new(evolved)),
+        SendScenario::UpdateBeforeRequirements(Box::new(evolved)),
     );
 
     let report = run(
@@ -191,7 +191,7 @@ async fn insert_classifies_contention_and_replacement() {
         let publisher = ControlledPublisher::new(
             &fixture,
             original,
-            Dispatch::ConflictThen(Box::new(concurrent)),
+            SendScenario::ConflictThen(Box::new(concurrent)),
         );
 
         let report = run(
@@ -216,11 +216,11 @@ async fn insert_classifies_contention_and_replacement() {
 }
 
 #[tokio::test]
-async fn insert_rejects_a_missing_target_without_dispatch() {
+async fn insert_rejects_a_missing_target_without_send() {
     let fixture = Fixture::new();
     let original = fixture.metadata(FormatVersion::V2);
     let intent = insert_intent(&fixture, &original);
-    let mut publisher = ControlledPublisher::new(&fixture, original, Dispatch::Commit);
+    let mut publisher = ControlledPublisher::new(&fixture, original, SendScenario::Commit);
     publisher.missing_target = true;
 
     let report = run(

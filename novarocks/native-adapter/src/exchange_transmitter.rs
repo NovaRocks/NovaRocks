@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use novarocks_execution::runtime::task::io::ExchangeFrameTransmitter;
 #[cfg(novarocks_dev_controls)]
-use novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestPhase;
+use novarocks_execution::runtime::task::io::exchange::ExchangeSendTestPhase;
 use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
 #[cfg(test)]
@@ -95,13 +95,13 @@ impl GrpcExchangeFrameTransmitter {
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
-        self.claim_dispatch_probe(
+        self.claim_send_probe(
             stream,
             QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
         )
     }
 
-    fn claim_dispatch_probe(
+    fn claim_send_probe(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         kind: QueryLifecycleFaultKind,
@@ -132,7 +132,7 @@ impl GrpcExchangeFrameTransmitter {
     }
 
     /// The selected probe waits inside its original RPC Data Unit call.
-    /// The earlier pre-dispatch control still owns strict-delivery scenarios.
+    /// The earlier pre-send control still owns strict-delivery scenarios.
     fn selected_probe_call_hold(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
@@ -264,7 +264,7 @@ fn spawn_exchange_call(
         None => build(),
     };
     // The original call retains its captures. Tokio's shared scheduling
-    // storage follows the process service that dispatches the call.
+    // storage follows the process service that sends the call.
     let spawn = || runtime.handle().spawn(call);
     match (runtime.transport_memory_observation(), observation) {
         (Some(owner), _) => owner.run_service(spawn),
@@ -274,7 +274,7 @@ fn spawn_exchange_call(
 }
 
 #[cfg(novarocks_dev_controls)]
-struct RpcDispatchTestHold {
+struct RpcSendTestHold {
     runtime: WorkerDataRuntime,
     scope: crate::test_controls::RpcFaultClaim,
     observer: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
@@ -282,9 +282,7 @@ struct RpcDispatchTestHold {
 }
 
 #[cfg(novarocks_dev_controls)]
-impl novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold
-    for RpcDispatchTestHold
-{
+impl novarocks_execution::runtime::task::io::exchange::ExchangeSendTestHold for RpcSendTestHold {
     fn run(
         self: Box<Self>,
         stop: CancellationToken,
@@ -344,12 +342,12 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_hold(
+    fn test_send_hold(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
-        phase: ExchangeDispatchTestPhase,
+        phase: ExchangeSendTestPhase,
     ) -> Result<
-        Option<Box<dyn novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold>>,
+        Option<Box<dyn novarocks_execution::runtime::task::io::exchange::ExchangeSendTestHold>>,
         novarocks_execution_types::failure::FailureFact,
     > {
         let control_failure = |_| {
@@ -359,20 +357,20 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             )
         };
         let kind = match phase {
-            ExchangeDispatchTestPhase::BeforeDemand => {
+            ExchangeSendTestPhase::BeforeDemand => {
                 QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold
             }
-            ExchangeDispatchTestPhase::AfterCredit => {
+            ExchangeSendTestPhase::AfterCredit => {
                 QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold
             }
         };
         let Some(scope) = self
-            .claim_dispatch_probe(stream, kind)
+            .claim_send_probe(stream, kind)
             .map_err(control_failure)?
         else {
             return Ok(None);
         };
-        if matches!(phase, ExchangeDispatchTestPhase::AfterCredit)
+        if matches!(phase, ExchangeSendTestPhase::AfterCredit)
             && Self::probe_selector(&scope)
                 .map_err(control_failure)?
                 .is_some()
@@ -381,7 +379,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         }
         let observer = self.probe_observer(stream).map_err(control_failure)?;
         scope.record_hit().map_err(control_failure)?;
-        Ok(Some(Box::new(RpcDispatchTestHold {
+        Ok(Some(Box::new(RpcSendTestHold {
             runtime: self.runtime.clone(),
             scope,
             observer,
@@ -390,13 +388,13 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_backlog_sealed(
+    fn test_send_backlog_sealed(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         retained_units: usize,
         retained_wire_bytes: usize,
     ) {
-        let Ok(Some(_scope)) = self.claim_dispatch_probe(
+        let Ok(Some(_scope)) = self.claim_send_probe(
             stream,
             QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
         ) else {
@@ -472,7 +470,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 first: first.range.sequence,
                 last: last.range.sequence,
             };
-        // Keep the original pre-dispatch binding check: a conflicting
+        // Keep the original pre-send binding check: a conflicting
         // observation scope still refuses this request before any I/O.
         #[cfg(novarocks_dev_controls)]
         let observer = match self.probe_observer(stream) {
@@ -1320,7 +1318,7 @@ pub(crate) mod tests {
         assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
         accepted.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).unwrap();
         // Use the existing RPC client's H2 request barrier: a connected
-        // socket alone would still permit pre-dispatch cancellation.
+        // socket alone would still permit pre-send cancellation.
         loop {
             let mut header = [0; 9];
             accepted.read_exact(&mut header).unwrap();

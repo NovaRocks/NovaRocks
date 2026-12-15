@@ -34,7 +34,7 @@ use novarocks_state_store::{
 };
 
 use super::evidence::{
-    DispatchGuard, SqliteCommitEvidence, attempt_key, release_witnessed_evidence,
+    CommitLivenessGuard, SqliteCommitEvidence, attempt_key, release_witnessed_evidence,
 };
 use super::metrics::{StateStoreMetrics, StateStoreOperation, StateStoreOutcome};
 use super::{SqliteStateStore, open_connection, schema};
@@ -261,9 +261,9 @@ impl SqliteStateStore {
         let owner = match result {
             Ok(owner) => owner,
             Err(error) => {
-                // Nothing was dispatched, so the attempt is provably free of
+                // No write was possible, so the attempt is provably free of
                 // write effect rather than left in doubt.
-                let _ = attempt.cancel_before_dispatch();
+                let _ = attempt.cancel_before_write();
                 return Err(error);
             }
         };
@@ -476,10 +476,10 @@ impl SqliteWriteTransaction {
     pub(super) async fn abort(mut self) -> Result<(), StateStoreError> {
         let owner = self.take_owner()?;
         let result = run_operation(&owner, rollback).await;
-        // An abort never dispatches and never writes, so the attempt is closed
+        // An abort never writes, so the attempt is closed
         // as provably effect-free rather than settled from evidence there is
         // none of.
-        self.cancel_attempt_before_dispatch();
+        self.cancel_attempt_before_write();
         result
     }
 
@@ -505,22 +505,22 @@ impl SqliteWriteTransaction {
                 return outcome;
             }
         };
-        let outcome = self.commit_dispatched(owner).await;
+        let outcome = self.commit_on_worker(owner).await;
         self.publish_witnessed_outcome(&outcome).await;
         outcome
     }
 
-    async fn commit_dispatched(&mut self, owner: TxnOwner) -> CommitOutcome {
+    async fn commit_on_worker(&mut self, owner: TxnOwner) -> CommitOutcome {
         let attempt = self.attempt.id();
-        // Liveness is registered before the attempt is marked dispatched, so an
-        // observer can never catch a dispatched attempt this provider holds no
+        // Liveness is registered before the write is marked possible, so an
+        // observer can never catch a possible write this provider holds no
         // liveness record for and read that absence as a denial.
-        let guard = self.evidence.register_dispatch(attempt);
+        let guard = self.evidence.register_commit_liveness(attempt);
         // Marked before the worker exists rather than before COMMIT: from here
         // on, every statement the worker may run is one that could leave a
         // trace a later reader would see.
-        if let Err(error) = self.attempt.mark_dispatched() {
-            self.evidence.forget_dispatch(attempt);
+        if let Err(error) = self.attempt.mark_write_possible() {
+            self.evidence.forget_commit_liveness(attempt);
             schedule_rollback(owner);
             return CommitOutcome::DefiniteFailure(error);
         }
@@ -535,7 +535,7 @@ impl SqliteWriteTransaction {
             // stopped touching the database. It happens on the ordinary return
             // and on an unwinding panic alike, which is why nothing else is
             // allowed to set that flag.
-            let _dispatch: DispatchGuard = guard;
+            let _commit_liveness: CommitLivenessGuard = guard;
             #[cfg(test)]
             {
                 test_hooks.pause_commit_before_apply();
@@ -624,9 +624,9 @@ impl SqliteWriteTransaction {
     }
 
     /// Records that this attempt never reached storage.
-    fn cancel_attempt_before_dispatch(&self) {
-        if let Err(error) = self.attempt.cancel_before_dispatch() {
-            log::warn!("SQLite could not close an undispatched write attempt: {error}");
+    fn cancel_attempt_before_write(&self) {
+        if let Err(error) = self.attempt.cancel_before_write() {
+            log::warn!("SQLite could not close a reserved write attempt: {error}");
         }
     }
 
@@ -644,11 +644,9 @@ impl Drop for SqliteWriteTransaction {
         if let Some(owner) = self.owner.take() {
             schedule_rollback(owner);
         }
-        // Never dispatched: provably free of write effect, and saying so is
-        // what lets the supervisor reclaim the slot. If it was dispatched this
-        // call fails and is ignored -- an abandoned dispatch is decided by
-        // evidence, not by the handle going away.
-        let _ = self.attempt.cancel_before_dispatch();
+        // Close a reserved attempt so the supervisor can reclaim the slot.
+        // Once a write is possible only evidence can decide the outcome.
+        let _ = self.attempt.cancel_before_write();
     }
 }
 
@@ -1890,7 +1888,7 @@ mod tests {
             }
         })
         .await
-        .expect("a dispatched attempt must reach a terminal state")
+        .expect("an attempt marked WritePossible must reach a terminal state")
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2003,7 +2001,7 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.kind(), StateStoreErrorKind::LimitExceeded);
-        // Refused before dispatch, so the attempt is proven effect-free rather
+        // Refused before a write is possible, so the attempt is proven effect-free rather
         // than left in doubt.
         assert_eq!(
             observation.outcome().await.expect("verdict"),
@@ -2443,7 +2441,7 @@ mod tests {
         let id = attempt.id();
         let evidence = Arc::clone(&store.evidence);
 
-        // Never dispatched: this provider knows nothing and may claim nothing.
+        // Still reserved: this provider knows nothing and may claim nothing.
         assert_eq!(
             InDoubtAdjudicator::adjudicate(evidence.as_ref(), id)
                 .await
@@ -2470,7 +2468,7 @@ mod tests {
                 .await
                 .expect("adjudicate aborted"),
             AttemptOutcome::Unresolved,
-            "an undispatched attempt is decided by the supervisor, not by a missing row"
+            "a reserved attempt is decided by the supervisor, not by a missing row"
         );
         assert_eq!(
             observation.outcome().await.expect("verdict"),

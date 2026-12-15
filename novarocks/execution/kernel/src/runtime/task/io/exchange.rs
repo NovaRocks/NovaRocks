@@ -15,7 +15,7 @@ pub struct ExchangeNormalCloseAccepted {
 
 /// Development-only hold of an original stream before the first offer.
 #[cfg(novarocks_dev_controls)]
-pub trait ExchangeDispatchTestHold: Send {
+pub trait ExchangeSendTestHold: Send {
     fn run(
         self: Box<Self>,
         stop: tokio_util::sync::CancellationToken,
@@ -26,7 +26,7 @@ pub trait ExchangeDispatchTestHold: Send {
 
 #[cfg(novarocks_dev_controls)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ExchangeDispatchTestPhase {
+pub enum ExchangeSendTestPhase {
     BeforeDemand,
     AfterCredit,
 }
@@ -47,7 +47,7 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         backlog: &super::exchange_unit::ExchangeBacklog,
     ) -> bool;
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_backlog_sealed(
+    fn test_send_backlog_sealed(
         &self,
         _stream: ExchangeStreamIdentity,
         _retained_units: usize,
@@ -55,12 +55,11 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
     ) {
     }
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_hold(
+    fn test_send_hold(
         &self,
         _stream: ExchangeStreamIdentity,
-        _phase: ExchangeDispatchTestPhase,
-    ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, novarocks_failure_types::FailureFact>
-    {
+        _phase: ExchangeSendTestPhase,
+    ) -> Result<Option<Box<dyn ExchangeSendTestHold>>, novarocks_failure_types::FailureFact> {
         Ok(None)
     }
     /// Observe only a successfully merged typed receiver close, regardless of

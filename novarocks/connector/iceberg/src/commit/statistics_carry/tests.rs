@@ -210,7 +210,7 @@ async fn statistics_carry_one_slot_retains_physical_copy_and_refreshes_registrat
     let publisher = ControlledPublisher::new(
         &fixture,
         base.clone(),
-        Dispatch::ConflictThen(Box::new(advanced)),
+        SendScenario::ConflictThen(Box::new(advanced)),
     );
     let (root, author) = author(usize::MAX);
     let preexisting = author.reserve_owned_bytes(127).unwrap();
@@ -275,7 +275,7 @@ async fn statistics_carry_one_slot_retains_physical_copy_and_refreshes_registrat
     };
     let reads = selected("statistics-read", &source.statistics_path);
     let writes = selected("write", &new.statistics_path);
-    let commits = selected("dispatch", "db.t");
+    let commits = selected("send", "db.t");
     assert_eq!((reads.len(), writes.len(), commits.len()), (1, 1, 2));
     assert!(reads[0] < writes[0] && writes[0] < commits[0]);
     let live = root.live.load(Ordering::SeqCst);
@@ -300,16 +300,16 @@ async fn statistics_carry_releases_known_failure_and_retains_unknown() {
             &fixture,
             base.clone(),
             if unknown {
-                Dispatch::Unknown
+                SendScenario::Unknown
             } else {
-                Dispatch::AlwaysConflict
+                SendScenario::AlwaysConflict
             },
         );
         let (_, author) = author(usize::MAX);
         let (report, _) = run_real(&fixture, &base, &publisher, &author).await;
         let requests = publisher.requests.lock().unwrap();
         let [request] = requests.as_slice() else {
-            panic!("one dispatch")
+            panic!("one send")
         };
         let output = requested_copy(request);
         assert!(file_path(&source.statistics_path).is_file());
@@ -351,7 +351,7 @@ async fn statistics_carry_skips_missing_source_and_rejects_corrupt_or_unpaid_cop
             }
             base = register(base, source);
         }
-        let publisher = ControlledPublisher::new(&fixture, base.clone(), Dispatch::Commit);
+        let publisher = ControlledPublisher::new(&fixture, base.clone(), SendScenario::Commit);
         let admission_limit = if source_present && !corrupt {
             let source = base
                 .statistics_for_snapshot(base.current_snapshot().unwrap().snapshot_id())
@@ -373,7 +373,7 @@ async fn statistics_carry_skips_missing_source_and_rejects_corrupt_or_unpaid_cop
         let requests = publisher.requests.lock().unwrap();
         if source_present {
             let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
-                panic!("expected a pre-dispatch refusal");
+                panic!("expected a pre-send refusal");
             };
             assert_eq!(
                 failure.kind(),
@@ -422,7 +422,7 @@ async fn statistics_carry_reconfirms_changed_source_or_refuses_bad_footer() {
         let publisher = ControlledPublisher::new(
             &fixture,
             base.clone(),
-            Dispatch::ConflictThen(Box::new(advanced)),
+            SendScenario::ConflictThen(Box::new(advanced)),
         );
         let (_, author) = author(usize::MAX);
         let (report, trace) = run_real(&fixture, &base, &publisher, &author).await;
@@ -440,7 +440,7 @@ async fn statistics_carry_reconfirms_changed_source_or_refuses_bad_footer() {
         );
         if corrupt_footer {
             let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
-                panic!("expected invalid footer to prevent the second dispatch");
+                panic!("expected invalid footer to prevent the second send");
             };
             assert_eq!(failure.kind(), ConnectorMutationFailureKind::CorruptData);
             assert_eq!(requests.len(), 1);
@@ -490,7 +490,7 @@ async fn statistics_carry_keeps_the_original_lz4_footer_frame() {
             blob_metadata: Vec::new(),
         },
     );
-    let publisher = ControlledPublisher::new(&fixture, base.clone(), Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base.clone(), SendScenario::Commit);
     let (_, author) = author(usize::MAX);
     let (report, _) = run_real(&fixture, &base, &publisher, &author).await;
     assert!(

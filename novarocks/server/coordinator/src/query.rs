@@ -885,8 +885,8 @@ type TypedCommandWorker = Pin<
     >,
 >;
 
-/// Runs a DML plan and its external-effect dispatch as distinct governed
-/// blocking edges. A successful plan is still pre-dispatch state, so the
+/// Runs a DML plan and its publication as distinct governed
+/// blocking edges. Planning does not start publication, so the
 /// second edge independently checks cancellation before it can cross the
 /// publication boundary.
 async fn execute_prepared_dml_statement<P, Prepare, Execute>(
@@ -2372,7 +2372,7 @@ mod tests {
             target,
             None,
         );
-        attempt.terminal_pre_dispatch_uncommitted().unwrap();
+        attempt.terminal_initial_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
         let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
         let error = crate::dml::error::DmlExecutionError::from_distributed(
@@ -2448,7 +2448,7 @@ mod tests {
             target,
             None,
         );
-        attempt.terminal_pre_dispatch_uncommitted().unwrap();
+        attempt.terminal_initial_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
         for raw in [
             LayoutResourceError::SourceModel,

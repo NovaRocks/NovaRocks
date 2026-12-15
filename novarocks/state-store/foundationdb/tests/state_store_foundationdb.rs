@@ -38,8 +38,8 @@ use novarocks_state_store_foundationdb::{
 use uuid::Uuid;
 
 use novarocks_state_store_testkit::conformance::{
-    self as state_store_conformance, FaultStateStoreFactory, PostDispatchControl,
-    PostDispatchController, PostDispatchScenario, StateStoreFactory, StateStoreFaultFixture,
+    self as state_store_conformance, FaultStateStoreFactory, InFlightCommitControl,
+    InFlightCommitController, InFlightCommitScenario, StateStoreFactory, StateStoreFaultFixture,
 };
 
 fn client_config() -> FoundationDbClientConfig {
@@ -763,65 +763,65 @@ fn conformance_fault_factory(
             let store = runtime
                 .open_store(conformance_store_config(), test_deadline())
                 .await?;
-            let controller: Arc<dyn PostDispatchController> =
-                Arc::new(FoundationDbPostDispatchController);
+            let controller: Arc<dyn InFlightCommitController> =
+                Arc::new(FoundationDbInFlightCommitController);
             Ok(StateStoreFaultFixture::new(store, controller))
         })
     })
 }
 
-struct FoundationDbPostDispatchController;
+struct FoundationDbInFlightCommitController;
 
 #[async_trait]
-impl PostDispatchController for FoundationDbPostDispatchController {
-    async fn arm(&self, scenario: PostDispatchScenario) -> Box<dyn PostDispatchControl> {
+impl InFlightCommitController for FoundationDbInFlightCommitController {
+    async fn arm(&self, scenario: InFlightCommitScenario) -> Box<dyn InFlightCommitControl> {
         let gate = match scenario {
-            PostDispatchScenario::CancelWaiterBeforeApply => {
+            InFlightCommitScenario::CancelWaiterBeforeApply => {
                 arm_next_foundationdb_commit(true, false, false)
             }
-            PostDispatchScenario::LoseCommittedResponse => {
+            InFlightCommitScenario::LoseCommittedResponse => {
                 arm_next_foundationdb_commit(false, true, true)
             }
         }
         .expect("arm real FoundationDB provider commit gate");
-        Box::new(FoundationDbPostDispatchControl { scenario, gate })
+        Box::new(FoundationDbInFlightCommitControl { scenario, gate })
     }
 }
 
-struct FoundationDbPostDispatchControl {
-    scenario: PostDispatchScenario,
+struct FoundationDbInFlightCommitControl {
+    scenario: InFlightCommitScenario,
     gate: FoundationDbCommitGateControl,
 }
 
 #[async_trait]
-impl PostDispatchControl for FoundationDbPostDispatchControl {
-    async fn wait_dispatched(&self) {
+impl InFlightCommitControl for FoundationDbInFlightCommitControl {
+    async fn wait_reached(&self) {
         match self.scenario {
-            PostDispatchScenario::CancelWaiterBeforeApply => self.gate.wait_pre().await,
-            PostDispatchScenario::LoseCommittedResponse => self.gate.wait_response().await,
+            InFlightCommitScenario::CancelWaiterBeforeApply => self.gate.wait_pre().await,
+            InFlightCommitScenario::LoseCommittedResponse => self.gate.wait_response().await,
         }
     }
 
     async fn wait_waiter_cancelled(&self) {
-        if self.scenario == PostDispatchScenario::CancelWaiterBeforeApply {
+        if self.scenario == InFlightCommitScenario::CancelWaiterBeforeApply {
             self.gate.wait_waiter_dropped().await;
         }
     }
 
     async fn allow_provider_progress(&self) {
-        if self.scenario == PostDispatchScenario::CancelWaiterBeforeApply {
+        if self.scenario == InFlightCommitScenario::CancelWaiterBeforeApply {
             self.gate.release_pre();
         }
     }
 
     async fn release_response(&self) {
-        if self.scenario == PostDispatchScenario::LoseCommittedResponse {
+        if self.scenario == InFlightCommitScenario::LoseCommittedResponse {
             self.gate.release_response();
         }
     }
 
     async fn wait_inner_dropped(&self) {
-        if self.scenario == PostDispatchScenario::CancelWaiterBeforeApply {
+        if self.scenario == InFlightCommitScenario::CancelWaiterBeforeApply {
             self.gate.wait_waiter_dropped().await;
         }
     }
@@ -866,7 +866,7 @@ async fn foundationdb_suite() {
         assert_eq!(
             foreign_observation.outcome().await.expect("verdict"),
             AttemptOutcome::NotCommitted,
-            "a refusal happens before dispatch, so the attempt is proven effect-free"
+            "a refusal happens before a write is possible, so the attempt is proven effect-free"
         );
     }
 

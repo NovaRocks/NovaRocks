@@ -71,7 +71,7 @@ async fn stage_ids_are_operation_owned_and_distinct_and_the_loop_is_single_use()
     assert_eq!(next.stage_snapshot_id(1, &metadata).unwrap(), id1);
     let error = operation.enter_commit_loop().unwrap_err();
     assert_eq!(
-        super::super::attempt::before_dispatch_failure(&error).kind(),
+        super::super::attempt::before_send_failure(&error).kind(),
         novarocks_connector_api::connector::ConnectorMutationFailureKind::Internal
     );
 }

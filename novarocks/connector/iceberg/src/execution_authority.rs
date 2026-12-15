@@ -509,7 +509,7 @@ mod tests {
 
     use novarocks_connector_api::connector::{
         CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
-        VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
+        VendedS3CredentialRefreshSend, VendedS3CredentialRefreshSendGuard,
     };
 
     use super::*;
@@ -524,11 +524,11 @@ mod tests {
     const OTHER_TABLE_UUID: &str = "8f1d0c6e-0000-4000-8000-0000000000ff";
     const TABLE_PATH: &str = "/v1/p1/namespaces/sales/tables/orders";
 
-    struct PermittedDispatch;
+    struct PermittedSend;
 
-    impl VendedS3CredentialRefreshDispatchGuard for PermittedDispatch {
-        fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
-            VendedS3CredentialRefreshDispatch::Permitted
+    impl VendedS3CredentialRefreshSendGuard for PermittedSend {
+        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+            VendedS3CredentialRefreshSend::Permitted
         }
     }
 
@@ -631,7 +631,7 @@ mod tests {
             Duration::from_secs(10),
             std::num::NonZeroU8::new(attempts).expect("attempts"),
             Duration::from_millis(1),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("policy")
     }

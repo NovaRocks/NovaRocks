@@ -418,10 +418,10 @@ impl PublicationOriginal {
     }
 }
 impl ConnectorStagedCreatePublicationSource for PublicationOriginal {
-    fn dispatch_started(&self) -> bool {
+    fn catalog_send_started(&self) -> bool {
         self.final_journal
             .get()
-            .is_some_and(PublicationJournal::catalog_dispatch_started)
+            .is_some_and(PublicationJournal::catalog_send_started)
     }
     fn poll_progress(&self, cx: &mut Context<'_>) -> Poll<()> {
         self.poll_original(cx)
@@ -533,14 +533,14 @@ impl Publisher for OriginalPublisher {
     ) -> attempt::RecoveryPreflightFuture<'a> {
         self.inner.preflight_recovery_in(request, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-        let pending = match self.inner.dispatch_to_finalization(request).await {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+        let pending = match self.inner.send_to_finalization(request).await {
             Ok(pending) => pending,
             Err(error) => {
                 return match self.journal.current_entry() {
                     Some(entry) => self.journal.commit_outcome(entry),
                     None => CatalogOutcome::KnownUncommitted {
-                        failure: attempt::before_dispatch_failure(&error),
+                        failure: attempt::before_send_failure(&error),
                     },
                 };
             }
@@ -567,11 +567,11 @@ impl Publisher for OriginalPublisher {
             }
         }
         // Positive facts and the original absolute finite Context are stable
-        // before finish destroys the ready dispatch child or runs finalization.
+        // before finish destroys the ready send child or runs finalization.
         if let Err(error) = pending.finish(policy).await {
             self.journal.record_entry_finalization(
                 entry,
-                ExternalMutationFinalization::Failed(attempt::before_dispatch_failure(&error)),
+                ExternalMutationFinalization::Failed(attempt::before_send_failure(&error)),
             );
         }
         if let Some(error) = reception {

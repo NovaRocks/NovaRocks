@@ -82,7 +82,7 @@ impl CatalogCall {
         );
         let receiving = self.receiving.clone();
         let future = Box::pin(async move {
-            crate::connector::mutation::dispatch_catalog_mutation_once_with_lease_async_in(
+            crate::connector::mutation::invoke_catalog_mutation_once_with_lease_async_in(
                 &original.mutation_session,
                 original.operation_id,
                 original.operation.clone(),

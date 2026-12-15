@@ -61,16 +61,16 @@ pub enum ResolvedCatalogMutation {
     /// operation was definitely never sent to the provider.
     ContractFailure {
         error: ConnectorError,
-        dispatch: MutationDispatchState,
+        send_state: MutationSendState,
     },
 }
 
-/// What the application can prove about dispatch when the SPI boundary itself
+/// What the application can prove about send when the SPI boundary itself
 /// fails. It must not be inferred from a provider error string.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MutationDispatchState {
-    ConfirmedNotDispatched,
-    PossiblyDispatched,
+pub enum MutationSendState {
+    ConfirmedNotSent,
+    PossiblySent,
 }
 
 /// Cleanup failure accompanies the definite publication failure; it never
@@ -376,12 +376,12 @@ fn present_command_result(
             );
             (mutation_failure_cause(failure), Some(D::CommitUnknown))
         }
-        ResolvedCatalogMutation::ContractFailure { error, dispatch } => (
+        ResolvedCatalogMutation::ContractFailure { error, send_state } => (
             connector_failure_cause(error.clone()),
-            match dispatch {
-                // The lease acquisition failed before any Provider dispatch.
-                MutationDispatchState::ConfirmedNotDispatched => Some(D::KnownUncommitted),
-                MutationDispatchState::PossiblyDispatched => Some(D::CommitUnknown),
+            match send_state {
+                // The lease acquisition failed before any Provider call.
+                MutationSendState::ConfirmedNotSent => Some(D::KnownUncommitted),
+                MutationSendState::PossiblySent => Some(D::CommitUnknown),
             },
         ),
     };
@@ -419,7 +419,7 @@ pub fn resolve_catalog_mutation(
         Err(error) => {
             return ResolvedCatalogMutation::ContractFailure {
                 error,
-                dispatch: MutationDispatchState::ConfirmedNotDispatched,
+                send_state: MutationSendState::ConfirmedNotSent,
             };
         }
     };
@@ -448,20 +448,20 @@ pub fn resolve_catalog_mutation_with_lease(
         Err(error) => {
             return ResolvedCatalogMutation::ContractFailure {
                 error,
-                dispatch: MutationDispatchState::PossiblyDispatched,
+                send_state: MutationSendState::PossiblySent,
             };
         }
     };
     resolve_outcome(lease, outcome, context)
 }
 
-/// Dispatches one catalog mutation without reconciliation.
+/// Invokes the catalog mutation provider once without reconciliation.
 ///
 /// A caller that owns a publication identity with a terminal `CommitUnknown`
 /// contract must use this entry point.  It receives the provider's first
 /// outcome unchanged and must not inspect, replay, clean up, or project after
 /// an unknown result.
-pub fn dispatch_catalog_mutation_once_with_lease(
+pub fn invoke_catalog_mutation_once_with_lease(
     lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
@@ -471,15 +471,15 @@ pub fn dispatch_catalog_mutation_once_with_lease(
         Ok(outcome) => resolved_catalog_mutation_outcome(outcome),
         Err(error) => ResolvedCatalogMutation::ContractFailure {
             error,
-            dispatch: MutationDispatchState::PossiblyDispatched,
+            send_state: MutationSendState::PossiblySent,
         },
     }
 }
 
-/// Dispatch the original asynchronous mutation once. The caller retains both
+/// Invoke the original asynchronous mutation once. The caller retains both
 /// this future and receiving across cancelled borrows, then reads the original
 /// validated outcome without taking or replaying it. No reconciliation occurs.
-pub async fn dispatch_catalog_mutation_once_with_lease_async_in(
+pub async fn invoke_catalog_mutation_once_with_lease_async_in(
     lease: &novarocks_connector_api::connector::ConnectorCatalogMutationSession,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
@@ -510,10 +510,10 @@ pub(crate) fn observed_catalog_mutation_result(
     };
     ResolvedCatalogMutation::ContractFailure {
         error,
-        dispatch: if observed.dispatched() {
-            MutationDispatchState::PossiblyDispatched
+        send_state: if observed.provider_call_started() {
+            MutationSendState::PossiblySent
         } else {
-            MutationDispatchState::ConfirmedNotDispatched
+            MutationSendState::ConfirmedNotSent
         },
     }
 }
@@ -889,7 +889,7 @@ mod tests {
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
         mode: NamespaceReconciliation,
-        sends: std::sync::atomic::AtomicUsize,
+        execute_calls: std::sync::atomic::AtomicUsize,
         reconciliations: std::sync::atomic::AtomicUsize,
     }
 
@@ -921,7 +921,7 @@ mod tests {
         ) -> ProviderFuture<'a> {
             use std::sync::atomic::Ordering;
             Box::pin(async move {
-                self.sends.fetch_add(1, Ordering::SeqCst);
+                self.execute_calls.fetch_add(1, Ordering::SeqCst);
                 if matches!(self.mode, NamespaceReconciliation::DefiniteRejection) {
                     return Ok(Outcome::KnownUncommitted {
                         failure: ConnectorMutationFailure::new(
@@ -1013,7 +1013,7 @@ mod tests {
                 },
                 incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
                 mode,
-                sends: Default::default(),
+                execute_calls: Default::default(),
                 reconciliations: Default::default(),
             });
             let lease = ConnectorCatalogMutationSession::new(
@@ -1048,7 +1048,7 @@ mod tests {
             .await;
             let second = reconcile.observation();
             let reconciles = !matches!(mode, NamespaceReconciliation::DefiniteRejection);
-            assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
             assert_eq!(
                 provider.reconciliations.load(Ordering::SeqCst),
                 usize::from(reconciles)
@@ -1146,9 +1146,9 @@ mod tests {
         assert_eq!(unknown, "[CommitUnknown] Unavailable: publication failed");
         assert!(!uncommitted.contains("[CommitUnknown]"));
         assert!(!committed.contains("[CommitUnknown]"));
-        for dispatch in [
-            MutationDispatchState::ConfirmedNotDispatched,
-            MutationDispatchState::PossiblyDispatched,
+        for send_state in [
+            MutationSendState::ConfirmedNotSent,
+            MutationSendState::PossiblySent,
         ] {
             let error = ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
@@ -1158,7 +1158,7 @@ mod tests {
             assert_eq!(
                 present_catalog_mutation_result(ResolvedCatalogMutation::ContractFailure {
                     error,
-                    dispatch
+                    send_state
                 })
                 .unwrap_err(),
                 expected
@@ -1310,7 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn command_presentation_keeps_unknown_committed_and_dispatch_effects_independent() {
+    fn command_presentation_keeps_unknown_committed_and_send_effects_independent() {
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
@@ -1385,13 +1385,13 @@ mod tests {
                 .message()
                 .contains("KnownCommitted do_not_retry=true")
         );
-        for (dispatch, expected) in [
+        for (send_state, expected) in [
             (
-                MutationDispatchState::ConfirmedNotDispatched,
+                MutationSendState::ConfirmedNotSent,
                 StatementExternalEffectDisposition::KnownUncommitted,
             ),
             (
-                MutationDispatchState::PossiblyDispatched,
+                MutationSendState::PossiblySent,
                 StatementExternalEffectDisposition::CommitUnknown,
             ),
         ] {
@@ -1402,7 +1402,7 @@ mod tests {
             let command =
                 present_catalog_mutation_command_result(ResolvedCatalogMutation::ContractFailure {
                     error: source.clone(),
-                    dispatch,
+                    send_state,
                 })
                 .unwrap_err();
             assert_eq!(
@@ -1458,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_mutation_lease_proves_no_dispatch() {
+    fn missing_mutation_lease_proves_no_send() {
         let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance");
         let resolution = resolve_catalog_mutation(
             &MissingResolver,
@@ -1469,14 +1469,14 @@ mod tests {
         assert!(matches!(
             resolution,
             ResolvedCatalogMutation::ContractFailure {
-                dispatch: MutationDispatchState::ConfirmedNotDispatched,
+                send_state: MutationSendState::ConfirmedNotSent,
                 ..
             }
         ));
     }
 
     #[test]
-    fn outer_execute_contract_failure_is_conservative_about_dispatch() {
+    fn outer_execute_contract_failure_is_conservative_about_send() {
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
             instance_id: ConnectorInstanceId::parse("catalog.analytics").expect("instance"),
@@ -1494,7 +1494,7 @@ mod tests {
         assert!(matches!(
             resolution,
             ResolvedCatalogMutation::ContractFailure {
-                dispatch: MutationDispatchState::PossiblyDispatched,
+                send_state: MutationSendState::PossiblySent,
                 ..
             }
         ));
@@ -1601,7 +1601,7 @@ mod tests {
     }
 
     #[test]
-    fn command_projection_keeps_unknown_evidence_and_real_dispatch_without_replay() {
+    fn command_projection_keeps_unknown_evidence_and_provider_call_without_replay() {
         use novarocks_query::api::StatementExternalEffectDisposition as D;
         let descriptor = ConnectorInstanceDescriptor {
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
@@ -1637,15 +1637,12 @@ mod tests {
         assert!(
             matches!(&custody.outcome, ResolvedCatalogMutation::CommitUnknown { evidence: saved, .. } if saved == &evidence)
         );
-        for (dispatch, expected) in [
+        for (send_state, expected) in [
             (
-                MutationDispatchState::ConfirmedNotDispatched,
+                MutationSendState::ConfirmedNotSent,
                 Some(D::KnownUncommitted),
             ),
-            (
-                MutationDispatchState::PossiblyDispatched,
-                Some(D::CommitUnknown),
-            ),
+            (MutationSendState::PossiblySent, Some(D::CommitUnknown)),
         ] {
             let original = novarocks_failure_types::SharedFailureCause::new(
                 novarocks_scalar_types::CompileControlError::Cancelled,
@@ -1655,7 +1652,7 @@ mod tests {
                     error: ConnectorError::compile_interruption(
                         novarocks_scalar_types::CompileControlError::Source(original.clone()),
                     ),
-                    dispatch,
+                    send_state,
                 })
                 .unwrap_err();
             assert_eq!(error.external_effect_disposition(), expected);
@@ -1666,7 +1663,7 @@ mod tests {
                 .downcast_ref::<CatalogMutationCommandFailure>()
                 .unwrap();
             assert!(
-                matches!(&custody.outcome, ResolvedCatalogMutation::ContractFailure { dispatch: saved, .. } if saved == &dispatch)
+                matches!(&custody.outcome, ResolvedCatalogMutation::ContractFailure { send_state: saved, .. } if saved == &send_state)
             );
             assert!(error.compile_control_error().is_some());
         }

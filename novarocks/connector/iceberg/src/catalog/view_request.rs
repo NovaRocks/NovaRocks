@@ -21,7 +21,7 @@
 //!
 //! The semantic checks a server repeats at commit time — dialect retention
 //! and the version-history property — run here, before anything is
-//! dispatched: a request refused by the server after dispatch is an unknown
+//! sent: a request refused by the server after send is an unknown
 //! outcome, while a local refusal is certain. Both types can only be built by
 //! validation, so an owner can receive nothing else. The REST protocol layer
 //! only encodes them.
@@ -30,7 +30,7 @@
 //! definition and a fresh operation identity, and selects it as the version
 //! the commit added. It never names an existing version by number: a server
 //! reuses version IDs after history expiry, so a number loaded earlier may
-//! denote another definition by dispatch time. The operation identity keeps
+//! denote another definition by send time. The operation identity keeps
 //! the server from folding the new version into an equivalent existing one,
 //! which would leave nothing for `-1` to select.
 

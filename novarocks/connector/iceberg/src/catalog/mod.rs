@@ -68,7 +68,7 @@ pub(crate) mod metadata_read;
 #[cfg(test)]
 mod metadata_read_tests;
 pub(crate) mod publication;
-pub(crate) mod publication_dispatch;
+pub(crate) mod publication_send;
 pub(crate) mod rest;
 pub(crate) mod staged_metadata_path;
 pub(crate) mod view_request;
@@ -203,7 +203,7 @@ impl CatalogCommitBase {
 pub(crate) enum CatalogCreateIntent {
     /// `CREATE TABLE` with no rows. The catalog owns the whole frontier.
     EmptyTable,
-    /// `CREATE TABLE AS SELECT`. A source runs and a writer dispatches between
+    /// `CREATE TABLE AS SELECT`. A source runs and a writer sends between
     /// admission and publication, so the catalog must prove the whole path
     /// before the first side effect.
     CreateTableAsSelect,
@@ -263,7 +263,7 @@ pub(crate) struct StagedPublicationExpectation {
 ///
 /// Direct mutations own exactly one external frontier with no caller-owned gap
 /// in front of it, so they answer with [`CatalogOutcome`] directly. Operations
-/// that do have such a gap — a source to run, a writer to dispatch, staged
+/// that do have such a gap — a source to run, a writer to send, staged
 /// objects to publish — go through a transaction constructor instead, so that
 /// admission completes before the first side effect.
 #[async_trait]
@@ -318,7 +318,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication>;
+    ) -> publication_send::PreparationResult<publication_send::PreparedPublication>;
 
     async fn resolve_create_table_location(
         &self,
@@ -362,13 +362,13 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     fn freeze_create_publication(
         &self,
         request: catalog_request::CatalogCreatePublicationRequest,
-    ) -> publication_dispatch::PreparationResult<catalog_request::FrozenCatalogPublication>;
+    ) -> publication_send::PreparationResult<catalog_request::FrozenCatalogPublication>;
     #[cfg(test)]
     fn freeze_create_publication(
         &self,
         _request: catalog_request::CatalogCreatePublicationRequest,
-    ) -> publication_dispatch::PreparationResult<catalog_request::FrozenCatalogPublication> {
-        Err(publication_dispatch::PreparationFailure(
+    ) -> publication_send::PreparationResult<catalog_request::FrozenCatalogPublication> {
+        Err(publication_send::PreparationFailure(
             novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Catalog has no local create freezer",
@@ -386,8 +386,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         _document: catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
-    ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
-        Err(publication_dispatch::PreparationFailure(
+    ) -> publication_send::PreparationResult<publication_send::PreparedPublication> {
+        Err(publication_send::PreparationFailure(
             ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Catalog has no prepared artifactless publication mechanism",
@@ -415,8 +415,8 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         _generation: novarocks_connector_types::ProviderBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
-        Err(publication_dispatch::PreparationFailure(
+    ) -> publication_send::PreparationResult<publication_send::PreparedPublication> {
+        Err(publication_send::PreparationFailure(
             novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Test catalog has not installed a prepared publication mechanism",
@@ -434,7 +434,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> publication_dispatch::PreparationResult<publication_dispatch::PreparedPublication> {
+    ) -> publication_send::PreparationResult<publication_send::PreparedPublication> {
         self.prepare_frozen_publication(
             request,
             operation,

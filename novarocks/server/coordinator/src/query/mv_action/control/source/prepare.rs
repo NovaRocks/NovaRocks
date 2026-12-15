@@ -102,7 +102,7 @@ impl ControlSource {
             MvControlRequest::DocumentExpiry { .. } => unreachable!("document expiry was prepared"),
         }
     }
-    pub(super) fn mark_dispatched(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
+    pub(super) fn mark_send_possible(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
         if body.management_marked {
             return Ok(());
         }
@@ -112,7 +112,7 @@ impl ControlSource {
         let entrance = body.input.ports.management_entrance().map_err(invalid)?;
         let operation_id = ConnectorMutationOperationId::from_bytes(*self.operation.as_bytes());
         management
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes(operation_id.to_bytes()),
                 body.exact_management_target.as_ref().unwrap().clone(),
                 entrance.incarnation().clone(),
@@ -150,7 +150,7 @@ impl ControlSource {
             let result = body
                 .management
                 .as_mut()
-                .expect("dispatched MV management obligation")
+                .expect("issued MV management obligation")
                 .record_terminal_in_place(disposition)
                 .map_err(invalid);
             body.management_terminal = Some(result.clone());

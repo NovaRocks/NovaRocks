@@ -751,10 +751,10 @@ impl BackendParticipantOutbound {
             Err(BackendRoutingError::ForbiddenOutboundKind { .. }) => return Ok(()),
             Err(error) => return Err(outbound_violation(error.to_string())),
         };
-        self.dispatch_remote_envelope_decision(&decision, envelope, binding_id)
+        self.send_to_remote_routes(&decision, envelope, binding_id)
     }
 
-    fn dispatch_materialized(
+    fn send_materialized(
         &self,
         delivery: BackendMaterializedDelivery,
     ) -> Result<(), RuntimeFilterContractViolation> {
@@ -810,7 +810,7 @@ impl BackendParticipantOutbound {
         )
     }
 
-    fn dispatch_remote_envelope_decision(
+    fn send_to_remote_routes(
         &self,
         decision: &BackendRouteDecision,
         envelope: WorkerRuntimeFilterEnvelope,
@@ -1025,11 +1025,11 @@ impl RuntimeFilterParticipantOutbound for BackendParticipantOutbound {
 }
 
 impl BackendMaterializedDeliverySink for BackendParticipantOutbound {
-    fn dispatch(
+    fn send(
         &self,
         delivery: BackendMaterializedDelivery,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        self.dispatch_materialized(delivery)
+        self.send_materialized(delivery)
     }
 }
 

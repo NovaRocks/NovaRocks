@@ -439,13 +439,13 @@ impl FileWrite for ManagedFileWrite {
                     Ok(novarocks_fs::ConditionalCreateOutcome::Created) => {
                         self.confirm_content(receipt, receipt.size())
                     }
-                    other if writer.install_dispatched() => {
+                    other if writer.install_started() => {
                         self.recover_local(&writer, receipt, other).await
                     }
                     Err(error) => Err(storage_error("close conditional local file", error)),
                     _ => Err(Error::new(
                         ErrorKind::Unexpected,
-                        "local creation was not dispatched",
+                        "local creation was not sent",
                     )),
                 };
                 let cleanup = writer

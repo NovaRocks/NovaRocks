@@ -18,7 +18,7 @@
 //! Direct async leaves for catalog and table publications.
 
 use super::*;
-use crate::catalog::publication_dispatch::PreparationFailure;
+use crate::catalog::publication_send::PreparationFailure;
 use crate::commit::attempt::observation::{
     PendingPublicationFinalization, PublicationJournal, PublicationReceipts,
 };
@@ -114,9 +114,9 @@ impl Original {
             .expect("original table installed before interpretation")
     }
     fn call_error(&self, error: crate::iceberg::Error) -> Outcome {
-        // Dispatch certainty comes only from this journal. The existing typed
+        // Send certainty comes only from this journal. The existing typed
         // error author supplies the cause, never the effect or replay policy.
-        let actual = crate::commit::attempt::before_dispatch_failure(&error);
+        let actual = crate::commit::attempt::before_send_failure(&error);
         let Some(entry) = self.journal.current_entry() else {
             return Outcome::KnownUncommitted {
                 failure: actual,

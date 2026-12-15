@@ -189,7 +189,7 @@ pub enum MvManagementPhase {
     AwaitingConvergence,
     /// One or more effects have an unknown outcome and block admission.
     AwaitingEffectSettlement { unsettled: usize },
-    /// A CREATE was dispatched before its object identity existed and its
+    /// A CREATE was potentially sent before its object identity existed and its
     /// response was lost.
     AwaitingCreateBinding,
     /// The entrance is stopping and admits nothing further.
@@ -828,7 +828,7 @@ impl ManagementEntrance {
     /// Establish the conservative barrier used after process reconstruction.
     /// No durable attempt ledger is loaded: the caller supplies one barrier
     /// covering every operation path that the isolated old incarnation could
-    /// have dispatched, and normal management remains closed until it is
+    /// have sent, and normal management remains closed until it is
     /// resolved and followed by exact re-observation.
     pub fn begin_recovered_target(
         &self,
@@ -841,7 +841,7 @@ impl ManagementEntrance {
         }
         let previous_incarnation = &continuation.previous_incarnation;
         if previous_incarnation == &self.inner.incarnation
-            || recovery_barrier.responsibility().dispatching_incarnation() != previous_incarnation
+            || recovery_barrier.responsibility().originating_incarnation() != previous_incarnation
             || recovery_barrier.responsibility().scope() != EffectScope::CATALOG_AND_OBJECT_DELETION
         {
             return Err(ManagementObservationError::InvalidRecoveryBarrier);
@@ -980,7 +980,7 @@ impl ManagementEntrance {
             entrance: Arc::downgrade(&self.inner),
             request,
             activity: Some(activity),
-            dispatched: None,
+            pending_effect: None,
         };
         match validate_request_against_state(&self.inner, &admission.request) {
             Ok(()) => Ok(ManagementCreateAdmission::Ready(admission)),
@@ -1077,7 +1077,7 @@ impl ManagementEntrance {
         }
     }
 
-    /// Recheck only this object's original publication dispatches. A terminal
+    /// Recheck only this object's original publication sends. A terminal
     /// provider proof retires the matching local responsibility even when a
     /// newer statement is ready to work against Current.
     pub async fn reconcile_named_publications(
@@ -1226,7 +1226,7 @@ impl ManagementEntranceTicket {
             entrance: Arc::downgrade(&entrance),
             request,
             activity: Some(activity),
-            dispatched: None,
+            pending_effect: None,
         })
     }
 }
@@ -1241,7 +1241,7 @@ pub struct ManagementEntranceObligation {
     entrance: Weak<EntranceInner>,
     request: ManagementRequest,
     activity: Option<MvActivityPermit>,
-    dispatched: Option<DispatchedEffect>,
+    pending_effect: Option<PendingEffect>,
 }
 
 pub enum ManagementCreateAdmission {
@@ -1250,7 +1250,7 @@ pub enum ManagementCreateAdmission {
 }
 
 /// Holds the original CREATE's exclusive activity turn through a fresh name
-/// observation. Dropping the obligation releases the turn without dispatch.
+/// observation. Dropping the obligation releases the turn without a pending effect.
 pub struct ManagementCreateNameObservationObligation {
     admission: ManagementEntranceObligation,
     target: ManagedMvTarget,
@@ -1298,15 +1298,15 @@ impl ManagementCreateNameObservationObligation {
     }
 }
 
-enum DispatchedEffect {
+enum PendingEffect {
     Exact(EffectResponsibility),
     CreateIntent(CreateIntentResponsibility),
 }
 
 impl ManagementEntranceObligation {
-    /// Must be called immediately before crossing the provider side-effect
-    /// boundary. Dropping after this point conservatively records Unknown.
-    pub fn mark_dispatched(
+    /// Register the responsibility before a send becomes possible, even when
+    /// request construction is still pending. Drop then records Unknown.
+    pub fn mark_send_possible(
         &mut self,
         responsibility: EffectResponsibility,
     ) -> Result<(), ManagementAdmissionError> {
@@ -1315,9 +1315,9 @@ impl ManagementEntranceObligation {
             .upgrade()
             .ok_or(ManagementAdmissionError::EntranceDropped)?;
         if self.request.create_intent.is_some()
-            || self.dispatched.is_some()
+            || self.pending_effect.is_some()
             || self.request.effect_scope != responsibility.scope()
-            || responsibility.dispatching_incarnation() != &entrance.incarnation
+            || responsibility.originating_incarnation() != &entrance.incarnation
             || self
                 .request
                 .frozen_effect_identity
@@ -1376,7 +1376,7 @@ impl ManagementEntranceObligation {
         }
         drop(state);
         register_name_effect(&entrance, &self.request, responsibility.identity())?;
-        self.dispatched = Some(DispatchedEffect::Exact(responsibility));
+        self.pending_effect = Some(PendingEffect::Exact(responsibility));
         Ok(())
     }
 
@@ -1385,9 +1385,9 @@ impl ManagementEntranceObligation {
     /// The lease remains responsible for the stage, final publish, abort, and
     /// any Unknown outcome; [`Self::late_bind_create_target`] only narrows the
     /// target after the provider supplies the exact object.
-    pub fn mark_create_intent_dispatched(
+    pub fn mark_create_intent_send_possible(
         &mut self,
-        last_possible_dispatch_at: super::ManagementTimestamp,
+        last_possible_send_at: super::ManagementTimestamp,
     ) -> Result<(), ManagementAdmissionError> {
         let entrance = self
             .entrance
@@ -1398,7 +1398,7 @@ impl ManagementEntranceObligation {
             .create_intent
             .clone()
             .ok_or(ManagementAdmissionError::InvalidEffect)?;
-        if self.dispatched.is_some()
+        if self.pending_effect.is_some()
             || self.request.frozen_effect_identity != Some(intent.operation_id())
         {
             return Err(ManagementAdmissionError::InvalidEffect);
@@ -1407,7 +1407,7 @@ impl ManagementEntranceObligation {
             intent.clone(),
             entrance.incarnation.clone(),
             self.request.effect_scope,
-            last_possible_dispatch_at,
+            last_possible_send_at,
         );
         let mut unbound = lock(&entrance.unbound_create);
         if unbound.contains_key(intent.table())
@@ -1417,12 +1417,12 @@ impl ManagementEntranceObligation {
         }
         register_name_effect(&entrance, &self.request, responsibility.identity())?;
         unbound.insert(intent.table().clone(), responsibility.clone());
-        self.dispatched = Some(DispatchedEffect::CreateIntent(responsibility));
+        self.pending_effect = Some(PendingEffect::CreateIntent(responsibility));
         Ok(())
     }
 
     /// Bind the provider-returned exact target without changing the already
-    /// frozen effect identity, scope, incarnation, or dispatch timestamp.
+    /// frozen effect identity, scope, incarnation, or latest possible send time.
     pub fn late_bind_create_target(
         &mut self,
         target: ManagedMvTarget,
@@ -1431,9 +1431,9 @@ impl ManagementEntranceObligation {
             .entrance
             .upgrade()
             .ok_or(ManagementAdmissionError::EntranceDropped)?;
-        let Some(DispatchedEffect::CreateIntent(intent_responsibility)) = self.dispatched.as_ref()
+        let Some(PendingEffect::CreateIntent(intent_responsibility)) = self.pending_effect.as_ref()
         else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         let exact = intent_responsibility
             .clone()
@@ -1446,7 +1446,7 @@ impl ManagementEntranceObligation {
             }
             _ => return Err(ManagementAdmissionError::ReadmissionIncomplete),
         }
-        self.dispatched = Some(DispatchedEffect::Exact(exact));
+        self.pending_effect = Some(PendingEffect::Exact(exact));
         Ok(())
     }
 
@@ -1468,8 +1468,8 @@ impl ManagementEntranceObligation {
         {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
-        let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+        let Some(PendingEffect::Exact(responsibility)) = self.pending_effect.as_ref() else {
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         let entrance = self
             .entrance
@@ -1489,7 +1489,7 @@ impl ManagementEntranceObligation {
         current
             .pending_slot_changes
             .insert(responsibility.identity(), evidence);
-        self.dispatched.take();
+        self.pending_effect.take();
         self.activity.take();
         Ok(())
     }
@@ -1497,7 +1497,7 @@ impl ManagementEntranceObligation {
     /// Close one publication that either stayed local or crossed the provider
     /// boundary. A local refusal releases only its activity turn: no external
     /// effect was created and no provider terminal may be invented for it.
-    /// All dispatched outcomes retain the ordinary effect settlement rules.
+    /// All potentially sent outcomes retain the ordinary effect settlement rules.
     pub fn record_publication_terminal(
         mut self,
         disposition: EffectDisposition,
@@ -1505,9 +1505,9 @@ impl ManagementEntranceObligation {
         if self.request.operation != ConnectorDocumentManagementOperation::Publication {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
-        if self.dispatched.is_none() {
+        if self.pending_effect.is_none() {
             if disposition != EffectDisposition::KnownUncommitted {
-                return Err(ManagementAdmissionError::EffectNotDispatched);
+                return Err(ManagementAdmissionError::EffectNotMarked);
             }
             self.activity.take();
             return Ok(());
@@ -1526,8 +1526,8 @@ impl ManagementEntranceObligation {
         >,
     ) -> Result<(), ManagementAdmissionError> {
         use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
-        let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+        let Some(PendingEffect::Exact(responsibility)) = self.pending_effect.as_ref() else {
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         if self.request.operation != ConnectorDocumentManagementOperation::Publication
             || responsibility.identity().to_bytes() != publication_id.to_bytes()
@@ -1536,10 +1536,10 @@ impl ManagementEntranceObligation {
                 observed.publication_id != publication_id
                     || matches!(observed.conclusion, CommitConclusion::Committed(_))
                     || !matches!(&observed.evidence.identity,
-                        UnknownCommitIdentity::SnapshotDispatch(dispatch)
-                        if dispatch.operation_id == original.operation_id()
-                            && &dispatch.target == responsibility.target().object_id()
-                            && !dispatch.records.is_empty()
+                        UnknownCommitIdentity::SnapshotSend(send)
+                        if send.operation_id == original.operation_id()
+                            && &send.target == responsibility.target().object_id()
+                            && !send.records.is_empty()
                             && observed.evidence.preselected_snapshot > 0)
             })
         {
@@ -1554,7 +1554,7 @@ impl ManagementEntranceObligation {
                 marker: None,
             }),
         )?;
-        self.dispatched.take();
+        self.pending_effect.take();
         self.activity.take();
         Ok(())
     }
@@ -1567,8 +1567,8 @@ impl ManagementEntranceObligation {
         key: novarocks_connector_api::connector::ConnectorMarkerKey,
         value: novarocks_connector_api::connector::ConnectorMarkerValue,
     ) -> Result<(), ManagementAdmissionError> {
-        let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+        let Some(PendingEffect::Exact(responsibility)) = self.pending_effect.as_ref() else {
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         if self.request.operation != ConnectorDocumentManagementOperation::SingleTargetUpdate
             || responsibility.identity().to_bytes() != original.operation_id().to_bytes()
@@ -1587,7 +1587,7 @@ impl ManagementEntranceObligation {
                 marker: Some((key, value)),
             }),
         )?;
-        self.dispatched.take();
+        self.pending_effect.take();
         self.activity.take();
         Ok(())
     }
@@ -1619,8 +1619,8 @@ impl ManagementEntranceObligation {
         use novarocks_connector_api::connector::{
             ConnectorStagedCreateReceiptPhase, ExternalMutationEffect,
         };
-        let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+        let Some(PendingEffect::Exact(responsibility)) = self.pending_effect.as_ref() else {
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         if self.request.operation != ConnectorDocumentManagementOperation::Create
             || receipt.owner().instance_id != self.request.table.instance_id
@@ -1637,7 +1637,7 @@ impl ManagementEntranceObligation {
             responsibility.identity(),
             EffectDisposition::KnownCommitted,
         );
-        self.dispatched.take();
+        self.pending_effect.take();
         self.activity.take();
         Ok(())
     }
@@ -1658,25 +1658,25 @@ impl ManagementEntranceObligation {
         if self.request.operation == ConnectorDocumentManagementOperation::Drop {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
-        let dispatched = self
-            .dispatched
+        let pending_effect = self
+            .pending_effect
             .take()
-            .ok_or(ManagementAdmissionError::EffectNotDispatched)?;
-        let responsibility = match dispatched {
-            DispatchedEffect::Exact(responsibility) => responsibility,
-            DispatchedEffect::CreateIntent(responsibility) => {
+            .ok_or(ManagementAdmissionError::EffectNotMarked)?;
+        let responsibility = match pending_effect {
+            PendingEffect::Exact(responsibility) => responsibility,
+            PendingEffect::CreateIntent(responsibility) => {
                 let entrance = self
                     .entrance
                     .upgrade()
                     .ok_or(ManagementAdmissionError::EntranceDropped)?;
                 let mut unbound = lock(&entrance.unbound_create);
                 if unbound.get(responsibility.intent().table()) != Some(&responsibility) {
-                    self.dispatched = Some(DispatchedEffect::CreateIntent(responsibility));
+                    self.pending_effect = Some(PendingEffect::CreateIntent(responsibility));
                     return Err(ManagementAdmissionError::ReadmissionIncomplete);
                 }
                 match disposition {
                     EffectDisposition::KnownCommitted => {
-                        self.dispatched = Some(DispatchedEffect::CreateIntent(responsibility));
+                        self.pending_effect = Some(PendingEffect::CreateIntent(responsibility));
                         return Err(ManagementAdmissionError::CreateTargetNotBound);
                     }
                     EffectDisposition::KnownUncommitted => {
@@ -1723,8 +1723,8 @@ impl ManagementEntranceObligation {
         {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
-        let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
-            return Err(ManagementAdmissionError::EffectNotDispatched);
+        let Some(PendingEffect::Exact(responsibility)) = self.pending_effect.as_ref() else {
+            return Err(ManagementAdmissionError::EffectNotMarked);
         };
         if responsibility.target().catalog() != &self.request.catalog
             || responsibility.target().table() != &self.request.table
@@ -1747,7 +1747,7 @@ impl ManagementEntranceObligation {
             responsibility.identity(),
             disposition,
         );
-        self.dispatched.take();
+        self.pending_effect.take();
         self.activity.take();
         Ok(())
     }
@@ -1823,7 +1823,7 @@ fn record_committed(
     target.ready = false;
     target.pending_committed_effect = Some(responsibility.identity());
     target.pending_continuation = Some(ManagementContinuation {
-        previous_incarnation: responsibility.dispatching_incarnation().clone(),
+        previous_incarnation: responsibility.originating_incarnation().clone(),
     });
     target.pending_observation = None;
     if let Some(observation) = target.installed_observation.take() {
@@ -1834,9 +1834,9 @@ fn record_committed(
 
 impl Drop for ManagementEntranceObligation {
     fn drop(&mut self) {
-        if let Some(dispatched) = self.dispatched.take() {
-            match dispatched {
-                DispatchedEffect::Exact(responsibility) => {
+        if let Some(pending_effect) = self.pending_effect.take() {
+            match pending_effect {
+                PendingEffect::Exact(responsibility) => {
                     settle_name_effect(
                         &self.entrance,
                         &self.request,
@@ -1853,7 +1853,7 @@ impl Drop for ManagementEntranceObligation {
                         }
                     }
                 }
-                DispatchedEffect::CreateIntent(responsibility) => {
+                PendingEffect::CreateIntent(responsibility) => {
                     settle_name_effect(
                         &self.entrance,
                         &self.request,
@@ -1879,7 +1879,7 @@ pub enum ManagementAdmissionError {
     NameIsolated,
     ReadmissionIncomplete,
     InvalidEffect,
-    EffectNotDispatched,
+    EffectNotMarked,
     CreateTargetNotBound,
     EntranceDropped,
 }
@@ -1912,7 +1912,7 @@ impl fmt::Display for ManagementAdmissionError {
             Self::NameIsolated => "an unresolved CREATE or DROP still isolates this MV name",
             Self::ReadmissionIncomplete => "MV management readmission is incomplete",
             Self::InvalidEffect => "external effect does not match its management admission",
-            Self::EffectNotDispatched => "external effect was not marked dispatched",
+            Self::EffectNotMarked => "external effect was not marked as possibly sent",
             Self::CreateTargetNotBound => "staged create has no exact provider target to settle",
             Self::EntranceDropped => "MV management entrance no longer exists",
         };
@@ -1943,7 +1943,7 @@ impl novarocks_failure_types::FailureProjection for ManagementAdmissionError {
             | Self::EffectUnsettled
             | Self::ReadmissionIncomplete => (FailureClass::Dependency, 942),
             Self::InvalidEffect
-            | Self::EffectNotDispatched
+            | Self::EffectNotMarked
             | Self::CreateTargetNotBound
             | Self::EntranceDropped => (FailureClass::Invariant, 943),
         };
@@ -2156,7 +2156,7 @@ fn record_unknown_effect_with_evidence(
     target.ready = false;
     target.pending_committed_effect = None;
     target.pending_continuation = Some(ManagementContinuation {
-        previous_incarnation: responsibility.dispatching_incarnation().clone(),
+        previous_incarnation: responsibility.originating_incarnation().clone(),
     });
     target.pending_observation = None;
     if let Some(observation) = target.installed_observation.take() {

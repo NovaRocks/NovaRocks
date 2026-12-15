@@ -25,19 +25,20 @@ use novarocks_connector_types::{
     LakePublicationTarget, LakePublicationTerminal,
 };
 
+// Design: ADR-0331 (docs/adr/ADR-0331-name-sends-by-observed-facts.md)
 /// The only publication phases a DML statement may retain locally.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DmlPublicationPhase {
-    PreDispatch,
-    DispatchPossible,
+    Initial,
+    PublicationPossible,
     Terminal,
 }
 
 impl DmlPublicationPhase {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::PreDispatch => "pre_dispatch",
-            Self::DispatchPossible => "dispatch_possible",
+            Self::Initial => "initial",
+            Self::PublicationPossible => "publication_possible",
             Self::Terminal => "terminal",
         }
     }
@@ -89,7 +90,7 @@ pub(crate) enum DmlPublicationAdjudicationOutcome {
     CommitUnknown,
 }
 
-/// A one-use capability returned only after a possible external dispatch.
+/// A one-use capability returned only after a possible external publication.
 #[derive(Debug)]
 pub(crate) struct DmlPublicationAdjudication {
     _private: (),
@@ -100,13 +101,13 @@ pub(crate) struct DmlPublicationAdjudication {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DmlPublicationAttemptError {
     TerminalAlreadyAssigned,
-    DispatchAlreadyPossible,
-    DispatchAfterTerminal,
-    AdjudicationRequiresPossibleDispatch,
+    PublicationAlreadyPossible,
+    PublicationAfterTerminal,
+    AdjudicationRequiresPossiblePublication,
     AdjudicationAlreadyConsumed,
     AdjudicationCompletionWithoutCapability,
-    InvalidPreDispatchTerminal,
-    InvalidDispatchTerminal,
+    InvalidInitialTerminal,
+    InvalidPublicationTerminal,
     InvalidCommittedFinalization,
 }
 
@@ -114,20 +115,20 @@ impl fmt::Display for DmlPublicationAttemptError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
             Self::TerminalAlreadyAssigned => "DML publication terminal is already assigned",
-            Self::DispatchAlreadyPossible => "DML publication dispatch is already marked possible",
-            Self::DispatchAfterTerminal => "cannot mark dispatch possible after DML terminal",
-            Self::AdjudicationRequiresPossibleDispatch => {
-                "DML publication adjudication requires possible dispatch"
+            Self::PublicationAlreadyPossible => "DML publication is already marked possible",
+            Self::PublicationAfterTerminal => "cannot mark publication possible after DML terminal",
+            Self::AdjudicationRequiresPossiblePublication => {
+                "DML publication adjudication requires possible publication"
             }
             Self::AdjudicationAlreadyConsumed => "DML publication adjudication is already consumed",
             Self::AdjudicationCompletionWithoutCapability => {
                 "DML publication adjudication completion requires its capability"
             }
-            Self::InvalidPreDispatchTerminal => {
-                "pre-dispatch DML publication terminal must be known uncommitted"
+            Self::InvalidInitialTerminal => {
+                "initial DML publication terminal must be known uncommitted"
             }
-            Self::InvalidDispatchTerminal => {
-                "possible-dispatch DML publication terminal cannot be known uncommitted"
+            Self::InvalidPublicationTerminal => {
+                "publication-possible DML publication terminal cannot be known uncommitted"
             }
             Self::InvalidCommittedFinalization => {
                 "known-committed DML publication terminal requires finalization success or failure"
@@ -142,7 +143,7 @@ impl std::error::Error for DmlPublicationAttemptError {}
 /// A non-persistent publication attempt owned by one admitted DML statement.
 ///
 /// It freezes the user-visible publication identity and admits only one
-/// possible-dispatch adjudication. Family-specific handles, receipts, and
+/// publication-possible adjudication. Family-specific handles, receipts, and
 /// evidence remain in the family call stack.
 #[derive(Debug)]
 pub(crate) struct DmlPublicationAttempt {
@@ -166,7 +167,7 @@ impl DmlPublicationAttempt {
             header: LakePublicationMarkerHeader::new(publication_id, family),
             target,
             statement_tag,
-            phase: DmlPublicationPhase::PreDispatch,
+            phase: DmlPublicationPhase::Initial,
             adjudication_consumed: false,
             terminal: None,
             finalization: None,
@@ -201,24 +202,26 @@ impl DmlPublicationAttempt {
         self.finalization
     }
 
-    pub(crate) fn mark_dispatch_possible(&mut self) -> Result<(), DmlPublicationAttemptError> {
+    pub(crate) fn mark_publication_possible(&mut self) -> Result<(), DmlPublicationAttemptError> {
         match self.phase {
-            DmlPublicationPhase::PreDispatch => {
-                self.phase = DmlPublicationPhase::DispatchPossible;
+            DmlPublicationPhase::Initial => {
+                self.phase = DmlPublicationPhase::PublicationPossible;
                 Ok(())
             }
-            DmlPublicationPhase::DispatchPossible => {
-                Err(DmlPublicationAttemptError::DispatchAlreadyPossible)
+            DmlPublicationPhase::PublicationPossible => {
+                Err(DmlPublicationAttemptError::PublicationAlreadyPossible)
             }
-            DmlPublicationPhase::Terminal => Err(DmlPublicationAttemptError::DispatchAfterTerminal),
+            DmlPublicationPhase::Terminal => {
+                Err(DmlPublicationAttemptError::PublicationAfterTerminal)
+            }
         }
     }
 
-    pub(crate) fn terminal_pre_dispatch_uncommitted(
+    pub(crate) fn terminal_initial_uncommitted(
         &mut self,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
-        if self.phase != DmlPublicationPhase::PreDispatch {
-            return Err(DmlPublicationAttemptError::InvalidPreDispatchTerminal);
+        if self.phase != DmlPublicationPhase::Initial {
+            return Err(DmlPublicationAttemptError::InvalidInitialTerminal);
         }
         self.assign_terminal(
             LakePublicationDisposition::KnownUncommitted,
@@ -227,7 +230,7 @@ impl DmlPublicationAttempt {
     }
 
     /// Records a typed provider proof that publication did not occur. Unlike
-    /// an outer error, this may follow the conservative dispatch boundary:
+    /// an outer error, this may follow the conservative publication boundary:
     /// the provider's explicit outcome, rather than the call boundary, is
     /// what makes retry safe.
     pub(crate) fn terminal_known_uncommitted(
@@ -246,8 +249,8 @@ impl DmlPublicationAttempt {
         &mut self,
         finalization: DmlPublicationFinalization,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
-        if self.phase != DmlPublicationPhase::DispatchPossible {
-            return Err(DmlPublicationAttemptError::InvalidDispatchTerminal);
+        if self.phase != DmlPublicationPhase::PublicationPossible {
+            return Err(DmlPublicationAttemptError::InvalidPublicationTerminal);
         }
         validate_committed_finalization(finalization)?;
         self.assign_terminal(LakePublicationDisposition::KnownCommitted, finalization)
@@ -256,8 +259,8 @@ impl DmlPublicationAttempt {
     pub(crate) fn terminal_commit_unknown(
         &mut self,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
-        if self.phase != DmlPublicationPhase::DispatchPossible {
-            return Err(DmlPublicationAttemptError::InvalidDispatchTerminal);
+        if self.phase != DmlPublicationPhase::PublicationPossible {
+            return Err(DmlPublicationAttemptError::InvalidPublicationTerminal);
         }
         self.assign_terminal(
             LakePublicationDisposition::CommitUnknown,
@@ -269,8 +272,8 @@ impl DmlPublicationAttempt {
     pub(crate) fn begin_adjudication(
         &mut self,
     ) -> Result<DmlPublicationAdjudication, DmlPublicationAttemptError> {
-        if self.phase != DmlPublicationPhase::DispatchPossible {
-            return Err(DmlPublicationAttemptError::AdjudicationRequiresPossibleDispatch);
+        if self.phase != DmlPublicationPhase::PublicationPossible {
+            return Err(DmlPublicationAttemptError::AdjudicationRequiresPossiblePublication);
         }
         if self.adjudication_consumed {
             return Err(DmlPublicationAttemptError::AdjudicationAlreadyConsumed);
@@ -287,7 +290,7 @@ impl DmlPublicationAttempt {
         outcome: DmlPublicationAdjudicationOutcome,
         finalization: DmlPublicationFinalization,
     ) -> Result<&LakePublicationTerminal, DmlPublicationAttemptError> {
-        if self.phase != DmlPublicationPhase::DispatchPossible || !self.adjudication_consumed {
+        if self.phase != DmlPublicationPhase::PublicationPossible || !self.adjudication_consumed {
             return Err(DmlPublicationAttemptError::AdjudicationCompletionWithoutCapability);
         }
         match outcome {
@@ -374,12 +377,12 @@ mod tests {
     }
 
     #[test]
-    fn pre_dispatch_failure_is_known_uncommitted_and_retryable() {
+    fn initial_failure_is_known_uncommitted_and_retryable() {
         let mut attempt = attempt();
         let (disposition, next_action, do_not_retry) = {
             let terminal = attempt
-                .terminal_pre_dispatch_uncommitted()
-                .expect("pre-dispatch terminal");
+                .terminal_initial_uncommitted()
+                .expect("initial terminal");
             (
                 terminal.disposition(),
                 terminal.next_action(),
@@ -398,18 +401,18 @@ mod tests {
     }
 
     #[test]
-    fn possible_dispatch_failure_is_unknown_and_never_retryable() {
+    fn possible_publication_failure_is_unknown_and_never_retryable() {
         let mut attempt = attempt();
         attempt
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
+            .mark_publication_possible()
+            .expect("mark publication possible");
         assert!(matches!(
-            attempt.terminal_pre_dispatch_uncommitted(),
-            Err(DmlPublicationAttemptError::InvalidPreDispatchTerminal)
+            attempt.terminal_initial_uncommitted(),
+            Err(DmlPublicationAttemptError::InvalidInitialTerminal)
         ));
         let terminal = attempt
             .terminal_commit_unknown()
-            .expect("possible-dispatch terminal");
+            .expect("publication-possible terminal");
 
         assert_eq!(
             terminal.disposition(),
@@ -426,8 +429,8 @@ mod tests {
     fn terminal_is_single_assignment_and_cannot_be_downgraded() {
         let mut attempt = attempt();
         attempt
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
+            .mark_publication_possible()
+            .expect("mark publication possible");
         let terminal = attempt
             .terminal_known_committed(DmlPublicationFinalization::Failed)
             .expect("committed terminal");
@@ -442,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             attempt.terminal_commit_unknown(),
-            Err(DmlPublicationAttemptError::InvalidDispatchTerminal)
+            Err(DmlPublicationAttemptError::InvalidPublicationTerminal)
         );
         assert_eq!(
             attempt.terminal().expect("terminal").disposition(),
@@ -454,8 +457,8 @@ mod tests {
     fn adjudication_is_available_once_and_negative_remains_unknown() {
         let mut attempt = attempt();
         attempt
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
+            .mark_publication_possible()
+            .expect("mark publication possible");
         let adjudication = attempt.begin_adjudication().expect("first adjudication");
         assert!(matches!(
             attempt.begin_adjudication(),
@@ -483,8 +486,8 @@ mod tests {
     fn adjudication_exact_positive_preserves_committed_finalization_failure() {
         let mut attempt = attempt();
         attempt
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
+            .mark_publication_possible()
+            .expect("mark publication possible");
         let adjudication = attempt.begin_adjudication().expect("adjudication");
         let terminal = attempt
             .finish_adjudication(
@@ -508,7 +511,7 @@ mod tests {
     #[test]
     fn authoritative_uncommitted_adjudication_preserves_the_original_verdict() {
         let mut original = attempt();
-        original.mark_dispatch_possible().unwrap();
+        original.mark_publication_possible().unwrap();
         let token = original.begin_adjudication().unwrap();
         let terminal = original
             .finish_adjudication(
@@ -531,31 +534,34 @@ mod tests {
     fn known_committed_requires_a_finalization_result() {
         let mut attempt = attempt();
         attempt
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
+            .mark_publication_possible()
+            .expect("mark publication possible");
 
         assert!(matches!(
             attempt.terminal_known_committed(DmlPublicationFinalization::NotApplicable),
             Err(DmlPublicationAttemptError::InvalidCommittedFinalization)
         ));
-        assert_eq!(attempt.phase(), DmlPublicationPhase::DispatchPossible);
+        assert_eq!(attempt.phase(), DmlPublicationPhase::PublicationPossible);
         assert!(attempt.terminal().is_none());
     }
 
     #[test]
-    fn explicit_terminals_preserve_before_and_after_dispatch_uncertainty() {
-        let mut before_dispatch = attempt();
-        let before = before_dispatch
-            .terminal_pre_dispatch_uncommitted()
-            .expect("before dispatch");
+    fn explicit_terminals_preserve_before_and_after_publication_uncertainty() {
+        let mut samples = crate::metrics::dml_publication::TerminalSamples::new("write");
+        let mut before_publication = attempt();
+        let before = before_publication
+            .terminal_initial_uncommitted()
+            .expect("before publication");
 
-        let mut after_dispatch = attempt();
-        after_dispatch
-            .mark_dispatch_possible()
-            .expect("mark dispatch possible");
-        let after = after_dispatch
+        samples.assert_one("initial", "known_uncommitted");
+        let mut after_publication = attempt();
+        after_publication
+            .mark_publication_possible()
+            .expect("mark publication possible");
+        let after = after_publication
             .terminal_commit_unknown()
-            .expect("after dispatch");
+            .expect("after publication");
+        samples.assert_one("publication_possible", "commit_unknown");
 
         assert_eq!(
             before.disposition(),

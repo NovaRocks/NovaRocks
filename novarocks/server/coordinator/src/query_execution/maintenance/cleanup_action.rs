@@ -137,20 +137,20 @@ pub(super) fn prepare(
     family: novarocks_result_types::ClientPresentationFamily,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
-        TerminalError::pre_dispatch_failed("cleanup has no original result capacity")
+        TerminalError::pre_effect_failed("cleanup has no original result capacity")
     })?;
     let origin = capacity
         .try_window_alias()
         .map_err(TerminalError::from_original_cause)?;
     if origin.class() != ResultWindowClass::Local || !origin.is_for_scope(capacity.root_scope()) {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "cleanup requires its original SQL Local declaration",
         ));
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(&target)
-        .map_err(TerminalError::pre_dispatch_failed)?;
+        .map_err(TerminalError::pre_effect_failed)?;
     if planning.binding().descriptor().instance_id != identity.instance_id {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "cleanup target differs from its retained generation",
         ));
     }
@@ -164,7 +164,7 @@ pub(super) fn prepare(
     let product = kernel
         .service()
         .original_optimize_host()
-        .map_err(TerminalError::pre_dispatch_failed)?
+        .map_err(TerminalError::pre_effect_failed)?
         .product;
     let wake = Arc::new(Wake::default());
     let body = Arc::new(tokio::sync::Mutex::new(Body {
@@ -532,7 +532,7 @@ impl TableMaintenanceEffectPort for Effects {
         _request: MaintenanceActionRequest,
     ) -> MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>> {
         Box::pin(async {
-            Err(TerminalError::pre_dispatch_failed(
+            Err(TerminalError::pre_effect_failed(
                 "cleanup Source cannot dispatch a metadata command",
             ))
         })
@@ -565,7 +565,7 @@ async fn reject_mv(
         table: target.table.clone(),
     };
     let cpu = body.cpu.as_ref().ok_or_else(|| {
-        TerminalError::pre_dispatch_failed("cleanup original metadata CPU is absent")
+        TerminalError::pre_effect_failed("cleanup original metadata CPU is absent")
     })?;
     let guarded = crate::mv::domain::iceberg_guard::guarded_iceberg_table_object_with_cpu(
         &body.planning,
@@ -584,7 +584,7 @@ async fn reject_mv(
         )
     })?
     .ok_or_else(|| {
-        TerminalError::pre_dispatch_failed("cleanup target has no guarded Iceberg object")
+        TerminalError::pre_effect_failed("cleanup target has no guarded Iceberg object")
     })?;
     body.guarded_object = Some(guarded);
     Ok(())
@@ -612,7 +612,7 @@ async fn execute_cleanup(
     *start = Some(ConnectorCleanupAsyncStart {
         table: RequestScopedMaintenanceEngine::target_identity(target)?,
         expected_object: guarded_object.take().ok_or_else(|| {
-            TerminalError::pre_dispatch_failed("cleanup requires the original guarded table object")
+            TerminalError::pre_effect_failed("cleanup requires the original guarded table object")
         })?,
         operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         older_than_ms: *older_than,
@@ -621,7 +621,7 @@ async fn execute_cleanup(
         original: original
             .as_ref()
             .ok_or_else(|| {
-                TerminalError::pre_dispatch_failed("cleanup original paid scope is absent")
+                TerminalError::pre_effect_failed("cleanup original paid scope is absent")
             })?
             .clone(),
     });
@@ -630,7 +630,7 @@ async fn execute_cleanup(
             start,
             cpu.as_ref()
                 .ok_or_else(|| {
-                    TerminalError::pre_dispatch_failed("cleanup original CPU port is absent")
+                    TerminalError::pre_effect_failed("cleanup original CPU port is absent")
                 })?
                 .clone(),
             session,
@@ -638,7 +638,7 @@ async fn execute_cleanup(
         .map_err(TerminalError::from_original_cause)?;
 
     let source = session.as_ref().ok_or_else(|| {
-        TerminalError::pre_dispatch_failed("cleanup original Source was not installed")
+        TerminalError::pre_effect_failed("cleanup original Source was not installed")
     })?;
     *wake.observation.lock().unwrap_or_else(|p| p.into_inner()) = Some(source.observation());
 
@@ -682,7 +682,7 @@ fn source_terminal(
         Some(LakePublicationDisposition::KnownUncommitted) => {
             TerminalError::known_uncommitted(detail)
         }
-        None => TerminalError::pre_dispatch_failed(detail),
+        None => TerminalError::pre_effect_failed(detail),
     };
     let mut terminal = super::iceberg::procedure_connector_terminal(error, classify);
     if applied {
