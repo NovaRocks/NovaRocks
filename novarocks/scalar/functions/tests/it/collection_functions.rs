@@ -974,3 +974,17 @@ fn map_lookup_uses_actual_composite_comparisons_after_null_candidates() {
         MAP_KEY_INDETERMINATE
     );
 }
+#[test]
+fn map_concat_direct_nullable_roots_in_both_positions() {
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([
+        Some(vec![Some(1)]),
+    ]));
+    let map = evaluate("map", &[list.clone(), list], 1).values;
+    let missing = arrow_array::new_null_array(map.data_type(), 1);
+    for args in [[map.clone(), missing.clone()], [missing, map]] {
+        assert!(matches!(
+            invoke("map_concat", &args, 1),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
+    }
+}

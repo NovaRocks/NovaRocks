@@ -1201,3 +1201,127 @@ fn wide_opaque_rows_meter_every_exact_selection_quantum() {
     .unwrap();
     assert!(report.baseline.events.iter().any(|event|matches!(event,ControlEvent::Compile{units,..} if *units==novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)));
 }
+#[test]
+fn temporal_assignment_converts_all_values_before_checking_rounded_keys() {
+    let map = |ty: TemporalType| {
+        let lifetime = ValueTypeStorageLifetime::pure();
+        let child = |nullable| {
+            ValueTypeRef::try_new(ValueKind::Temporal(ty), nullable, lifetime.clone()).unwrap()
+        };
+        declared(
+            ValueKind::Map {
+                key: child(false),
+                value: child(true),
+            },
+            DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", ty.carrier(), false),
+                            Field::new("value", ty.carrier(), true),
+                        ]
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            ),
+        )
+    };
+    let pico = TemporalType::Timestamp(TemporalPrecision::PICOSECONDS);
+    let source = list(&map(pico), true);
+    let target = list(
+        &map(TemporalType::Timestamp(TemporalPrecision::MICROSECONDS)),
+        true,
+    );
+    let pair = prepare(TemporalWriteAssignment, &source, &target, ReportError);
+    let DataType::List(field) = source.data_type() else {
+        panic!("source list")
+    };
+    let DataType::Map(entries, false) = field.data_type() else {
+        panic!("source map")
+    };
+    let DataType::Struct(fields) = entries.data_type() else {
+        panic!("source fields")
+    };
+    let column = |values: [i128; 3]| {
+        super::temporal::temporal_array(
+            values.map(|value| Some(V::Timestamp(TemporalMicros::from_picos(value).unwrap()))),
+            pico,
+        )
+    };
+    let overflow = i128::from(i64::MAX) * 1_000_000 + 900_000;
+    for (second_key, last_value, cause) in [
+        (400_000, overflow, Some("temporal value out of range")),
+        (400_000, 0, Some("duplicate keys")),
+        (600_000, 0, None),
+    ] {
+        let maps = MapArray::new(
+            entries.clone(),
+            OffsetBuffer::new(vec![0, 2, 3].into()),
+            StructArray::new(
+                fields.clone(),
+                vec![
+                    column([0, second_key, 1_000_000]),
+                    column([0, 0, last_value]),
+                ],
+                None,
+            ),
+            None,
+            false,
+        );
+        let input: ArrayRef = Arc::new(ListArray::new(
+            field.clone(),
+            OffsetBuffer::new(vec![0, 2].into()),
+            Arc::new(maps),
+            None,
+        ));
+        for call in [pair.fresh(), pair.frozen()] {
+            let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+                panic!("scalar conversion")
+            };
+            let mut execution = ScalarEvaluationInstance::instantiate_with_allocator(
+                Arc::clone(kernel),
+                Some(Arc::new(CountingAllocator::new(usize::MAX))),
+            )
+            .unwrap();
+            let runtime = [EvaluatedArgument::Column(&input)];
+            let output = execution
+                .evaluate(
+                    Selection::all(1),
+                    &runtime,
+                    &EvaluationRecorder::new(false, None),
+                )
+                .unwrap();
+            assert_eq!(output.values().data_type(), target.data_type());
+            assert_eq!(output.values().is_null(0), cause.is_some());
+            if let Some(cause) = cause {
+                let [error] = output.errors() else {
+                    panic!("expected one cast error")
+                };
+                assert_eq!(error.selected_ordinal(), 0);
+                assert_eq!(
+                    error.reason(),
+                    DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
+                );
+                assert!(error.message().contains(cause), "{}", error.message());
+            } else {
+                assert!(output.errors().is_empty());
+                let list = output
+                    .values()
+                    .as_any()
+                    .downcast_ref::<ListArray>()
+                    .unwrap();
+                let maps = list.values().as_any().downcast_ref::<MapArray>().unwrap();
+                assert_eq!(maps.value_offsets(), &[0, 2, 3]);
+                let keys = maps
+                    .keys()
+                    .as_any()
+                    .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
+                    .unwrap();
+                assert_eq!(keys.values().as_ref(), &[0, 1, 1]);
+            }
+        }
+    }
+}

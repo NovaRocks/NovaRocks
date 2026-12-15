@@ -206,3 +206,61 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
         ],
     );
 }
+#[test]
+fn public_array_helpers_preserve_index_width_and_quoted_text_behavior() {
+    use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringViewArray};
+    use arrow_buffer::OffsetBuffer;
+    use arrow_schema::{DataType, Field};
+    use novarocks_functions::{EvaluatedArgument, Selection};
+    use novarocks_scalar_types::FunctionValueType;
+    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let input: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new_list_field(DataType::Utf8View, true)),
+        OffsetBuffer::from_lengths([1; 4]),
+        Arc::new(StringViewArray::from(vec![
+            r#""abc""#, r#""""#, r#""é""#, "plain",
+        ])),
+        None,
+    ));
+    for index in [
+        Arc::new(Int32Array::from(vec![1; 4])) as ArrayRef,
+        Arc::new(Int64Array::from(vec![1; 4])),
+    ] {
+        let arguments = [&input, &index].map(|column| FunctionArgument::Value {
+            value_type: FunctionValueType::new(column.data_type().clone(), true),
+            constant: None,
+        });
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            expected_result_type: None,
+            logical_argument_count: arguments.len(),
+        };
+        let bound = catalog
+            .resolve_bound_user(
+                "__array_element_at",
+                FunctionKind::Scalar,
+                request,
+                &Control,
+            )
+            .unwrap();
+        let mut instance = prepare_bound(&catalog, bound, request);
+        let runtime = [
+            EvaluatedArgument::Column(&input),
+            EvaluatedArgument::Column(&index),
+        ];
+        let output = instance
+            .evaluate(Selection::all(4), &runtime, &Control)
+            .unwrap();
+        assert!(output.errors().is_empty());
+        let text = output
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(text.len(), 4);
+        assert_eq!(
+            text.iter().collect::<Vec<_>>(),
+            [Some("abc"), Some(""), Some("é"), Some("plain")]
+        );
+    }
+}
