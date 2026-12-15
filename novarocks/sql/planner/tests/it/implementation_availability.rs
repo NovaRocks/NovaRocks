@@ -166,7 +166,7 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
     assert!(
         error
             .message()
-            .contains("builtin.scalar/map/array-keys-array-values-v1")
+            .contains("builtin.scalar/map/(list<any<K>>,list<any<V>>)->map<any<K>,any<V>>")
     );
 }
 
