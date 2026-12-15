@@ -499,7 +499,6 @@ fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
             ))]
             .into(),
         ),
-        DataType::LargeList(Arc::new(Field::new("item", DataType::Int64, true))),
         map(true, false, DataType::Int64),
         map(false, true, DataType::Int64),
     ] {
@@ -777,4 +776,33 @@ fn guarded_fixed_binary_roots_keep_selected_bytes_nulls_metadata_and_extent() {
         ),
         Err(CopyError::Invalid(_))
     ));
+}
+
+#[test]
+fn indexed_large_list_preserves_selected_order_repeats_and_typed_nulls() {
+    let source: ArrayRef = Arc::new(arrow_array::LargeListArray::new(
+        Arc::new(Field::new("item", DataType::Int64, true)),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0i64, 1, 3])),
+        Arc::new(Int64Array::from(vec![Some(1), None, Some(2)])),
+        None,
+    ));
+    let output = assemble_values(
+        AssemblyPlan::Indexed {
+            result_type: source.data_type(),
+            sources: &[Some(&source)],
+            choices: &[Some((0, 1)), None, Some((0, 0)), Some((0, 1))],
+        },
+        &Control,
+    )
+    .unwrap();
+    let list = output
+        .as_any()
+        .downcast_ref::<arrow_array::LargeListArray>()
+        .unwrap();
+    assert_eq!(list.value_offsets(), &[0, 2, 2, 3, 5]);
+    assert!(list.is_null(1));
+    assert_eq!(
+        list.values().as_any().downcast_ref::<Int64Array>().unwrap(),
+        &Int64Array::from(vec![None, Some(2), Some(1), None, Some(2)])
+    );
 }

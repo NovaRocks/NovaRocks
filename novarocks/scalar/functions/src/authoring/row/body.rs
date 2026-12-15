@@ -176,7 +176,12 @@ impl<F: StatefulRowFunction> Body for Stateful<F> {
 
 pub(super) fn factory<F: Body>(body: F) -> RowKernelFactory {
     let body = Arc::new(body);
-    RowKernelFactory(Box::new(move |contract, request, control| {
-        runtime::prepare(Arc::clone(&body), contract, request, control)
-    }))
+    RowKernelFactory {
+        validate_layout: |inputs, result, work| {
+            runtime::validate_layout::<F>(inputs, result, work).map(|_| ())
+        },
+        prepare: Box::new(move |contract, request, control| {
+            runtime::prepare(Arc::clone(&body), contract, request, control)
+        }),
+    }
 }

@@ -22,7 +22,7 @@ use crate::{
     EvaluatedArgument, FunctionSpecializationFailure, KernelDiagnostic, ScalarEvaluationInstance,
     SelectedValues, Selection,
 };
-use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringArray};
+use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringViewArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
@@ -163,7 +163,7 @@ fn array_element_selected_independent_column_scalar_compact_index_and_scalar_lis
 }
 #[test]
 fn array_element_original_safe_i64_projection_and_utf8_quote_rules_have_no_row_errors() {
-    let values: ArrayRef = Arc::new(StringArray::from(vec![
+    let values: ArrayRef = Arc::new(StringViewArray::from(vec![
         "\"abc\"", "\"a\\b\"", "\"\"", "plain", "\"é\"",
     ]));
     let a = list(values, vec![0, 1, 2, 3, 4, 5]);
@@ -181,7 +181,7 @@ fn array_element_original_safe_i64_projection_and_utf8_quote_rules_have_no_row_e
     assert_eq!(
         out.values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
@@ -191,7 +191,7 @@ fn array_element_original_safe_i64_projection_and_utf8_quote_rules_have_no_row_e
 #[test]
 fn array_element_every_actual_runtime_checkpoint_preserves_seven_causes_and_failed_latch() {
     let long = format!("\"{}\"", "é".repeat(400));
-    let values: ArrayRef = Arc::new(StringArray::from(
+    let values: ArrayRef = Arc::new(StringViewArray::from(
         (0..257)
             .map(|r| {
                 if r % 7 == 0 {

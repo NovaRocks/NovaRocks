@@ -18,8 +18,8 @@
 use crate::kernel_control::{internal, invalid};
 use crate::*;
 use arrow_array::{
-    Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, Int64Array, StringArray, StructArray,
-    types::Int8Type,
+    Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, Int64Array, StringArray,
+    StringViewArray, StructArray, types::Int8Type,
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
@@ -551,15 +551,11 @@ fn offset_ignore_nulls_follows_selected_values_after_explicit_plain_ingress() {
     assert!(!dictionary.is_null(0));
     let frames = whole_frames(4);
     let peers = [WindowRowRange { start: 0, end: 4 }];
-    let plain = arrow_cast::cast(dictionary.as_ref(), &DataType::Utf8).unwrap();
+    let plain = arrow_cast::cast(dictionary.as_ref(), &DataType::Utf8View).unwrap();
     assert!(plain.is_null(0));
     let arguments = [EvaluatedArgument::Column(&plain)];
     for name in NAMES {
-        let fixture = Fixture::new(
-            name,
-            ty(&dictionary, true),
-            DecimalOverflowPolicy::OutputNull,
-        );
+        let fixture = Fixture::new(name, ty(&plain, true), DecimalOverflowPolicy::OutputNull);
         let prepared = fixture
             .prepare(options(true), &CompileControl::default())
             .unwrap();
@@ -572,7 +568,11 @@ fn offset_ignore_nulls_follows_selected_values_after_explicit_plain_ingress() {
         let out = part
             .evaluate(Selection::all(4), 4, &Control::default())
             .unwrap();
-        let array = out.values().as_any().downcast_ref::<StringArray>().unwrap();
+        let array = out
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
         assert_eq!(
             array.iter().collect::<Vec<_>>(),
             if name == "lead" {
@@ -815,7 +815,7 @@ fn dynamic_offsets_and_typed_parameter_refusals_follow_partition_addresses() {
         for default in [
             FunctionValueType::new(DataType::Boolean, true),
             FunctionValueType::new(DataType::UInt64, false),
-            FunctionValueType::new(DataType::LargeUtf8, true),
+            FunctionValueType::new(DataType::Utf8View, true),
         ] {
             let offset = cv(Some(1), false);
             let fixture = Fixture::with_arguments(
@@ -1250,13 +1250,13 @@ fn default_fixture(
 
 #[test]
 fn installed_lead_lag_text_defaults_keep_bounds_nulls_and_existing_null_targets() {
-    let source: ArrayRef = Arc::new(StringArray::from(vec![
+    let source: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("a"),
         None,
         Some("c"),
         Some("d"),
     ]));
-    let defaults: ArrayRef = Arc::new(StringArray::from(vec![
+    let defaults: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("-2147483648"),
         Some("2147483647"),
         None,
@@ -1313,7 +1313,7 @@ fn installed_lead_lag_text_defaults_keep_bounds_nulls_and_existing_null_targets(
             assert_eq!(
                 out.values()
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .iter()
                     .collect::<Vec<_>>(),
@@ -1331,7 +1331,7 @@ fn installed_lead_lag_text_defaults_keep_bounds_nulls_and_existing_null_targets(
             assert_eq!(
                 out.values()
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .iter()
                     .collect::<Vec<_>>(),
@@ -1430,13 +1430,13 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
         }
     }
     // String defaults also follow current-row coordinates.
-    let text: ArrayRef = Arc::new(StringArray::from(vec![
+    let text: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("a"),
         None,
         Some("c"),
         Some("d"),
     ]));
-    let text_defaults: ArrayRef = Arc::new(StringArray::from(vec![
+    let text_defaults: ArrayRef = Arc::new(StringViewArray::from(vec![
         "-9223372036854775808",
         "2",
         "3",
@@ -1469,7 +1469,7 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
         output
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
@@ -1701,8 +1701,8 @@ fn complete_default_logical_addresses_and_required_child_errors_remain_original(
 
 #[test]
 fn three_argument_wide_required_setup_and_output_sample_real_quantum_without_type_retag() {
-    let source: ArrayRef = Arc::new(StringArray::from(vec!["a"; 320]));
-    let defaults: ArrayRef = Arc::new(StringArray::from_iter_values(
+    let source: ArrayRef = Arc::new(StringViewArray::from(vec!["a"; 320]));
+    let defaults: ArrayRef = Arc::new(StringViewArray::from_iter_values(
         (0..320).map(|row| row.to_string()),
     ));
     let offset: ArrayRef = Arc::new(Int64Array::from(vec![1]));
@@ -1735,7 +1735,7 @@ fn three_argument_wide_required_setup_and_output_sample_real_quantum_without_typ
             let strings = output
                 .values()
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             assert_eq!(strings.value(0), "a");
             assert_eq!(strings.value(318), "a");
@@ -1754,7 +1754,7 @@ fn three_argument_wide_required_setup_and_output_sample_real_quantum_without_typ
                 output
                     .values()
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .iter()
                     .collect::<Vec<_>>(),
@@ -2075,9 +2075,9 @@ fn installed_three_argument_lag_lead_copy_array_and_decimal_domains() {
 fn lead_lag_static_default_admission_requires_common_supported_type() {
     for name in NAMES {
         for (value, default, supported) in [
-            (DataType::Int64, DataType::Utf8, false),
-            (DataType::Utf8, DataType::Int64, false),
-            (DataType::Utf8, DataType::Int32, false),
+            (DataType::Int64, DataType::Utf8View, false),
+            (DataType::Utf8View, DataType::Int64, false),
+            (DataType::Utf8View, DataType::Int32, false),
             (DataType::Int32, DataType::Float64, false),
             (DataType::Int64, DataType::Null, false),
             (DataType::Boolean, DataType::Boolean, true),
@@ -2126,7 +2126,7 @@ fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset
     let fixture = default_fixture(
         "lag",
         value.clone(),
-        FunctionValueType::new(DataType::Utf8, true),
+        FunctionValueType::new(DataType::Utf8View, true),
         DecimalOverflowPolicy::ReportError,
     );
     let control = CompileControl::default();

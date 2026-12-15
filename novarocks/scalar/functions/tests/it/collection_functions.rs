@@ -21,7 +21,7 @@ use crate::legacy_catalogue::build_builtin_engine_function_catalog;
 use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, ListArray, MapArray,
-    StringArray, StructArray,
+    StringArray, StringViewArray, StructArray,
     builder::{Int32Builder, MapBuilder},
     types,
 };
@@ -705,7 +705,7 @@ fn concat_binds_list_prepend_append_and_varchar_by_their_selected_arguments() {
     let result = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(result.iter().collect::<Vec<_>>(), [Some("aa"), None]);
 }
@@ -727,16 +727,23 @@ fn collection_functions_concat_preflights_the_shared_utf8_child_layout() {
         None,
     )
     .unwrap();
-    let list: ArrayRef = Arc::new(ListArray::new(
-        Arc::new(Field::new("item", DataType::Utf8, true)),
-        OffsetBuffer::new(vec![0, slots].into()),
-        Arc::new(child),
-        None,
-    ));
-
-    let failure = invoke("concat", &vec![list; 64], 1)
-        .unwrap_err()
-        .failure_fact();
+    // A fixed offset destination still rejects the original physical copy.
+    use novarocks_functions::selected_copy::{ExtendSegment, preflight_extend_multi};
+    let failure = preflight_extend_multi(
+        &[&child],
+        &[ExtendSegment {
+            source: 0,
+            start: 0,
+            len: slots as usize,
+            repeats: 64,
+            nulls: 0,
+        }],
+        0,
+        |_| Ok(()),
+    )
+    .unwrap_err()
+    .into_kernel()
+    .failure_fact();
     assert_eq!(failure.class(), FailureClass::Representation);
     assert_eq!(failure.reason().code(), 259);
     let shape = failure.representation().unwrap();
@@ -745,6 +752,33 @@ fn collection_functions_concat_preflights_the_shared_utf8_child_layout() {
     assert_eq!(shape.required, Some(2_147_483_648));
     assert_eq!(shape.extent_limit, Some(2_147_483_647));
     assert_eq!(shape.representable_prefix, None);
+
+    // The ordinary overload instead shares long regions through View records.
+    let child = arrow_cast::cast(&child, &DataType::Utf8View).unwrap();
+    let list: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new("item", DataType::Utf8View, true)),
+        OffsetBuffer::new(vec![0, slots].into()),
+        child,
+        None,
+    ));
+    let output = invoke("concat", &vec![list; 64], 1).unwrap();
+    assert!(output.errors().is_empty());
+    let list = output
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let values = list
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(values.len(), 2048);
+    assert_eq!(values.value(2047).len(), width as usize);
+    assert_eq!(
+        values.value(0).as_ptr(),
+        values.value(slots as usize).as_ptr()
+    );
 }
 
 #[test]

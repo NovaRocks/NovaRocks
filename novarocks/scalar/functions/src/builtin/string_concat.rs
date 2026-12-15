@@ -206,7 +206,16 @@ pub(super) fn evaluate_string_concat<'a>(
                 return Err(invalid("concat requires only checked value arguments"));
             };
             if source.logical_type() != ValueLogicalType::Physical
-                || source.data_type() != target.data_type()
+                || !matches!(
+                    (source.data_type(), target.data_type()),
+                    (
+                        DataType::Utf8 | DataType::Utf8View,
+                        DataType::Utf8 | DataType::Utf8View
+                    ) | (
+                        DataType::Binary | DataType::BinaryView,
+                        DataType::Binary | DataType::BinaryView
+                    )
+                )
             {
                 return Err(invalid(
                     "concat selected source is outside its installed profile",

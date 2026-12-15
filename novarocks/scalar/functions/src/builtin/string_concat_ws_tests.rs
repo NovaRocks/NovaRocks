@@ -125,7 +125,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -193,7 +193,7 @@ fn string_concat_ws_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_s
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -366,7 +366,8 @@ fn string_concat_ws_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_s
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(false));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -526,7 +527,10 @@ fn string_concat_ws_minimum_two_unicode_null_empty_and_policy_oracles_are_exact(
                 let text = strings(vec![Some("é\0"), Some("")]);
                 let types = vec![source(nullable); count];
                 let prepared = prepared_for_test_with_policy("concat_ws", &types, policy).unwrap();
-                assert_eq!(prepared.contract().result_type(), &source(true));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, true)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 let mut arguments = vec![EvaluatedArgument::Column(&text); count];
@@ -738,7 +742,7 @@ fn string_concat_ws_original_one_mib_byte_limit_includes_only_used_separators() 
     let values = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(values.value(0), at);
     assert_eq!(values.value(1), format!("{below}-"));
@@ -1083,7 +1087,7 @@ fn string_concat_ws_complete_success_traces_and_bounded_all_seven_causes() {
             let actual = result
                 .values()
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<arrow_array::StringViewArray>()
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>();

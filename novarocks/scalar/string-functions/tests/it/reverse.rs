@@ -55,7 +55,7 @@ fn check_reverse(
     expected: &ArrayRef,
 ) {
     let arguments = [FunctionArgument::Value {
-        value_type: binding_input,
+        value_type: binding_input.clone(),
         constant: None,
     }];
     let call = CallCase::scalar(
@@ -64,6 +64,12 @@ fn check_reverse(
         CallBinding::User("reverse"),
         &arguments,
     );
+    let compile = CompileRecorder::new(None);
+    let bound = call.bind(&compile).unwrap();
+    let [FunctionArgumentType::Value(formal)] = bound.selected.argument_types.as_ref() else {
+        panic!("expected a unary scalar call");
+    };
+    assert_eq!(formal, &binding_input);
     let runtime = [EvaluatedArgument::Column(input)];
     let rows = (0..expected.len())
         .map(|row| {
@@ -84,17 +90,14 @@ fn varchar_reverses_unicode_codepoints_in_both_selected_carriers() {
     let catalogue = catalogue();
     let input = [Some("a\u{301}"), Some(""), None, Some("  é中👩‍💻"), None];
     let expected = [Some("\u{301}a"), Some(""), None, Some("💻‍👩中é  "), None];
-    let offset = (
+    let expected = Arc::new(StringViewArray::from(expected.to_vec())) as ArrayRef;
+    let result = character_type(CharacterKind::Varchar, 32, &DataType::Utf8View, true);
+    for input in [
         Arc::new(StringArray::from(input.to_vec())) as ArrayRef,
-        Arc::new(StringArray::from(expected.to_vec())) as ArrayRef,
-    );
-    let views = (
-        Arc::new(StringViewArray::from(input.to_vec())) as ArrayRef,
-        Arc::new(StringViewArray::from(expected.to_vec())) as ArrayRef,
-    );
-    for (input, expected) in [offset, views] {
+        Arc::new(StringViewArray::from(input.to_vec())),
+    ] {
         let ty = character_type(CharacterKind::Varchar, 32, input.data_type(), true);
-        check_reverse(&catalogue, ty.clone(), &ty, &input, &expected);
+        check_reverse(&catalogue, ty, &result, &input, &expected);
     }
 }
 
@@ -115,17 +118,14 @@ fn varbinary_preserves_arbitrary_bytes_in_both_selected_carriers() {
         Some(b"a\xff"),
         None,
     ];
-    let offset = (
+    let expected = Arc::new(BinaryViewArray::from(expected.to_vec())) as ArrayRef;
+    let result = FunctionValueType::new(DataType::BinaryView, true);
+    for input in [
         Arc::new(BinaryArray::from(input.to_vec())) as ArrayRef,
-        Arc::new(BinaryArray::from(expected.to_vec())) as ArrayRef,
-    );
-    let views = (
-        Arc::new(BinaryViewArray::from(input.to_vec())) as ArrayRef,
-        Arc::new(BinaryViewArray::from(expected.to_vec())) as ArrayRef,
-    );
-    for (input, expected) in [offset, views] {
+        Arc::new(BinaryViewArray::from(input.to_vec())),
+    ] {
         let ty = FunctionValueType::new(input.data_type().clone(), true);
-        check_reverse(&catalogue, ty.clone(), &ty, &input, &expected);
+        check_reverse(&catalogue, ty, &result, &input, &expected);
     }
 }
 
@@ -193,9 +193,9 @@ fn non_null_varchar_input_still_binds_the_original_nullable_result() {
     let catalogue = catalogue();
     let layout = DataType::Utf8;
     let source = character_type(CharacterKind::Varchar, 8, &layout, false);
-    let result = character_type(CharacterKind::Varchar, 8, &layout, true);
+    let result = character_type(CharacterKind::Varchar, 8, &DataType::Utf8View, true);
     let input: ArrayRef = Arc::new(StringArray::from(vec![" é", "", "a", "中", "x "]));
-    let expected: ArrayRef = Arc::new(StringArray::from(vec!["é ", "", "a", "中", " x"]));
+    let expected: ArrayRef = Arc::new(StringViewArray::from(vec!["é ", "", "a", "中", " x"]));
     check_reverse(&catalogue, source, &result, &input, &expected);
 }
 

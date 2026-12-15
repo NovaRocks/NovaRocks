@@ -121,7 +121,7 @@ fn split_owner_exact_signature_and_strict_eager_effects() {
         );
         assert_eq!(
             prepared.contract().result_type().data_type().clone(),
-            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)))
         );
         assert_eq!(
             prepared.contract().result_type().logical_type(),

@@ -18,7 +18,7 @@
 //! Byte fixture inputs authored as checked units.
 
 use arrow::{
-    array::{ArrayRef, BinaryArray},
+    array::{ArrayRef, BinaryViewArray},
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
@@ -237,14 +237,14 @@ pub(super) fn binary_program(name: &str) -> StatefulFixture {
         &functions(&actual, &[(name, Some(2))]),
         name,
         &[FunctionValueType::new(DataType::Utf8, true)],
-        DataType::Binary,
+        DataType::BinaryView,
     )
 }
 
 pub(super) fn binary_values(array: &ArrayRef) -> Vec<Option<Vec<u8>>> {
     array
         .as_any()
-        .downcast_ref::<BinaryArray>()
+        .downcast_ref::<BinaryViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(<[u8]>::to_vec))

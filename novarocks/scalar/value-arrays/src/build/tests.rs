@@ -1524,3 +1524,410 @@ fn global_view_backing_reports_only_mounted_owned_buffers() {
         assert_eq!(reported, owned + validity);
     }
 }
+
+#[test]
+fn parent_rollback_restores_offsets_bitmap_and_committed_values() {
+    use crate::control::{global_growth, uncontrolled};
+    for layout in LAYOUTS {
+        for prefix in [0, 3, 7, 8, 11] {
+            let mut builder = ValueBuilder::new(layout).single_output();
+            let mut expected = Vec::new();
+            for i in 0..prefix {
+                if i == 1 {
+                    builder
+                        .append_null(&mut global_growth, &mut uncontrolled)
+                        .unwrap();
+                    expected.push(None);
+                } else {
+                    append(&mut builder, b"p");
+                    expected.push(Some(b"p".to_vec()));
+                }
+            }
+            let before = builder.facts();
+            builder.begin_group().unwrap();
+            // First set a bit in the old byte and then cross a byte boundary.
+            for _ in 0..9 {
+                complete_row(
+                    &mut builder,
+                    &[b"partial", b" second part"],
+                    &mut global_growth,
+                    &mut uncontrolled,
+                )
+                .unwrap();
+            }
+            builder
+                .append_null(&mut global_growth, &mut uncontrolled)
+                .unwrap();
+            let mut unfinished = builder.begin_row();
+            write(
+                &mut unfinished,
+                layout,
+                b"discarded",
+                &mut global_growth,
+                &mut uncontrolled,
+            )
+            .unwrap();
+            drop(unfinished);
+            builder.rollback_group_observed(&mut uncontrolled).unwrap();
+            assert_eq!(builder.len(), prefix);
+            assert_eq!(builder.facts().logical_bytes, before.logical_bytes);
+            assert_eq!(builder.facts().copied_bytes, before.copied_bytes);
+            if prefix == 0 {
+                assert!(builder.offsets32.is_empty() && builder.offsets64.is_empty());
+            }
+            builder.begin_group().unwrap();
+            builder
+                .append_null(&mut global_growth, &mut uncontrolled)
+                .unwrap();
+            append(&mut builder, b"ok");
+            builder.commit_group().unwrap();
+            expected.extend([None, Some(b"ok".to_vec())]);
+            let output = builder.finish().unwrap();
+            assert_eq!(output.facts.logical_bytes, before.logical_bytes + 2);
+            assert_eq!(output.facts.copied_bytes, before.copied_bytes + 2);
+            assert_eq!(bytes(output.array.as_ref()), expected);
+            output.array.to_data().validate_full().unwrap();
+        }
+    }
+}
+
+#[test]
+fn failed_groups_reuse_every_owned_block_and_publish_only_active_regions() {
+    use crate::control::{ValueStructure, global_growth, uncontrolled};
+    for layout in [ByteLayout::Utf8View, ByteLayout::BinaryView] {
+        let block = vec![b'x'; BLOCK_TARGET];
+        let source = conversion_source(layout, &[Some("borrowed source value")]);
+        for prefix in [false, true] {
+            let mut builder = ValueBuilder::new(layout).single_output();
+            if prefix {
+                append(&mut builder, &block);
+            }
+            for round in 0..6 {
+                builder.begin_group().unwrap();
+                let mut growth = |request: Layout| {
+                    if round != 0 && request.size() >= BLOCK_TARGET {
+                        Err("repeated payload allocation")
+                    } else {
+                        Ok(())
+                    }
+                };
+                complete_row(&mut builder, &[&block], &mut growth, &mut |_| Ok(())).unwrap();
+                builder
+                    .append_array_value(source.as_ref(), 0, &mut growth, &mut |_| Ok(()))
+                    .unwrap();
+                let mut last = builder.begin_row();
+                write(&mut last, layout, &block, &mut growth, &mut |_| Ok(())).unwrap();
+                if round % 2 == 0 {
+                    last.commit(&mut growth, &mut |_| Ok(())).unwrap();
+                } else {
+                    drop(last);
+                }
+                assert_eq!(builder.facts().adopted_regions, 1);
+                assert_eq!(builder.regions.len(), 3 + usize::from(prefix));
+                builder.rollback_group_observed(&mut uncontrolled).unwrap();
+                assert_eq!(builder.facts().adopted_regions, 0);
+                assert_eq!(
+                    builder.facts().declared_payload_capacity,
+                    if prefix { BLOCK_TARGET as u128 } else { 0 }
+                );
+            }
+            if prefix {
+                builder
+                    .append_null(&mut global_growth, &mut uncontrolled)
+                    .unwrap();
+            }
+            let live = builder
+                .owned_view_backing_bytes_observed(&mut uncontrolled)
+                .unwrap();
+            let mut owners = None;
+            let result = builder
+                .finish_structured_observed(&mut global_growth, &mut uncontrolled, &mut |event| {
+                    if let ValueStructure::ByteArray {
+                        new_buffer_owners, ..
+                    } = event
+                    {
+                        owners = Some(new_buffer_owners);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(owners, Some(if prefix { 3 } else { 1 }));
+            let data = result.array.to_data();
+            if prefix {
+                assert_eq!(data.buffers().len(), 2);
+                assert_eq!(bytes(result.array.as_ref()), [Some(block.clone()), None]);
+                assert_eq!(
+                    live,
+                    data.buffers().iter().map(Buffer::capacity).sum::<usize>()
+                        + data.nulls().unwrap().buffer().capacity()
+                );
+            } else {
+                assert!(result.array.is_empty());
+                assert_eq!(live, 0);
+            }
+            result.array.to_data().validate_full().unwrap();
+        }
+    }
+}
+
+#[test]
+fn adoption_uses_accessible_ranges_and_rewinds_rebuilt_chains() {
+    use crate::control::{global_growth, uncontrolled};
+    let original = Buffer::from_vec((0u8..64).collect::<Vec<_>>());
+    let ranges = [
+        original.slice_with_length(0, 20),
+        original.slice_with_length(1, 20),
+        original.slice_with_length(0, 21),
+    ];
+    let mut builder = ValueBuilder::new(ByteLayout::BinaryView);
+    let adopt = |builder: &mut ValueBuilder, buffer: &Buffer| {
+        let mut row = builder.begin_row();
+        row.write_binary_region(
+            buffer,
+            0..buffer.len(),
+            &mut global_growth,
+            &mut uncontrolled,
+        )
+        .unwrap();
+        row.commit(&mut global_growth, &mut uncontrolled).unwrap();
+    };
+    adopt(&mut builder, &ranges[0]);
+    builder.begin_group().unwrap();
+    adopt(&mut builder, &ranges[1]);
+    adopt(&mut builder, &ranges[2]);
+    adopt(&mut builder, &ranges[0]);
+    let drops = Arc::new(AtomicUsize::new(0));
+    for _ in 0..32 {
+        adopt(
+            &mut builder,
+            &tracked_buffer(b"unpublished independent allocation", drops.clone()),
+        );
+    }
+    assert_eq!(builder.facts().adopted_regions, 35);
+    builder.rollback_group_observed(&mut uncontrolled).unwrap();
+    assert_eq!(drops.load(Ordering::SeqCst), 32);
+    assert_eq!(builder.facts().adopted_regions, 1);
+    append(&mut builder, b"new owned value");
+    adopt(&mut builder, &ranges[2]);
+    adopt(&mut builder, &ranges[1]);
+    adopt(&mut builder, &original.slice_with_length(0, 20));
+    let result = builder.finish().unwrap();
+    assert_eq!(result.facts.adopted_regions, 3);
+    let array = result
+        .array
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
+    assert_eq!(array.data_buffers().len(), 4);
+    for (row, range) in [(0, 0), (2, 2), (3, 1), (4, 0)] {
+        assert_eq!(array.value(row), ranges[range].as_slice());
+        assert_eq!(array.value(row).as_ptr(), ranges[range].as_ptr());
+    }
+    assert_eq!(array.value(1), b"new owned value");
+    result.array.to_data().validate_full().unwrap();
+}
+
+#[test]
+fn planned_mixed_views_include_index_and_publication_without_append_growth() {
+    use crate::control::uncontrolled;
+    for layout in [ByteLayout::Utf8View, ByteLayout::BinaryView] {
+        let first = conversion_source(layout, &[Some("first long source"), Some("ok"), None]);
+        let second = conversion_source(layout, &[Some("second long source"), Some("123456789012")]);
+        let expected = ValueBuilder::<Global>::planned_layouts(layout, 6, 14, 2).unwrap();
+        let mut requested = Vec::new();
+        let mut allocated = Vec::new();
+        let mut builder = ValueBuilder::new(layout).single_output();
+        builder
+            .reserve_planned_with_allocation(
+                6,
+                14,
+                2,
+                &mut |layout| {
+                    requested.push(layout);
+                    Ok(())
+                },
+                &mut |layout, allocate| {
+                    allocated.push(layout);
+                    assert!(allocate());
+                    Ok(())
+                },
+                &mut uncontrolled,
+            )
+            .unwrap();
+        assert_eq!(expected.iter().copied().collect::<Vec<_>>(), requested);
+        assert_eq!(expected.into_iter().collect::<Vec<_>>(), allocated);
+        for (array, row) in [
+            (&first, 0),
+            (&second, 0),
+            (&first, 1),
+            (&first, 2),
+            (&second, 1),
+            (&first, 0),
+        ] {
+            builder
+                .append_array_value(
+                    array.as_ref(),
+                    row,
+                    &mut |_| Err("unplanned growth"),
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+        }
+        let result = builder
+            .finish_observed(&mut |_| Err("unplanned publication"), &mut |_| Ok(()))
+            .unwrap();
+        assert_eq!(result.facts.copied_bytes, 14);
+        assert_eq!(result.facts.adopted_regions, 2);
+        assert_eq!(
+            bytes(result.array.as_ref()),
+            [
+                Some(b"first long source".to_vec()),
+                Some(b"second long source".to_vec()),
+                Some(b"ok".to_vec()),
+                None,
+                Some(b"123456789012".to_vec()),
+                Some(b"first long source".to_vec()),
+            ]
+        );
+    }
+}
+
+#[test]
+fn index_reservation_and_rebuild_refusal_preserve_retry_and_release() {
+    use crate::control::{global_growth, uncontrolled};
+    let layout = ByteLayout::Utf8View;
+    let first = StringArray::from(vec!["long first source"]);
+    let second = StringArray::from(vec!["long second source"]);
+    let allocator = RecordingAllocator::default();
+    let mut builder = ValueBuilder::new_in(layout, allocator.clone());
+    let index_layout = Layout::array::<region_index::Slot>(1).unwrap();
+    let refusal = Arc::new("caller");
+    let result = builder.reserve_planned_observed(
+        4,
+        0,
+        1,
+        &mut |layout| {
+            if layout == index_layout {
+                Err(refusal.clone())
+            } else {
+                Ok(())
+            }
+        },
+        &mut |_| Ok(()),
+    );
+    assert!(matches!(result, Err(ValueFailure::Caller(error)) if Arc::ptr_eq(&error,&refusal)));
+    assert!(allocator.state.lock().unwrap().live.is_empty());
+    builder
+        .reserve_planned_observed(4, 0, 1, &mut global_growth, &mut uncontrolled)
+        .unwrap();
+    builder
+        .append_array_value(&first, 0, &mut global_growth, &mut uncontrolled)
+        .unwrap();
+    let prefix = builder.facts();
+    for reject_growth in [true, false] {
+        let rebuild = std::cell::Cell::new(false);
+        let mut rebuilt = 0;
+        let result = builder.append_array_value(
+            &second,
+            0,
+            &mut |layout| {
+                if layout == Layout::array::<region_index::Slot>(2).unwrap() {
+                    rebuild.set(true);
+                    if reject_growth {
+                        return Err(refusal.clone());
+                    }
+                }
+                Ok(())
+            },
+            &mut |_| {
+                if rebuild.get() {
+                    rebuilt += 1;
+                    if rebuilt == 3 {
+                        return Err(refusal.clone());
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(rebuild.get());
+        assert!(
+            matches!(result, Err(WriteFailure::Failure(ValueFailure::Caller(error))) if Arc::ptr_eq(&error,&refusal))
+        );
+        assert_eq!(builder.facts(), prefix);
+        assert_eq!(second.values().strong_count(), 1);
+    }
+    builder
+        .append_array_value(&first, 0, &mut |_| Err("existing entry"), &mut |_| Ok(()))
+        .unwrap();
+    builder
+        .append_array_value(&second, 0, &mut global_growth, &mut uncontrolled)
+        .unwrap();
+    let result = builder.finish().unwrap();
+    assert_eq!(result.facts.adopted_regions, 2);
+    assert_eq!(
+        bytes(result.array.as_ref()),
+        [
+            Some(b"long first source".to_vec()),
+            Some(b"long first source".to_vec()),
+            Some(b"long second source".to_vec())
+        ]
+    );
+    assert!(allocator.state.lock().unwrap().live.is_empty());
+    drop(result);
+    assert_eq!(first.values().strong_count(), 1);
+    assert_eq!(second.values().strong_count(), 1);
+}
+
+#[test]
+fn rollback_refusal_preserves_first_error_and_releases_sources() {
+    use crate::control::{global_growth, uncontrolled};
+    let sources =
+        ["one long shared value", "another long shared value"].map(|s| StringArray::from(vec![s]));
+    let allocator = RecordingAllocator::default();
+    let mut builder = ValueBuilder::new_in(ByteLayout::Utf8View, allocator.clone());
+    builder.begin_group().unwrap();
+    for source in &sources {
+        builder
+            .append_array_value(source, 0, &mut global_growth, &mut uncontrolled)
+            .unwrap();
+    }
+    let mut refused = false;
+    let result = builder.rollback_group_observed(&mut |_| {
+        assert!(!refused);
+        refused = true;
+        Err("cancel")
+    });
+    assert!(matches!(result, Err(ValueFailure::Caller("cancel"))));
+    drop(builder);
+    assert!(allocator.state.lock().unwrap().live.is_empty());
+    assert!(sources.iter().all(|s| s.values().strong_count() == 1));
+}
+
+#[test]
+fn view_addresses_rebase_before_adoption_and_report_the_actual_output_limit() {
+    let last = i32::MAX as usize;
+    assert_eq!(view_address(last, 13), (None, last));
+    assert_eq!(view_address(last + 1, 13), (Some(last + 1..last + 14), 0));
+    for single in [false, true] {
+        check_new_region::<Infallible>(last, single).unwrap();
+    }
+    assert!(matches!(
+        check_new_region::<Infallible>(last + 1, false),
+        Err(WriteFailure::Full)
+    ));
+    let Err(WriteFailure::Failure(ValueFailure::Value(error))) =
+        check_new_region::<Infallible>(last + 1, true)
+    else {
+        panic!("single output")
+    };
+    let facts = error.representation().unwrap();
+    assert_eq!(facts.boundary, RepresentationBoundary::SingleOutput);
+    assert_eq!(facts.layout.code.get(), 7);
+    assert_eq!(facts.required, Some(last as u64 + 2));
+    assert_eq!(facts.extent_limit, Some(last as u64 + 1));
+    assert_eq!(facts.representable_prefix, None);
+    assert_eq!(
+        arrow_raw::external_view(ByteLayout::Utf8View, b"short", last + 1, last + 1).unwrap(),
+        arrow_raw::inline_view(b"short").unwrap()
+    );
+}

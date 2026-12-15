@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 use arrow::{
-    array::{ArrayRef, BinaryArray, Int32Array},
+    array::{ArrayRef, BinaryArray, BinaryViewArray, Int32Array},
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
@@ -183,7 +183,7 @@ fn md5_actual_frame_seven_causes_exact_prefix_and_failed_group_latch() {
             .with_decimal_policy(DecimalOverflowPolicy::OutputNull);
             assert_eq!(
                 author.result(),
-                FunctionValueType::new(DataType::Binary, true)
+                FunctionValueType::new(DataType::BinaryView, true)
             );
             [add_call(draft, authors, author, vec![input])]
         },
@@ -243,7 +243,11 @@ fn md5_actual_frame_seven_causes_exact_prefix_and_failed_group_latch() {
             &mut PassThroughCallHost,
         )
         .unwrap();
-    let digests = out.values().as_any().downcast_ref::<BinaryArray>().unwrap();
+    let digests = out
+        .values()
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
     assert_eq!(
         digests.value(0),
         &[

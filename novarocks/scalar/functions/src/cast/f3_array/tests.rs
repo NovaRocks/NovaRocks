@@ -2531,3 +2531,129 @@ fn checked_time_control_refusal_has_no_followup_callbacks() {
         assert_eq!(*stop.calls.lock().unwrap(), at + 1);
     }
 }
+
+#[test]
+fn byte_layout_projection_converts_each_selected_carrier_pair_in_both_directions() {
+    use arrow_array::{BinaryViewArray, StringViewArray};
+    use novarocks_value_arrays::{ByteLayout, access::ByteSource};
+    let text = vec![
+        Some("unused"),
+        Some("é水 and a long region"),
+        None,
+        Some(""),
+        Some("omit"),
+    ];
+    let bytes = vec![
+        Some(&b"unused"[..]),
+        Some(&b"\xff\0 long binary region"[..]),
+        None,
+        Some(&b""[..]),
+        Some(&b"omit"[..]),
+    ];
+    let inputs: [[ArrayRef; 3]; 2] = [
+        [
+            Arc::new(StringArray::from(text.clone())),
+            Arc::new(LargeStringArray::from(text.clone())),
+            Arc::new(StringViewArray::from(text)),
+        ],
+        [
+            Arc::new(BinaryArray::from(bytes.clone())),
+            Arc::new(LargeBinaryArray::from(bytes.clone())),
+            Arc::new(BinaryViewArray::from(bytes)),
+        ],
+    ];
+    let selection = Selection::try_sparse(4, &[0, 1, 2]).unwrap();
+    for family in &inputs {
+        for source in family {
+            let input = source.slice(1, 4);
+            for target in family {
+                if source.data_type() == target.data_type() {
+                    continue;
+                }
+                let from = FunctionValueType::new(source.data_type().clone(), true);
+                let to = FunctionValueType::new(target.data_type().clone(), true);
+                let r = PreparedCastRecipe::try_new_trino(
+                    &from,
+                    &to,
+                    TrinoCastMode::Implicit,
+                    &Control,
+                )
+                .unwrap();
+                assert!(!r.static_own_effects().may_raise_row_error);
+                let out = output(&r, &input, selection);
+                assert!(out.errors().is_empty());
+                let layout = ByteLayout::from_data_type(to.data_type()).unwrap();
+                let actual = ByteSource::parse(out.values(), layout, None).unwrap();
+                let expected = ByteSource::parse(target, layout, None).unwrap();
+                for ordinal in 0..3 {
+                    assert_eq!(
+                        actual.value(ordinal).unwrap(),
+                        expected.value(ordinal + 1).unwrap()
+                    );
+                }
+                assert!(
+                    PreparedCastRecipe::try_new_trino(
+                        &from,
+                        &to.with_nullable(false).unwrap(),
+                        TrinoCastMode::Implicit,
+                        &Control,
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+    for (from, to) in [
+        (DataType::Utf8View, DataType::LargeBinary),
+        (DataType::LargeBinary, DataType::Utf8),
+    ] {
+        assert!(
+            PreparedCastRecipe::try_new_trino(
+                &FunctionValueType::new(from, true),
+                &FunctionValueType::new(to, true),
+                TrinoCastMode::Implicit,
+                &Control,
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn byte_layout_offset_preflight_counts_repeated_regions_without_expanding_them() {
+    use arrow_array::BinaryViewArray;
+    use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+    let backing = vec![0xa5; 65_536];
+    let original = BinaryViewArray::from(vec![backing.as_slice()]);
+    let input: ArrayRef = Arc::new(BinaryViewArray::new(
+        vec![original.views()[0]; 32_768].into(),
+        original.data_buffers().to_vec(),
+        None,
+    ));
+    let r = recipe(
+        DataType::BinaryView,
+        DataType::Binary,
+        DecimalOverflowPolicy::ReportError,
+        false,
+    );
+    let Err(error) = r.evaluate_selected_array(
+        EvaluatedArgument::Column(&input),
+        Selection::all(32_768),
+        &[],
+        &Control,
+    ) else {
+        panic!("expected cumulative binary overflow")
+    };
+    let fact = error.failure_fact();
+    let details = fact.representation().unwrap();
+    assert_eq!(details.boundary, RepresentationBoundary::SingleOutput);
+    assert_eq!(details.required, Some(1 << 31));
+    assert_eq!(details.extent_limit, Some(i32::MAX as u64));
+    let actual = output(&r, &input, Selection::try_sparse(32_768, &[32_767]).unwrap());
+    let values = actual
+        .values()
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    assert_eq!(values.value(0), backing);
+}

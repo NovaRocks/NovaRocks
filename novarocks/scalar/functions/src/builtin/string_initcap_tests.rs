@@ -114,7 +114,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -155,7 +155,10 @@ fn string_initcap_actual_profile_preserves_independent_word_and_unicode_oracles(
             ] {
                 let prepared =
                     prepared_for_test_with_policy(name, &source(nullable), policy).unwrap();
-                assert_eq!(prepared.contract().result_type(), &source(true));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, true)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 let arguments = [EvaluatedArgument::Column(&array)];
@@ -440,7 +443,7 @@ fn string_initcap_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_sta
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -576,7 +579,8 @@ fn string_initcap_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_sta
             .is_err()
         );
         let mut wrong_selected = (*selected).clone();
-        wrong_selected.result_type = FunctionResultType::Scalar(source(false));
+        wrong_selected.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&wrong_selected, request, crate::binding_test_control())
@@ -696,7 +700,7 @@ fn string_initcap_long_output_has_no_legacy_absent_one_mib_cap_or_batch_dependen
     let values = whole
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(values.value(0).len(), text.len());
     assert_eq!(values.value(0).as_bytes()[0], b'A');
@@ -716,7 +720,7 @@ fn string_initcap_long_output_has_no_legacy_absent_one_mib_cap_or_batch_dependen
         let single = result
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<arrow_array::StringViewArray>()
             .unwrap();
         assert_eq!(single.is_null(0), values.is_null(row));
         if !values.is_null(row) {

@@ -111,18 +111,24 @@ fn setup<F: RowFunction<Output = Text, State = ()>>(
     let types = inputs
         .iter()
         .map(|arg| match arg.array().data_type() {
-            DataType::Utf8 | DataType::Utf8View => TypeSpec::Utf8,
+            DataType::Utf8 | DataType::Utf8View => TypeSpec::AnyType,
             DataType::Float64 => TypeSpec::Float64,
             DataType::Int64 => TypeSpec::Int64,
             _ => panic!("unexpected fixture input"),
         })
         .collect();
-    let overload = profile.overload(
+    let mut overload = profile.overload(
         types,
         TypeSpec::Utf8,
         NoRowError,
         RowKernelFactory::new(body),
     );
+    overload.result_type = Some(|_, _, _| {
+        Ok(novarocks_functions::authoring::ScalarResultType::Argument {
+            index: 0,
+            nullable: true,
+        })
+    });
     let mut builder = EngineFunctionCatalogBuilder::new();
     profile
         .register(&mut builder, Public, vec![overload])

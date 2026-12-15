@@ -556,7 +556,7 @@ fn refusing_result(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ScalarResultType, FunctionBindingError> {
     work.step()?;
-    assert_eq!(args[0].data_type(), &DataType::Utf8);
+    assert_eq!(args[0].data_type(), &DataType::Utf8View);
     Err(FunctionBindingError::InvalidBinding(
         "authored result rejected".into(),
     ))
@@ -745,62 +745,91 @@ fn frozen_preparation_uses_the_original_schema_creator() {
 
 #[test]
 fn merged_effects_are_selected_before_type_and_call_refinement() {
-    let int = fixed(TypeSpec::Int64, TypeSpec::Int64);
-    let double = fixed(TypeSpec::Float64, TypeSpec::Float64);
-    let mut integer = batch_overload(int.clone());
-    integer.static_row_error = Some(|selected, work| {
-        work.step()?;
-        assert_eq!(selected.argument_types.len(), 1);
-        Ok(FunctionIntrinsicRowError::NoRowError)
-    });
-    let mut floating = batch_overload(double.clone());
-    floating.effects.value_stability = FunctionVolatility::Volatile;
-    floating.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
-    let metadata = bound([
-        ("integer", part(vec![integer])),
-        ("double", part(vec![floating])),
-    ]);
-    let declaration = metadata.definitions()[0].binding_declaration().unwrap();
-    assert_eq!(declaration.volatility(), FunctionVolatility::Volatile);
-    let catalog = installed(&metadata);
-    for (signature, ty, volatility, error) in [
-        (
-            int,
-            DataType::Int64,
-            FunctionVolatility::Immutable,
-            FunctionIntrinsicRowError::MayRaise,
-        ),
-        (
-            double,
-            DataType::Float64,
-            FunctionVolatility::Volatile,
-            FunctionIntrinsicRowError::NoRowError,
-        ),
-    ] {
-        let id = identity(&signature);
-        let entry = declaration
-            .overloads()
-            .iter()
-            .find(|entry| entry.identity == id)
-            .unwrap();
-        assert_eq!(entry.semantics.volatility, volatility);
-        assert_eq!(entry.semantics.intrinsic_row_error, error);
-        let args = [argument(FunctionValueType::new(ty, false))];
-        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
-        let pair = certify_pair(&case, &id);
-        let bound = pair.bound();
-        let effects = catalog
-            .installed_overload_observed(&bound.function_id, bound.kind, &id, &Control)
-            .unwrap()
-            .static_scalar_effects_observed(&bound.function_id, &bound.selected, &Control)
-            .unwrap();
-        assert_eq!(effects.own_effects.value_stability, volatility);
-        assert!(!effects.own_effects.may_raise_row_error);
-        assert_eq!(
-            pair.call_effects().own_row_error,
-            FunctionIntrinsicRowError::NoRowError
-        );
-        assert_eq!(pair.call_effects().value_stability, volatility);
+    use novarocks_functions::FunctionArgumentEvaluation;
+    for split in [true, false] {
+        let int = fixed(TypeSpec::Int64, TypeSpec::Int64);
+        let double = fixed(TypeSpec::Float64, TypeSpec::Float64);
+        let mut integer = batch_overload(int.clone());
+        integer.static_row_error = Some(|selected, work| {
+            work.step()?;
+            assert_eq!(selected.argument_types.len(), 1);
+            Ok(FunctionIntrinsicRowError::NoRowError)
+        });
+        let mut floating = batch_overload(double.clone());
+        floating.effects.value_stability = FunctionVolatility::Volatile;
+        floating.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
+        floating.effects.argument_control = ArgumentControl::Eager;
+        floating.effects.null_behavior = FunctionNullBehavior::CalledOnNull;
+        floating.effects.failure_behavior = FunctionFailureBehavior::ReturnsNull;
+        let metadata = if split {
+            bound([
+                ("integer", part(vec![integer])),
+                ("double", part(vec![floating])),
+            ])
+        } else {
+            bound([("both", part(vec![integer, floating]))])
+        };
+        let declaration = metadata.definitions()[0].binding_declaration().unwrap();
+        assert_eq!(declaration.volatility(), FunctionVolatility::Volatile);
+        let catalog = installed(&metadata);
+        for (signature, ty, volatility, error) in [
+            (
+                int,
+                DataType::Int64,
+                FunctionVolatility::Immutable,
+                FunctionIntrinsicRowError::MayRaise,
+            ),
+            (
+                double,
+                DataType::Float64,
+                FunctionVolatility::Volatile,
+                FunctionIntrinsicRowError::NoRowError,
+            ),
+        ] {
+            let id = identity(&signature);
+            let entry = declaration
+                .overloads()
+                .iter()
+                .find(|entry| entry.identity == id)
+                .unwrap();
+            assert_eq!(entry.semantics.volatility, volatility);
+            assert_eq!(entry.semantics.intrinsic_row_error, error);
+            let (evaluation, control, nulls, failure) = match ty {
+                DataType::Float64 => (
+                    FunctionArgumentEvaluation::Eager,
+                    ArgumentControl::Eager,
+                    FunctionNullBehavior::CalledOnNull,
+                    FunctionFailureBehavior::ReturnsNull,
+                ),
+                _ => (
+                    FunctionArgumentEvaluation::ShortCircuit,
+                    ArgumentControl::OrderedNull,
+                    FunctionNullBehavior::Strict,
+                    FunctionFailureBehavior::Propagate,
+                ),
+            };
+            assert_eq!(entry.semantics.argument_evaluation, evaluation);
+            assert_eq!(entry.semantics.failure_behavior, failure);
+            let args = [argument(FunctionValueType::new(ty, false))];
+            let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+            let pair = certify_pair(&case, &id);
+            let bound = pair.bound();
+            let effects = catalog
+                .installed_overload_observed(&bound.function_id, bound.kind, &id, &Control)
+                .unwrap()
+                .static_scalar_effects_observed(&bound.function_id, &bound.selected, &Control)
+                .unwrap();
+            assert_eq!(effects.own_effects.value_stability, volatility);
+            assert!(!effects.own_effects.may_raise_row_error);
+            assert_eq!(
+                pair.call_effects().own_row_error,
+                FunctionIntrinsicRowError::NoRowError
+            );
+            assert_eq!(pair.call_effects().value_stability, volatility);
+            assert_eq!(pair.call_effects().argument_control, control);
+            assert_eq!(pair.call_effects().null_behavior, nulls);
+            assert_eq!(pair.call_effects().failure_behavior, failure);
+        }
     }
 }
 
@@ -1321,4 +1350,180 @@ fn temporal_difference_uses_the_selected_precision_without_an_interval_argument(
             .register_partial_scalar("invalid", part(vec![batch_overload(invalid)]),)
             .is_err()
     );
+}
+
+#[test]
+fn authored_lists_choose_the_complete_common_item_before_restoring_required_roots() {
+    use arrow_schema::Field;
+    let list = |ty, required: bool, large: bool| {
+        let item = Arc::new(Field::new("coord", ty, !required));
+        if large {
+            DataType::LargeList(item)
+        } else {
+            DataType::List(item)
+        }
+    };
+    let array = |ty| FunctionValueType::new(ty, false);
+    let variable = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+    let text = TypeSpec::List(Box::new(TypeSpec::Utf8));
+    for spec in [text, variable.clone()] {
+        let catalog = installed(&bound([(
+            "unary",
+            part(vec![batch_overload(fixed(spec.clone(), spec))]),
+        )]));
+        let source = array(list(DataType::Utf8, true, false));
+        let selected = bind_types(&catalog, &[source]).unwrap();
+        let target = array(list(DataType::Utf8View, false, false));
+        assert_eq!(formal(&selected, 0), &target);
+        assert_eq!(result(&selected).data_type(), target.data_type());
+        let DataType::List(field) = formal(&selected, 0).data_type() else {
+            unreachable!()
+        };
+        assert_eq!(field.name(), "item");
+    }
+    let signature = Signature::new(vec![variable.clone(); 2], variable);
+    let catalog = installed(&bound([("pair", part(vec![batch_overload(signature)]))]));
+    for (leaves, view) in [
+        (
+            [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View],
+            DataType::Utf8View,
+        ),
+        (
+            [
+                DataType::Binary,
+                DataType::LargeBinary,
+                DataType::BinaryView,
+            ],
+            DataType::BinaryView,
+        ),
+    ] {
+        for left in &leaves {
+            for right in &leaves {
+                for (l, r) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let a = array(list(left.clone(), false, l));
+                    let b = array(list(right.clone(), false, r));
+                    let check = |a: &FunctionValueType, b: &FunctionValueType| {
+                        let selected = bind_types(&catalog, &[a.clone(), b.clone()]).unwrap();
+                        let expected = array(list(view.clone(), false, l || r));
+                        assert_eq!(formal(&selected, 0), &expected);
+                        assert_eq!(formal(&selected, 1), &expected);
+                        assert_eq!(result(&selected).data_type(), expected.data_type());
+                    };
+                    check(&a, &b);
+                    if left == right && l == r {
+                        check(&a, &a);
+                    }
+                }
+            }
+        }
+    }
+    let nested = |required| array(list(list(DataType::Int32, required, false), false, false));
+    for args in [[nested(true), nested(false)], [nested(false), nested(true)]] {
+        let selected = bind_types(&catalog, &args).unwrap();
+        for index in 0..2 {
+            assert_eq!(formal(&selected, index), &nested(false));
+        }
+    }
+    let named = |ty| {
+        array(list(
+            DataType::Struct(vec![Field::new("city", ty, false)].into()),
+            false,
+            false,
+        ))
+    };
+    let selected = bind_types(
+        &catalog,
+        &[named(DataType::Utf8), named(DataType::Utf8View)],
+    )
+    .unwrap();
+    assert_eq!(formal(&selected, 0), &named(DataType::Utf8View));
+}
+
+#[test]
+fn array_overloads_preserve_only_the_copyable_formals() {
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
+    fn check(
+        template: TypeSpec,
+        sources: &[FunctionValueType],
+        targets: &[FunctionValueType],
+        output: DataType,
+    ) {
+        let signature = Signature::new(vec![template.clone(); sources.len()], template);
+        let catalog = installed(&bound([(
+            "arrays",
+            part(vec![batch_overload(signature.clone())]),
+        )]));
+        let raw = sources.iter().cloned().map(argument).collect::<Vec<_>>();
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &raw);
+        let chosen = case.bind(&Control).unwrap();
+        assert_eq!(chosen.selected.overload, identity(&signature));
+        assert_eq!(result(&chosen), &FunctionValueType::new(output, true));
+        assert_eq!(
+            &*chosen.selected.argument_types,
+            targets
+                .iter()
+                .cloned()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>()
+        );
+        let exact = CallBinding::Exact {
+            function: &chosen.function_id,
+            overload: &chosen.selected.overload,
+        };
+        let converted = targets.iter().cloned().map(argument).collect::<Vec<_>>();
+        let selected = CallCase::scalar(NAME, &catalog, exact, &converted);
+        let pair = certify_pair(&selected, &identity(&signature));
+        assert_eq!(pair.bound().selected, chosen.selected);
+    }
+    let list = |ty, n| DataType::List(Arc::new(arrow_schema::Field::new_list_field(ty, n)));
+    let ty = |dt| FunctionValueType::new(dt, false);
+    let shared = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+    let doubles = list(DataType::Float64, true);
+    let required = ty(list(DataType::Float64, false));
+    check(
+        shared.clone(),
+        std::slice::from_ref(&required),
+        std::slice::from_ref(&required),
+        doubles.clone(),
+    );
+    for dt in [DataType::Float64, DataType::Float32, DataType::Int32] {
+        check(
+            TypeSpec::List(Box::new(TypeSpec::Float64)),
+            &[ty(list(dt, false))],
+            &[ty(doubles.clone())],
+            doubles.clone(),
+        );
+    }
+    let binary = ty(list(list(DataType::Binary, true), true));
+    let view = FunctionValueType::try_from_typed_binding(
+        binary
+            .typed_binding()
+            .with_ordinary_execution_layout(ValueTypeStorageLifetime::pure())
+            .unwrap(),
+    )
+    .unwrap();
+    let independent = ty(list(list(DataType::BinaryView, true), true));
+    assert!(view.value_type().shares_storage(binary.value_type()));
+    assert!(!independent.value_type().shares_storage(binary.value_type()));
+    for (a, b) in [
+        (
+            ty(list(list(DataType::Int32, false), true)),
+            ty(list(list(DataType::Int32, true), true)),
+        ),
+        (
+            ty(list(DataType::Utf8, true)),
+            ty(list(DataType::Utf8View, true)),
+        ),
+        (binary.clone(), view),
+        (binary, independent),
+    ] {
+        for raw in [[a.clone(), b.clone()], [b.clone(), a]] {
+            check(
+                shared.clone(),
+                &raw,
+                &[b.clone(), b.clone()],
+                b.data_type().clone(),
+            );
+        }
+    }
 }

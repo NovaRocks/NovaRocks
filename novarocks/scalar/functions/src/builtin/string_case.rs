@@ -28,7 +28,7 @@ use crate::{
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
+use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
@@ -361,7 +361,7 @@ pub(super) fn evaluate_string_case<'a>(
         if source.logical_type() != ValueLogicalType::Physical
             || !matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
             || target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != source.data_type()
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
             || target.nullable() != source.nullable()
             || fixed_char_width(source) != fixed_char_width(target)
         {
@@ -398,11 +398,7 @@ fn build_case_view(
     host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let views = argument
-        .array()
-        .as_any()
-        .downcast_ref::<StringViewArray>()
-        .ok_or_else(|| internal("case conversion selected carrier is not Utf8View"))?;
+    let views = SelectedStrings::bind(argument.array())?;
     let mut output = ValueBuilder::new(ByteLayout::Utf8View);
     let charge = ByteViewOutputCharge::new(host)?;
     let mut grow = |layout| charge.grow(layout);

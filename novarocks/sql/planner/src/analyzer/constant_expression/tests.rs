@@ -75,7 +75,7 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         ("1", Bigint, DataType::Int64),
         ("CAST(1 AS bigint)", Double, DataType::Float64),
         ("CAST(1 AS decimal(8,2))", Double, DataType::Float64),
-        ("lower('ABC')", Varchar, DataType::Utf8),
+        ("lower('ABC')", Varchar, DataType::Utf8View),
     ] {
         let prepared = syntax(sql, target).unwrap_or_else(|error| panic!("{sql}: {error}"));
         assert_eq!(prepared.value_type().data_type(), &datatype, "{sql}");
@@ -348,7 +348,7 @@ fn required_array_varchar_uses_the_whole_expression_author() {
             panic!()
         };
         assert_eq!(field.name(), "item");
-        assert_eq!(field.data_type(), &DataType::Utf8);
+        assert_eq!(field.data_type(), &DataType::Utf8View);
         assert!(field.is_nullable());
         assert_eq!(prepared.value_type().nullable(), sql == "NULL", "{sql}");
         let source = prepared.source();
@@ -383,7 +383,7 @@ fn required_array_varchar_identity_keeps_the_complete_original_binding() {
             let original = FunctionValueType::new(
                 DataType::List(Arc::new(arrow::datatypes::Field::new(
                     "item",
-                    DataType::Utf8,
+                    DataType::Utf8View,
                     child_nullable,
                 ))),
                 root_nullable,
@@ -400,6 +400,22 @@ fn required_array_varchar_identity_keeps_the_complete_original_binding() {
                 &SqlCompileControl::unbounded(),
             )
             .unwrap();
+            for carrier in [DataType::Utf8, DataType::LargeUtf8] {
+                let offsets = FunctionValueType::new(
+                    DataType::List(Arc::new(arrow::datatypes::Field::new_list_field(
+                        carrier,
+                        child_nullable,
+                    ))),
+                    root_nullable,
+                );
+                let ordinary = required_target_value_type(
+                    &offsets,
+                    RequiredConstantTarget::ArrayVarchar,
+                    &SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+                assert_eq!(ordinary, original);
+            }
             assert_eq!(target, original);
             assert!(target.value_type().shares_storage(original.value_type()));
             assert!(
@@ -418,7 +434,7 @@ fn required_array_varchar_identity_keeps_the_complete_original_binding() {
     );
     assert_eq!(
         RequiredConstantTarget::Varchar.scalar_data_type(),
-        Some(DataType::Utf8)
+        Some(DataType::Utf8View)
     );
 }
 

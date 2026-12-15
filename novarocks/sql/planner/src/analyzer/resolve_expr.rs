@@ -3457,6 +3457,21 @@ fn coerce_selected_function_argument(
     let control = finalizer.control;
     let decimal_overflow_policy = finalizer.decimal_overflow_policy;
     if expr.value_type.same_value_domain(target) {
+        // Window and aggregate arguments also consume the exact selected
+        // array layout. Retain the source beneath a checked ARRAY conversion.
+        if matches!(
+            target.data_type(),
+            DataType::List(_) | DataType::LargeList(_)
+        ) && expr.value_type.data_type() != target.data_type()
+        {
+            return super::value_conversion::coerce_array_common_argument(
+                finalizer,
+                expr,
+                target,
+                constant_policy,
+                span,
+            );
+        }
         let mut coerced =
             coerce_function_argument(expr, target.data_type(), decimal_overflow_policy)
                 .map_err(AnalyzeError::internal)?;

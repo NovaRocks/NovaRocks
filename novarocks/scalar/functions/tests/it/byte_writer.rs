@@ -30,7 +30,7 @@ use novarocks_functions::{
     FunctionValueType, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallContract,
     Selection,
     authoring::{
-        CharacterWidth, FunctionNullBehavior, PureCompileControl, Signature, TypeSpec,
+        FunctionNullBehavior, PureCompileControl, Signature, TypeSpec,
         row::{
             BorrowedText, Integer, RowFailure, RowFunction, RowResult, RowWork, Text,
             TextPreflight, TextValue, TextWriter, Variant, VariantWriter,
@@ -38,21 +38,11 @@ use novarocks_functions::{
     },
     testkit::CountingAllocator,
 };
-use novarocks_scalar_types::CharacterKind;
 
 use super::{
-    row_adapter::{catalogue, instantiate},
+    row_adapter::{catalogue, instantiate, text_catalogue},
     scalar_rows::Control,
 };
-
-fn signature(arguments: bool) -> Signature {
-    let text = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
-    if arguments {
-        Signature::new(vec![text.clone()], text)
-    } else {
-        Signature::new(vec![], TypeSpec::Utf8)
-    }
-}
 
 struct RollBack;
 
@@ -96,8 +86,7 @@ impl RowFunction for RollBack {
 
 #[test]
 fn row_error_cancels_partial_bytes_and_keeps_selected_error_coordinates() {
-    let catalog = catalogue(
-        signature(true),
+    let catalog = text_catalogue(
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::MayRaise,
         RollBack,
@@ -205,8 +194,7 @@ impl KernelEvaluationControl for Budget {
 #[test]
 fn whole_value_borrow_observes_the_byte_budget_before_entering_the_body() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let catalog = catalogue(
-        signature(true),
+    let catalog = text_catalogue(
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::NoRowError,
         Borrowed(Arc::clone(&calls)),
@@ -276,8 +264,7 @@ fn iterators_and_writers_stop_after_real_prefix_work() {
     for writing in [false, true] {
         let started = Arc::new(AtomicBool::new(false));
         let completed = Arc::new(AtomicUsize::new(0));
-        let catalog = catalogue(
-            signature(true),
+        let catalog = text_catalogue(
             FunctionNullBehavior::Strict,
             FunctionIntrinsicRowError::NoRowError,
             Progress {
@@ -341,8 +328,7 @@ impl RowFunction for Region {
 
 #[test]
 fn region_copy_and_view_publish_only_the_selected_span_and_retain_aliases() {
-    let catalog = catalogue(
-        signature(true),
+    let catalog = text_catalogue(
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::NoRowError,
         Region,
@@ -400,8 +386,7 @@ fn region_copy_and_view_publish_only_the_selected_span_and_retain_aliases() {
 #[test]
 fn byte_output_capacity_refuses_the_first_growth_and_refunds_without_publication() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let catalog = catalogue(
-        signature(true),
+    let catalog = text_catalogue(
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::NoRowError,
         Borrowed(Arc::clone(&calls)),
@@ -483,8 +468,7 @@ impl RowFunction for Measured {
 #[test]
 fn batch_preflight_measures_only_demanded_rows_and_skips_failed_payloads() {
     let body = Measured::default();
-    let catalog = catalogue(
-        signature(true),
+    let catalog = text_catalogue(
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::MayRaise,
         body.clone(),
@@ -559,8 +543,7 @@ fn measured_offset_refusal_and_funding_precede_writing_and_roll_back_the_call() 
         ("small", 128 * 1024, 1),
     ] {
         let body = Measured::default();
-        let catalog = catalogue(
-            signature(true),
+        let catalog = text_catalogue(
             FunctionNullBehavior::Strict,
             FunctionIntrinsicRowError::MayRaise,
             body.clone(),
@@ -641,8 +624,7 @@ impl RowFunction for CheckExtent {
 fn row_preflight_checks_the_committed_offset_or_one_view_before_expansion() {
     for layout in [DataType::Utf8, DataType::Utf8View] {
         let expanded = Arc::new(AtomicUsize::new(0));
-        let catalog = catalogue(
-            signature(true),
+        let catalog = text_catalogue(
             FunctionNullBehavior::Strict,
             FunctionIntrinsicRowError::NoRowError,
             CheckExtent(expanded.clone()),
@@ -805,7 +787,7 @@ impl RowFunction for WithDiagnostic {
 #[test]
 fn variable_diagnostics_and_fixed_output_retain_only_their_own_host_backing() {
     let catalog = catalogue(
-        Signature::new(vec![TypeSpec::Utf8], TypeSpec::Int32),
+        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Int32),
         FunctionNullBehavior::Strict,
         FunctionIntrinsicRowError::MayRaise,
         WithDiagnostic,

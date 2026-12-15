@@ -68,6 +68,13 @@ impl<'batch> Arguments<'batch> {
     }
 }
 
+/// Only inline readers are covered by the fixed invocation profile.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InputStorage {
+    Inline,
+    Scratch,
+}
+
 pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
     const COMPARISON: bool = false;
@@ -76,9 +83,12 @@ pub trait Inputs: RowInputs + Sized {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure>;
+    ) -> Result<InputStorage, KernelFailure>;
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure>;
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure>;
 
     fn read<'batch, 'row, 'control: 'row>(
         bound: &'row Self::Bound<'batch>,
@@ -94,7 +104,8 @@ pub trait Output: RowOutput + Sized {
     const TEXT: bool = false;
 
     fn validate_sources(
-        _: &ScalarCallContract,
+        _: &[FunctionArgumentType],
+        _: &FunctionValueType,
         _: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         Ok(())
@@ -177,10 +188,10 @@ pub(super) fn validate_input(
     types: &mut dyn Iterator<Item = &FunctionValueType>,
     work: &mut CompileCheckpoints<'_>,
     accepts: impl FnOnce(&FunctionValueType) -> bool,
-) -> Result<(), KernelFailure> {
+) -> Result<InputStorage, KernelFailure> {
     work.step().map_err(compile_failure)?;
     match types.next() {
-        Some(ty) if accepts(ty) => Ok(()),
+        Some(ty) if accepts(ty) => Ok(InputStorage::Inline),
         _ => Err(invalid("row input differs from its selected value type")),
     }
 }
@@ -191,6 +202,33 @@ pub(super) fn next_argument<'batch>(
     let next = args.at(args.slot)?;
     args.slot += 1;
     Ok(next)
+}
+
+pub(super) fn validate_layout<F: Body>(
+    inputs: &[FunctionArgumentType],
+    result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<InputStorage, KernelFailure> {
+    let mut types = inputs.iter().filter_map(|ty| match ty {
+        FunctionArgumentType::Value(value) => Some(value),
+        _ => None,
+    });
+    let storage = F::Inputs::validate(&mut types, work)?;
+    if types.next().is_some() {
+        return Err(invalid(
+            "row function does not consume every exact argument",
+        ));
+    }
+    F::Output::validate(result)?;
+    F::Output::validate_sources(inputs, result, work)?;
+    if F::PREFLIGHT != TextPreflight::None
+        && (!F::Output::TEXT || !matches!(result.data_type(), DataType::Utf8 | DataType::Utf8View))
+    {
+        return Err(invalid(
+            "row text preflight requires a Utf8 or Utf8View writer",
+        ));
+    }
+    Ok(storage)
 }
 
 pub(super) fn prepare<F: Body>(
@@ -213,33 +251,18 @@ pub(super) fn prepare<F: Body>(
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
-    let mut types = contract.value_argument_types();
-    F::Inputs::validate(&mut types, &mut work)?;
-    if types.next().is_some() {
-        return Err(invalid(
-            "row function does not consume every exact argument",
-        ));
-    }
-    drop(types);
-    F::Output::validate(contract.result_type())?;
-    F::Output::validate_sources(&contract, &mut work)?;
-    if F::PREFLIGHT != TextPreflight::None
-        && (!F::Output::TEXT
-            || !matches!(
-                contract.result_type().data_type(),
-                DataType::Utf8 | DataType::Utf8View
-            ))
-    {
-        return Err(invalid(
-            "row text preflight requires a Utf8 or Utf8View writer",
-        ));
-    }
+    let input_storage = validate_layout::<F>(
+        &contract.selected().argument_types[..contract.value_argument_types().len()],
+        contract.result_type(),
+        &mut work,
+    )?;
     work.flush().map_err(compile_failure)?;
     let state = body.prepare(&contract, request, control)?;
     if F::Inputs::COMPARISON != body.comparison(&state).is_some() {
         return Err(invalid("paired operands require their selected comparison"));
     }
     Ok(Arc::new(Prepared {
+        input_storage,
         contract,
         body,
         state: Arc::new(state),
@@ -247,6 +270,7 @@ pub(super) fn prepare<F: Body>(
 }
 
 struct Prepared<F: Body> {
+    input_storage: InputStorage,
     contract: Arc<ScalarCallContract>,
     body: Arc<F>,
     state: Arc<F::State>,
@@ -279,7 +303,9 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
     fn invocation_resource_profile(&self) -> Option<ScalarInvocationResourceProfile> {
         let output = F::Output::profile(self.contract.result_type())?;
         let errors = self.contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError;
-        if errors && !F::Inputs::READER.fixed_diagnostics() {
+        if self.input_storage == InputStorage::Scratch
+            || (errors && !F::Inputs::READER.fixed_diagnostics())
+        {
             return None;
         }
         Some(ScalarInvocationResourceProfile::row_builder(
@@ -335,6 +361,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
             None
         };
         Ok(Box::new(Instance {
+            fund_output: self.invocation_resource_profile().is_none(),
             comparison_allocator,
             instance: F::Instance::default(),
             body: Arc::clone(&self.body),
@@ -345,6 +372,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 }
 
 struct Instance<F: Body> {
+    fund_output: bool,
     comparison_allocator: Option<crate::ComparisonAllocator>,
     instance: F::Instance,
     body: Arc<F>,
@@ -451,7 +479,7 @@ impl<F: Body> Instance<F> {
                 }
             }),
         };
-        let bound = F::Inputs::bind(&mut args)?;
+        let bound = F::Inputs::bind(&mut args, work)?;
         if args.slot != args.values.len() {
             return Err(invalid("row readers left unconsumed arguments"));
         }
@@ -480,9 +508,7 @@ impl<F: Body> Instance<F> {
             };
         let layout = F::Output::profile(result_type);
         let bounded = layout.is_some() && F::Inputs::READER.fixed_diagnostics();
-        let funding = if !bounded
-            && contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError
-        {
+        let funding = if self.fund_output {
             super::fixed::Funding::prepare(layout, selection.len(), work)?
         } else {
             None
@@ -553,11 +579,11 @@ impl Inputs for () {
     fn validate(
         _: &mut dyn Iterator<Item = &FunctionValueType>,
         _: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        Ok(())
+    ) -> Result<InputStorage, KernelFailure> {
+        Ok(InputStorage::Inline)
     }
 
-    fn bind<'batch>(_: &mut Arguments<'batch>) -> Result<(), KernelFailure> {
+    fn bind<'batch>(_: &mut Arguments<'batch>, _: &RowWork<'_>) -> Result<(), KernelFailure> {
         Ok(())
     }
 
@@ -578,13 +604,15 @@ impl<A: Inputs, B: Inputs> Inputs for (A, B) {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        A::validate(types, work)?;
-        B::validate(types, work)
+    ) -> Result<InputStorage, KernelFailure> {
+        Ok(A::validate(types, work)?.max(B::validate(types, work)?))
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
-        Ok((A::bind(args)?, B::bind(args)?))
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        work: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        Ok((A::bind(args, work)?, B::bind(args, work)?))
     }
 
     fn read<'batch, 'row, 'control: 'row>(
@@ -600,7 +628,9 @@ impl<A: Inputs, B: Inputs> Inputs for (A, B) {
     }
 }
 
-fn physical_primitive<T: ArrowPrimitiveType>(ty: &FunctionValueType) -> bool {
+pub(super) fn physical_primitive<T: ArrowPrimitiveType>(
+    ty: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
+) -> bool {
     matches!(ty.value_type().kind(), ValueKind::Scalar(_))
         && (T::DATA_TYPE == *ty.data_type()
             || matches!(
@@ -617,11 +647,16 @@ impl<T: super::fixed::ScalarPrimitive> Inputs for Primitive<T> {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        validate_input(types, work, physical_primitive::<T>)
+    ) -> Result<InputStorage, KernelFailure> {
+        validate_input(types, work, |ty| {
+            physical_primitive::<T>(ty.typed_binding().borrowed())
+        })
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -686,7 +721,7 @@ impl<T: super::fixed::ScalarPrimitive> Output for Primitive<T> {
     type Buffer = (PrimitiveBuilder<T>, DataType);
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-        if physical_primitive::<T>(ty) {
+        if physical_primitive::<T>(ty.typed_binding().borrowed()) {
             Ok(())
         } else {
             Err(invalid(
@@ -752,7 +787,7 @@ impl<T: super::fixed::ScalarPrimitive> Output for Primitive<T> {
     }
 }
 
-fn is_boolean(ty: &FunctionValueType) -> bool {
+pub(super) fn is_boolean(ty: novarocks_scalar_types::BorrowedTypedValueBinding<'_>) -> bool {
     matches!(ty.value_type().kind(), ValueKind::Scalar(_)) && ty.data_type() == &DataType::Boolean
 }
 
@@ -763,11 +798,14 @@ impl Inputs for Boolean {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        validate_input(types, work, is_boolean)
+    ) -> Result<InputStorage, KernelFailure> {
+        validate_input(types, work, |ty| is_boolean(ty.typed_binding().borrowed()))
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -792,7 +830,7 @@ impl Output for Boolean {
     type Buffer = BooleanBuilder;
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-        if is_boolean(ty) {
+        if is_boolean(ty.typed_binding().borrowed()) {
             Ok(())
         } else {
             Err(invalid(
@@ -840,7 +878,9 @@ impl Output for Boolean {
     }
 }
 
-fn temporal_type(ty: &FunctionValueType) -> Option<novarocks_scalar_types::TemporalType> {
+pub(super) fn temporal_type(
+    ty: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
+) -> Option<novarocks_scalar_types::TemporalType> {
     let temporal = ty.value_type().temporal()?;
     (temporal.carrier() == *ty.data_type()).then_some(temporal)
 }
@@ -852,13 +892,18 @@ impl Inputs for Temporal {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        validate_input(types, work, |ty| temporal_type(ty).is_some())
+    ) -> Result<InputStorage, KernelFailure> {
+        validate_input(types, work, |ty| {
+            temporal_type(ty.typed_binding().borrowed()).is_some()
+        })
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, ty) = next_argument(args)?;
-        let temporal = temporal_type(ty)
+        let temporal = temporal_type(ty.typed_binding().borrowed())
             .ok_or_else(|| invalid("row reader requires a temporal declaration"))?;
         let reader = PreparedTemporalArray::bind(temporal, arg.array().as_ref(), ty.nullable())
             .map_err(|_| invalid("row reader received a foreign temporal carrier"))?;
@@ -899,7 +944,7 @@ impl Output for Temporal {
     type Buffer = TemporalBuffer;
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-        if temporal_type(ty).is_some() {
+        if temporal_type(ty.typed_binding().borrowed()).is_some() {
             Ok(())
         } else {
             Err(invalid(
@@ -920,7 +965,7 @@ impl Output for Temporal {
         }
         .ok_or_else(|| invalid("temporal output has a foreign result carrier"))?;
         fixed_extent(rows, width)?;
-        let ty = temporal_type(ty)
+        let ty = temporal_type(ty.typed_binding().borrowed())
             .ok_or_else(|| invalid("row writer requires a temporal declaration"))?;
         let values = TemporalOutputBuilder::new(TemporalCastType::Temporal(ty), rows)?;
         Ok(TemporalBuffer { ty, values })

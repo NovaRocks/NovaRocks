@@ -113,7 +113,7 @@ fn array_literal_real_empty_and_homogeneous_profiles_have_exact_effects() {
     for sources in [
         vec![],
         vec![FunctionValueType::new(DataType::Int32, false)],
-        vec![FunctionValueType::new(DataType::Utf8, true); 2],
+        vec![FunctionValueType::new(DataType::Utf8View, true); 2],
     ] {
         let p = prepared_for_test("__array_literal", &sources).unwrap();
         assert!(matches!(

@@ -142,7 +142,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -183,7 +183,10 @@ fn string_trim_actual_profiles_preserve_independent_unicode_whitespace_and_nonwh
             ] {
                 let prepared =
                     prepared_for_test_with_policy(name, &source(nullable), policy).unwrap();
-                assert_eq!(prepared.contract().result_type(), &source(true));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, true)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 let arguments = [EvaluatedArgument::Column(&array)];
@@ -502,7 +505,7 @@ fn string_trim_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stale_
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),

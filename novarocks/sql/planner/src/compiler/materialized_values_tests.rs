@@ -104,6 +104,50 @@ fn expression_loan_matches_only_the_actual_owned_occurrence() {
     assert!(MaterializedValues::try_new_expressions(&original, repeated, &control).is_err());
 }
 #[test]
+fn singleton_values_selects_a_view_without_replacing_the_original_cell() {
+    use arrow::datatypes::{DataType, Field};
+    let control = SqlCompileControl::unbounded();
+    let policy = crate::constant::test_constant_policy();
+    let ty = FunctionValueType::new(DataType::Utf8, false);
+    let source_value = ConstantValue::from_utf8(
+        Arc::new(Field::new("original", DataType::Utf8, false)),
+        ty.clone(),
+        "kept",
+        policy,
+        CompilePhase::Validate,
+        &control,
+    )
+    .unwrap();
+    let identity = source_value.pool().backing_identity();
+    let query = query("VALUES (1, NULL)");
+    let source =
+        MaterializedValues::try_new_expressions(&query, constants(source_value), &control).unwrap();
+    let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
+        &query,
+        &crate::planning::catalog::PlannerMemoryCatalog::default(),
+        "db",
+        &build_builtin_engine_function_catalog().unwrap(),
+        &Default::default(),
+        policy,
+        &control,
+        Some(&source),
+    )
+    .unwrap();
+    let crate::analysis::QueryBody::Values(values) = resolved.body else {
+        panic!("values")
+    };
+    let crate::analysis::ExprKind::Constant(value) = &values.rows[0][1].kind else {
+        panic!("original materialized constant")
+    };
+    assert_eq!(value.pool().backing_identity(), identity);
+    assert_eq!(value.value_type(), &ty);
+    assert_eq!(
+        values.output_columns[1].value_type,
+        FunctionValueType::new(DataType::Utf8View, true)
+    );
+}
+
+#[test]
 fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
     let control = SqlCompileControl::unbounded();
     let policy = crate::constant::test_constant_policy();
@@ -1937,7 +1981,7 @@ fn dedicated_trim_and_grouping_edges_keep_actual_nonzero_source_fields() {
             assert!(Arc::ptr_eq(actual.pool().field_ref(), &field));
             assert_eq!(
                 select.projection[0].expr.value_type.data_type(),
-                &DataType::Utf8
+                &DataType::Utf8View
             );
         }
     }

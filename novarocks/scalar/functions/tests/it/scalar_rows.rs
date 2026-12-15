@@ -112,7 +112,7 @@ pub(super) fn prepare_bound(
 
 #[test]
 fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
-    use arrow_array::{Array, ArrayRef, Int64Array, ListArray, StringArray};
+    use arrow_array::{Array, ArrayRef, Int64Array, ListArray, StringViewArray};
     use arrow_buffer::OffsetBuffer;
     use arrow_schema::Field;
     use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
@@ -121,7 +121,7 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
     };
     use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
-    let values: ArrayRef = Arc::new(StringArray::from(vec![
+    let values: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some(r#""first""#),
         Some("unused"),
         Some("out of range"),
@@ -192,7 +192,7 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
         result
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),

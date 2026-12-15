@@ -53,9 +53,9 @@ fn catalog() -> EngineFunctionCatalog {
     builtin::catalogue::build_builtin_engine_function_catalog().unwrap()
 }
 fn text_constant(text: &str) -> ConstantValue {
-    let ty = FunctionValueType::new(DataType::Utf8, false);
+    let ty = FunctionValueType::new(DataType::Utf8View, false);
     ConstantValue::from_utf8(
-        Arc::new(Field::new("ordered_constant", DataType::Utf8, false)),
+        Arc::new(Field::new("ordered_constant", DataType::Utf8View, false)),
         ty,
         text,
         ConstantPolicy {
@@ -160,7 +160,7 @@ fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity(
     );
     assert_eq!(
         bound.selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     let late = [value(true)];
     assert!(
@@ -185,7 +185,7 @@ fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity(
     );
     assert_eq!(
         selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, true))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
     );
     assert!(selected.aggregate.is_none());
     catalog
@@ -404,8 +404,8 @@ fn exact_overload_each_small_callback_keeps_first_control_cause_and_ordinary_foo
         true,
     );
     for (expected, success) in [
-        (FunctionValueType::new(DataType::Utf8, true), true),
-        (FunctionValueType::new(DataType::Utf8, false), false),
+        (FunctionValueType::new(DataType::Utf8View, true), true),
+        (FunctionValueType::new(DataType::Utf8View, false), false),
     ] {
         prefixes(
             |control| {
@@ -502,6 +502,10 @@ fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_lower_
 #[test]
 fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate_channels() {
     let catalog = catalog();
+    let value = |nullable| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Utf8View, nullable),
+        constant: None,
+    };
     let initial = [value(false), value(false), value(false)];
     let bound = catalog
         .resolve_bound_user(
@@ -513,7 +517,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
         .unwrap();
     assert_eq!(
         bound.selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     let late = [value(true), value(true), value(true)];
     assert!(
@@ -527,7 +531,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
             )
             .is_err()
     );
-    let expected = FunctionValueType::new(DataType::Utf8, true);
+    let expected = FunctionValueType::new(DataType::Utf8View, true);
     let late_request = FunctionBindingRequest {
         expected_result_type: Some(&expected),
         ..request(&late)
@@ -541,9 +545,9 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
     assert_eq!(
         selected.argument_types.as_ref(),
         &[
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
         ]
     );
     catalog
@@ -601,7 +605,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
     assert_eq!(selected.argument_types.len(), 4);
     assert_eq!(
         selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     catalog
         .validate_frozen_selection(

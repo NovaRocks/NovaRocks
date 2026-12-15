@@ -1289,7 +1289,7 @@ mod tests {
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
             .expect("registered function resolves through snapshot");
-        assert_eq!(resolved.return_type, DataType::Utf8);
+        assert_eq!(resolved.return_type, DataType::Utf8View);
     }
 
     #[test]

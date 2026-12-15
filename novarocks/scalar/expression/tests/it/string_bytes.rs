@@ -17,7 +17,9 @@
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
 use arrow::{
-    array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray, StringViewArray},
+    array::{
+        Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
+    },
     datatypes::{DataType, Schema},
     record_batch::{RecordBatch, RecordBatchOptions},
 };
@@ -139,16 +141,6 @@ fn evaluate<'a>(
     )
 }
 
-fn strings(out: &SelectedValues<'_>) -> Vec<Option<String>> {
-    out.values()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap()
-        .iter()
-        .map(|value| value.map(str::to_owned))
-        .collect()
-}
-
 fn view_strings(out: &SelectedValues<'_>) -> Vec<Option<String>> {
     out.values()
         .as_any()
@@ -187,7 +179,7 @@ fn base64_uses_the_original_binary_carrier_through_selected_calls() {
     .unwrap();
     assert_eq!(encoded.selection(), selected);
     assert_eq!(
-        strings(&encoded),
+        view_strings(&encoded),
         [Some("/wA=".into()), None, Some(String::new())]
     );
     assert!(encoded.errors().is_empty());
@@ -205,7 +197,7 @@ fn base64_uses_the_original_binary_carrier_through_selected_calls() {
         decoded
             .values()
             .as_any()
-            .downcast_ref::<BinaryArray>()
+            .downcast_ref::<BinaryViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
@@ -255,39 +247,35 @@ fn url_extraction_keeps_declared_width_and_compares_raw_parameter_keys() {
     ]));
     let selection = Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap();
     let allocation = Arc::new(CountingAllocator::new(usize::MAX));
-    for (sql, columns, arrays, expected_carrier, expected) in [
+    for (sql, columns, arrays, expected) in [
         (
             "url_extract_host(uri)",
             vec![source.clone()],
             vec![uri.clone()],
-            DataType::Utf8,
             [Some(""), Some("ExAmPle.test"), None, None],
         ),
         (
             "url_extract_path(uri)",
             vec![source.clone()],
             vec![uri.clone()],
-            DataType::Utf8,
             [Some("/a"), Some("/a/../b"), None, None],
         ),
         (
             "url_extract_parameter(uri,key)",
             vec![source.clone(), key],
             vec![uri.clone(), keys],
-            DataType::Utf8,
             [Some("second&name"), None, None, None],
         ),
         (
             "url_extract_parameter(uri,'%71')",
             vec![source],
             vec![uri],
-            DataType::Utf8View,
             [Some("first name"), None, None, None],
         ),
     ] {
         let (program, ty) = text_program(sql, &columns).unwrap();
         assert_eq!(ty.value_type().kind(), &varchar_kind(128), "{sql}");
-        assert_eq!(ty.data_type(), &expected_carrier, "{sql}");
+        assert_eq!(ty.data_type(), &DataType::Utf8View, "{sql}");
         let actual = evaluate(
             &mut instance(&program, &allocation),
             &batch(&columns, arrays),
@@ -296,11 +284,7 @@ fn url_extraction_keeps_declared_width_and_compares_raw_parameter_keys() {
         )
         .unwrap();
         assert_eq!(actual.selection(), selection);
-        let decoded = if expected_carrier == DataType::Utf8View {
-            view_strings(&actual)
-        } else {
-            strings(&actual)
-        };
+        let decoded = view_strings(&actual);
         assert_eq!(
             decoded,
             expected.map(|value| value.map(str::to_owned)),
@@ -440,7 +424,7 @@ fn regexp_replace_preserves_selected_row_order_and_try_scope() {
         .unwrap();
         assert_eq!(result.selection(), selection);
         assert_eq!(
-            strings(&result),
+            view_strings(&result),
             [None, None, Some("abc".into()), None, Some("ax".into())]
         );
         assert_eq!(
@@ -467,6 +451,76 @@ fn regexp_replace_preserves_selected_row_order_and_try_scope() {
         ))
     ));
     assert_eq!(allocation.outstanding(), 0);
+}
+
+#[test]
+fn ordered_regexp_uses_sliced_cells_and_preserves_capability_failures() {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+    use novarocks_function_types::kernel_failure::UNSUPPORTED_REGEXP_PATTERN;
+    let columns = [
+        varchar("s", 11, 16),
+        varchar("p", 12, 8),
+        varchar("r", 13, 8),
+    ];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec![
+                Some("before"),
+                None,
+                Some("x"),
+                Some("aa"),
+                Some("a"),
+                Some("ba"),
+                Some("after"),
+            ])),
+            Arc::new(StringArray::from(vec![
+                "(?=x)", "(?=x)", "(?=x)", "(a)", "[", "(a)", "(?=x)",
+            ])),
+            Arc::new(StringArray::from(vec![
+                Some("before"),
+                Some("x"),
+                None,
+                None,
+                None,
+                Some("$1!"),
+                Some("after"),
+            ])),
+        ],
+    )
+    .slice(1, 5);
+    let selection = Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap();
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    let (program, _) = text_program("regexp_replace(s,p,r)", &columns).unwrap();
+    let result = evaluate(
+        &mut instance(&program, &allocation),
+        &input,
+        selection,
+        &HarnessControl,
+    )
+    .unwrap();
+    assert_eq!(
+        view_strings(&result),
+        [None, None, None, Some("ba!".into())]
+    );
+    assert_eq!(result.errors().len(), 1);
+    assert_eq!(result.errors()[0].selected_ordinal(), 2);
+    assert_eq!(
+        result.errors()[0].reason(),
+        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+    );
+
+    let (program, _) = text_program("TRY(regexp_replace(s,p,r))", &columns).unwrap();
+    let Err(ExprEvaluationFailure::Kernel(error)) = evaluate(
+        &mut instance(&program, &allocation),
+        &input,
+        Selection::try_sparse(5, &[1]).unwrap(),
+        &HarnessControl,
+    ) else {
+        panic!("unsupported pattern must precede NULL replacement and escape TRY");
+    };
+    assert_eq!(error.failure_fact().class(), FailureClass::Unsupported);
+    assert_eq!(error.failure_fact().reason(), UNSUPPORTED_REGEXP_PATTERN);
 }
 
 #[test]

@@ -250,28 +250,51 @@ fn common_value<E>(
         observe(ValueConstructionRequest::Work(1)).map_err(ValueConstructionFailure::Observer)?;
     }
     let nullable = left.nullable() || right.nullable();
-    let retained = match (left.kind(), right.kind()) {
-        (_, Scalar(DataType::Null)) => Some((left, left_carrier)),
-        (Scalar(DataType::Null), _) => Some((right, right_carrier)),
-        _ if left.shares_storage(right)
-            && (left.kind().ordinary_byte_execution_layout().is_none()
-                || left_carrier == right_carrier) =>
-        {
-            Some((left, left_carrier))
-        }
-        _ => None,
+    // UNKNOWN contributes nullability but has no layout. Visit even a
+    // shared semantic subtree: two bindings may attach distinct layouts.
+    let (left, left_carrier) = if matches!(left.kind(), Scalar(DataType::Null)) {
+        (right, right_carrier)
+    } else {
+        (left, left_carrier)
     };
-    if let Some((value, carrier)) = retained {
+    let (right, right_carrier) = if matches!(right.kind(), Scalar(DataType::Null)) {
+        (left, left_carrier)
+    } else {
+        (right, right_carrier)
+    };
+    // These are opaque to SQL promotion. Only an exact declaration can
+    // survive (including when paired with UNKNOWN).
+    if matches!(
+        left.kind(),
+        ValueKind::FixedSizeList { .. } | ValueKind::Union(_)
+    ) || matches!(
+        left_carrier,
+        DataType::ListView(_) | DataType::LargeListView(_)
+    ) {
+        let mut observe = || {
+            if let Some(observe) = creation.observer() {
+                observe(ValueConstructionRequest::Work(1))
+                    .map_err(ValueConstructionFailure::Observer)?;
+            }
+            Ok::<_, ValueConstructionFailure<E>>(())
+        };
+        if !crate::function::typed_value::compatible(
+            left,
+            right,
+            crate::function::typed_value::Nullability::IgnoreRoot,
+            &mut observe,
+        )? || !crate::schema::arrow_validated_data_types_exact_observed(
+            left_carrier,
+            right_carrier,
+            observe,
+        )? {
+            return Ok(None);
+        }
         return Ok(Some((
-            value.with_nullable_with_construction(
-                nullable,
-                storage.clone(),
-                creation.observer(),
-            )?,
-            creation.cloned_data_type(carrier)?,
+            left.with_nullable_with_construction(nullable, storage.clone(), creation.observer())?,
+            creation.cloned_data_type(left_carrier)?,
         )));
     }
-
     let (kind, carrier) = match (left.kind(), right.kind(), left_carrier, right_carrier) {
         (
             List(left),
@@ -285,14 +308,21 @@ fn common_value<E>(
                 return Ok(None);
             };
             let field = common_field("item", carrier, item.nullable(), creation)?;
-            (List(item), DataType::List(field))
+            let carrier = if matches!(left_carrier, DataType::LargeList(_))
+                || matches!(right_carrier, DataType::LargeList(_))
+            {
+                DataType::LargeList(field)
+            } else {
+                DataType::List(field)
+            };
+            (List(item), carrier)
         }
         (
             Map { key: lk, value: lv },
             Map { key: rk, value: rv },
-            DataType::Map(l, _),
-            DataType::Map(r, _),
-        ) => {
+            DataType::Map(l, left_sorted),
+            DataType::Map(r, right_sorted),
+        ) if left_sorted == right_sorted => {
             let (DataType::Struct(l), DataType::Struct(r)) = (l.data_type(), r.data_type()) else {
                 return Ok(None);
             };
@@ -327,7 +357,7 @@ fn common_value<E>(
                 .into(),
             );
             let entries = common_field("entries", entries, false, creation)?;
-            (Map { key, value }, DataType::Map(entries, false))
+            (Map { key, value }, DataType::Map(entries, *left_sorted))
         }
         (Struct(left), Struct(right), DataType::Struct(l), DataType::Struct(r))
             if left.len() == right.len() =>
@@ -389,25 +419,6 @@ fn common_value<E>(
             let carrier = match &kind {
                 Scalar(ty) => ty.clone(),
                 ValueKind::Temporal(ty) => ty.carrier(),
-                // An explicit shared offsets layout is part of the selected
-                // binding. Fresh and frozen rebinds may have distinct type
-                // allocations for the same semantic facts.
-                String | BoundedCharacter(_)
-                    if matches!(
-                        (left_carrier, right_carrier),
-                        (DataType::Utf8, DataType::Utf8)
-                    ) =>
-                {
-                    DataType::Utf8
-                }
-                ValueKind::Binary
-                    if matches!(
-                        (left_carrier, right_carrier),
-                        (DataType::Binary, DataType::Binary)
-                    ) =>
-                {
-                    DataType::Binary
-                }
                 String | BoundedCharacter(_) | ValueKind::Binary => kind
                     .ordinary_byte_execution_layout()
                     .expect("ordinary SQL byte kind"),
@@ -525,6 +536,8 @@ mod tests {
         for (offsets_type, view_type) in [
             (DataType::Utf8, DataType::Utf8View),
             (DataType::Binary, DataType::BinaryView),
+            (DataType::LargeUtf8, DataType::Utf8View),
+            (DataType::LargeBinary, DataType::BinaryView),
         ] {
             let offsets = FunctionValueType::new(offsets_type.clone(), false);
             let cloned_offsets = offsets.clone();
@@ -544,11 +557,14 @@ mod tests {
                     .value_type()
                     .shares_storage(separate_offsets.value_type())
             );
-            for (left, right, expected) in [
-                (&offsets, &cloned_offsets, &offsets_type),
-                (&offsets, &separate_offsets, &offsets_type),
-                (&offsets, &shared_view, &view_type),
-                (&shared_view, &offsets, &view_type),
+            let unknown = FunctionValueType::new(DataType::Null, true);
+            for (left, right) in [
+                (&offsets, &cloned_offsets),
+                (&offsets, &separate_offsets),
+                (&offsets, &shared_view),
+                (&shared_view, &offsets),
+                (&unknown, &offsets),
+                (&offsets, &unknown),
             ] {
                 let common = trino_common_type_with_construction::<std::convert::Infallible>(
                     left,
@@ -558,10 +574,96 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-                assert_eq!(common.data_type(), expected);
+                assert_eq!(common.data_type(), &view_type);
                 assert_eq!(common.nullable(), left.nullable() || right.nullable());
             }
         }
+    }
+
+    #[test]
+    fn shared_list_nodes_still_merge_width_and_nested_layout() {
+        let list = |leaf| Arc::new(Field::new("any", leaf, false));
+        let small = FunctionValueType::new(DataType::List(list(DataType::Binary)), false);
+        let large = FunctionValueType::try_from_value(
+            small.value_type().clone(),
+            ValueLayout::try_new(
+                &DataType::LargeList(list(DataType::BinaryView)),
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let null = FunctionValueType::new(DataType::Null, true);
+        for (left, right) in [
+            (&small, &large),
+            (&large, &small),
+            (&large, &large),
+            (&large, &null),
+        ] {
+            let common = trino_common_type_with_construction::<std::convert::Infallible>(
+                left,
+                right,
+                ValueTypeStorageLifetime::pure(),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(common.data_type(), large.data_type());
+            assert_eq!(common.nullable(), right.nullable());
+        }
+    }
+
+    #[test]
+    fn assignment_preserves_named_rows_sorted_maps_and_fixed_bytes() {
+        struct Control;
+        impl crate::PureCompileControl for Control {
+            fn checkpoint(
+                &self,
+                _: crate::CompilePhase,
+                _: u32,
+            ) -> Result<(), CompileControlError> {
+                Ok(())
+            }
+        }
+        let map = |key, sorted| {
+            let row = DataType::Struct(
+                vec![Field::new("ExactName", DataType::FixedSizeBinary(7), false)].into(),
+            );
+            let fields = vec![
+                Field::new("key", key, false),
+                Field::new("value", row, true),
+            ];
+            FunctionValueType::new(
+                DataType::Map(
+                    Arc::new(Field::new(
+                        "entries",
+                        DataType::Struct(fields.into()),
+                        false,
+                    )),
+                    sorted,
+                ),
+                false,
+            )
+        };
+        let original = map(DataType::LargeUtf8, true);
+        let expected = map(DataType::Utf8View, true);
+        let mut work =
+            CompileCheckpoints::try_new(&Control, crate::CompilePhase::Validate).unwrap();
+        for other in [&original, &expected] {
+            assert_eq!(
+                crate::assignment_common_value_type(&original, other, &mut work).unwrap(),
+                expected
+            );
+        }
+        let unordered = map(DataType::Utf8View, false);
+        assert!(crate::assignment_common_value_type(&original, &unordered, &mut work).is_err());
+        let allowed =
+            crate::array_common_coercion_types_valid_observed(&original, &unordered, || {
+                work.step()
+            })
+            .unwrap();
+        assert!(!allowed);
+        work.finish().unwrap();
     }
 
     use DataType::{Boolean, Decimal128, Float32, Int8, Int16, Int64};

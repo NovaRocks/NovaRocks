@@ -23,7 +23,7 @@ use arrow_array::ArrayRef;
 use novarocks_scalar_types::CompileCheckpoints;
 
 use crate::{
-    EvaluatedArgument, FunctionValueType, KernelFailure, RowDataError, ScalarCallContract,
+    EvaluatedArgument, FunctionArgumentType, FunctionValueType, KernelFailure, RowDataError,
     ScalarCallInput,
     control_values::{AssemblyPlan, assemble_values},
     kernel_control::{compile_failure, invalid},
@@ -34,7 +34,10 @@ use crate::{
 
 use super::{
     RowInputs, RowOutput, RowWork, private,
-    runtime::{Arguments, Inputs, Output, RowCall, fixed_result, next_argument, validate_input},
+    runtime::{
+        Arguments, InputStorage, Inputs, Output, RowCall, fixed_result, next_argument,
+        validate_input,
+    },
 };
 
 /// Read one argument or return one of this row's arguments unchanged.
@@ -117,10 +120,13 @@ impl Inputs for ValueRef {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |_| true)
     }
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         let bound = *args;
         next_argument(args)?;
         Ok(bound)
@@ -164,7 +170,7 @@ impl Inputs for Variadic<ValueRef> {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         work.step().map_err(compile_failure)?;
         let first = types
             .next()
@@ -179,9 +185,12 @@ impl Inputs for Variadic<ValueRef> {
                 ));
             }
         }
-        Ok(())
+        Ok(InputStorage::Inline)
     }
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         let bound = *args;
         next_argument(args)?;
         args.slot = args.values.len();
@@ -264,15 +273,18 @@ impl Output for ValueRef {
     }
 
     fn validate_sources(
-        contract: &ScalarCallContract,
+        inputs: &[FunctionArgumentType],
+        result: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        for ty in contract.value_argument_types() {
+        for input in inputs {
+            let FunctionArgumentType::Value(ty) = input else {
+                return Err(invalid("selected source is not a value"));
+            };
             work.step().map_err(compile_failure)?;
-            if !ty.same_physical_binding_ignoring_root_nullability_observed(
-                contract.result_type(),
-                || work.step().map_err(compile_failure),
-            )? {
+            if !ty.same_physical_binding_ignoring_root_nullability_observed(result, || {
+                work.step().map_err(compile_failure)
+            })? {
                 return Err(invalid(
                     "selected source differs from the bound result domain",
                 ));

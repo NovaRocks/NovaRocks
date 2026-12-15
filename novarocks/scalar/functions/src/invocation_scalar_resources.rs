@@ -895,7 +895,7 @@ mod tests {
         let text = output
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<arrow_array::StringViewArray>()
             .unwrap();
         assert_eq!(text.value(0), "KEY");
         drop(output);

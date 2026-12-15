@@ -35,18 +35,27 @@ use crate::{
 use super::{
     BorrowedBytes, BorrowedText, Bytes, RowFailure, RowInputs, RowOutput, RowResult, RowWork, Text,
     TextPreflight, private,
-    runtime::{Arguments, Inputs, Located, Output, RowCall, next_argument, validate_input},
+    runtime::{
+        Arguments, InputStorage, Inputs, Located, Output, RowCall, next_argument, validate_input,
+    },
     values::scratch,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Domain {
+pub(super) enum Domain {
     Text,
     Binary,
     Variant,
 }
 
 fn byte_layout(ty: &FunctionValueType, domain: Domain) -> Option<ByteLayout> {
+    layout_for_binding(ty.typed_binding().borrowed(), domain)
+}
+
+pub(super) fn layout_for_binding(
+    ty: novarocks_scalar_types::BorrowedTypedValueBinding<'_>,
+    domain: Domain,
+) -> Option<ByteLayout> {
     let layout = ByteLayout::from_data_type(ty.data_type())?;
     let valid = match ty.value_type().kind() {
         ValueKind::String | ValueKind::BoundedCharacter(_) => {
@@ -107,17 +116,41 @@ pub struct TextReader<'a> {
     source: ByteSource<'a>,
 }
 
+impl<'a> TextReader<'a> {
+    pub(super) fn new(source: ByteSource<'a>) -> Result<Self, KernelFailure> {
+        Ok(Self {
+            values: TextCarrier::bind(source.values().as_ref())?,
+            source,
+        })
+    }
+
+    pub(super) fn get<'row, 'control>(
+        &self,
+        row: usize,
+        work: &'row RowWork<'control>,
+    ) -> Result<Option<TextValue<'a, 'row, 'control>>, KernelFailure> {
+        let mapped = self
+            .source
+            .mapped_row(row)
+            .map_err(KernelFailure::from_domain)?;
+        Ok(mapped
+            .and_then(|index| self.values.row(index))
+            .map(|text| TextValue {
+                text,
+                source: self.source,
+                row,
+                work,
+            }))
+    }
+}
+
 fn bind_text<'batch>(
     args: &mut Arguments<'batch>,
 ) -> Result<Located<'batch, TextReader<'batch>>, KernelFailure> {
     let bound = bind_bytes(args, Domain::Text)?;
-    let values = TextCarrier::bind(bound.arg.array().as_ref())?;
     Ok(Located {
         arg: bound.arg,
-        reader: TextReader {
-            values,
-            source: bound.reader,
-        },
+        reader: TextReader::new(bound.reader)?,
     })
 }
 
@@ -127,11 +160,14 @@ impl Inputs for Text {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |ty| byte_layout(ty, Domain::Text).is_some())
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_text(args)
     }
 
@@ -141,13 +177,7 @@ impl Inputs for Text {
         row: usize,
         work: &'row RowWork<'control>,
     ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
-        let row = bound.at(ordinal, row);
-        Ok(bound.reader.values.row(row).map(|text| TextValue {
-            text,
-            source: bound.reader.source,
-            row,
-            work,
-        }))
+        bound.reader.get(bound.at(ordinal, row), work)
     }
 }
 
@@ -157,11 +187,14 @@ impl Inputs for BorrowedText {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         <Text as Inputs>::validate(types, work)
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_text(args)
     }
 
@@ -171,7 +204,10 @@ impl Inputs for BorrowedText {
         row: usize,
         work: &'row RowWork<'control>,
     ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
-        let text = bound.reader.values.row(bound.at(ordinal, row));
+        let text = bound
+            .reader
+            .get(bound.at(ordinal, row), work)?
+            .map(|value| value.text);
         work.charge(text.map_or(0, str::len))?;
         Ok(text)
     }
@@ -183,11 +219,14 @@ impl Inputs for Bytes {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |ty| byte_layout(ty, Domain::Binary).is_some())
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_bytes(args, Domain::Binary)
     }
 
@@ -197,17 +236,7 @@ impl Inputs for Bytes {
         row: usize,
         work: &'row RowWork<'control>,
     ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
-        let row = bound.at(ordinal, row);
-        let value = bound
-            .reader
-            .value(row)
-            .map_err(KernelFailure::from_domain)?;
-        Ok(value.map(|bytes| ByteValue {
-            bytes,
-            source: bound.reader,
-            row,
-            work,
-        }))
+        ByteValue::get(bound.reader, bound.at(ordinal, row), work)
     }
 }
 
@@ -217,11 +246,14 @@ impl Inputs for BorrowedBytes {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         <Bytes as Inputs>::validate(types, work)
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_bytes(args, Domain::Binary)
     }
 
@@ -258,11 +290,14 @@ impl Inputs for Variant {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |ty| byte_layout(ty, Domain::Variant).is_some())
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        _: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_bytes(args, Domain::Variant)
     }
 
@@ -321,6 +356,11 @@ fn region_backing(
 }
 
 impl<'batch, 'work, 'control> TextValue<'batch, 'work, 'control> {
+    pub(super) fn borrowed(&self) -> Result<&'batch str, KernelFailure> {
+        self.work.charge(self.text.len())?;
+        Ok(self.text)
+    }
+
     pub fn chars(&self) -> impl DoubleEndedIterator<Item = Result<char, KernelFailure>> {
         Metered::new(self.text.chars(), self.work)
     }
@@ -343,6 +383,25 @@ impl<'batch, 'work, 'control> TextValue<'batch, 'work, 'control> {
 }
 
 impl<'batch, 'work, 'control> ByteValue<'batch, 'work, 'control> {
+    pub(super) fn get(
+        source: ByteSource<'batch>,
+        row: usize,
+        work: &'work RowWork<'control>,
+    ) -> Result<Option<Self>, KernelFailure> {
+        let value = source.value(row).map_err(KernelFailure::from_domain)?;
+        Ok(value.map(|bytes| Self {
+            bytes,
+            source,
+            row,
+            work,
+        }))
+    }
+
+    pub(super) fn borrowed(self) -> Result<&'batch [u8], KernelFailure> {
+        self.work.charge(self.bytes.len())?;
+        Ok(self.bytes)
+    }
+
     pub fn bytes(&self) -> impl DoubleEndedIterator<Item = Result<u8, KernelFailure>> {
         Metered::new(self.bytes.iter().copied(), self.work)
     }

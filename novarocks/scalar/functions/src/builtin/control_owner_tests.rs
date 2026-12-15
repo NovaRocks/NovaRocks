@@ -208,7 +208,7 @@ fn fresh_and_frozen_keep_exact_full_types_nullable_policy_and_selected_arc() {
     let parameters = SemanticParameters::try_new([]).unwrap();
     let nested = DataType::List(Arc::new(Field::new(
         "item",
-        DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
+        DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8View)),
         true,
     )));
     for name in NAMES {

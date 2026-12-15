@@ -27,7 +27,9 @@ use std::mem::size_of;
 /// their separate unsupported boundary.
 pub fn supports_guarded_result(ty: &DataType) -> bool {
     match ty {
-        DataType::List(field) => supports_guarded_result(field.data_type()),
+        DataType::List(field) | DataType::LargeList(field) => {
+            supports_guarded_result(field.data_type())
+        }
         DataType::Map(entries, _) => {
             if entries.is_nullable() {
                 return false;
@@ -61,9 +63,10 @@ pub fn guarded_result_extent(ty: &DataType, rows: usize) -> Result<(), CopyError
     match ty {
         // NullArray carries a length without a payload buffer or bitmap.
         DataType::Null => Ok(()),
-        DataType::List(field) => offset_child_extent(field, rows),
+        DataType::List(field) => offset_child_extent::<i32>(field, rows),
+        DataType::LargeList(field) => offset_child_extent::<i64>(field, rows),
         DataType::Map(entries, _) if supports_guarded_result(ty) => {
-            offset_child_extent(entries, rows)
+            offset_child_extent::<i32>(entries, rows)
         }
         DataType::Struct(fields) => {
             interleave_bitmap_extent(rows)?;
@@ -78,8 +81,11 @@ pub fn guarded_result_extent(ty: &DataType, rows: usize) -> Result<(), CopyError
     }
 }
 
-fn offset_child_extent(field: &arrow_schema::Field, rows: usize) -> Result<(), CopyError> {
-    buffer_extent(add(rows, 1)?, size_of::<i32>())?;
+fn offset_child_extent<O: OffsetSizeTrait>(
+    field: &arrow_schema::Field,
+    rows: usize,
+) -> Result<(), CopyError> {
+    buffer_extent(add(rows, 1)?, size_of::<O>())?;
     interleave_bitmap_extent(rows)?;
     guarded_result_extent(field.data_type(), 0)
 }
@@ -179,6 +185,13 @@ fn visit_interleave(
             |source| Ok(downcast::<GenericListArray<i32>>(source)?.value_offsets()),
             |source| Ok(downcast::<GenericListArray<i32>>(source)?.values().as_ref()),
         ),
+        DataType::LargeList(_) => visit_offset_children(
+            sources,
+            selection,
+            work,
+            |source| Ok(downcast::<GenericListArray<i64>>(source)?.value_offsets()),
+            |source| Ok(downcast::<GenericListArray<i64>>(source)?.values().as_ref()),
+        ),
         DataType::Map(_, _) => visit_offset_children(
             sources,
             selection,
@@ -213,17 +226,23 @@ fn visit_interleave(
         _ => fixed_interleave_extent(ty, rows),
     }
 }
-fn visit_offset_children(
+fn visit_offset_children<O: OffsetSizeTrait>(
     sources: &[&dyn Array],
     selection: &Selection,
     work: &mut CopyObservation<'_>,
-    offsets: impl for<'a> FnMut(&'a dyn Array) -> Result<&'a [i32], CopyError>,
+    offsets: impl for<'a> FnMut(&'a dyn Array) -> Result<&'a [O], CopyError>,
     child: impl for<'a> FnMut(&'a dyn Array) -> Result<&'a dyn Array, CopyError>,
 ) -> Result<(), CopyError> {
     // Arrow interleave_list and interleave_map copy the selected physical
     // offsets, including spans beneath NULL parents.
-    let selected =
-        offset_selection::<i32, _>(sources, selection, CopyMode::Extend, false, work, offsets)?;
+    let selected = offset_selection::<O, _>(
+        sources,
+        selection,
+        CopyMode::Extend,
+        O::IS_LARGE,
+        work,
+        offsets,
+    )?;
     buffer_extent(selected.len(work)?, size_of::<(usize, usize)>())?;
     let children = child_sources(sources, work, child)?;
     visit_interleave(&children, &selected, work)
