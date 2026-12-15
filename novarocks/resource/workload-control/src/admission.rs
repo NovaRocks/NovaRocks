@@ -347,6 +347,7 @@ impl WorkScope {
         })
     }
 
+    // Design: ADR-0332 (docs/adr/ADR-0332-admit-statements-once-and-release-on-consumption.md)
     fn queue_query(
         &self,
         group: ResourceGroup,

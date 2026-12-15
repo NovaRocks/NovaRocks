@@ -131,6 +131,7 @@ impl WorkerRpcService {
         mut self,
         controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
+        self.exchange_data_plane.controls = Some(Arc::clone(&controls));
         self.test_controls = Some(controls);
         self
     }

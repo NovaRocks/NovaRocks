@@ -887,6 +887,34 @@ async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
             .settle_client_query(&second, user_canceled(), fixture.at(3)),
         Some(ClientQueryConclusion::ManagementCancellation(receipt))
     );
+    let abandoned = fixture.post(None);
+    let session = fixture.session(&abandoned);
+    let mut waiting = Box::pin(fixture.service.begin_queued_governed_query_statement(
+        session.token(),
+        &admission,
+        None,
+        None,
+        None,
+    ));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert_eq!(
+        fixture
+            .service
+            .cancel_session_statement(session.token(), QueryCancellationReason::ClientDisconnected),
+        QueryCancelOutcome::Requested
+    );
+    assert!(matches!(
+        waiting.await,
+        Err(GovernedQueryStatementBeginError::Admission(
+            WorkError::Cancelled(CancellationReason::ClientDisconnected)
+        ))
+    ));
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&abandoned, user_canceled(), fixture.at(3)),
+        Some(ClientQueryConclusion::Failed(ABANDONED_QUERY))
+    );
     assert!(running.cancellation().reason().is_none());
     running.take_execution_owner().unwrap().complete();
     assert_eq!(

@@ -1075,12 +1075,12 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
             schema_version = state.get("schema_version")
-            if schema_version != 6:
+            if schema_version != 7:
                 raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],
-                        governance["waiting_records"])
+                        governance["queued_queries"])
             if observed == expected and (stop is None or not stop.is_set()):
                 return state
             if stop is None:
@@ -1141,12 +1141,14 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 write_json(root / f"after-{mode}.json", self.wait_jdbc_workload((1, 1, 0)))
                 receipts.append({"explicit_prepare": mode == "true", "query_id": ids[0],
                                  "error_name": "EXCEEDED_TIME_LIMIT", "error_code": 131075})
-            return {"holder_query_id": holder_id, "terminals": receipts}
         finally:
             status, _, _ = self.request("nova", "DELETE", live, headers, limit=5, cleanup=True)
             write_json(root / "holder-delete.json", {"query_id": holder_id, "http_status": status})
             if status != 204:
                 raise ProbeFailure(f"JDBC admission holder cancellation returned HTTP {status}")
+
+        write_json(root / "released.json", self.wait_jdbc_workload((0, 0, 0)))
+        return {"holder_query_id": holder_id, "terminals": receipts}
 
     def jdbc(self):
         if not self.args.trino_jdbc_jar:

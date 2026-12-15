@@ -82,6 +82,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(AsyncSchedulingPressure),
         Box::new(PartialBodyDeadline),
         Box::new(RegistryContentionControl::default()),
+        Box::new(DisposalControl::default()),
     ]
 }
 
@@ -555,22 +556,45 @@ impl Scenario for CurrentGateObservation {
         for index in 0..REQUIRED_BACKENDS {
             let rows = read_worker_metrics(context, index)?;
             let rows = rows.as_slice();
-            for class in ["ordinary", "control"] {
-                for phase in ["running", "waiting"] {
-                    let used = metric(
-                        rows,
-                        "novarocks_rpc_ingress_slots",
-                        &[("class", class), ("phase", phase), ("dimension", "used")],
-                    )?;
-                    let limit = metric(
-                        rows,
-                        "novarocks_rpc_ingress_slots",
-                        &[("class", class), ("phase", phase), ("dimension", "limit")],
-                    )?;
+            for class in ["ordinary", "control", "root_result", "exchange_control"] {
+                if class != "ordinary" {
                     ensure!(
-                        used == 0.0 && limit > 0.0,
-                        "BE[{index}] {class} {phase} slots invalid: used={used} limit={limit}"
+                        metric(
+                            rows,
+                            "novarocks_rpc_ingress_slots",
+                            &[
+                                ("class", class),
+                                ("phase", "running"),
+                                ("dimension", "used")
+                            ]
+                        )? == 0.0,
+                        "BE[{index}] active {class} request before probing"
                     );
+                    ensure!(
+                        !rows.iter().any(|row| row["tags"]["metric"]
+                            == "novarocks_rpc_ingress_slots"
+                            && row["tags"]["class"] == class
+                            && (row["tags"]["phase"] == "waiting"
+                                || row["tags"]["dimension"] == "limit")),
+                        "BE[{index}] obsolete slot budget for {class}"
+                    );
+                } else {
+                    for phase in ["running", "waiting"] {
+                        let used = metric(
+                            rows,
+                            "novarocks_rpc_ingress_slots",
+                            &[("class", class), ("phase", phase), ("dimension", "used")],
+                        )?;
+                        let limit = metric(
+                            rows,
+                            "novarocks_rpc_ingress_slots",
+                            &[("class", class), ("phase", phase), ("dimension", "limit")],
+                        )?;
+                        ensure!(
+                            used == 0.0 && limit > 0.0,
+                            "BE[{index}] {class} {phase} slots invalid: used={used} limit={limit}"
+                        );
+                    }
                 }
                 for kind in ["body", "data_backing"] {
                     let retained = metric(
@@ -1237,6 +1261,246 @@ impl Scenario for PartialBodyDeadline {
         );
         context.action("partial-body holder returned and a later small Cancel completed");
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct DisposalControl {
+    intent: DirectIntentOwner,
+}
+impl Scenario for DisposalControl {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("task.lifecycle")
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(REQUIRED_BACKENDS)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "the exact replay body and the installed Task stop signal",
+            ))
+    }
+
+    fn name(&self) -> &'static str {
+        "rpc-ingress/unused-create-disposal-control"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
+    fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
+        BlockingSaturationControl::default().validate_runner_inputs(launch_profile)
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        Ok(Some(self.intent.freeze(
+            "unused-create-disposal-hold",
+            1,
+            &[(0, 0, Some(1))],
+            false,
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        // One real lifecycle worker, one ordinary running position.
+        for key in [
+            "novarocks.runtime.internal-communication-ingress.control-worker-threads",
+            "novarocks.runtime.internal-communication-ingress.ordinary-running",
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "1");
+        }
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use std::io::{Read, Write};
+        let epoch = Instant::now();
+        let intent = self.intent.get()?;
+        ensure!(
+            context.handle().be_count() == REQUIRED_BACKENDS
+                && context.deadline() == intent.deadline,
+            "disposal control requires the original 1FE+3BE launch"
+        );
+        context.recheck_live_process_launch_identities()?;
+        let token = intent.token(0)?;
+        let mut hold = HostActionRendezvous::bind(token)?;
+        let query = &intent.queries[0];
+        let session =
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        intent.verify_worker(0, session.backend)?;
+        let mut create = RawCreate::values(&session, 1);
+        create.pipeline_dop = 1;
+        create.exchange_input = true;
+        let mut pending = HeldOrdinary::start(
+            &session.connector,
+            &session.authorization,
+            vec![],
+            session.backend,
+            intent.deadline,
+        )?;
+        let mut waiter = HeldOrdinary::start(
+            &session.connector,
+            &session.authorization,
+            vec![],
+            session.backend,
+            intent.deadline,
+        )?;
+        let primary = (|| -> Result<()> {
+            ensure_accepted(&session, &create)?;
+            await_installed(context, &session, &create)?;
+            let mut replay = create.operation();
+            replay
+                .envelope
+                .as_mut()
+                .context("missing replay envelope")?
+                .operation_id = Some(proto::TaskOperationId {
+                value: intent.holds[0]
+                    .trigger_operation
+                    .context("missing exact replay")?
+                    .to_vec(),
+            });
+            let replay = session.apply(replay, "exact unused Create")?;
+            ensure!(
+                outcome(&replay)? == proto::TaskOperationOutcome::Idempotent,
+                "replay was not an unused input: {replay:?}"
+            );
+            let deadline = context
+                .deadline()
+                .min(Instant::now() + Duration::from_secs(10));
+            let mut stream = loop {
+                match hold.listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::yield_now()
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            // Darwin can inherit O_NONBLOCK from the listening socket.
+            // The stop signal arrives after the initial identity handshake.
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+            let mut exact = vec![0; token.len()];
+            stream.read_exact(&mut exact)?;
+            ensure!(
+                exact == token.as_bytes(),
+                "disposal rendezvous target changed"
+            );
+            hold.stream = Some(stream);
+            let stream = hold.stream.as_mut().expect("owned disposal rendezvous");
+            context.action("the original unused replay assignment entered its destructor on the sole lifecycle worker");
+            // Keep both calls in flight. The occupied lifecycle worker can
+            // delay the second reply while a third call waits for ingress.
+            pending.start_waiter(&session.authorization, create.operation())?;
+            wait_ingress_slot(context, "ordinary", "running", 1.0)?;
+            waiter.start_waiter(&session.authorization, create.operation())?;
+            wait_ingress_slot(context, "ordinary", "waiting", 1.0)?;
+            let identity = raw_create_identity(&create);
+            let cancel = session_control(
+                &session,
+                proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
+                    identity: Some(identity.clone()),
+                    reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+                }),
+            )?;
+            ensure!(
+                outcome(&cancel)? == proto::TaskOperationOutcome::Accepted,
+                "original Cancel was not received: {cancel:?}"
+            );
+            context.action("the exact Cancel was accepted with a queued ordinary submitter");
+            let mut event = [0];
+            stream
+                .read_exact(&mut event)
+                .context("read the original Task stop signal")?;
+            ensure!(event == *b"S", "original Task waiter did not observe stop");
+            wait_ingress_slot(context, "ordinary", "waiting", 1.0)?;
+            context.action("the installed Task observed its stop signal while the unused input and ordinary waiter remained held");
+            stream.write_all(b"R")?;
+            stream.read_exact(&mut event)?;
+            ensure!(event == *b"D", "missing original destruction");
+            ensure!(
+                stream.read(&mut event)? == 0,
+                "duplicate destruction observation"
+            );
+            hold.stream = None;
+            let next = pending.join_waiter()?;
+            ensure!(
+                next.grpc_status == 0,
+                "queued replay failed: {:?}",
+                next.grpc_message
+            );
+            let receipts = next
+                .message
+                .context("missing queued replay reply")?
+                .receipts;
+            ensure!(
+                receipts.len() == 1
+                    && outcome(&receipts[0])? == proto::TaskOperationOutcome::Idempotent,
+                "second unused input changed the Task"
+            );
+            let resumed = waiter.join_waiter()?;
+            ensure!(
+                resumed.grpc_status == 0,
+                "ordinary waiter failed: {:?}",
+                resumed.grpc_message
+            );
+            let receipts = resumed
+                .message
+                .context("ordinary response missing")?
+                .receipts;
+            ensure!(
+                receipts.len() == 1
+                    && outcome(&receipts[0])? == proto::TaskOperationOutcome::Idempotent,
+                "resumed replay lost its original Task"
+            );
+            wait_ingress_slot(context, "ordinary", "waiting", 0.0)?;
+            wait_ingress_slot(context, "ordinary", "running", 0.0)?;
+            super::task_creation::observe_task_terminal_and_stopped(
+                context,
+                &session,
+                &identity,
+                proto::TaskState::Canceled,
+            )?;
+            Ok(())
+        })();
+        drop(hold);
+        let result = waiter.finish_after(pending.finish_after(primary));
+        let cleanup = (|| -> Result<()> {
+            ensure!(
+                session.release_when_ready(context)?
+                    == proto::ReleaseParticipationOutcome::Released,
+                "original Participation did not release"
+            );
+            super::result_delivery_support::await_idle(
+                context,
+                "unused-create-disposal",
+                "after-original-release",
+                epoch,
+            )?;
+            Ok(())
+        })();
+        super::rpc::combine_raw_cleanup(result, cleanup)
     }
 }
 

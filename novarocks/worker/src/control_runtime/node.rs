@@ -1869,7 +1869,10 @@ impl WorkerNodeHost {
             }
         };
         match host.submit_task_create(work, payload, binding) {
-            Ok(()) => Ok(NodeCreateHandle::Participation(handle)),
+            Ok(()) => {
+                host.retain_pending_create_ingress(work, ingress);
+                Ok(NodeCreateHandle::Participation(handle))
+            }
             Err(original) => {
                 if original.originals.is_none() {
                     match host.retains_refused_create_input(work) {

@@ -422,17 +422,21 @@ struct PreparationInput {
 async fn prepare_input(
     input: PreparationInput,
 ) -> Result<ReadyAction, super::prepare::PreparationFailure> {
+    let apply = input.apply;
     #[cfg(novarocks_dev_controls)]
-    if let Some((identity, operation)) = input.create
-        && let Some(control) = input.client.control_rpc()
-        && control.refuse_create(identity, operation)
-    {
-        return Err(super::prepare::PreparationFailure::WorkloadAdmission(
-            novarocks_workload_control::WorkError::RpcAdmissionConflict,
-        ));
-    }
-    let active = input
-        .apply
+    let apply = match input.create.zip(input.client.control_rpc()) {
+        Some(((identity, operation), control))
+            if control.close_create_gate(identity, operation) =>
+        {
+            // Close only this attempt's local send gate. The live role and
+            // the control path must remain available to all participants.
+            let (owner, closed) = crate::rpc::apply_send_owner::ApplySendOwner::new();
+            drop(owner);
+            closed
+        }
+        _ => apply,
+    };
+    let active = apply
         .enter()
         .map_err(super::prepare::PreparationFailure::WorkloadAdmission)?;
     let deadline = input

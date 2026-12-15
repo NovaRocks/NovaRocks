@@ -94,13 +94,17 @@ impl RetainedBytes {
         }
     }
     fn record(&self, bytes: u64, kind: DataKind) -> Result<(), WorkError> {
+        self.record_backing(bytes)?;
+        self.observe(kind, bytes);
+        Ok(())
+    }
+    fn record_backing(&self, bytes: u64) -> Result<(), WorkError> {
         self.process.total.add(bytes)?;
         if let Err(error) = self.statement.total.add(bytes) {
             self.process.total.release(bytes);
             return Err(error);
         }
         self.held.fetch_add(bytes, Ordering::Relaxed);
-        self.observe(kind, bytes);
         Ok(())
     }
     fn observe(&self, kind: DataKind, bytes: u64) {
@@ -117,6 +121,9 @@ impl RetainedBytes {
     }
     fn release(&self, bytes: u64, kind: DataKind) {
         self.forget(kind, bytes);
+        self.release_backing(bytes);
+    }
+    fn release_backing(&self, bytes: u64) {
         let old = self.held.fetch_sub(bytes, Ordering::Relaxed);
         assert!(old >= bytes, "retained result bytes underflow");
         self.statement.total.release(bytes);
@@ -215,6 +222,18 @@ impl ResultReplayUsage {
         Ok(ResultReplayBytes {
             budget: Arc::clone(&self.0),
             bytes,
+            category: Some(DataKind::Buffer),
+        })
+    }
+
+    /// Immutable stage metadata has physical backing, but no rows awaiting
+    /// production. Its encoded length is included in the replay page.
+    pub fn track_stage_tree(&self, bytes: u64) -> Result<ResultReplayBytes, WorkError> {
+        self.0.record_backing(bytes)?;
+        Ok(ResultReplayBytes {
+            budget: Arc::clone(&self.0),
+            bytes,
+            category: None,
         })
     }
 }
@@ -222,13 +241,17 @@ impl ResultReplayUsage {
 /// Follow immutable data until its last actual alias exits.
 #[must_use = "the actual replay backing must retain its byte receipt"]
 pub struct ResultReplayBytes {
+    category: Option<DataKind>,
     budget: Arc<RetainedBytes>,
     bytes: u64,
 }
 
 impl Drop for ResultReplayBytes {
     fn drop(&mut self) {
-        self.budget.release(self.bytes, DataKind::Buffer);
+        if let Some(category) = self.category {
+            self.budget.forget(category, self.bytes);
+        }
+        self.budget.release_backing(self.bytes);
     }
 }
 

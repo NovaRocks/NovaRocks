@@ -2,9 +2,9 @@
 id: ADR-0230
 title: "Frontend attempt decisions use the shared runtime and original transport custody"
 domain: [distributed-query-lifecycle, frontend-architecture, memory-governance]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0332
 partially-superseded-by:
   - id: ADR-0328
     scope: "FE prepayment per control or observation send. Ordinary admission, attempt decisions and custody through actual exit remain active."

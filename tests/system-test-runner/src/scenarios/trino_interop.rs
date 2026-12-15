@@ -404,8 +404,8 @@ impl Scenario for TrinoInterop {
         if matches!(self.mode, Mode::Jdbc) {
             launch.config_overlay.set(
                 RoleTarget::Fe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.coordinator-workload.concurrency-limit",
+                RoleFile::Config,
+                "query.max-concurrent-queries",
                 "1",
             );
         }

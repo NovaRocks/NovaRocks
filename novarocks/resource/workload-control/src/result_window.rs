@@ -1099,7 +1099,8 @@ mod tests {
         let retry = page.response();
         let replay = Arc::new(client.replay_usage().track(32).unwrap());
         let frame = replay.clone();
-        assert_eq!(usage.snapshot().retained_bytes, 80);
+        let stats = client.replay_usage().track_stage_tree(16).unwrap();
+        assert_eq!(usage.snapshot().retained_bytes, 96);
         assert_eq!(usage.snapshot().current_bytes, [32, 48, 0, 32, 64]);
         drop((first, page));
         drop((data, replay, local, client));
@@ -1109,19 +1110,22 @@ mod tests {
             .into_iter()
             .find(|row| row.id == scope.id())
             .unwrap();
-        assert_eq!(query.result_windows.retained_bytes, 32);
-        assert_eq!(query.result_windows.peak_retained_bytes, 80);
+        assert_eq!(query.result_windows.retained_bytes, 48);
+        assert_eq!(query.result_windows.peak_retained_bytes, 96);
         root.owner.complete();
         root.business.release();
         assert_eq!(control.snapshot().root_responsibilities, 0);
         assert_eq!(usage.snapshot().held_positions, [0; 4]);
-        assert_eq!(usage.snapshot().retained_bytes, 32);
+        assert_eq!(usage.snapshot().retained_bytes, 48);
         assert_eq!(usage.snapshot().current_bytes, [32, 0, 0, 0, 32]);
         drop((frame, retry));
+        assert_eq!(usage.snapshot().retained_bytes, 16);
+        assert_eq!(usage.snapshot().current_bytes, [0; 5]);
+        drop(stats);
         assert_eq!(usage.snapshot().current_bytes, [0; 5]);
         assert_eq!(usage.snapshot().peak_bytes, [32, 48, 0, 32, 64]);
         assert_eq!(usage.snapshot().retained_bytes, 0);
-        assert_eq!(usage.snapshot().peak_retained_bytes, 80);
+        assert_eq!(usage.snapshot().peak_retained_bytes, 96);
     }
 
     #[test]

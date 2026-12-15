@@ -883,6 +883,30 @@ impl ClientQueries {
         Ok(())
     }
 
+    // A withdrawn queue entry has no execution owner to carry the original
+    // disconnect through settlement. Once granted, the executor may already
+    // have selected a failure that a later protocol command must not replace.
+    pub(super) fn record_queued_protocol_cancellation(
+        &self,
+        query: &ClientQueryId,
+        session: SessionToken,
+        reason: QueryCancellationReason,
+    ) {
+        if let Some(live) = self.active.get(query)
+            && live.session == Some(session)
+            && live.statement.is_some()
+            && live
+                .registration
+                .admission()
+                .is_some_and(|entry| entry.queued_at().is_some() && entry.granted_at().is_none())
+            && live.registration.0.cancellation.get().is_none()
+            && protocol_cancellation_error(&reason).is_some()
+        {
+            live.registration
+                .publish_cancellation(ClientQueryCancellation::Protocol(reason));
+        }
+    }
+
     pub(super) fn seal(&mut self, query: &ClientQueryId, statement: StatementToken) {
         if let Some(live) = self.active.get_mut(query)
             && live.statement == Some(statement)
@@ -1058,8 +1082,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 ClientQueryConclusion::ManagementCancellation(Arc::clone(receipt))
             }
             Some(ClientQueryCancellation::Protocol(reason)) => ClientQueryConclusion::Failed(
-                protocol_cancellation_error(reason)
-                    .expect("original unstarted protocol cancellation"),
+                protocol_cancellation_error(reason).expect("original protocol cancellation"),
             ),
             _ if matches!(proposed, ClientQueryConclusion::ManagementCancellation(_)) => {
                 return None;

@@ -185,6 +185,24 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 let (request, input, retained) = decoded.into_parts_with_retained_bytes();
                 #[cfg(novarocks_dev_controls)]
                 let task_identity = request.identity();
+                #[cfg(novarocks_dev_controls)]
+                let input = if let Some(controls) = self.test_controls.get()
+                    && let Some(claim) = controls
+                        .claim_unused_create_hold(task_identity, identity)
+                        .map_err(Status::failed_precondition)?
+                {
+                    let live = self
+                        .control
+                        .live_task_execution_control_for_test(task_identity)
+                        .ok_or_else(|| {
+                            Status::failed_precondition(
+                                "disposal hold requires the original live Task",
+                            )
+                        })?;
+                    crate::task_protocol_fault::observe_unused_create(input, live, claim)
+                } else {
+                    input
+                };
                 match self
                     .control
                     .create(

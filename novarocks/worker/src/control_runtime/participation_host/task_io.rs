@@ -1177,6 +1177,18 @@ impl ParticipationHostRecord {
                     return Err(reject(error, ticket));
                 }
             };
+            if matches!(
+                &ticket.effect,
+                WorkerAction::Participation(ParticipationEffect::PublishConclusion {
+                    conclusion: novarocks_execution_types::TaskConclusion::Terminated(_),
+                    ..
+                })
+            ) {
+                // Wake the actual Task as soon as its termination is visible.
+                // StopTask can depend on the preceding projection's physical
+                // disposal. It still owns arbitrary callbacks and their exit.
+                port.signal_stopped();
+            }
             if let WorkerAction::Participation(ParticipationEffect::PublishTask {
                 snapshot, ..
             }) = &ticket.effect

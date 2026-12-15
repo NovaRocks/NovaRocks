@@ -31,6 +31,13 @@ fn required_count(value: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("missing or invalid owner counter {key}"))
 }
 
+const INGRESS_ACTIVITY: [(&str, &str); 4] = [
+    ("ordinary", "running"),
+    ("ordinary", "waiting"),
+    ("control", "running"),
+    ("root_result", "running"),
+];
+
 fn governance_idle(governance: &Value) -> Result<bool> {
     // Historical endings stay in the diagnostic sample even after all live
     // records are gone. An unknown remote state does not prove a Worker stop.
@@ -42,15 +49,15 @@ fn governance_idle(governance: &Value) -> Result<bool> {
         "admitted_queries",
         "preparation",
         "execution",
-        "unknown_creates",
         "obligations",
-        "waiting_records",
-        "control_ready",
-        "control_inflight",
+        "queued_queries",
     ] {
         idle &= required_count(governance, key)? == 0;
     }
-    Ok(idle)
+    let retained: [u64; 5] = serde_json::from_value(governance["result_bytes"].clone())?;
+    // A replay page can outlive the statement. Observe transient production
+    // independently from the immutable history and actual response aliases.
+    Ok(idle && retained[..3] == [0; 3])
 }
 
 pub(super) fn metric(rows: &[Value], name: &str, labels: &[(&str, &str)]) -> Result<u64> {
@@ -171,24 +178,13 @@ pub(super) fn idle_snapshot(
     let mut idle = required_count(&workload["active"], "statement")? == 0
         && required_count(&workload["active"], "background")? == 0;
     idle &= governance_idle(governance)?;
-    let new_windows = governance.get("result_window_positions");
-    let old_credits = governance.get("result_credit_held_bytes");
     ensure!(
-        new_windows.is_some() != old_credits.is_some(),
-        "ambiguous or absent result owner observation"
+        coordinator["schema_version"] == 7,
+        "unexpected cluster management schema"
     );
-    let root_class = if let Some(positions) = new_windows {
-        let positions = positions.as_array().context("invalid result positions")?;
-        ensure!(positions.len() == 4, "invalid result position dimensions");
-        for position in positions {
-            idle &= position.as_u64().context("invalid result position count")? == 0;
-        }
-        Some("root_result")
-    } else {
-        idle &= required_count(governance, "held_bytes")? == 0
-            && required_count(governance, "result_credit_held_bytes")? == 0;
-        None
-    };
+    let positions: [usize; 4] =
+        serde_json::from_value(governance["result_window_positions"].clone())?;
+    idle &= positions == [0; 4];
     let ports: Vec<_> = context
         .handle()
         .runtime()
@@ -226,19 +222,14 @@ pub(super) fn idle_snapshot(
         let execution = execution_observation.values;
         idle &= execution_observation.idle;
         let mut ingress = Vec::new();
-        for class in [Some("ordinary"), Some("control"), root_class]
-            .into_iter()
-            .flatten()
-        {
-            for phase in ["running", "waiting"] {
-                let used = metric(
-                    rows,
-                    "novarocks_rpc_ingress_slots",
-                    &[("class", class), ("phase", phase), ("dimension", "used")],
-                )?;
-                idle &= used == 0;
-                ingress.push(serde_json::json!({"class":class,"phase":phase,"used":used}));
-            }
+        for (class, phase) in INGRESS_ACTIVITY {
+            let used = metric(
+                rows,
+                "novarocks_rpc_ingress_slots",
+                &[("class", class), ("phase", phase), ("dimension", "used")],
+            )?;
+            idle &= used == 0;
+            ingress.push(serde_json::json!({"class":class,"phase":phase,"used":used}));
         }
         backends.push(
             serde_json::json!({"index":index,"http_port":port,"execution_quiescence_available":available,
@@ -432,14 +423,12 @@ pub(super) async fn original_root_census(
         let mut idle = observed.idle;
         execution[index] =
             serde_json::json!({"available":observed.available,"values":observed.values});
-        for class in ["ordinary", "control", "root_result"] {
-            for phase in ["running", "waiting"] {
-                idle &= metric(
-                    rows,
-                    "novarocks_rpc_ingress_slots",
-                    &[("class", class), ("phase", phase), ("dimension", "used")],
-                )? == 0;
-            }
+        for (class, phase) in INGRESS_ACTIVITY {
+            idle &= metric(
+                rows,
+                "novarocks_rpc_ingress_slots",
+                &[("class", class), ("phase", phase), ("dimension", "used")],
+            )? == 0;
         }
         backend_idle[index] = idle;
     }

@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0332
+    scope: "Retire workload ledger custody only. Preserve pure decisions and actual host ownership, including original control ports."
+    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
   - id: ADR-0329
     scope: "Only decisions and host custody for replacing an attempt. Pure decisions, original custody and cleanup remain active."
     link: "ADR-0329-start-each-logical-execution-at-most-once.md"

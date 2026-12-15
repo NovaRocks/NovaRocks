@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0332
+    scope: "Retire result prepayment and additional grants for subordinate work. Preserve the logical owner and publication rules."
+    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
   - id: ADR-0329
     scope: "Only the automatic recovery policy, replacement resources and handoff between attempts. Readiness, publication and cumulative effects remain active."
     link: "ADR-0329-start-each-logical-execution-at-most-once.md"

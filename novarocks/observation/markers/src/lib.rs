@@ -104,6 +104,7 @@ use ObservationAction::{
 };
 
 // Event names carried inside the ExchangeSnapshot observation marker.
+pub const EXCHANGE_DEMAND_GRANTED: &str = "unit_demand_granted";
 pub const EXCHANGE_CUSTODY_COMMITTED: &str = "unit_custody_committed";
 pub const EXCHANGE_DECODE_BEGIN: &str = "unit_decode_begin";
 pub const EXCHANGE_DECODE_EXITED: &str = "unit_decode_exited";

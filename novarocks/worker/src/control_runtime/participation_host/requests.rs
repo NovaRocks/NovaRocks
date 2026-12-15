@@ -2531,6 +2531,10 @@ impl ParticipationHostRecord {
 struct TaskCreateCapture {
     task: TaskIdentity,
     payload_id: novarocks_worker_decisions::creation::PayloadId,
+    // While the original input has no physical owner, a successful RPC reply
+    // alone cannot make room for another rich payload. The loader or the
+    // cleanup executor accepts the input before this reference is released.
+    pending_ingress: Option<crate::control_runtime::node_api::WorkerIngressResponsibility>,
     // Only an authenticated failed-fill direct Create transfers this marker.
     // Unknown capture exit retains the original transport admission backing.
     rejected_ingress: Option<
@@ -2602,6 +2606,7 @@ impl ParticipationHostRecord {
         original.create = Some(TaskCreateCapture {
             task: payload.request.identity(),
             payload_id: payload.id,
+            pending_ingress: None,
             rejected_ingress: None,
             payload: Some(std::mem::ManuallyDrop::new(payload)),
             binding: Some(binding),
@@ -2616,6 +2621,21 @@ impl ParticipationHostRecord {
                 error: refusal.error,
                 originals: None,
             })
+    }
+    pub(crate) fn retain_pending_create_ingress(
+        &mut self,
+        work: ScopedWorkRef,
+        ingress: crate::control_runtime::node_api::WorkerIngressResponsibility,
+    ) {
+        // Called inside the original submit turn, before the host unlocks.
+        let capture = self
+            .resources
+            .requests
+            .get_mut(&work)
+            .and_then(|r| r.create.as_mut())
+            .expect("just submitted Create");
+        debug_assert!(capture.pending_ingress.is_none());
+        capture.pending_ingress = Some(ingress);
     }
     pub(super) fn take_create_for_load(
         &mut self,
@@ -2816,6 +2836,7 @@ impl ParticipationHostRecord {
             return Err(ParticipationRequestError::Runtime(refusal.error));
         }
         capture.transferred = true;
+        drop(capture.pending_ingress.take());
         Ok(())
     }
 }
@@ -3293,11 +3314,14 @@ impl ParticipationHostRecord {
             super::task_io::TaskIoHostJob::DisposeCreate(job),
             crate::control_runtime::preparation::HostFairnessGroup::Participation(participation),
         ) {
-            Ok(()) => original
-                .endpoint
-                .ready()
-                .clear_capacity_wait(original.endpoint.external().slot())
-                .map_err(ParticipationRequestError::Ready)?,
+            Ok(()) => {
+                drop(create.pending_ingress.take());
+                original
+                    .endpoint
+                    .ready()
+                    .clear_capacity_wait(original.endpoint.external().slot())
+                    .map_err(ParticipationRequestError::Ready)?;
+            }
             Err((error, job)) => {
                 let super::task_io::TaskIoHostJob::DisposeCreate(job) = job else {
                     unreachable!("same original Create disposal");

@@ -294,6 +294,64 @@ impl Drop for ReentrantDrop {
     }
 }
 #[test]
+fn loom_dequeue_and_withdraw_transfer_one_original_and_preserve_the_successor() {
+    use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
+
+    loom::model(|| {
+        let mut fixture = Fixture::new();
+        let scope = fixture.scope();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (first, job) = fixture.admitted(&scope, 1, input(drops.clone()));
+        let (next, successor) = fixture.admitted(&scope, 2, input(drops.clone()));
+        let key = job.key();
+        let next_key = successor.key();
+        let queue = PreparationQueue::eligible_fifo(1);
+        assert!(queue.enqueue(job).is_ok());
+        assert!(queue.enqueue(successor).is_ok());
+
+        // Loom orders the two original queue transactions at their mutex.
+        // Neither removal nor dequeue is evidence of actual body exit.
+        let model = ModelArc::new(ModelMutex::new(queue.clone()));
+        let worker = model.clone();
+        let dequeue = loom::thread::spawn(move || worker.lock().unwrap().pop().unwrap());
+        let withdraw = loom::thread::spawn(move || model.lock().unwrap().cancel(key.0, key.1));
+        let running = dequeue.join().unwrap();
+        let cancellation = withdraw.join().unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert!(!first.publish_whole_exit().unwrap());
+        assert!(!next.publish_whole_exit().unwrap());
+        assert!(queue.pop().is_none());
+        let run = |item: RunningPreparation| {
+            assert!(matches!(
+                item.run(|input, _| drop(input)),
+                PreparationOutcome::Returned(())
+            ));
+        };
+        let remaining = match cancellation {
+            Ok(original) => {
+                assert_eq!(original.key(), key);
+                assert!(original.dispose());
+                running
+            }
+            Err(FairQueueError::UnknownWork) => {
+                assert_eq!(running.key, key);
+                run(running);
+                queue.pop().expect("the successor remains eligible")
+            }
+            Err(other) => panic!("unexpected withdrawal error: {other:?}"),
+        };
+        fixture.release(&first);
+        assert_eq!(remaining.key, next_key);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        run(remaining);
+        assert!(queue.is_empty());
+        fixture.release(&next);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        fixture.finish();
+    });
+}
+
+#[test]
 fn queued_cancel_and_refused_start_dispose_the_original_input_outside_queue_locks() {
     let mut fixture = Fixture::new();
     let scope = fixture.scope();

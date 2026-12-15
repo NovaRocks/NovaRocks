@@ -1805,10 +1805,17 @@ pub(crate) fn initialize_rpc_ingress_class(
             .set(limit as i64);
         let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, phase, "used"]);
     }
+    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
+    initialize_rpc_activity(class, request_limit);
+}
+
+/// Count the actual running permits and response owners for methods without
+/// a queue. They have no configured slot limit or waiting phase.
+pub(crate) fn initialize_rpc_activity(class: &'static str, request_limit: usize) {
+    let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, "running", "used"]);
     BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES
         .with_label_values(&[class])
         .set(request_limit as i64);
-    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
     let _ = BACKEND_RPC_INGRESS_LAST_PROGRESS.get_metric_with_label_values(&[class]);
     for kind in ["body", "data_backing"] {
         let _ = BACKEND_RPC_RESPONSE_BACKINGS.get_metric_with_label_values(&[class, kind]);

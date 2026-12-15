@@ -594,6 +594,7 @@ async fn reconcile_after_production(control: &QueryControlService, entry: &Arc<Q
     }
 }
 
+// Design: ADR-0332 (docs/adr/ADR-0332-admit-statements-once-and-release-on-consumption.md)
 fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut EntryState) {
     if !matches!(state.phase, Phase::Executing) {
         return;

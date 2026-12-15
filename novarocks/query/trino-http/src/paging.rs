@@ -134,7 +134,7 @@ pub(crate) fn try_stage_tree<S: StageTreeNode>(
     let (steps, bound) = stage_tree_steps(root, stages)?;
     let admitted = u64::try_from(bound).map_err(|_| StageTreeUnavailable::UnrepresentableBound)?;
     let receipt = usage
-        .track(admitted)
+        .track_stage_tree(admitted)
         .map_err(|_| StageTreeUnavailable::UnrepresentableBound)?;
     let mut output =
         BoundedJsonBytes::new(bound).map_err(|_| StageTreeUnavailable::InvalidEncoding)?;

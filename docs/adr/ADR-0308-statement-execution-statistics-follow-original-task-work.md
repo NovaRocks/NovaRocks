@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0332
+    scope: "Retire per-window and aggregate replay prepayment. Preserve the original execution statistics and terminal projection."
+    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
 partially-supersedes:
   - id: ADR-0203
     scope: "Replaces the Trino statistics placeholders and establishes the lifetime of the optional stage tree backing."

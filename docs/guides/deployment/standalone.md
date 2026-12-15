@@ -82,7 +82,7 @@ Trino HTTP 只接受 Host 为 `localhost`、`127.0.0.1` 或 `[::1]` 的请求（
 
 Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语句事务没有因采用客户端协议而扩展。
 结果中的宽整数、无符号整数、opaque 与精度大于 38 的 decimal 在 Trino 呈现规划期返回不支持的具名错误。
-完成结果从准入后各页保留 `updateType`。空命令的 `columns` 为 `[]`；计数类命令提供 `rows bigint` 列，真实计数同时出现在数据行与 `updateCount`，没有真实计数时行值为 NULL 且不返回 `updateCount`。计数数据页仍带 `nextUri`，请求终页后才结算。
+完成结果从准入后各页保留 `updateType`。空命令的 `columns` 为 `[]`；计数类命令提供 `rows bigint` 列，真实计数同时出现在数据行与 `updateCount`，没有真实计数时行值为 NULL 且不返回 `updateCount`。计数数据页仍带 `nextUri`，最后一行已发布且原业务完成后即可归还并发许可，客户端仍要领取终页。
 
 `query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
@@ -112,24 +112,21 @@ exchange/runtime-filter RPC；Control 接受 `ApplyTaskControlOperations` 与 `H
 RPC 错误域在认证后、读取正文与调用 handler 前拒绝。worker 公告使用 coordinator 主 HTTP。
 
 worker 两条 listener 各有自己的 Tokio runtime，Control 使用 `control_worker_threads`。
-Data 32 与 Control 8 个 acquisition positions 不互借，2 秒握手期限覆盖 TLS/preface/
-初始 SETTINGS；成功应用 peer SETTINGS 且完成实际 SETTINGS/ACK flush 才释放握手
-位置，失败和取消等实际握手 owner 退出。Data 半开连接满位不会占用 Control 资格。
-正常应用 stream 不受已完成握手的 2 秒期限约束。
-
-两份 role 配置都在 bind 前检查文件描述符 soft limit：worker 至少 1024、coordinator 至少 2048，
-所以这个组合启动方式也需要满足 coordinator 基线。检查只查询 `getrlimit(RLIMIT_NOFILE)`，不
-修改或预留 FD。worker 的 RPC 描述符预算包括 518 Data + 20 Control + 2 listeners + 2 refusal
-transients = 542，1024 基线余量为 482；它不证明其他文件或 Connector 已预留容量。
-这些 listener 和资格也不宣称完整的进程资源归属图 或 bounded-root/V1 支持。
+两个角色共用进程的文件描述符限制，按实际连接和文件需要设置。
+在 coordinator 的 `config.properties` 配置 `query.max-concurrent-queries` 和 `query.max-queued-queries`。
+同样执行[语句排队和配置迁移规则](distributed.md#默认资源组与语句排队)。
+部署者按峰值并发、长期订阅、连接换代、目录和存储文件的实际使用设置进程 `RLIMIT_NOFILE`。
+服务不提高或预留描述符，也不再按角色核对固定启动下限。监听遇到 `EMFILE` 或 `ENFILE` 后
+等待 100 ms 再尝试接受连接，关闭可以打断等待。核对进程和系统的打开文件数以及各连接的
+实际寿命，释放占用后用新连接验证恢复。已失败的发起请求仍按原期限和结果处理。
 
 RPC listener 不安装 management HTTP route；management listener 不承载
 gRPC service。metrics 也按 role-local registry 收集，因此同进程的 all-in-one 不会
 把 coordinator 与 worker metrics 混在一个 endpoint。
 
 Task 接收状态应从 worker management listener 的 `/metrics` 或
-`/metrics?type=json` 读取。`novarocks_rpc_ingress_slots` 按 ordinary/control
-与 running/waiting 报当前占用和上限。`novarocks_saturation_source_available` 中尚未
+`/metrics?type=json` 读取。`novarocks_rpc_ingress_slots` 对普通入口报告运行和排队占用与上限，
+对控制和 Root 报告运行占用。`novarocks_saturation_source_available` 中尚未
 接入的 Exchange slot、内存账本读数表示 unavailable，不表示空闲。各读数及
 async/blocking/registry 排队归因见 [分布式部署](distributed.md#内部通信入口容量与观测)。
 
@@ -170,7 +167,7 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 worker 的清单。 |
 | 内部通信配置校验失败 | 使 coordinator/worker 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
 | 缺少 worker Control 配置或 worker 不 Eligible | 核对公布的 Data 和 Control 可达。同机默认端口冲突时覆盖 `novarocks.internal-communication.control-port`；coordinator Heartbeat 使用 Control，完整 descriptor 必须一致。 |
-| 启动时内部通信文件描述符不足 | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |
+| 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
 | 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
 | 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `novarocks.local-client.user`。 |

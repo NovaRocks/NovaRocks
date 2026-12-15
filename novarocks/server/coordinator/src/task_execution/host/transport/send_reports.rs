@@ -692,8 +692,8 @@ mod tests {
     #[test]
     fn original_admission_refusals_have_one_receipt_and_no_duplicate_raw_failure() {
         for error in [
-            WorkError::RpcAdmissionConflict,
             WorkError::Closed,
+            WorkError::NotReady,
             WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
             WorkError::CapacityWaitTimeout,
         ] {

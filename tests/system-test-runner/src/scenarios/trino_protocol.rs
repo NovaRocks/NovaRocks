@@ -602,16 +602,25 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
                 "last data page omitted its acknowledgement URI"
             );
             if expected == PAGING_ROWS + 1 {
-                let pending = observation(context, "paging-before-terminal-ack")?;
+                let settled = await_observation(context, "paging-without-terminal-get", |state| {
+                    state.active == 0
+                })?;
+                ensure!(settled.complete == before.complete + 1 && settled.failed == before.failed);
+                let details = actor.bind_query_details(&post)?;
+                let history = require_detail_state(&details, "FINISHED")?;
                 ensure!(
-                    pending.active == 1,
-                    "last data page prematurely settled the Trino query: {pending:?}"
+                    history["resourceGroupId"] == json!(["global"])
+                        && history["nova"]["releasedAt"].is_string()
+                        && history["nova"]["peakResultBytes"]["replay"]
+                            .as_u64()
+                            .is_some_and(|bytes| bytes > 0)
                 );
+                let terminal_uri = next.as_deref().context("missing pending terminal")?;
+                ensure!(actor.head(&uri)?.status == 200 && actor.head(terminal_uri)?.status == 200);
                 ensure!(
-                    pending.complete == before.complete,
-                    "completion happened before terminal acknowledgement"
+                    actor.get(&uri)?.body == page.body,
+                    "settlement changed the last data page"
                 );
-                require_original_statement_held(context, "paging-before-terminal-ack")?;
             }
         }
         match next {
@@ -2212,7 +2221,7 @@ fn temporal_result_capabilities(actor: &TrinoClient) -> Result<()> {
             format!("12:00:00.{datetime_fraction}+05:30"),
             format!("1 00:00:00.{interval_fraction}"),
         ]);
-        let (columns, rows) = temporal_result(client, scalar_sql)?;
+        let (columns, rows) = result_rows_and_columns(client, scalar_sql)?;
         ensure!(
             columns == expected_columns,
             "unexpected temporal column signatures: {columns}"
@@ -2236,7 +2245,7 @@ fn temporal_result_capabilities(actor: &TrinoClient) -> Result<()> {
             {"kind":"TYPE", "value":{"rawType":"integer","arguments":[]}}
         ]
     });
-    let (columns, exact_rows) = temporal_result(&exact, collision_sql)?;
+    let (columns, exact_rows) = result_rows_and_columns(&exact, collision_sql)?;
     ensure!(
         columns
             == json!([{
@@ -2260,20 +2269,20 @@ fn temporal_result_capabilities(actor: &TrinoClient) -> Result<()> {
     }
 
     let signed_sql = "SELECT MAP_AGG(k, v) AS times FROM (VALUES (INTERVAL '-0.0006' SECOND, 1), (INTERVAL '0.0005' SECOND, 2)) AS inputs(k, v)";
-    let (columns, exact_rows) = temporal_result(&exact, signed_sql)?;
+    let (columns, exact_rows) = result_rows_and_columns(&exact, signed_sql)?;
     ensure!(
         columns
             == json!([{
                 "name":"times", "type":"map(INTERVAL SECOND(1, 4), integer)", "typeSignature":exact_map_signature
             }])
     );
-    let (_, legacy_rows) = temporal_result(&legacy, signed_sql)?;
+    let (_, legacy_rows) = result_rows_and_columns(&legacy, signed_sql)?;
     ensure!(exact_rows == [json!([{"-0 00:00:00.0006":1,"0 00:00:00.0005":2}])]);
     ensure!(legacy_rows == [json!([{"-0 00:00:00.001":1,"0 00:00:00.001":2}])]);
     Ok(())
 }
 
-fn temporal_result(client: &TrinoClient, sql: &str) -> Result<(Value, Vec<Value>)> {
+fn result_rows_and_columns(client: &TrinoClient, sql: &str) -> Result<(Value, Vec<Value>)> {
     let pages = success(client, sql)?;
     let mut columns = None;
     let mut rows = Vec::new();
@@ -2298,27 +2307,30 @@ fn temporal_result(client: &TrinoClient, sql: &str) -> Result<(Value, Vec<Value>
 
 fn row_budget(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let before = observation(context, "row-budget-before")?;
-    // Each legal scalar remains at the existing 1 MiB string boundary; seven
-    // fields form one row larger than the Client page remainder below 6 MiB.
-    let fields = (0..7)
-        .map(|index| format!("rpad('', 1048576, 'x') AS field_{index}"))
+    let fields = ('a'..='g')
+        .map(|letter| format!("rpad('', 1048576, '{letter}') AS field_{letter}"))
         .collect::<Vec<_>>()
         .join(", ");
-    failed_query(
-        actor,
-        &format!("SELECT {fields}"),
-        (
-            131072,
-            "GENERIC_INSUFFICIENT_RESOURCES",
-            "INSUFFICIENT_RESOURCES",
-        ),
-    )?;
+    let (columns, rows) = result_rows_and_columns(actor, &format!("SELECT {fields}"))?;
+    ensure!(rows.len() == 1, "seven-field row was split or lost");
+    let row = rows[0].as_array().context("missing oversized row")?;
+    ensure!(row.len() == 7, "unexpected number of fields");
+    for (index, expected) in (b'a'..=b'g').enumerate() {
+        ensure!(
+            columns[index]["name"] == format!("field_{}", char::from(expected))
+                && row[index].as_str().is_some_and(
+                    |text| text.len() == 1048576 && text.bytes().all(|b| b == expected)
+                ),
+            "oversized field {index} changed"
+        );
+    }
     let after = await_observation(context, "row-budget-after", |snapshot| snapshot.active == 0)?;
     ensure!(
-        after.failed == before.failed + 1,
-        "oversized row did not settle failure exactly once"
+        after.complete == before.complete + 1 && after.failed == before.failed,
+        "oversized row did not complete exactly once"
     );
-    context.action("rejected one independently sized seven-field row above page budget with one resource settlement");
+    context
+        .action("validated all seven independent 1 MiB fields and the original success settlement");
     Ok(())
 }
 fn update_types(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {

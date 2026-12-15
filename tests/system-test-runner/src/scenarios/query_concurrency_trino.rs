@@ -97,6 +97,37 @@ impl TierClient {
         Ok(())
     }
 
+    pub(super) async fn start_hold(&mut self) -> Result<String> {
+        let post = self
+            .request(
+                Method::POST,
+                self.base.clone(),
+                Some("SELECT sleep(180) FROM TABLE(sequence(1, 1))"),
+                None,
+            )
+            .await?;
+        self.live = self.continuation(&post)?;
+        let id = post.assert_success()?["id"]
+            .as_str()
+            .context("held query id")?
+            .to_owned();
+        let first = self
+            .request(
+                Method::GET,
+                self.live.clone().context("held query URI")?,
+                None,
+                None,
+            )
+            .await?;
+        self.live = self.continuation(&first)?;
+        let body = first.assert_success()?;
+        ensure!(
+            body["id"] == id && self.live.is_some() && body.get("data").is_none(),
+            "query {id} finished or changed before all grants"
+        );
+        Ok(id)
+    }
+
     async fn statement(&mut self, sql: &str, effect: Option<&str>) -> Result<RawResponse> {
         let mut page = self
             .request(Method::POST, self.base.clone(), Some(sql), effect)

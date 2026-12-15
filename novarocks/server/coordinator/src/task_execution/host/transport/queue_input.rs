@@ -38,9 +38,9 @@ impl OriginalQueuedInput {
 pub(super) fn is_local_rpc_refusal(error: &WorkError) -> bool {
     matches!(
         error,
-        WorkError::RpcAdmissionConflict
-            | WorkError::Cancelled(_)
+        WorkError::Cancelled(_)
             | WorkError::Closed
+            | WorkError::NotReady
             | WorkError::Released
             | WorkError::Capacity(_)
             | WorkError::CapacityWaitTimeout

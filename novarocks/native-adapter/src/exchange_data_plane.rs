@@ -34,6 +34,8 @@ pub(crate) struct ExchangeRouteQuery {
 /// delegates to remain owned by their respective runtime domains.
 #[derive(Clone)]
 pub struct RpcExchangeDataPlane {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     unit_capabilities: Arc<TaskInboundCapabilities>,
     unit_backend: novarocks_cluster_types::WorkerProcessId,
@@ -67,6 +69,8 @@ impl RpcExchangeDataPlane {
             receiver_port,
             unit_capabilities: capabilities,
             unit_backend: backend,
+            #[cfg(novarocks_dev_controls)]
+            controls: None,
             transport_observation,
             unit_publisher: Arc::new(OnceLock::new()),
         }
@@ -106,6 +110,26 @@ impl RpcExchangeDataPlane {
         .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
         let stream = frame.stream;
         self.check_unit_pair(codec::ExchangeProcessPair::for_stream(stream), caller)?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = &self.controls
+            && let Some(claim) = controls
+                .claim(
+                    novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliveryReceiverHold,
+                    stream.destination().query_execution_id(),
+                    self.unit_backend,
+                    false,
+                )
+                .map_err(tonic::Status::failed_precondition)?
+        {
+            // This is already on the Data listener's blocking executor.
+            // No route, queue or receiver lock is held while waiting.
+            claim
+                .record_hit()
+                .map_err(tonic::Status::failed_precondition)?;
+            tokio::runtime::Handle::current()
+                .block_on(claim.wait_for_action_end())
+                .map_err(tonic::Status::failed_precondition)?;
+        }
         let request_range = frame.request_range();
         let sender_count = frame.sender_count;
         let outcome = {

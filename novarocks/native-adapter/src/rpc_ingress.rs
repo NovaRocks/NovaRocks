@@ -323,6 +323,23 @@ impl<S> RpcIngressService<S> {
         worker_metrics: bool,
         domain: RpcEndpointDomain,
     ) -> Self {
+        if worker_metrics {
+            if domain == RpcEndpointDomain::WorkerControl {
+                worker_metrics::initialize_rpc_activity(
+                    "control",
+                    config.control_request_max_bytes,
+                );
+            } else if domain == RpcEndpointDomain::WorkerData {
+                worker_metrics::initialize_rpc_activity(
+                    "root_result",
+                    novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
+                );
+                worker_metrics::initialize_rpc_activity(
+                    "exchange_control",
+                    config.control_request_max_bytes,
+                );
+            }
+        }
         Self {
             inner,
             ordinary: Gate::new(

@@ -479,9 +479,10 @@ impl std::future::Future for StatementActionWaiter {
         source.waiter.register(cx.waker());
         {
             let state = source.state.lock().unwrap_or_else(|p| p.into_inner());
-            // The original poll loan must restore its retained facts before
-            // an observer can expose a failure caused by that same poll.
-            if state.polling {
+            // The action must restore its facts before exposing a failure.
+            // After business close a retirement poll borrows only the residual.
+            // It may itself wait for the client to consume this result.
+            if state.polling && !state.closed {
                 return Poll::Pending;
             }
             if state.business_failed {
@@ -1336,7 +1337,9 @@ impl StatementActionSource {
     ) -> Poll<Result<(), Arc<StatementActionFailure>>> {
         self.waiter.register(cx.waker());
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.polling {
+        // As for SQL, the closed business result stays in this source
+        // while a residual owns its separate work.
+        if state.polling && !state.closed {
             return Poll::Pending;
         }
         if state.business_failed {

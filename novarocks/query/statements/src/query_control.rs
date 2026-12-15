@@ -848,7 +848,14 @@ impl QueryControlPort for QueryApplicationControl {
         if active.success_visibility_sealed {
             return QueryCancelOutcome::NoActiveStatement;
         }
-        active.cancellation.request(reason)
+        let outcome = active.cancellation.request(reason.clone());
+        if matches!(outcome, QueryCancelOutcome::Requested) {
+            let SessionOrigin::ClientStatement(query) = &entry.origin;
+            state
+                .client_queries
+                .record_queued_protocol_cancellation(query, session, reason);
+        }
+        outcome
     }
 
     fn cancel_all(&self, reason: QueryCancellationReason) {
@@ -3700,7 +3707,9 @@ mod tests {
         };
         use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass};
         use std::sync::atomic::{AtomicUsize, Ordering};
+        type DuringRetirement = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
         struct Tail {
+            during_retirement: DuringRetirement,
             gate: futures::channel::oneshot::Receiver<()>,
             dropped: Arc<AtomicUsize>,
             control: std::sync::Weak<QueryApplicationControl>,
@@ -3720,6 +3729,9 @@ mod tests {
                         .is_ok(),
                     "retirement poll outside registry lock"
                 );
+                if let Some(observe) = self.during_retirement.lock().unwrap().take() {
+                    observe();
+                }
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("actual retirement sender");
@@ -3796,6 +3808,7 @@ mod tests {
         let action_drops = Arc::new(AtomicUsize::new(0));
         let tail_drops = Arc::new(AtomicUsize::new(0));
         let mut releases = Vec::new();
+        let mut ready_during_retirement = false;
         for index in 0..3 {
             let mut owner = Some(
                 service
@@ -3812,9 +3825,11 @@ mod tests {
             );
             let (release, gate) = futures::channel::oneshot::channel();
             releases.push(release);
+            let during_retirement = DuringRetirement::default();
             let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Action {
                 window: owner.as_ref().unwrap().result_window_alias(),
                 tail: Some(Box::new(Tail {
+                    during_retirement: during_retirement.clone(),
                     gate,
                     dropped: tail_drops.clone(),
                     control: Arc::downgrade(&control),
@@ -3843,10 +3858,32 @@ mod tests {
                 .unwrap()
                 .finish()
                 .unwrap();
+            // Let the first business observer run exactly while the supervisor
+            // holds the pending residual. The residual may need client progress
+            // before it can send its own next wake.
+            let (send, receive) = futures::channel::oneshot::channel();
+            if index == 0 {
+                let mut observer = waiter.take().unwrap();
+                *during_retirement.lock().unwrap() = Some(Box::new(move || {
+                    use futures::FutureExt;
+                    let observed = (&mut observer).now_or_never();
+                    assert!(send.send((observer, observed)).is_ok());
+                }));
+            }
             drive_original_statement_actions(&slot);
             assert_eq!(action_drops.load(Ordering::SeqCst), index + 1);
             assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
-            let receipt = waiter.take().unwrap().await.unwrap();
+            let receipt = match waiter {
+                Some(observer) => observer.await.unwrap(),
+                None => {
+                    let (observer, observed) = receive.await.unwrap();
+                    ready_during_retirement = observed.is_some();
+                    match observed {
+                        Some(receipt) => receipt.unwrap(),
+                        None => observer.await.unwrap(),
+                    }
+                }
+            };
             let mut ready = None;
             receipt
                 .take_ready_in(&mut ready)
@@ -3893,6 +3930,10 @@ mod tests {
         assert!(
             workload.shutdown().is_ok(),
             "same WC must actually drain after all three real tails"
+        );
+        assert!(
+            ready_during_retirement,
+            "a pending retirement cannot block a closed business result"
         );
     }
 

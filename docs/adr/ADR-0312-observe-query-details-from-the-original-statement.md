@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, sql-test-oracles, resource-control]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0332
+    scope: "Retire the active result allowance. Preserve original query identity, history retention and eviction."
+    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
 partially-supersedes:
   - id: ADR-0217
     scope: "Replaces the history budget and expiry settings in decision 10."
