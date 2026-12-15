@@ -103,6 +103,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                     }
                 }
             }
+            TypeSpec::FixedTemporal(ty) => RealizationRule::Temporal(*ty),
             TypeSpec::IntervalDifference(name) => {
                 use novarocks_scalar_types::{
                     IntervalField::{Day, Second},
@@ -124,19 +125,10 @@ impl<'a> ScalarTypeRecipe<'a> {
             | TypeSpec::TimeWithTimeZone(name)
             | TypeSpec::Timestamp(name)
             | TypeSpec::TimestampWithTimeZone(name) => {
-                use novarocks_scalar_types::TemporalType;
                 let precision = self.bindings.temporal_precision(name).ok_or_else(|| {
                     Failure::Rule(format!("temporal precision variable {name} is unbound"))
                 })?;
-                RealizationRule::Temporal(match self.spec {
-                    TypeSpec::Time(_) => TemporalType::Time(precision),
-                    TypeSpec::TimeWithTimeZone(_) => TemporalType::TimeWithTimeZone(precision),
-                    TypeSpec::Timestamp(_) => TemporalType::Timestamp(precision),
-                    TypeSpec::TimestampWithTimeZone(_) => {
-                        TemporalType::TimestampWithTimeZone(precision)
-                    }
-                    _ => unreachable!(),
-                })
+                RealizationRule::Temporal(self.spec.temporal_at(precision))
             }
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
@@ -145,6 +137,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                 match spec {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
                     TypeSpec::Bitmap => ValueLogicalType::Bitmap,
+                    TypeSpec::Number => ValueLogicalType::Number,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,

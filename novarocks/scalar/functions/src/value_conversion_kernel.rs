@@ -25,19 +25,11 @@ use crate::{PreparedScalarKernel, ScalarKernelInstance};
 #[path = "temporal_assignment.rs"]
 pub(crate) mod temporal_assignment;
 
-use super::value_conversion::{
-    ARRAY_COMMON_COERCION, BOOLEAN_LARGEINT, DECIMAL128_LARGEINT, DECIMAL256_LARGEINT,
-    FLOAT32_LARGEINT, FLOAT64_LARGEINT, LARGEINT_DECIMAL, LARGEINT_FLOAT, LARGEINT_SIGNED,
-    LARGEINT_TEXT, NULL_LIFT, OPAQUE_BINARY, OPERATOR_DECIMAL_FLOAT_COERCION, SIGNED_LARGEINT,
-    TEMPORAL_WRITE_ASSIGNMENT, UTF8_LARGEINT, operator_decimal_float_types,
-};
+use super::value_conversion::{Conversion, operator_decimal_float_types};
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection, KernelEvaluationControl,
     KernelFailure, ScalarCallContract, ScalarCallInput, SelectedValues, Selection,
-    cast::{
-        TrinoFloatWidth, decimal_integral_coefficient, decimal_overflow_error,
-        trino_decimal_to_float_bits,
-    },
+    cast::{TrinoFloatWidth, decimal_overflow_error, trino_decimal_to_float_bits},
     kernel_control::{compile_failure, internal, invalid},
     kernel_input::{EvaluationCheckpoints, validate_argument_observed, validate_type_observed},
     largeint::{LARGEINT_BYTE_WIDTH, i128_to_be_bytes},
@@ -229,6 +221,41 @@ pub(crate) fn prepare(
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
     let recipe = ConversionRecipe::try_new(&contract, control)?;
+    finish_recipe(contract, recipe)
+}
+
+/// The selected relation is checked by the authored binder. Only the four
+/// structural or strict protocols may enter this preparation path.
+impl crate::authoring::BatchScalarFactory for Conversion {
+    fn prepare(
+        &self,
+        contract: Arc<ScalarCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+        let recipe = ConversionRecipe::prepare_relation(&contract, control, || {
+            if !matches!(
+                self,
+                Self::OpaqueBinary
+                    | Self::NullLift
+                    | Self::ArrayCommon
+                    | Self::TemporalWriteAssignment
+            ) || crate::authoring::ExactPattern::Conversion(*self)
+                .identity()
+                .map_err(|_| invalid("invalid conversion pattern"))?
+                != contract.selected().overload
+            {
+                return Err(invalid("expected the selected structural conversion"));
+            }
+            Ok(*self)
+        })?;
+        finish_recipe(contract, recipe)
+    }
+}
+
+fn finish_recipe(
+    contract: Arc<ScalarCallContract>,
+    recipe: ConversionRecipe,
+) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
     let recipe_retained_bytes = recipe.retained_bytes();
     // Recipe data is immutable and shared. No instance compiles it again
     // or acquires a runtime capability; preparation retains no control.
@@ -245,6 +272,17 @@ impl ConversionRecipe {
         contract: &ScalarCallContract,
         control: &dyn PureCompileControl,
     ) -> Result<Self, KernelFailure> {
+        Self::prepare_relation(contract, control, || {
+            crate::value_conversion::legacy_conversion(contract.selected().overload.as_str())
+                .ok_or_else(|| invalid("conversion has an unknown canonical overload"))
+        })
+    }
+
+    fn prepare_relation(
+        contract: &ScalarCallContract,
+        control: &dyn PureCompileControl,
+        selected_relation: impl FnOnce() -> Result<Conversion, KernelFailure>,
+    ) -> Result<Self, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
         let outcome = (|| {
@@ -255,40 +293,48 @@ impl ConversionRecipe {
             let target = contract.result_type();
             validate_type_observed(source, &mut work)?;
             validate_type_observed(target, &mut work)?;
-            let operation = match contract.selected().overload.as_str() {
-                OPAQUE_BINARY => Operation::SameShape,
-                SIGNED_LARGEINT => {
+            let operation = match selected_relation()? {
+                Conversion::OpaqueBinary => Operation::SameShape,
+                Conversion::SignedLargeInt => {
                     Operation::SignedLargeInt(Signed::from_type(source.data_type())?)
                 }
-                DECIMAL128_LARGEINT | DECIMAL256_LARGEINT => match source.data_type() {
-                    DataType::Decimal128(_, scale) => {
-                        Operation::NumericLargeInt(NumericLargeIntSource::Decimal128(*scale))
+                Conversion::Decimal128LargeInt | Conversion::Decimal256LargeInt => {
+                    match source.data_type() {
+                        DataType::Decimal128(_, scale) => {
+                            Operation::NumericLargeInt(NumericLargeIntSource::Decimal128(*scale))
+                        }
+                        DataType::Decimal256(_, scale) => {
+                            Operation::NumericLargeInt(NumericLargeIntSource::Decimal256(*scale))
+                        }
+                        _ => return Err(invalid("conversion has a foreign frozen Decimal source")),
                     }
-                    DataType::Decimal256(_, scale) => {
-                        Operation::NumericLargeInt(NumericLargeIntSource::Decimal256(*scale))
-                    }
-                    _ => return Err(invalid("conversion has a foreign frozen Decimal source")),
-                },
-                FLOAT32_LARGEINT => Operation::NumericLargeInt(NumericLargeIntSource::Float32),
-                FLOAT64_LARGEINT => Operation::NumericLargeInt(NumericLargeIntSource::Float64),
-                BOOLEAN_LARGEINT => Operation::NumericLargeInt(NumericLargeIntSource::Boolean),
-                LARGEINT_SIGNED => {
+                }
+                Conversion::Float32LargeInt => {
+                    Operation::NumericLargeInt(NumericLargeIntSource::Float32)
+                }
+                Conversion::Float64LargeInt => {
+                    Operation::NumericLargeInt(NumericLargeIntSource::Float64)
+                }
+                Conversion::BooleanLargeInt => {
+                    Operation::NumericLargeInt(NumericLargeIntSource::Boolean)
+                }
+                Conversion::LargeIntSigned => {
                     Operation::LargeIntSigned(Signed::from_type(target.data_type())?)
                 }
-                LARGEINT_DECIMAL => Operation::LargeIntDecimal(
+                Conversion::LargeIntDecimal => Operation::LargeIntDecimal(
                     super::value_conversion::DecimalRecipe::try_new(target.data_type())
                         .ok_or_else(|| invalid("conversion has a foreign frozen Decimal target"))?,
                 ),
-                LARGEINT_FLOAT => match target.data_type() {
+                Conversion::LargeIntFloat => match target.data_type() {
                     DataType::Float32 => Operation::LargeIntF32,
                     DataType::Float64 => Operation::LargeIntF64,
                     _ => return Err(invalid("conversion has a foreign frozen float target")),
                 },
-                LARGEINT_TEXT => Operation::LargeIntText,
-                UTF8_LARGEINT => Operation::Utf8LargeInt,
-                NULL_LIFT => Operation::NullLift,
-                TEMPORAL_WRITE_ASSIGNMENT => Operation::TemporalWriteAssignment,
-                OPERATOR_DECIMAL_FLOAT_COERCION => {
+                Conversion::LargeIntText => Operation::LargeIntText,
+                Conversion::TextLargeInt => Operation::Utf8LargeInt,
+                Conversion::NullLift => Operation::NullLift,
+                Conversion::TemporalWriteAssignment => Operation::TemporalWriteAssignment,
+                Conversion::OperatorDecimalFloat => {
                     let (precision, scale, width) = operator_decimal_float_types(source, target)
                         .ok_or_else(|| {
                             invalid("Operator decimal conversion has foreign carriers")
@@ -299,7 +345,7 @@ impl ConversionRecipe {
                         width,
                     }
                 }
-                ARRAY_COMMON_COERCION => {
+                Conversion::ArrayCommon => {
                     // Pure identity and NULL-promise widening reuse the original
                     // metadata reconstruction author, including UNKNOWN children.
                     // Root UNKNOWN identity remains the constructor's capability.
@@ -314,7 +360,7 @@ impl ConversionRecipe {
                         Operation::ArrayCommon
                     }
                 }
-                id if super::value_conversion::temporal_overload(id).is_some() => {
+                op if op.temporal_mode().is_some() => {
                     Operation::Temporal(temporal::PreparedTemporalCast::new(contract, source)?)
                 }
                 _ => return Err(invalid("conversion has an unknown canonical overload")),
@@ -964,11 +1010,7 @@ fn decimal_largeint(
     scale: i8,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<i128>, KernelFailure> {
-    if value == i256::ZERO {
-        // Zero fits at every scale, even when the scale factor does not fit i256.
-        return Ok(Some(0));
-    }
-    decimal_integral_coefficient(value, scale, work)
+    crate::value_conversion::decimal_to_largeint(value, scale, || work.step())
 }
 
 fn convert_numeric_largeint<A: Array + 'static>(

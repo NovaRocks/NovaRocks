@@ -99,7 +99,7 @@ impl RowFunction for Bar {
             }
             writer.preflight(bytes)?;
         } else {
-            // Offset output preserves the first unrepresentable fragment after committed rows.
+            // Measure this value before combining it with committed rows.
             writer.preflight(RESET.len())?;
             writer.preflight(spaces)?;
             for index in 0..filled {
@@ -112,6 +112,7 @@ impl RowFunction for Bar {
                 writer.preflight(COLOR_TOKEN_BASE_BYTES + digits)?;
             }
         }
+        writer.finish_preflight()?;
         for index in 0..filled {
             work.charge(1)?;
             let color = bar_ansi_color(index, width);

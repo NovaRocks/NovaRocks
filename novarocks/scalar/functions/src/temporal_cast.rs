@@ -201,6 +201,24 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Capture only the references checked for this selected call. Other
+    /// statement parameters may belong to different lexical scopes.
+    pub fn from_contract(
+        contract: &crate::ScalarCallContract,
+    ) -> Result<Self, crate::KernelFailure> {
+        use novarocks_scalar_types::SemanticParameterValue;
+        let mut facts = Self::default();
+        for reference in &contract.effects().environment {
+            match contract.parameters().require(*reference).map_err(|_| {
+                crate::kernel_control::invalid("missing or mismatched temporal parameter")
+            })? {
+                SemanticParameterValue::StatementStartUtc(start) => facts.start = Some(*start),
+                SemanticParameterValue::TimeZone(zone) => facts.zone = Some(*zone),
+            }
+        }
+        Ok(facts)
+    }
+
     fn clock(self) -> Result<(i64, i32), LiteralError> {
         let zone = self.zone.ok_or(LiteralError::InvalidZone)?;
         let start = self.start.ok_or(LiteralError::Range)?;

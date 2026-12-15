@@ -20,7 +20,7 @@ use crate::{
     KernelFailure,
     json_value::{self, JsonError, JsonWork},
 };
-use crate::{json_sql::JsonEncoding, json_sql_selected::decode_text};
+use crate::{json_sql::JsonEncoding, json_sql::decode_text};
 
 /// The allocation cannot be borrowed without retaining its original hold.
 pub struct PathBuffer<R> {

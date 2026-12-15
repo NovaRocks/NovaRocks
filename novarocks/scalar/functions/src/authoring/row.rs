@@ -133,6 +133,11 @@ mod comparison;
 pub use comparison::ComparisonPair;
 mod bytes;
 mod fixed;
+mod json;
+pub use json::{
+    Json, JsonArray, JsonBinary, JsonPairs, JsonRowWork, JsonScalar, JsonScalarValue, JsonText,
+    JsonValues,
+};
 mod nested;
 pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
 mod runtime;
@@ -142,10 +147,11 @@ pub use fixed::{LargeInt, ScalarPrimitive, Uuid};
 pub use values::{Value, ValueRef, ValueWriter, Variadic, VariadicValues};
 
 pub use bytes::{
-    ByteRegion, ByteValue, ByteWriter, TextRegion, TextValue, TextWriter, Variant, VariantWriter,
+    ByteRegion, ByteValue, ByteWriter, JsonWriter, TextRegion, TextValue, TextWriter, Variant,
+    VariantWriter,
 };
 
-/// Text layouts with a cumulative offset check must see every selected row.
+/// How to measure text before emitting the selected values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextPreflight {
     None,
@@ -238,18 +244,46 @@ type PrepareRowKernel = dyn Fn(
 
 /// Type-erased at registration and preparation. The selected body keeps its
 /// concrete input, output and state types during execution.
-type ValidateRowLayout = fn(
-    &[crate::FunctionArgumentType],
-    &crate::FunctionValueType,
-    &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure>;
+type ValidateRowLayout = dyn Fn(
+        &[crate::FunctionArgumentType],
+        &crate::FunctionValueType,
+        &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<(), KernelFailure>
+    + Send
+    + Sync;
 
 pub struct RowKernelFactory {
     prepare: Box<PrepareRowKernel>,
-    pub(super) validate_layout: ValidateRowLayout,
+    pub(super) validate_layout: Box<ValidateRowLayout>,
 }
 
 impl RowKernelFactory {
+    /// Specialize a single declaration to a concrete row body using only
+    /// already selected value types. Admission and preparation use the same
+    /// selector. The prepared kernel never dispatches on the overload per row.
+    pub fn by_type(
+        select: impl Fn(
+            &[crate::FunctionArgumentType],
+            &crate::FunctionValueType,
+        ) -> Result<Self, KernelFailure>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let select = Arc::new(select);
+        let validate = Arc::clone(&select);
+        Self {
+            validate_layout: Box::new(move |inputs, result, work| {
+                (validate(inputs, result)?.validate_layout)(inputs, result, work)
+            }),
+            prepare: Box::new(move |contract, request, control| {
+                let inputs =
+                    &contract.selected().argument_types[..contract.value_argument_types().len()];
+                select(inputs, contract.result_type())?.prepare(contract, request, control)
+            }),
+        }
+    }
+
     pub fn new<F: RowFunction>(body: F) -> Self {
         fn ordinary<T>(_: &T) -> Option<&crate::PreparedOperatorComparison> {
             None
@@ -322,13 +356,17 @@ impl RowOutput for Boolean {
     type Writer<'row, 'control: 'row> = ();
 }
 
-pub struct Temporal;
-impl private::Inputs for Temporal {}
-impl RowInputs for Temporal {
+/// Logical temporal values and the exact physical microsecond conversion
+/// endpoint have different admission rules but share the same value codec.
+pub struct TemporalEndpoint<const LEGACY: bool>;
+pub type Temporal = TemporalEndpoint<false>;
+pub type LegacyTimestamp = TemporalEndpoint<true>;
+impl<const LEGACY: bool> private::Inputs for TemporalEndpoint<LEGACY> {}
+impl<const LEGACY: bool> RowInputs for TemporalEndpoint<LEGACY> {
     type Values<'batch, 'work, 'control: 'work> = Option<TemporalValue>;
 }
-impl private::Output for Temporal {}
-impl RowOutput for Temporal {
+impl<const LEGACY: bool> private::Output for TemporalEndpoint<LEGACY> {}
+impl<const LEGACY: bool> RowOutput for TemporalEndpoint<LEGACY> {
     type Value = TemporalValue;
     type Writer<'row, 'control: 'row> = ();
 }

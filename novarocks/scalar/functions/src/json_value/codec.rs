@@ -330,7 +330,7 @@ impl<'a> Container<'a> {
     }
 
     /// Tests adjacent original keys in the ordered object directory.
-    pub(crate) fn has_unique_keys_observed<E>(
+    pub fn has_unique_keys_observed<E>(
         self,
         observe: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, ObservedError<E>> {
@@ -503,7 +503,7 @@ impl<'a> Container<'a> {
     }
 }
 
-pub(crate) fn validate_utf8<E>(
+pub fn validate_utf8<E>(
     mut bytes: &[u8],
     work: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), ObservedError<E>> {

@@ -63,7 +63,7 @@ fn byte_fragments_accumulate_in_one_uncommitted_value() {
     let limit = i32::MAX as usize;
     for (layout, code) in [(ByteLayout::Utf8, 60), (ByteLayout::Binary, 61)] {
         let committed = check_append(layout, 0, limit, 0).unwrap();
-        assert_eq!(committed, i32::MAX);
+        assert_eq!(committed, i32::MAX as u64);
         assert_limit(
             check_append(layout, 0, limit + 1, 0).unwrap_err(),
             code,

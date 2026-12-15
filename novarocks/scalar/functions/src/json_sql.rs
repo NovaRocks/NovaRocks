@@ -17,6 +17,10 @@
 
 //! Exact SQL entry points for the shared versioned JSON value.
 
+mod encoding;
+pub use encoding::{ReservedText, decode_text, encode_binary};
+pub(crate) use encoding::{add, reserve_vec, size};
+
 use crate::signature::{Signature, TypeSpec};
 use crate::{FunctionBindingError, FunctionId, FunctionValueType};
 use arrow_schema::DataType;
@@ -244,7 +248,7 @@ impl JsonFunction {
                 Parse | ReadText { .. } => {
                     is_text(argument) || argument.data_type() == &DataType::Null
                 }
-                Scalar => valid_scalar(argument),
+                Scalar => supports_scalar_read(argument),
                 ReadBinary { .. } => {
                     (argument.value_type().kind() == &ValueKind::Binary
                         && matches!(
@@ -279,7 +283,7 @@ pub fn is_json(value: &FunctionValueType) -> bool {
     value.logical_type() == ValueLogicalType::Json && value.data_type() == &DataType::LargeBinary
 }
 
-pub(crate) fn valid_scalar(value: &FunctionValueType) -> bool {
+pub(crate) fn supports_scalar_read(value: &FunctionValueType) -> bool {
     is_text(value)
         || matches!(
             value.value_type().kind(),
@@ -301,7 +305,7 @@ pub(crate) fn valid_scalar(value: &FunctionValueType) -> bool {
                         | novarocks_scalar_types::TemporalType::TimestampWithTimeZone(_)
                 )
         )
-        || matches!(value.data_type(), DataType::Decimal128(precision, scale)
+        || matches!(value.value_type().kind(), ValueKind::Scalar(DataType::Decimal128(precision, scale))
         if *precision <= 38 && *scale >= 0)
 }
 

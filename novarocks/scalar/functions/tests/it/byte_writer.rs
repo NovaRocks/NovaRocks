@@ -482,7 +482,7 @@ fn batch_preflight_measures_only_demanded_rows_and_skips_failed_payloads() {
         &[FunctionValueType::new(DataType::Utf8, true)],
         Some(host.clone()),
     );
-    assert!(!instance.permits_selected_row_reuse());
+    assert!(instance.permits_selected_row_reuse());
     assert!(instance.supports_scalar_broadcast(0));
     assert!(!instance.supports_scalar_broadcast(1));
     let input: ArrayRef = Arc::new(StringArray::from(vec![
@@ -564,6 +564,11 @@ fn measured_offset_refusal_and_funding_precede_writing_and_roll_back_the_call() 
             .unwrap_err();
         if text == "small" {
             assert!(matches!(error, KernelFailure::InvalidProgram(_)));
+        } else if text == "huge" {
+            use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+            let extent = error.failure_fact().representation().unwrap();
+            assert_eq!(extent.boundary, RepresentationBoundary::SingleOutput);
+            assert_eq!(extent.required, Some(2 * i32::MAX as u64));
         } else {
             assert!(matches!(error, KernelFailure::ResourceExhausted));
         }
@@ -612,7 +617,7 @@ impl RowFunction for CheckExtent {
         } else {
             writer.preflight(1)?;
             writer.preflight(if text == "huge" {
-                i32::MAX as usize - 1
+                i32::MAX as usize
             } else {
                 text.len() - 1
             })?;
@@ -624,7 +629,7 @@ impl RowFunction for CheckExtent {
 }
 
 #[test]
-fn row_preflight_checks_the_committed_offset_or_one_view_before_expansion() {
+fn row_preflight_checks_only_the_single_value_before_expansion() {
     for layout in [DataType::Utf8, DataType::Utf8View] {
         let expanded = Arc::new(AtomicUsize::new(0));
         let catalog = text_catalogue(
@@ -638,10 +643,7 @@ fn row_preflight_checks_the_committed_offset_or_one_view_before_expansion() {
             &[FunctionValueType::new(layout.clone(), true)],
             Some(host.clone()),
         );
-        assert_eq!(
-            instance.permits_selected_row_reuse(),
-            layout == DataType::Utf8View
-        );
+        assert!(instance.permits_selected_row_reuse());
         assert!(instance.supports_scalar_broadcast(0));
         let input: ArrayRef = if layout == DataType::Utf8 {
             Arc::new(StringArray::from(vec!["ok", "huge"]))
@@ -972,4 +974,188 @@ fn whole_value_metering_and_region_borrowing_share_the_same_sliced_source() {
         assert_eq!(host.outstanding(), 0);
         assert_eq!(original.strong_count(), 1);
     }
+}
+
+struct Parsed(Arc<AtomicUsize>);
+
+impl RowFunction for Parsed {
+    type Inputs = BorrowedText;
+    type Output = Integer;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<&'batch str>,
+        _: &mut (),
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<i32>, RowFailure> {
+        self.0.store(1, Ordering::Relaxed);
+        let parsed = work.opaque(|| {
+            self.0.store(2, Ordering::Relaxed);
+            input.unwrap().trim().parse::<i32>()
+        })?;
+        self.0.store(3, Ordering::Relaxed);
+        parsed.map(RowResult::Value).map_err(|_| {
+            RowFailure::Data(RowDataError::with_static_reason(
+                0,
+                DataFailureReason::InvalidValue,
+                "parse",
+            ))
+        })
+    }
+}
+
+struct ParseControl {
+    phase: Arc<AtomicUsize>,
+    stop: usize,
+    units: AtomicUsize,
+}
+
+impl KernelEvaluationControl for ParseControl {
+    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+        assert!(units <= novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK);
+        self.units.fetch_add(units as usize, Ordering::Relaxed);
+        if self.phase.load(Ordering::Relaxed) == self.stop {
+            Err(KernelFailure::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn whole_text_is_charged_once_and_return_refusal_precedes_value_or_data() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Int32),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        Parsed(phase.clone()),
+    );
+    for view in [false, true] {
+        let run = |text: &str, stop| {
+            let control = ParseControl {
+                phase: phase.clone(),
+                stop,
+                units: AtomicUsize::new(0),
+            };
+            phase.store(0, Ordering::Relaxed);
+            let input: ArrayRef = if view {
+                Arc::new(StringViewArray::from(vec![text]))
+            } else {
+                Arc::new(StringArray::from(vec![text]))
+            };
+            let ty = FunctionValueType::new(input.data_type().clone(), true);
+            let mut instance = instantiate(&catalog, &[ty], None);
+            let args = [EvaluatedArgument::Column(&input)];
+            let result = instance.evaluate(Selection::all(1), &args, &control);
+            if stop < 3 {
+                assert!(matches!(result, Err(KernelFailure::Cancelled)));
+                assert_eq!(phase.load(Ordering::Relaxed), stop);
+            } else {
+                let values = result.unwrap();
+                if text.ends_with('x') {
+                    assert_eq!(values.errors()[0].message(), "parse");
+                } else {
+                    assert_eq!(
+                        values
+                            .values()
+                            .as_any()
+                            .downcast_ref::<arrow_array::Int32Array>()
+                            .unwrap()
+                            .value(0),
+                        1
+                    );
+                }
+            }
+            control.units.load(Ordering::Relaxed)
+        };
+        for tail in ["1", "x"] {
+            let text = format!("{}{}{tail}", " ".repeat(4096), "0".repeat(4096));
+            assert_eq!(run(&text, 4), run(tail, 4) + text.len() - tail.len());
+            run(&text, 1);
+            run(&text, 2);
+        }
+    }
+}
+
+struct Draft;
+
+impl RowFunction for Draft {
+    type Inputs = Text;
+    type Output = Text;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<TextValue<'batch, 'row, 'control>>,
+        writer: &mut TextWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let value = input.unwrap();
+        let text = value.borrowed()?;
+        if text.starts_with('!') {
+            writer.borrow(value.region(1..text.len())?)?;
+            return Err(RowFailure::Data(RowDataError::new(0, "aborted region")));
+        }
+        writer.append(text)?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn aborted_view_releases_the_only_source_and_keeps_successful_neighbors() {
+    let catalog = text_catalogue(
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        Draft,
+    );
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Utf8View, true)],
+        Some(host.clone()),
+    );
+    let input = StringViewArray::from(vec!["prefix", "!a long uncommitted region", "suffix"]);
+    let block = input.data_buffers()[0].clone();
+    let input: ArrayRef = Arc::new(input);
+    let args = [EvaluatedArgument::Column(&input)];
+    let result = instance
+        .evaluate(Selection::all(3), &args, &Control)
+        .unwrap();
+    assert_eq!(result.errors()[0].selected_ordinal(), 1);
+    let alias = result.values().clone();
+    drop(result);
+    drop(input);
+    assert_eq!(block.strong_count(), 1);
+    let output = alias.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        [Some("prefix"), None, Some("suffix")]
+    );
+    drop(alias);
+    assert_eq!(host.outstanding(), 0);
 }

@@ -889,7 +889,7 @@ pub fn round_timestamp(
         .ok_or(LiteralError::Range)
 }
 
-pub(crate) fn round_time(picos: i64, precision: TemporalPrecision) -> Result<i64, LiteralError> {
+pub fn round_time(picos: i64, precision: TemporalPrecision) -> Result<i64, LiteralError> {
     let rounded = round_half_up(i128::from(picos), precision).ok_or(LiteralError::Range)?;
     // Rounded time-of-day may be exactly a day. Reduce it before validation.
     i64::try_from(rounded.rem_euclid(i128::from(PICOS_PER_DAY))).map_err(|_| LiteralError::Range)

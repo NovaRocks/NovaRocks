@@ -95,31 +95,46 @@ impl IntervalPattern {
 }
 
 impl TypeSpec {
+    pub(crate) fn temporal_at(&self, precision: TemporalPrecision) -> TemporalType {
+        match self {
+            Self::Time(_) => TemporalType::Time(precision),
+            Self::TimeWithTimeZone(_) => TemporalType::TimeWithTimeZone(precision),
+            Self::Timestamp(_) => TemporalType::Timestamp(precision),
+            Self::TimestampWithTimeZone(_) => TemporalType::TimestampWithTimeZone(precision),
+            _ => unreachable!("only clock patterns have a precision variable"),
+        }
+    }
+
     pub(super) fn temporal_precision(
         &self,
         ty: &FunctionValueType,
+        bound: Option<TemporalPrecision>,
         mode: BindMode,
     ) -> Option<TemporalPrecision> {
-        use TemporalType::*;
-        let coercion = matches!(mode, BindMode::TrinoCoercion);
-        Some(match (self, ty.value_type().kind()) {
-            (Self::Time(_), ValueKind::Temporal(Time(p)))
-            | (Self::TimeWithTimeZone(_), ValueKind::Temporal(TimeWithTimeZone(p)))
-            | (Self::Timestamp(_), ValueKind::Temporal(Timestamp(p)))
-            | (Self::TimestampWithTimeZone(_), ValueKind::Temporal(TimestampWithTimeZone(p))) => *p,
-            (Self::TimeWithTimeZone(_), ValueKind::Temporal(Time(p)))
-            | (Self::TimestampWithTimeZone(_), ValueKind::Temporal(Timestamp(p)))
-                if coercion =>
-            {
-                *p
+        let actual = ty.value_type().kind();
+        let precision = match mode {
+            BindMode::Strict => ty.value_type().temporal()?.precision(),
+            BindMode::TrinoCoercion => {
+                // Only a leading UNKNOWN supplies default precision. A later
+                // UNKNOWN unifies with the already bound clock as-is.
+                let seed = bound.unwrap_or_else(|| {
+                    if actual == &ValueKind::Scalar(DataType::Null) {
+                        TemporalPrecision::DEFAULT
+                    } else {
+                        TemporalPrecision::WHOLE_SECONDS
+                    }
+                });
+                let formal = ValueKind::Temporal(self.temporal_at(seed));
+                let ValueKind::Temporal(common) =
+                    novarocks_scalar_types::trino_common_scalar_kind(&formal, actual)?
+                else {
+                    return None;
+                };
+                return (self.temporal_at(common.precision()) == common)
+                    .then_some(common.precision());
             }
-            (
-                Self::Timestamp(_) | Self::TimestampWithTimeZone(_),
-                ValueKind::Scalar(DataType::Date32),
-            ) if coercion => TemporalPrecision::WHOLE_SECONDS,
-            (_, ValueKind::Scalar(DataType::Null)) if coercion => TemporalPrecision::DEFAULT,
-            _ => return None,
-        })
+        };
+        (actual == &ValueKind::Temporal(self.temporal_at(precision))).then_some(precision)
     }
 }
 
@@ -213,6 +228,21 @@ fn orderable(
 impl super::Signature {
     pub(crate) fn validate_authored(&self, has_hook: bool) -> Result<(), &'static str> {
         use TypeSpec::{Comparison, Decimal128Of, Extrema};
+        if matches!(self.ret, TypeSpec::JsonText | TypeSpec::SqlDecimal) {
+            return Err("a direct input pattern cannot declare a result");
+        }
+        if self.explicit_result_layout && !matches!(self.ret, TypeSpec::Utf8 | TypeSpec::Binary) {
+            return Err("an explicit byte layout requires a VARCHAR or VARBINARY result");
+        }
+        if let Some(groups) = self.json_groups {
+            let valid = match groups {
+                super::JsonGroups::Array => self.args == [TypeSpec::Json],
+                super::JsonGroups::Pairs => self.args == [TypeSpec::JsonText, TypeSpec::Json],
+            };
+            if !valid || !self.variadic || self.ret != TypeSpec::Json {
+                return Err("invalid JSON constructor signature");
+            }
+        }
         if let TypeSpec::IntervalDifference(precision) = self.ret {
             let [left, right] = self.args.as_slice() else {
                 return Err("a temporal difference requires two operands");
@@ -293,8 +323,7 @@ impl super::Signature {
         bound: &[FunctionValueType],
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<bool, CompileControlError> {
-        // Arrow permits negative scales. SQL decimal arithmetic and rounding
-        // only accept the Trino domain 0 <= scale <= precision.
+        // Arrow also permits negative scales outside the SQL decimal domain.
         if (matches!(self.ret, TypeSpec::DecimalResult(_))
             || matches!(
                 self.args.as_slice(),
@@ -302,7 +331,7 @@ impl super::Signature {
             ))
             && bound
                 .iter()
-                .any(|ty| matches!(ty.data_type(), DataType::Decimal128(_, s) if *s < 0))
+                .any(|ty| matches!(ty.data_type(), DataType::Decimal128(p, s) if !super::sql_decimal(*p, *s)))
         {
             return Ok(false);
         }

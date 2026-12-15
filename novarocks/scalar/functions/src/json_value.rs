@@ -20,12 +20,12 @@
 
 pub(crate) mod build;
 mod codec;
-pub(crate) use codec::validate_utf8;
+pub use codec::validate_utf8;
 mod number;
 mod presented_number;
 mod render;
 
-pub use build::{Input, encode, parse};
+pub use build::{Input, encode, encode_members, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
 mod frame;
 pub use frame::VERSION;
@@ -39,7 +39,7 @@ use std::fmt;
 pub const MAX_DEPTH: usize = 1024;
 
 /// Convert a checked SQL NUMBER to the JSON value NUMBER item.
-pub(crate) fn encode_sql_number(
+pub fn encode_sql_number(
     value: novarocks_scalar_types::NumberRef<'_>,
     work: &mut impl JsonWork,
 ) -> Result<Vec<u8>, JsonError> {

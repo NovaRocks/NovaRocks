@@ -95,7 +95,7 @@ mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;
 mod variant_mode;
-pub(crate) use trino_array_leaf::{
+pub use trino_array_leaf::{
     FloatWidth as TrinoFloatWidth, decimal_to_float_bits as trino_decimal_to_float_bits,
 };
 

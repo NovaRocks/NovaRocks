@@ -122,7 +122,7 @@ fn append_type_name<E>(
     Ok(())
 }
 
-fn temporal_name(temporal: TemporalType) -> String {
+pub(super) fn temporal_name(temporal: TemporalType) -> String {
     let precision = temporal.precision().digits();
     match temporal {
         TemporalType::Time(_) => format!("time({precision})"),

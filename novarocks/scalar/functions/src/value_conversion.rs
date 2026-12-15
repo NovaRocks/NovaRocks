@@ -25,7 +25,85 @@
 //! admission or cooperative compilation receipt.
 
 use crate::binding_control;
+mod pattern;
 mod typed;
+pub use pattern::Conversion;
+
+/// Only a selected ordinary widening preserves a predicate boundary. A TRY
+/// conversion with the same source and target still has its own semantics.
+pub fn is_lossless_temporal_widening(
+    function: &FunctionId,
+    selected: &FunctionBindingSelection,
+    source: &FunctionValueType,
+    target: &FunctionValueType,
+) -> bool {
+    let pattern = crate::authoring::ExactPattern::Conversion(Conversion::TemporalWiden);
+    Conversion::temporal(source, target, false) == Some(Conversion::TemporalWiden)
+        && (!source.nullable() || target.nullable())
+        && pattern.function_id().as_ref() == Ok(function)
+        && pattern.identity().as_ref() == Ok(&selected.overload)
+        && matches!(selected.argument_types.as_ref(), [FunctionArgumentType::Value(ty)] if ty == source)
+        && matches!(&selected.result_type, FunctionResultType::Scalar(ty) if ty == target)
+        && selected.aggregate.is_none()
+}
+
+pub(crate) fn legacy_conversion(id: &str) -> Option<Conversion> {
+    Some(match id {
+        OPAQUE_BINARY => Conversion::OpaqueBinary,
+        SIGNED_LARGEINT => Conversion::SignedLargeInt,
+        BOOLEAN_LARGEINT => Conversion::BooleanLargeInt,
+        DECIMAL128_LARGEINT => Conversion::Decimal128LargeInt,
+        DECIMAL256_LARGEINT => Conversion::Decimal256LargeInt,
+        FLOAT32_LARGEINT => Conversion::Float32LargeInt,
+        FLOAT64_LARGEINT => Conversion::Float64LargeInt,
+        LARGEINT_SIGNED => Conversion::LargeIntSigned,
+        LARGEINT_DECIMAL => Conversion::LargeIntDecimal,
+        LARGEINT_FLOAT => Conversion::LargeIntFloat,
+        LARGEINT_TEXT => Conversion::LargeIntText,
+        UTF8_LARGEINT => Conversion::TextLargeInt,
+        NULL_LIFT => Conversion::NullLift,
+        TEMPORAL => Conversion::Temporal,
+        TEMPORAL_WIDEN => Conversion::TemporalWiden,
+        TEMPORAL_ZONE => Conversion::TemporalZone,
+        TEMPORAL_CLOCK => Conversion::TemporalClock,
+        TRY_TEMPORAL => Conversion::TryTemporal,
+        TRY_TEMPORAL_ZONE => Conversion::TryTemporalZone,
+        TRY_TEMPORAL_CLOCK => Conversion::TryTemporalClock,
+        ARRAY_COMMON_COERCION => Conversion::ArrayCommon,
+        TEMPORAL_WRITE_ASSIGNMENT => Conversion::TemporalWriteAssignment,
+        OPERATOR_DECIMAL_FLOAT_COERCION => Conversion::OperatorDecimalFloat,
+        _ => return None,
+    })
+}
+
+pub(crate) fn legacy_id(op: Conversion) -> &'static str {
+    match op {
+        Conversion::OpaqueBinary => OPAQUE_BINARY,
+        Conversion::SignedLargeInt => SIGNED_LARGEINT,
+        Conversion::BooleanLargeInt => BOOLEAN_LARGEINT,
+        Conversion::Decimal128LargeInt => DECIMAL128_LARGEINT,
+        Conversion::Decimal256LargeInt => DECIMAL256_LARGEINT,
+        Conversion::Float32LargeInt => FLOAT32_LARGEINT,
+        Conversion::Float64LargeInt => FLOAT64_LARGEINT,
+        Conversion::LargeIntSigned => LARGEINT_SIGNED,
+        Conversion::LargeIntDecimal => LARGEINT_DECIMAL,
+        Conversion::LargeIntFloat => LARGEINT_FLOAT,
+        Conversion::LargeIntText => LARGEINT_TEXT,
+        Conversion::TextLargeInt => UTF8_LARGEINT,
+        Conversion::NullLift => NULL_LIFT,
+        Conversion::Temporal => TEMPORAL,
+        Conversion::TemporalWiden => TEMPORAL_WIDEN,
+        Conversion::TemporalZone => TEMPORAL_ZONE,
+        Conversion::TemporalClock => TEMPORAL_CLOCK,
+        Conversion::TryTemporal => TRY_TEMPORAL,
+        Conversion::TryTemporalZone => TRY_TEMPORAL_ZONE,
+        Conversion::TryTemporalClock => TRY_TEMPORAL_CLOCK,
+        Conversion::ArrayCommon => ARRAY_COMMON_COERCION,
+        Conversion::TemporalWriteAssignment => TEMPORAL_WRITE_ASSIGNMENT,
+        Conversion::OperatorDecimalFloat => OPERATOR_DECIMAL_FLOAT_COERCION,
+    }
+}
+
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
 
@@ -111,16 +189,7 @@ pub(super) const TRY_TEMPORAL_CLOCK: &str =
     "builtin.scalar/value_domain_conversion/try_temporal_clock/v1";
 
 pub(super) fn temporal_overload(id: &str) -> Option<(crate::temporal_cast::Dependencies, bool)> {
-    use crate::temporal_cast::Dependencies as D;
-    Some(match id {
-        TEMPORAL | TEMPORAL_WIDEN => (D::None, false),
-        TEMPORAL_ZONE => (D::Zone, false),
-        TEMPORAL_CLOCK => (D::Clock, false),
-        TRY_TEMPORAL => (D::None, true),
-        TRY_TEMPORAL_ZONE => (D::Zone, true),
-        TRY_TEMPORAL_CLOCK => (D::Clock, true),
-        _ => return None,
-    })
+    legacy_conversion(id)?.temporal_mode()
 }
 
 pub fn temporal_cast_overload(
@@ -128,29 +197,7 @@ pub fn temporal_cast_overload(
     target: &FunctionValueType,
     safe: bool,
 ) -> Option<&'static str> {
-    if !safe
-        && let (Some(source), Some(target)) = (
-            source.value_type().temporal(),
-            target.value_type().temporal(),
-        )
-        && source.is_lossless_widening_to(target)
-    {
-        return Some(TEMPORAL_WIDEN);
-    }
-    use crate::temporal_cast::Dependencies as D;
-    Some(
-        match (
-            crate::temporal_cast::Pair::bind(source, target)?.dependencies,
-            safe,
-        ) {
-            (D::None, false) => TEMPORAL,
-            (D::Zone, false) => TEMPORAL_ZONE,
-            (D::Clock, false) => TEMPORAL_CLOCK,
-            (D::None, true) => TRY_TEMPORAL,
-            (D::Zone, true) => TRY_TEMPORAL_ZONE,
-            (D::Clock, true) => TRY_TEMPORAL_CLOCK,
-        },
-    )
+    Conversion::temporal(source, target, safe).map(legacy_id)
 }
 
 /// Selected temporal dependencies are also consumed by SQL and EXL binding
@@ -230,6 +277,19 @@ pub(super) fn overload_effects(id: &str) -> FunctionEffectDeclaration {
 
 mod largeint_decimal;
 pub use largeint_decimal::DecimalRecipe;
+
+/// Truncate the source coefficient under its declared scale. Zero survives
+/// even if the scale factor itself cannot be represented.
+pub fn decimal_to_largeint(
+    value: arrow_buffer::i256,
+    scale: i8,
+    step: impl FnMut() -> Result<(), crate::KernelFailure>,
+) -> Result<Option<i128>, crate::KernelFailure> {
+    if value == arrow_buffer::i256::ZERO {
+        return Ok(Some(0));
+    }
+    crate::cast::decimal_integral_coefficient(value, scale, step)
+}
 
 /// Install the exact internal binder and all of its pure scalar families.
 pub fn value_conversion_definition() -> Result<FunctionDefinition, FunctionCatalogError> {
@@ -539,7 +599,7 @@ fn signed(value: &FunctionValueType) -> bool {
     )
 }
 
-pub(super) fn decimal_to_largeint_can_overflow(data_type: &DataType) -> bool {
+pub fn decimal_to_largeint_can_overflow(data_type: &DataType) -> bool {
     match data_type {
         DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale) => {
             // The complete signed range contains every coefficient with at most 38 digits.
@@ -552,71 +612,78 @@ pub(super) fn decimal_to_largeint_can_overflow(data_type: &DataType) -> bool {
 /// Match the exact selected family directly. No resolution replay is used by
 /// frozen validation. In particular FixedSizeBinary16 is not a numeric source.
 fn pair_matches(id: &str, source: &FunctionValueType, target: &FunctionValueType) -> bool {
-    if let Some((_, safe)) = temporal_overload(id) {
+    legacy_conversion(id).is_some_and(|op| relation(op, source, target))
+}
+
+fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueType) -> bool {
+    if let Some((_, safe)) = id.temporal_mode() {
         return (!safe || target.nullable())
             && (!source.nullable() || target.nullable())
-            && temporal_cast_overload(source, target, safe) == Some(id);
+            && Conversion::temporal(source, target, safe) == Some(id);
     }
     match id {
-        OPAQUE_BINARY => typed::same_shape_pair(source, target, &mut || Ok(()))
+        Conversion::OpaqueBinary => typed::same_shape_pair(source, target, &mut || Ok(()))
             .ok()
             .flatten()
             .is_some_and(|changed| changed),
-        SIGNED_LARGEINT => {
+        Conversion::SignedLargeInt => {
             signed(source)
                 && target.logical_type() == ValueLogicalType::LargeInt
                 && target.data_type() == &DataType::FixedSizeBinary(16)
         }
-        BOOLEAN_LARGEINT | DECIMAL128_LARGEINT | DECIMAL256_LARGEINT | FLOAT32_LARGEINT
-        | FLOAT64_LARGEINT => {
+        Conversion::BooleanLargeInt
+        | Conversion::Decimal128LargeInt
+        | Conversion::Decimal256LargeInt
+        | Conversion::Float32LargeInt
+        | Conversion::Float64LargeInt => {
             source.logical_type() == ValueLogicalType::Physical
                 && target.logical_type() == ValueLogicalType::LargeInt
                 && target.data_type() == &DataType::FixedSizeBinary(16)
                 && match (id, source.data_type()) {
-                    (BOOLEAN_LARGEINT, DataType::Boolean) => true,
-                    (DECIMAL128_LARGEINT, DataType::Decimal128(..))
-                    | (DECIMAL256_LARGEINT, DataType::Decimal256(..)) => {
+                    (Conversion::BooleanLargeInt, DataType::Boolean) => true,
+                    (Conversion::Decimal128LargeInt, DataType::Decimal128(..))
+                    | (Conversion::Decimal256LargeInt, DataType::Decimal256(..)) => {
                         target.nullable() || !decimal_to_largeint_can_overflow(source.data_type())
                     }
-                    (FLOAT32_LARGEINT, DataType::Float32)
-                    | (FLOAT64_LARGEINT, DataType::Float64) => target.nullable(),
+                    (Conversion::Float32LargeInt, DataType::Float32)
+                    | (Conversion::Float64LargeInt, DataType::Float64) => target.nullable(),
                     _ => false,
                 }
         }
-        LARGEINT_SIGNED => {
+        Conversion::LargeIntSigned => {
             source.logical_type() == ValueLogicalType::LargeInt
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && signed(target)
                 && target.nullable()
         }
-        LARGEINT_DECIMAL => {
+        Conversion::LargeIntDecimal => {
             source.logical_type() == ValueLogicalType::LargeInt
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && target.logical_type() == ValueLogicalType::Physical
                 && largeint_decimal::DecimalRecipe::try_new(target.data_type())
                     .is_some_and(|recipe| target.nullable() || !recipe.can_overflow())
         }
-        LARGEINT_FLOAT => {
+        Conversion::LargeIntFloat => {
             source.logical_type() == ValueLogicalType::LargeInt
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && target.logical_type() == ValueLogicalType::Physical
                 && matches!(target.data_type(), DataType::Float32 | DataType::Float64)
         }
-        LARGEINT_TEXT => {
+        Conversion::LargeIntText => {
             source.logical_type() == ValueLogicalType::LargeInt
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && target.logical_type() == ValueLogicalType::Physical
                 && target.data_type() == &DataType::Utf8
         }
-        UTF8_LARGEINT => {
+        Conversion::TextLargeInt => {
             source.logical_type() == ValueLogicalType::Physical
                 && matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
                 && target.logical_type() == ValueLogicalType::LargeInt
                 && target.data_type() == &DataType::FixedSizeBinary(16)
                 && target.nullable()
         }
-        OPERATOR_DECIMAL_FLOAT_COERCION => operator_decimal_float_types(source, target).is_some(),
-        NULL_LIFT => {
+        Conversion::OperatorDecimalFloat => operator_decimal_float_types(source, target).is_some(),
+        Conversion::NullLift => {
             source.logical_type() == ValueLogicalType::Physical
                 && source.data_type() == &DataType::Null
                 && source.nullable()
@@ -626,7 +693,7 @@ fn pair_matches(id: &str, source: &FunctionValueType, target: &FunctionValueType
     }
 }
 
-pub(super) fn operator_decimal_float_types(
+pub fn operator_decimal_float_types(
     source: &FunctionValueType,
     target: &FunctionValueType,
 ) -> Option<(u8, u8, crate::cast::TrinoFloatWidth)> {
@@ -739,23 +806,35 @@ fn pair_matches_observed(
     target: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, FunctionBindingError> {
+    match legacy_conversion(id) {
+        Some(op) => op.matches(source, target, work),
+        None => Ok(false),
+    }
+}
+
+fn relation_observed(
+    id: Conversion,
+    source: &FunctionValueType,
+    target: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, FunctionBindingError> {
     work.step()?;
-    if id == TEMPORAL_WRITE_ASSIGNMENT {
+    if id == Conversion::TemporalWriteAssignment {
         return crate::value_conversion_kernel::temporal_assignment::matches(
             source,
             target,
             &mut || work.step().map_err(FunctionBindingError::from),
         );
     }
-    if id == ARRAY_COMMON_COERCION {
+    if id == Conversion::ArrayCommon {
         return novarocks_scalar_types::array_common_coercion_types_valid_observed(
             source,
             target,
             || work.step().map_err(FunctionBindingError::from),
         );
     }
-    if id != OPAQUE_BINARY {
-        return Ok(pair_matches(id, source, target));
+    if id != Conversion::OpaqueBinary {
+        return Ok(relation(id, source, target));
     }
     Ok(
         typed::same_shape_pair(source, target, &mut || work.step().map_err(Into::into))?

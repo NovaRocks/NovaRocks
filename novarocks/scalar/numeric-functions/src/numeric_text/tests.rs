@@ -169,10 +169,8 @@ fn setup<F: RowFunction<Output = Text, State = ()>>(
         instance.contract().result_type().data_type(),
         inputs[0].array().data_type()
     );
-    assert_eq!(
-        instance.permits_selected_row_reuse(),
-        inputs[0].array().data_type() == &DataType::Utf8View
-    );
+    // Offset limits apply to the materialized output, including repeated rows.
+    assert!(instance.permits_selected_row_reuse());
     for index in 0..inputs.len() {
         assert!(instance.supports_scalar_broadcast(index))
     }
@@ -257,7 +255,16 @@ fn selected_format_payload_counts_each_occurrence_and_funds_before_writing() {
             let control = EvaluationRecorder::new(false, None);
             let result = kernel.evaluate(selection, &inputs, &control);
             assert_eq!(probe.measured.load(Relaxed), if view { 0 } else { 18 });
-            if budget == plan_size || (!view && repetitions == many) {
+            if !view && repetitions == many {
+                let bytes = 9 * many;
+                assert_eq!(
+                    result.unwrap_err().failure_fact(),
+                    checked_utf8_output_offset(bytes as i32, bytes)
+                        .unwrap_err()
+                        .failure_fact()
+                );
+                assert_eq!(probe.emitted.load(Relaxed), 0);
+            } else if budget == plan_size {
                 assert!(
                     matches!(result, Err(KernelFailure::ResourceExhausted)),
                     "{result:?}"

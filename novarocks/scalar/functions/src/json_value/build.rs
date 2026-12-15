@@ -752,3 +752,68 @@ impl OrdinalHeap<'_> {
         Ok(())
     }
 }
+
+/// Encode an array or object from the same selected, immutable row on each
+/// pass. The caller has already resolved omissions and SQL NULL keys. A
+/// missing value here denotes JSON null. No list of all members is required.
+pub fn encode_members<'a, W, I>(
+    object: bool,
+    work: &mut W,
+    members: impl Fn() -> I,
+) -> Result<Vec<u8>, JsonError>
+where
+    W: JsonWork,
+    I: Iterator<Item = Result<(Option<&'a str>, Option<Node<'a>>), JsonError>>,
+{
+    encode_scan(work, |_| {
+        Ok(MemberScan {
+            object,
+            started: false,
+            ended: false,
+            pending: None,
+            input: members(),
+        })
+    })
+}
+
+struct MemberScan<'a, I> {
+    object: bool,
+    started: bool,
+    ended: bool,
+    pending: Option<Source<'a>>,
+    input: I,
+}
+
+impl<'a, W, I> Scan<'a, W> for MemberScan<'a, I>
+where
+    W: JsonWork,
+    I: Iterator<Item = Result<(Option<&'a str>, Option<Node<'a>>), JsonError>>,
+{
+    fn advance(&mut self, work: &mut W) -> Result<Option<Event<'a>>, JsonError> {
+        if !self.started {
+            self.started = true;
+            return Ok(Some(Event::Start(self.object)));
+        }
+        if let Some(value) = self.pending.take() {
+            return Ok(Some(Event::Item(value)));
+        }
+        if self.ended {
+            return Ok(None);
+        }
+        work.step()?;
+        let Some((key, value)) = self.input.next().transpose()? else {
+            self.ended = true;
+            return Ok(Some(Event::End));
+        };
+        if key.is_some() != self.object {
+            return Err(JsonValueError::Tag.into());
+        }
+        let item = value.map_or(Source::Null, Source::Encoded);
+        if let Some(key) = key {
+            self.pending = Some(item);
+            Ok(Some(Event::Key(Source::Scalar(Scalar::String(key)))))
+        } else {
+            Ok(Some(Event::Item(item)))
+        }
+    }
+}

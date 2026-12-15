@@ -1618,10 +1618,10 @@ impl EngineFunctionCatalogBuilder {
     }
 
     /// Add one builtin contributor's ordered overloads.
-    pub fn register_partial_scalar(
+    pub fn register_partial_scalar<S: Into<authoring::ScalarPattern>>(
         &mut self,
         bundle: &'static str,
-        part: authoring::ScalarPartialDefinition,
+        part: authoring::ScalarPartialDefinition<S>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());

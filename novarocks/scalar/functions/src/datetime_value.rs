@@ -512,7 +512,7 @@ pub fn parse_trino_date32(text: &str) -> Option<i32> {
     parse_trino_date32_untrimmed(text.trim_matches(trino_whitespace))
 }
 
-pub(crate) fn parse_trino_date32_untrimmed(text: &str) -> Option<i32> {
+pub fn parse_trino_date32_untrimmed(text: &str) -> Option<i32> {
     let Ok(value) =
         parse_trino_date32_untrimmed_observed(text, |_| Ok::<_, std::convert::Infallible>(()));
     value
