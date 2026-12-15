@@ -52,7 +52,7 @@ pub(crate) enum RpcDialAttempt {
 }
 
 /// All initial local positions, retained before the first network poll.
-/// Each slot has its own election. Physical stock is shared across dials.
+/// Each slot has its own election and registers the actual dial before IO.
 pub(crate) struct ReservedRpcDial {
     dial: Option<CoordinatorDialReservation>,
     connector: Option<RpcEndpointConnector>,
@@ -173,21 +173,7 @@ impl RpcChannelSource {
             let ready = match selected.reservation.ready_channel() {
                 Err(error) => return std::task::Poll::Ready(Err(error)),
                 Ok(Some(_)) => true,
-                Ok(None) => {
-                    selected.reservation.is_leader()
-                        && match selected
-                            .reservation
-                            .data_runtime()
-                            .rpc_physical_ready(selected.reservation.lane())
-                        {
-                            Ok(ready) => ready,
-                            Err(error) => {
-                                return std::task::Poll::Ready(Err(
-                                    ChannelAcquisitionError::retryable_network(error),
-                                ));
-                            }
-                        }
-                }
+                Ok(None) => selected.reservation.is_leader(),
             };
             if ready {
                 drop(selected.readiness.take());
@@ -274,9 +260,6 @@ impl RpcChannelSource {
                     .try_reserve_coordinator_dial(lane)
                 {
                     Ok(dial) => dial,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        return Ok(RpcDialAttempt::Pending);
-                    }
                     Err(error) => {
                         return Err(ChannelAcquisitionError::retryable_network(format!(
                             "RPC dial reservation refused: {error}",

@@ -31,11 +31,6 @@ use std::{
 const INTERNAL_RESULT_BYTES: u64 = 16;
 
 fn fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
-    fixture_with_client(false)
-}
-fn fixture_with_client(
-    client: bool,
-) -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
     let count = 8;
     let storage = ControlStorageConfig::new(count, &[]);
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
@@ -53,12 +48,7 @@ fn fixture_with_client(
         })
         .unwrap();
     control.configure_control_storage(storage).unwrap();
-    let mut results = novarocks_workload_control::ResultCapacityConfig::V1;
-    results.all_objects_bytes[2] = INTERNAL_RESULT_BYTES;
-    if client {
-        results.all_objects_bytes[0] = 8;
-    }
-    control.configure_result_capacity(results).unwrap();
+
     control.mark_ready().unwrap();
     (control, handle, driver)
 }
@@ -216,11 +206,13 @@ fn actual_job_activity_keeps_only_its_stage_compute_while_root_payload_remains_l
         "Root bytes must not pin old stage control after actual activity exit"
     );
     drop(exit);
-    binding
-        .try_window_alias()
-        .unwrap()
-        .check_backing_total(8)
-        .unwrap();
+    drop(
+        binding
+            .try_window_alias()
+            .unwrap()
+            .track_payload_bytes(8)
+            .unwrap(),
+    );
     let next = joint_child(&root_scope, &mut driver);
     next.complete();
     drive(&mut driver);
@@ -325,13 +317,9 @@ fn successive_real_closed_batches_reuse_the_root_payload_after_each_actual_activ
         );
         let view = binding.try_window_alias().unwrap();
         assert!(old.shares_capacity_with(&view));
-        // Responsibility growth does not mint bytes. Both stages share the
-        // same independently installed result owner's retained-data budget.
-        old.check_backing_total(INTERNAL_RESULT_BYTES).unwrap();
-        assert!(matches!(
-            old.check_backing_total(INTERNAL_RESULT_BYTES + 1),
-            Err(WorkError::Capacity(_))
-        ));
+        let data = old.track_payload_bytes(INTERNAL_RESULT_BYTES + 1).unwrap();
+        assert_eq!(view.retained_payload_bytes(), INTERNAL_RESULT_BYTES + 1);
+        drop(data);
         let activity = binding
             .begin_internal_result_activity(computation.as_ref().unwrap().retain_alias().unwrap())
             .unwrap();
@@ -348,10 +336,12 @@ fn successive_real_closed_batches_reuse_the_root_payload_after_each_actual_activ
         continued.scope().check().unwrap();
         assert!(continued.window.is_for_scope(&root_scope));
         assert!(old.shares_capacity_with(&continued.window));
-        continued
-            .window
-            .check_backing_total(expected_bytes)
-            .unwrap();
+        drop(
+            continued
+                .window
+                .track_payload_bytes(expected_bytes)
+                .unwrap(),
+        );
         assert!(matches!(
             execution.for_internal_computation(continued.try_clone().unwrap()),
             Err(WorkError::Conflict)
@@ -402,7 +392,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     assert!(original.begin_result_activity().is_err());
     let alias = original.try_window_alias().unwrap();
     assert!(alias.internal_manifest_binding().unwrap().is_none());
-    let receipt = alias.reserve_payload_bytes(8).unwrap();
+    let receipt = alias.track_payload_bytes(8).unwrap();
     let bytes = vec![0u8; 8];
     assert_eq!(peer.window.retained_payload_bytes(), 8);
     assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);

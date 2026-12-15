@@ -18,7 +18,7 @@
 //! Actual root custody is installed before arbitrary post-State wakes.
 
 use super::*;
-use crate::{ResultCapacityConfig, ResultWindowClass, joint_admission::JointProgress};
+use crate::{ResultWindowClass, joint_admission::JointProgress};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -111,9 +111,7 @@ fn stable_result_receiver_keeps_both_original_grants_on_wake_unwind() {
     let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let wake = Waker::from(Arc::new(PanicOnce(AtomicBool::new(true))));
     let mut waiter = Box::pin(control.wait_progress(control.progress_revision()));
@@ -165,7 +163,6 @@ fn publication_refusal_never_replaces_an_existing_receiver_or_publishes_partial_
         Err(WorkError::NotReady)
     );
     assert!(root.is_none());
-    control.mark_ready().unwrap();
     let mut window = None;
     assert_eq!(
         handle.try_begin_root_with_result_in(
@@ -177,6 +174,7 @@ fn publication_refusal_never_replaces_an_existing_receiver_or_publishes_partial_
     );
     assert!(window.is_none());
     assert_eq!(control.inner.state.lock().unwrap().roots, 0);
+    control.mark_ready().unwrap();
     handle
         .try_begin_root_in(WorkRequest::new(WorkClass::Management), &mut root)
         .unwrap();

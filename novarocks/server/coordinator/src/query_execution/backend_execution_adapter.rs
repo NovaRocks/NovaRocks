@@ -2819,7 +2819,7 @@ mod tests {
         use novarocks_result_types::{
             ClientRowProfile, InternalResultDomain, RootOutputKind as K, RootProfileV1 as P,
         };
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass as W};
+        use novarocks_workload_control::ResultWindowClass as W;
         let control = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {
@@ -2829,9 +2829,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

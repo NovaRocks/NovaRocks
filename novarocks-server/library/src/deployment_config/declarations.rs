@@ -675,18 +675,18 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
+    Sidecar, "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired result setting" => "Remove this key. Results are buffered per query under downstream demand.";
     Sidecar, "novarocks.runtime.coordinator-workload.concurrency-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.control-inflight-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.control-ready-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-positions", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired result setting" => "Remove this key. Results are buffered per query under downstream demand.";
+    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-positions", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired result setting" => "Remove this key. Results are buffered per query under downstream demand.";
     Sidecar, "novarocks.runtime.coordinator-workload.joint-progress-turn-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -735,10 +735,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Bytes";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-response-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.control-running", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.control-waiting", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-running", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-waiting", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.internal-communication-ingress.max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -847,12 +847,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.task-preparation-max-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.task-preparation-max-tasks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-preparation-max-tasks-per-participation", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.task-preparation-max-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
+    Sidecar, "novarocks.runtime.task-preparation-max-tasks", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
+    Sidecar, "novarocks.runtime.task-preparation-max-tasks-per-participation", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
     Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-query-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),

@@ -25,27 +25,13 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
-    identity::{DimensionId, Generation, ReservationId, WorkId},
+    identity::{Generation, ReservationId, WorkId},
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{OperationOutcome, ParticipationRef};
 use novarocks_worker_decisions::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
 use std::collections::BTreeMap;
-
-/// Actual Worker process quotas. Object positions are owned storage, not
-/// process capacity dimensions.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u64)]
-pub(crate) enum Dimension {
-    PreparingTasks = 2,
-    PreparingBytes = 3,
-}
-impl Dimension {
-    pub(crate) const fn id(self) -> DimensionId {
-        DimensionId::new(self as u64).unwrap()
-    }
-}
 
 impl StorageNeed {
     pub(crate) fn resources(self) -> Result<ReservationResources, PolicyError> {
@@ -76,22 +62,10 @@ pub(crate) struct AdmissionStorage {
 }
 impl AdmissionStorage {
     fn request(&self, need: AdmissionNeed) -> ReservationResources {
-        let (storage, resources) = match need {
-            AdmissionNeed::Preparation { bytes, .. } => (
-                &self.accepted,
-                vec![
-                    (Dimension::PreparingTasks.id(), 1),
-                    (Dimension::PreparingBytes.id(), bytes),
-                ],
-            ),
-            AdmissionNeed::Participation { .. } => (&self.participation, Vec::new()),
-        };
-        ReservationResources::new(
-            ResourceVector::new(resources)
-                .and_then(|resources| resources.checked_add(&storage.quota))
-                .expect("validated fixed Worker admission quota"),
-            storage.owned_slots,
-        )
+        match need {
+            AdmissionNeed::Preparation { .. } => self.accepted.clone(),
+            AdmissionNeed::Participation { .. } => self.participation.clone(),
+        }
     }
 }
 
@@ -133,14 +107,6 @@ impl ScopeAdmissionPort {
     pub(crate) fn take_guards(&mut self) -> Vec<StepRegistration> {
         std::mem::take(&mut self.guards).into_values().collect()
     }
-
-    fn refusal(need: AdmissionNeed) -> AdmissionRefusal {
-        if matches!(need, AdmissionNeed::Preparation { .. }) {
-            OperationOutcome::PreparationBusy.into()
-        } else {
-            OperationOutcome::ResourceExhausted.into()
-        }
-    }
 }
 impl AdmissionPort for ScopeAdmissionPort {
     fn try_reserve(&mut self, need: AdmissionNeed) -> Result<ReservationId, AdmissionRefusal> {
@@ -163,7 +129,9 @@ impl AdmissionPort for ScopeAdmissionPort {
         );
         let guard = match reserved {
             Ok(guard) => guard,
-            Err(RuntimeError::CapacityDenied(_)) => return Err(Self::refusal(need)),
+            Err(RuntimeError::CapacityDenied(_)) => {
+                return Err(OperationOutcome::ResourceExhausted.into());
+            }
             Err(error) => {
                 // A normal close is decided by the core before closing its
                 // scope gate; a dead owner cannot execute another core step.
@@ -207,20 +175,6 @@ mod tests {
     fn generation() -> Generation {
         Generation::new(1).unwrap()
     }
-    fn limits(preparing: u64) -> ResourceVector {
-        ResourceVector::new(
-            [Dimension::PreparingTasks, Dimension::PreparingBytes].map(|d| {
-                (
-                    d.id(),
-                    match d {
-                        Dimension::PreparingTasks => preparing,
-                        _ => 100,
-                    },
-                )
-            }),
-        )
-        .unwrap()
-    }
     fn storage() -> AdmissionStorage {
         let resource = StorageNeed::causal_cut_storage(true).resources().unwrap();
         AdmissionStorage {
@@ -242,14 +196,13 @@ mod tests {
             participation,
             task: task(participation),
             generation: generation(),
-            preparing_in_participation: 0,
             bytes: 14,
         }
     }
 
     #[test]
     fn a_successful_guard_is_scope_visible_before_return_and_bound_storage_waits_for_real_exit() {
-        let ledger = RuntimeLedger::new(limits(2));
+        let ledger = RuntimeLedger::new(ResourceVector::default());
         let participation = participation();
         let mut port = port(&ledger, participation);
         port.try_reserve(preparing(participation)).unwrap();
@@ -265,7 +218,6 @@ mod tests {
         ledger.reap_ready(1).unwrap();
         assert!(port.scope.snapshot().unwrap().join_ready);
         assert!(!port.scope.snapshot().unwrap().retirement_ready);
-        assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 1);
         bundle.release_quota(&resources.quota).unwrap();
         bundle.finish().unwrap();
         assert!(port.scope.snapshot().unwrap().retirement_ready);
@@ -273,8 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn competing_participations_share_one_synchronous_quota_and_contention_is_not_a_refusal() {
-        let ledger = RuntimeLedger::new(limits(1));
+    fn competing_participations_take_independent_original_work() {
+        let ledger = RuntimeLedger::new(ResourceVector::default());
         let first = participation();
         let second = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(393, 394), AttemptId::new(1).unwrap()).unwrap(),
@@ -299,16 +251,12 @@ mod tests {
         gate.wait();
         let (mut a, ar) = a.join().unwrap();
         let (mut b, br) = b.join().unwrap();
-        assert_eq!(usize::from(ar.is_ok()) + usize::from(br.is_ok()), 1);
-        let refused = ar.err().or_else(|| br.err()).unwrap();
-        assert_eq!(
-            refused,
-            AdmissionRefusal::Verdict(OperationOutcome::PreparationBusy)
-        );
-        assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 1);
+        ar.unwrap();
+        br.unwrap();
+        assert_eq!(a.scope.snapshot().unwrap().work, 1);
+        assert_eq!(b.scope.snapshot().unwrap().work, 1);
         drop(a.take_guards());
         drop(b.take_guards());
-        assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 0);
         for port in [a, b] {
             port.scope.close_external().unwrap();
             ledger.remove_scope(port.scope.id()).unwrap();

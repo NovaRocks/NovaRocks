@@ -18,7 +18,7 @@
 use crate::{
     CancellationReason, QueryConcurrencyPermit, ResultWindowClass, ResultWindowGrant, WorkError,
     WorkId, WorkScope,
-    result_window::{adopt_window, count_window, uncount_window, window_room},
+    result_window::{adopt_window, count_window, uncount_window},
     scope::{Inner, State, WorkloadConfig},
 };
 use std::{
@@ -262,15 +262,9 @@ pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
     while !state.root_admission_is_closed()
         && state.admitted_queries < config.query_concurrency_limit
     {
-        let Some(id) = state
-            .query_queue
-            .iter()
-            .copied()
-            .find(|id| query_window_ready(state, state.requests[id].window))
-        else {
+        let Some(id) = state.query_queue.pop_first() else {
             break;
         };
-        state.query_queue.remove(&id);
         grant_query(state, id);
     }
     while state.preparation < config.preparation_limit {
@@ -296,15 +290,11 @@ fn grant_stage(state: &mut State, id: u64) {
     state.requests.get_mut(&id).unwrap().state = AdmissionState::Granted;
 }
 
-fn query_window_ready(state: &State, window: Option<ResultWindowClass>) -> bool {
-    window.is_none_or(|class| window_room(&state.result_capacity, &state.result_windows, class))
-}
-
 fn grant_query(state: &mut State, id: u64) {
     let root = state.requests[&id].root;
     grant(state, root, AdmissionKind::Query);
     if let Some(class) = state.requests[&id].window {
-        count_window(state, root, class).expect("checked complete window room");
+        count_window(state, root, class).expect("admitted Root has a live data holder");
         state.requests.get_mut(&id).unwrap().window_counted = true;
     }
     state.requests.get_mut(&id).unwrap().state = AdmissionState::Granted;
@@ -622,12 +612,8 @@ impl WorkScope {
             if node.pending_query {
                 return Err(WorkError::Conflict);
             }
-            if window.is_some() && state.result_capacity.is_none() {
-                return Err(WorkError::NotReady);
-            }
             let config = &self.inner.config;
-            let runnable = capacity(state, config, self.id, AdmissionKind::Query)
-                && query_window_ready(state, window);
+            let runnable = capacity(state, config, self.id, AdmissionKind::Query);
             let refusal = if state.root_admission_is_closed() {
                 Some(WorkError::Closed)
             } else if !runnable && state.query_queue.len() >= config.waiting_limit {
@@ -761,17 +747,7 @@ impl QueryAdmission {
                 permit: QueryConcurrencyPermit {
                     scope: Some(self.scope.clone()),
                 },
-                window: window.map(|class| {
-                    let config = state
-                        .result_capacity
-                        .expect("a counted window has its capacity profile");
-                    adopt_window(
-                        state,
-                        &self.scope,
-                        class,
-                        config.all_objects_bytes[class.index()],
-                    )
-                }),
+                window: window.map(|class| adopt_window(state, &self.scope, class)),
             }));
         });
         receipt.map_or(Poll::Pending, Poll::Ready)

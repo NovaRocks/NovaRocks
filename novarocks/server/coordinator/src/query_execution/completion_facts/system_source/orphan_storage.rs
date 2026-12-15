@@ -185,7 +185,7 @@ pub(super) async fn namespace_candidates(
             let bytes = storage_table.name.len() + std::mem::size_of::<Arc<str>>();
             target_charges.push(
                 window
-                    .reserve_payload_bytes(bytes as u64)
+                    .track_payload_bytes(bytes as u64)
                     .map_err(work_error)?,
             );
             let name = normalize_identifier(&storage_table.name)
@@ -243,7 +243,7 @@ pub(super) async fn namespace_candidates(
             .saturating_add(current.object_id.as_bytes().len().saturating_mul(3));
         retained.push(
             window
-                .reserve_payload_bytes(bytes as u64)
+                .track_payload_bytes(bytes as u64)
                 .map_err(work_error)?,
         );
         observations.push(Obs {

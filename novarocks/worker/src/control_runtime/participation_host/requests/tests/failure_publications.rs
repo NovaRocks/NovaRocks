@@ -1066,7 +1066,6 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
         .runtime
         .standing_input_inventory(participation_actor(), None, 16)
         .unwrap();
-    let paid = actual_admission_usage(&f);
     let original_parent_role = before_roles
         .iter()
         .find(|role| role.source == control_actor() && role.class == InputClass::Control)
@@ -1108,8 +1107,7 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
         && after_first.standing_inputs == before_actor.standing_inputs
         && after_first.batches == before_actor.batches
         && after_duplicate == after_first;
-    let no_new_work_or_funding =
-        scope.snapshot().unwrap() == before_scope && paid == actual_admission_usage(&f);
+    let no_new_work_or_funding = scope.snapshot().unwrap() == before_scope;
     let no_rpc_capture = {
         let host = address.lock().unwrap();
         host.resources.requests.is_empty() && host.resources.request_partials.is_empty()

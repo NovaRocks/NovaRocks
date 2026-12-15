@@ -298,9 +298,8 @@ async fn run(case: Shortage) {
     let mut peer = Loopback::start().await;
     let mut process = crate::fixtures::recipe::prepare_original_recipe_process_with_budgets(
         &runtime.1,
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id()),
+        peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
         novarocks_control_runtime::history::HistoryCapture::new(65_536),
-        novarocks_workload_control::ResultCapacityConfig::V1,
         Some(&mut cpu),
         Duration::from_secs(1),
         Duration::from_secs(5),

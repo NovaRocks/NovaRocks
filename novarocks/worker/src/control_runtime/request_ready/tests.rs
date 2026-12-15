@@ -101,8 +101,6 @@ impl Fixture {
                 initial_establishment(),
                 ParticipationConfig {
                     request_horizon: crate::RequestHorizon::DEFAULT,
-                    max_preparing: 1,
-                    max_task_bytes: 16,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),

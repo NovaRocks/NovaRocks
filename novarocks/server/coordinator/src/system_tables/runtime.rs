@@ -182,7 +182,7 @@ impl WorkerSnapshot {
         let held = capacity
             .try_window_alias()
             .map_err(work_error)?
-            .reserve_payload_bytes(0)
+            .track_snapshot_bytes(0)
             .map_err(work_error)?;
         Ok(Self {
             rows: Vec::new(),

@@ -117,11 +117,7 @@ fn process_inner(
         })
         .unwrap();
     control.configure_control_storage(storage).unwrap();
-    if statements.is_some() {
-        control
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
-    }
+    if statements.is_some() {}
     let (mut supervisor, client) = LogicalExecutionSupervisor::try_new(
         &mut control,
         0,

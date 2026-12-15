@@ -588,7 +588,6 @@ impl Rig {
         let (frozen, _creations) = graph.into_attempt_graph(&mut payload).unwrap();
         let mut start = crate::task_execution::host::adapter::tests::start();
         let epoch = *start.plan.admission_epochs.values().next().unwrap();
-        let positions = *start.plan.preparation_positions.values().next().unwrap();
         let material = *start.plan.establish_material.values().next().unwrap();
         start.activation.identity =
             AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
@@ -596,7 +595,6 @@ impl Rig {
         start.plan.graph = frozen;
         start.plan.establish_material = [(participation, material)].into();
         start.plan.admission_epochs = [(participation.worker_process_id(), epoch)].into();
-        start.plan.preparation_positions = [(participation.worker_process_id(), positions)].into();
         // Physical LP source 2 is frozen independently from actual AP actor 1.
         start.sources.owner = AttemptSourceId(n(2));
         start.sources.qa = AttemptSourceId(n(2));

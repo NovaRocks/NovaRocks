@@ -1327,12 +1327,12 @@
 | `novarocks.runtime.catalog-prune-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.coordinator-workload.client-result-all-objects-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
+| `novarocks.runtime.coordinator-workload.client-result-all-objects-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Results are buffered per query under downstream demand. |
 | `novarocks.runtime.coordinator-workload.concurrency-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.control-inflight-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.control-ready-limit` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.coordinator-workload.internal-result-positions` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Results are buffered per query under downstream demand. |
+| `novarocks.runtime.coordinator-workload.internal-result-positions` | `novarocks.properties` | coordinator | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Results are buffered per query under downstream demand. |
 | `novarocks.runtime.coordinator-workload.joint-progress-turn-budget` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.coordinator-workload.logical-participation-establish-capacity` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
@@ -1385,8 +1385,8 @@
 | `novarocks.runtime.frontend-workload.waiting-limit` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.coordinator-workload.waiting-limit |
 | `novarocks.runtime.internal-communication-ingress.control-request-max-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.internal-communication-ingress.control-response-max-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.internal-communication-ingress.control-running` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.internal-communication-ingress.control-waiting` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.internal-communication-ingress.control-running` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Worker control requests and Task acceptance no longer use position or byte limits. |
+| `novarocks.runtime.internal-communication-ingress.control-waiting` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Worker control requests and Task acceptance no longer use position or byte limits. |
 | `novarocks.runtime.internal-communication-ingress.control-worker-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.internal-communication-ingress.max-blocking-threads` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
@@ -1441,9 +1441,9 @@
 | `novarocks.runtime.task-operation-max-batch-items` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-operation-queue-residence-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-operation-update-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.task-preparation-max-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.task-preparation-max-tasks` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-preparation-max-tasks-per-participation` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.task-preparation-max-bytes` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Worker control requests and Task acceptance no longer use position or byte limits. |
+| `novarocks.runtime.task-preparation-max-tasks` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Worker control requests and Task acceptance no longer use position or byte limits. |
+| `novarocks.runtime.task-preparation-max-tasks-per-participation` | `novarocks.properties` | worker | unsupported (delete explicit key) | performance | novarocks-server-application | Remove this key. Worker control requests and Task acceptance no longer use position or byte limits. |
 | `novarocks.runtime.task-preparation-max-workers` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-query-backend-max-queued-bytes` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-query-worker-max-queued-bytes |
 | `novarocks.runtime.task-query-backend-max-queued-operations` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-query-worker-max-queued-operations |

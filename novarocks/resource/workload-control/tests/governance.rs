@@ -1687,12 +1687,8 @@ fn result_observation_uses_original_authority_and_keeps_alias_retention_visible(
     let foreign = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    let capacity = first
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
-    foreign
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = first.result_handles();
+
     first.mark_ready().unwrap();
     foreign.mark_ready().unwrap();
     let work = first

@@ -11,7 +11,9 @@ workspace = true
 doctest = false
 
 [dependencies]
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "time", "net"] }
+libc.workspace = true
+tracing.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

@@ -272,7 +272,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        .descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     run.original = Some(install_original_fixture(
         &run.data,

@@ -191,11 +191,11 @@ mod completed_router_placement_fixture {
                     .iter()
                     .enumerate()
                     .map(|(index, &process)| {
-                        super::full_bind_supported(super::live_target(
+                        super::live_target(
                             index,
                             process,
                             u16::try_from(19010 + index).unwrap(),
-                        ))
+                        )
                     })
                     .collect();
                 let (revision, backends, eligible) = FrozenAttemptTopology::capture(

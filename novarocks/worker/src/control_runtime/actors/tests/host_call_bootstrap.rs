@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 #[test]
 fn original_host_reports_retire_independently_before_the_same_task_returns_its_payment() {
-    let mut f = Fixture::with_policy_byte_limits(100);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let original = f.scope.snapshot().unwrap();

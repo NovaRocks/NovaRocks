@@ -160,7 +160,7 @@ impl MetadataNames {
             .checked_add(text_bytes)
             .and_then(|size| u64::try_from(size).ok())
             .ok_or_else(overflow)?;
-        let mut retained = window.reserve_payload_bytes(extent).map_err(work_error)?;
+        let mut retained = window.track_snapshot_bytes(extent).map_err(work_error)?;
         let exhausted = || super::control_error(CompileControlError::ResourceExhausted);
         let mut names = Vec::new();
         names.try_reserve_exact(count).map_err(|_| exhausted())?;

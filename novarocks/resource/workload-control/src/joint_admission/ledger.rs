@@ -1627,14 +1627,9 @@ pub(super) fn request_compute_room(state: &State, id: u64) -> Result<bool, WorkE
     if let Some(window) = &request.computation_window {
         return window.room();
     }
-    let config = state.result_capacity.ok_or(WorkError::NotReady)?;
-    Ok(state.result_windows.held_positions[2] < config.positions[2])
+    Ok(true)
 }
 fn charge_internal_position(state: &mut State, owner: WorkId) -> Result<(), WorkError> {
-    let config = state.result_capacity.ok_or(WorkError::NotReady)?;
-    if state.result_windows.held_positions[2] >= config.positions[2] {
-        return Err(WorkError::Capacity("Internal computation positions"));
-    }
     state
         .nodes
         .get_mut(&owner)

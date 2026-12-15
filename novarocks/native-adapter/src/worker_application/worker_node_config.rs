@@ -18,14 +18,7 @@
 //! Resolve the role's real admission geometry for the sole Worker
 //! Node. This leaf constructs no clock, host, executor or completion owner.
 
-use crate::{
-    rpc_lane::RpcLane,
-    rpc_server::RpcIngressConfig,
-    rpc_transport_admission::{
-        TransportRole, incoming_lane_stream_limit, root_result_ingress_owner_limit,
-    },
-};
-use novarocks_execution_types::result_support::ResultSupportGeometry;
+use crate::rpc_server::RpcIngressConfig;
 use novarocks_rpc_codec::TransportBudget;
 use novarocks_worker::{
     LeaseBounds, METRIC_PUBLISH_MIN_INTERVAL, NODE_CONTROL_STEP_BUDGET,
@@ -38,7 +31,6 @@ use std::{fmt, num::NonZeroUsize};
 
 #[derive(Debug)]
 pub(super) enum WorkerNodeConfigError {
-    RootIngress(std::io::Error),
     Policy(PolicyError),
     Geometry(NodeGeometryError),
     Invalid(&'static str),
@@ -46,9 +38,6 @@ pub(super) enum WorkerNodeConfigError {
 impl fmt::Display for WorkerNodeConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RootIngress(error) => {
-                write!(f, "resolve actual Root ingress positions: {error}")
-            }
             Self::Policy(error) => write!(f, "resolve Worker request policy: {error}"),
             Self::Geometry(error) => write!(f, "resolve Worker Node geometry: {error}"),
             Self::Invalid(message) => f.write_str(message),
@@ -82,43 +71,24 @@ impl ResolvedWorkerNodeConfig {
                 "Node preparation workers differ from the configured preparation owner",
             ));
         }
-        let profile = ResultSupportGeometry::V1;
         let root_holders = NonZeroUsize::new(
-            usize::try_from(profile.root_live_send_holders).map_err(|_| {
-                WorkerNodeConfigError::Invalid("Root holder geometry does not fit the target")
-            })?,
+            usize::try_from(novarocks_worker::root_result_channel::ROOT_LIVE_SEND_HOLDERS)
+                .map_err(|_| {
+                    WorkerNodeConfigError::Invalid("Root holder geometry does not fit the target")
+                })?,
         )
         .ok_or(WorkerNodeConfigError::Invalid(
             "Root holder geometry must be positive",
         ))?;
-        // Root unary ingress has a separate gate and real response-body tails.
-        // Its original holders are not covered by ordinary_running/waiting.
-        let root_requests = root_result_ingress_owner_limit(TransportRole::Worker, &profile)
-            .map_err(WorkerNodeConfigError::RootIngress)?;
-        let status_requests =
-            incoming_lane_stream_limit(TransportRole::Worker, RpcLane::Observation, &profile)
-                .map_err(WorkerNodeConfigError::RootIngress)?;
-        let policy = ControlRuntimePolicy::try_new_with_request_sources(
-            IngressPositionLimits {
-                ordinary_running: rpc_ingress.ordinary_running,
-                ordinary_waiting: rpc_ingress.ordinary_waiting,
-                control_running: rpc_ingress.control_running,
-                control_waiting: rpc_ingress.control_waiting,
-                max_batch_items: transport.max_batch_items(),
-                root_read_holders: root_holders.get(),
-            },
-            root_requests,
-            status_requests,
-        )
+        let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
+            ordinary_running: rpc_ingress.ordinary_running,
+            ordinary_waiting: rpc_ingress.ordinary_waiting,
+            max_batch_items: transport.max_batch_items(),
+            root_read_holders: root_holders.get(),
+        })
         .map_err(WorkerNodeConfigError::Policy)?;
         let tickets = NodeAdmissionTicketConfig::DEFAULT;
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            preparing_tasks: NonZeroUsize::new(preparation.tasks()).ok_or(
-                WorkerNodeConfigError::Invalid("preparation Task positions must be positive"),
-            )?,
-            preparing_bytes: NonZeroUsize::new(preparation.bytes()).ok_or(
-                WorkerNodeConfigError::Invalid("preparation bytes must be positive"),
-            )?,
             policy,
             rpc_root_data_holders: root_holders,
         })
@@ -128,10 +98,6 @@ impl ResolvedWorkerNodeConfig {
         };
         let participation = NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_preparing: preparation.per_participation(),
-            max_task_bytes: u64::try_from(preparation.bytes()).map_err(|_| {
-                WorkerNodeConfigError::Invalid("preparation bytes do not fit the protocol width")
-            })?,
             step_budget: NODE_PARTICIPATION_STEP_BUDGET,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: METRIC_PUBLISH_MIN_INTERVAL,

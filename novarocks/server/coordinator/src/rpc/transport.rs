@@ -594,8 +594,7 @@ async fn channel(
     let created = await_current_dial(&reservation, async {
         let holder = data_runtime
             .transport_admission()
-            .reserve_coordinator_dial(key.lane)
-            .await
+            .try_reserve_coordinator_dial(key.lane)
             .map_err(|error| {
                 ChannelAcquisitionError::retryable_network(format!(
                     "RPC dial admission failed: {error}"
@@ -810,7 +809,6 @@ mod routing_tests {
             "routing-test",
             "routing-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-east").unwrap()),
         )
         .unwrap();
@@ -867,7 +865,6 @@ mod routing_tests {
             "lane-test",
             "lane-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-east").unwrap()),
         )
         .unwrap();
@@ -1423,21 +1420,10 @@ mod routing_tests {
             }
         }
         assert_eq!(expected_data, 4 + 2 + 4);
-        assert_eq!(
-            admission.positions(TransportClass::Data)
-                - admission.available_positions(TransportClass::Data),
-            expected_data
-        );
-        assert_eq!(
-            admission.positions(TransportClass::Control)
-                - admission.available_positions(TransportClass::Control),
-            1
-        );
+        assert_eq!(admission.connections(TransportClass::Data), expected_data);
+        assert_eq!(admission.connections(TransportClass::Control), 1);
         // Every dial returned its handshake position once its IO existed.
-        assert_eq!(
-            admission.available_handshakes(TransportClass::Data),
-            admission.handshake_positions(TransportClass::Data)
-        );
+        assert_eq!(admission.handshakes(TransportClass::Data), 0);
         // A replaced process's connections leave the cache.
         runtime.invalidate_peer(peer);
         assert_eq!(
@@ -1451,7 +1437,6 @@ mod routing_tests {
 
     #[tokio::test]
     async fn waiting_and_cancelled_dial_generations_cannot_reopen_a_retired_peer() {
-        use novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission;
         use std::future::Future;
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
@@ -1466,21 +1451,13 @@ mod routing_tests {
                 peer,
                 runtime.clone(),
             );
-            // Keep both slots cold using actual physical handshakes.
-            let stock = runtime.transport_admission();
-            let gate = (0..stock.handshake_positions(
-                novarocks_native_adapter::rpc_transport_admission::TransportClass::Data,
-            ))
-                .map(|_| stock.try_reserve_coordinator_dial(Submission).unwrap())
-                .collect::<Vec<_>>();
-            let mut leader =
-                Box::pin(client.grpc_with_channel_error(RpcMethod::ApplyTaskOperations));
-            assert!(
-                std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    leader.as_mut().poll(cx).is_pending()
-                ))
-                .await
-            );
+            // Hold both elected producers before their first IO.
+            let leader = client
+                .prepare_channel_source(RpcMethod::ApplyTaskOperations)
+                .unwrap();
+            let gate = client
+                .prepare_channel_source(RpcMethod::ApplyTaskOperations)
+                .unwrap();
             let mut follower = Box::pin(client.grpc_with_channel_error(RpcMethod::PruneCatalogs));
             assert!(
                 std::future::poll_fn(|cx| std::task::Poll::Ready(

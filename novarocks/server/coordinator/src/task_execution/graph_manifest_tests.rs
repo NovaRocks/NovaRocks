@@ -1300,10 +1300,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             plan.admission_epochs[&backend.process_id()],
             admission_epoch
         );
-        assert_eq!(
-            plan.preparation_positions[&backend.process_id()].get(),
-            backend.preparing_positions()
-        );
         assert!(
             !projected
                 .creations

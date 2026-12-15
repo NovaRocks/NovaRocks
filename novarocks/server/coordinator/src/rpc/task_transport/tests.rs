@@ -2508,20 +2508,6 @@ impl Loopback {
             .is_some_and(|script| script.abort_cause.is_some())
     }
 
-    pub(crate) fn bounded_root_descriptor(
-        &self,
-        process: WorkerProcessId,
-    ) -> WorkerProcessDescriptor {
-        self.descriptor(process)
-            .with_bounded_root_support(
-                novarocks_execution_types::result_support::BoundedRootSupport::new(
-                    self.control_endpoint.clone(),
-                    novarocks_result_types::RootProfileId::V1,
-                ),
-            )
-            .expect("advertise V1 only at this peer's actual independent control socket")
-    }
-
     pub(crate) fn descriptor(&self, process: WorkerProcessId) -> WorkerProcessDescriptor {
         test_descriptor(
             process,
@@ -2688,7 +2674,6 @@ fn test_descriptor(
         "task-wire-test",
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .expect("independent fixture endpoints")
@@ -3059,7 +3044,6 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         runtime.native_trust().deployment_id().as_str(),
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -3151,7 +3135,6 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         runtime.native_trust().deployment_id().as_str(),
         "worker-test-build",
         local_version.clone(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("Worker-west_4").unwrap()),
     )
     .unwrap()

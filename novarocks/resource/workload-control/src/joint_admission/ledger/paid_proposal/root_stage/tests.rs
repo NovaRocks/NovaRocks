@@ -40,9 +40,7 @@ fn fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
     .owner;
     let (handle, driver) = control.configure_responsibility(config).unwrap();
     control.configure_control_storage(storage).unwrap();
-    let mut result = crate::ResultCapacityConfig::V1;
-    result.all_objects_bytes[0] = 8;
-    control.configure_result_capacity(result).unwrap();
+
     control.mark_ready().unwrap();
     (control, handle, driver)
 }
@@ -1048,7 +1046,7 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
         })
         .unwrap();
     let original = window.retain_alias();
-    assert_eq!(original.client_all_objects_bytes().unwrap(), 8);
+    assert_eq!(original.class(), crate::ResultWindowClass::Client);
     assert!(original.internal_manifest_binding().unwrap().is_none());
     let mut admission = client_stage_request(&payload, &work.owner.scope(), &stage, &original, 4);
     drive(&mut driver);
@@ -1133,7 +1131,7 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
             .action_source(JointLane::Settlement, quote)
             .is_err()
     );
-    assert_eq!(consumer.client_all_objects_bytes().unwrap(), 8);
+    assert_eq!(consumer.class(), crate::ResultWindowClass::Client);
     drop(consumer);
     assert!(
         original.internal_manifest_binding().unwrap().is_none(),

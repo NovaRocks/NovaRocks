@@ -29,8 +29,7 @@ use novarocks_query::sql::session::registry::{
     SessionPropertyValue,
 };
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
+    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::collections::BTreeMap;
 
@@ -63,9 +62,7 @@ impl Fixture {
             },
         )
         .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         control.mark_ready().unwrap();
         let (root, grant) = control
             .root_admission()
@@ -148,9 +145,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
         },
     )
     .unwrap();
-    workload
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     workload.mark_ready().unwrap();
     let root = workload
         .root_admission()

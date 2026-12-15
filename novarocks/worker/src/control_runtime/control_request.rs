@@ -1735,14 +1735,14 @@ mod tests {
     mod establish_route;
     use super::*;
     use crate::{
-        control_admission::{AdmissionStorage, Dimension},
+        control_admission::AdmissionStorage,
         control_runtime::process_control::{
             PROCESS_CONTROL_BOOTSTRAP_STORAGE, ProcessControlBinding,
         },
     };
     use novarocks_control_runtime::{actor::ActorConfig, transaction::RuntimeLedger};
     use novarocks_control_runtime_core::{
-        capacity::{ReservationResources, ResourceVector},
+        capacity::ReservationResources,
         completion::Consumption,
         identity::{Generation, Tick},
         scope::ScopeError,

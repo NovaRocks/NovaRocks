@@ -57,7 +57,6 @@ use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
     domain,
 };
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData,
     RootResultEnd, RootResultRead, RootResultReply,
@@ -953,26 +952,17 @@ fn start_node(
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     history: Option<novarocks_worker::WorkerHistoryCapture>,
 ) -> (WorkerNodeRuntime, Arc<tokio::sync::Semaphore>) {
-    let policy = ControlRuntimePolicy::try_new_with_request_sources(
-        IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 1,
-            control_running: 1,
-            control_waiting: 1,
-            max_batch_items: 1,
-            root_read_holders: 2,
-        },
-        2,
-        1,
-    )
+    let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
+        ordinary_running: 1,
+        ordinary_waiting: 1,
+        max_batch_items: 1,
+        root_read_holders: 2,
+    })
     .unwrap();
     let tickets =
         NodeAdmissionTicketConfig::new(Duration::from_secs(10), RequestHorizon::DEFAULT.total())
             .unwrap();
     let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-        preparing_tasks: nz(1),
-        preparing_bytes: nz(64 << 20),
-
         policy,
         rpc_root_data_holders: nz(2),
     })
@@ -995,8 +985,6 @@ fn start_node(
         },
         participation: NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_preparing: 1,
-            max_task_bytes: 64 << 20,
             step_budget: NODE_PARTICIPATION_STEP_BUDGET,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
@@ -1101,7 +1089,7 @@ fn refused(response: RpcRootReadResponse, request: &RootResultRead) -> RootReadR
     *refused
 }
 fn read_holders_busy() -> RootReadDeferral {
-    let positions = ResultSupportGeometry::V1.root_live_send_holders;
+    let positions = novarocks_worker::root_result_channel::ROOT_LIVE_SEND_HOLDERS;
     RootReadDeferral::ReadHoldersBusy(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Task),

@@ -111,18 +111,12 @@ impl RpcNodeFixture {
     ) -> Self {
         // The fixture declares its actual owners: one Participation, one loader and
         // one preparation body; cleanup and protocol polling remain independent.
-        let policy = ControlRuntimePolicy::try_new_with_request_sources(
-            IngressPositionLimits {
-                ordinary_running: 1,
-                ordinary_waiting: 1,
-                control_running: 1,
-                control_waiting: 1,
-                max_batch_items: 1,
-                root_read_holders: 2,
-            },
-            2,
-            1,
-        )
+        let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
+            ordinary_running: 1,
+            ordinary_waiting: 1,
+            max_batch_items: 1,
+            root_read_holders: 2,
+        })
         .unwrap();
         let tickets = NodeAdmissionTicketConfig::new(
             Duration::from_secs(10),
@@ -130,9 +124,6 @@ impl RpcNodeFixture {
         )
         .unwrap();
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            preparing_tasks: nz(preparing),
-            preparing_bytes: nz(64 << 20),
-
             policy,
             rpc_root_data_holders: nz(2),
         })
@@ -157,8 +148,6 @@ impl RpcNodeFixture {
             },
             participation: NodeParticipationCoreConfig {
                 request_horizon: RequestHorizon::DEFAULT,
-                max_preparing: preparing,
-                max_task_bytes: 64 << 20,
                 step_budget: NODE_PARTICIPATION_STEP_BUDGET,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,

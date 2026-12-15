@@ -1509,11 +1509,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trino_describe_output_refunds_a_small_original_local_window() {
+    async fn trino_describe_output_delivers_every_descriptor_and_releases_batches() {
         use novarocks_query::session_value::{
             PreparedStatementDefinition, PreparedStatementSnapshot, SessionValue,
         };
-        use novarocks_workload_control::WorkError;
 
         let registry = test_state_store_registry();
         let mut receiving = None;
@@ -1527,8 +1526,8 @@ mod tests {
                     builtin_function_catalog(),
                     crate::application::test_constant_policy(),
                 )
-                .try_with_local_result_bytes_for_test(32 * 1024)
-                .expect("install a small original Local result window"),
+                .try_with_empty_provider_read_profile_for_test()
+                .unwrap(),
                 coordinator_backend_open_config(),
                 Vec::new(),
                 tokio::runtime::Handle::current(),
@@ -1575,17 +1574,41 @@ mod tests {
             .await
             .unwrap();
         let (output, terminal) = statement.into_parts();
-        let StatementResult::GovernedError(result) = output else {
-            panic!("a wide descriptor must not publish after its original directory is refused");
+        let StatementResult::GovernedQuery(result) = output else {
+            panic!("expected a governed description, got {output:?}")
         };
-        let (error, mut protocol) = result.into_parts();
-        assert!(matches!(
-            error
-                .failure_cause()
-                .and_then(|cause| cause.downcast_ref::<WorkError>()),
-            Some(WorkError::Capacity("retained result bytes"))
-        ));
-        let _ = protocol.fail();
+        let (result, mut protocol) = result.into_parts();
+        assert_eq!(result.row_count(), 65_537);
+        let mut cursor = result.into_cursor();
+        let mut bytes = vec![0; 65536];
+        let mut pending = Vec::new();
+        let mut ordinal = 0;
+        loop {
+            let turn = cursor.step(&mut bytes).unwrap();
+            pending.extend_from_slice(&bytes[..turn.emitted_bytes]);
+            let mut offset = 0;
+            while pending.len() - offset >= 4 {
+                let len =
+                    u32::from_le_bytes(pending[offset..offset + 4].try_into().unwrap()) as usize;
+                if pending.len() - offset < 4 + len {
+                    break;
+                }
+                let row: &str =
+                    std::str::from_utf8(&pending[offset + 4..offset + 4 + len]).unwrap();
+                assert!(row.starts_with(&format!("[\"_col{ordinal}\",")), "{row}");
+                offset += len + 4;
+                ordinal += 1;
+            }
+            pending.drain(..offset);
+            if turn.status == novarocks_result_render::RenderTurnStatus::InputComplete {
+                break;
+            }
+        }
+        assert!(pending.is_empty());
+        assert_eq!(ordinal, 65_537);
+        drop(cursor);
+        let _ = protocol.seal_success_visibility();
+        let _ = protocol.complete();
         terminal.complete();
         session.close();
         drop(session);
@@ -1597,7 +1620,7 @@ mod tests {
             }
         })
         .await
-        .expect("the refused Local descriptor must return its actual result position");
+        .expect("the last cursor releases its Local descriptor");
         drop(observation);
         shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
             .await

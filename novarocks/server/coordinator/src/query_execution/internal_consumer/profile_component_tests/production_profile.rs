@@ -60,7 +60,7 @@ use novarocks_query::{
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{ResultCapacityConfig, RootWork, WorkClass, WorkRequest};
+use novarocks_workload_control::{RootWork, WorkClass, WorkRequest};
 use std::{
     num::NonZeroUsize,
     sync::OnceLock,
@@ -418,7 +418,7 @@ async fn run_original(scenario: Scenario) {
     let descriptors = peers
         .iter()
         .map(|peer| {
-            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id())
+            peer.descriptor(novarocks_cluster_types::testkit::worker_process_id())
                 .with_catalog_manifest(commitment)
                 .unwrap()
         })
@@ -435,7 +435,6 @@ async fn run_original(scenario: Scenario) {
         &data,
         descriptors[0].clone(),
         novarocks_control_runtime::history::HistoryCapture::new(65_536),
-        ResultCapacityConfig::V1,
         None,
         OriginalRecipeProcessPolicy {
             supervisor: config,
@@ -742,6 +741,22 @@ async fn run_original(scenario: Scenario) {
     assert!(probe.candidate(1).is_none());
     assert!(probe.row(1).is_none());
     held_originals.release();
+    // A quiet local turn cannot prove the loopback Control RPC was received.
+    // Keep the manual cleanup deadline fixed while the peer observes Abort.
+    drive(
+        "original Abort after Root disconnect",
+        Some(&probe),
+        None,
+        &mut original.bootstrap,
+        &metadata,
+        false,
+        async {
+            while !peer.single_root_abort_observed() {
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await;
     let error = drive(
         "original read failure without Profile Ready",
         Some(&probe),

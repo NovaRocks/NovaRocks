@@ -707,14 +707,6 @@ impl Scenario for BlockingSaturationControl {
                 "novarocks.runtime.internal-communication-ingress.control-worker-threads",
                 "4",
             ),
-            (
-                "novarocks.runtime.internal-communication-ingress.control-running",
-                "4",
-            ),
-            (
-                "novarocks.runtime.internal-communication-ingress.control-waiting",
-                "4",
-            ),
         ] {
             launch
                 .config_overlay

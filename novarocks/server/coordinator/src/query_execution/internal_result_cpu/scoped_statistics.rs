@@ -449,14 +449,7 @@ impl InternalResultCpu {
             // Marker remains live while map_message forms the new bounded
             // copy. Its old static message and original cause detail also
             // coexist until replacement; no payload graph is copied.
-            .and_then(|n| {
-                n.checked_add(
-                    metadata_geometry::geometry()
-                        .ok()?
-                        .action_detail_backing_bytes(),
-                )
-            })
-            .and_then(|n| n.checked_add(CPU_ACTION_DETAIL_BYTES))
+            .and_then(|n| n.checked_add(2 * CPU_ACTION_DETAIL_BYTES))
             .and_then(|n| {
                 n.checked_add(
                     ConnectorError::static_domain_backing_bytes::<StatisticsCpuRefusal>(
@@ -782,14 +775,14 @@ mod refusal_tests {
         ] {
             let marker = ExecutionFailureInput::new(
                 work.failure_fact(),
-                cpu_action_failure_detail(CpuActionFailureSite::Begin, &work),
+                cpu_action_failure_detail(CpuActionFailureSite::PreparePublication, &work),
                 ExecutionFailureSite::Coordinator,
             );
             let error = original_cpu_refusal(&marker);
             assert_eq!(error.kind(), kind);
             assert_eq!(error.failure_fact(), marker.fact());
             assert_eq!(error.message(), marker.detail().as_str());
-            assert!(error.message().contains("Begin"));
+            assert!(error.message().contains("PreparePublication"));
             assert!(std::error::Error::source(&error).is_some());
         }
     }

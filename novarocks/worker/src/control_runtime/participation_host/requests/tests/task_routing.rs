@@ -223,14 +223,12 @@ fn closed_task_command_expires_before_read_seal(
     let address = f.service.participation(f.identity).unwrap();
     // The queued original preparation never exposed an RPC body. End its
     // actual unused holder and reap its real payment before normal retirement.
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     preparation.work.body_exited().unwrap();
     preparation.work.captures_exited().unwrap();
     let scope = address.lock().unwrap().scope().clone();
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     finish_unused_bundle(&mut preparation.capacity);
     drop(preparation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
     let (work, mut handle) = {
         let mut host = address.lock().unwrap();
         let owner = host.task(task).unwrap();

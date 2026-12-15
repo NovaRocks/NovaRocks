@@ -169,10 +169,10 @@ async fn cold_source_follower_keeps_the_exact_generation_without_reelection() {
 }
 
 #[tokio::test]
-async fn cold_source_actual_handshake_refusal_returns_partial_physical() {
+async fn cold_source_registers_an_independent_handshake_while_others_are_held() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerData);
     let admission = runtime.transport_admission();
-    let count = admission.handshake_positions(TransportClass::Data);
+    let count = 128;
     let mut holders = Vec::with_capacity(count);
     for _ in 0..count {
         holders.push(
@@ -186,35 +186,15 @@ async fn cold_source_actual_handshake_refusal_returns_partial_physical() {
             .prepare_channel_source(RpcMethod::SubscribeTaskStatus)
             .unwrap(),
     );
-    let identity = observed(&source);
-    let before = admission.coordinator_outgoing_snapshot().unwrap();
-    let refused = admission.refused_connections(TransportClass::Data);
-    assert_eq!(
-        (before.data_connections, before.data_handshakes),
-        (count, count)
-    );
     let mut target = None;
-    assert_eq!(
-        RpcChannelSource::try_reserve_in(&mut source, &mut target).unwrap(),
-        RpcDialAttempt::Pending
-    );
-    original_source(&source, &identity, true);
-    assert!(target.is_none());
-    assert_eq!(
-        admission.coordinator_outgoing_snapshot().unwrap(),
-        before,
-        "the failed handshake kept its partial physical position"
-    );
-    assert_eq!(
-        admission.refused_connections(TransportClass::Data),
-        refused + 1
-    );
-    no_io(&socket);
-    drop(holders);
     assert_eq!(
         RpcChannelSource::try_reserve_in(&mut source, &mut target).unwrap(),
         RpcDialAttempt::Installed
     );
+    assert_eq!(admission.handshakes(TransportClass::Data), count + 1);
+    assert_eq!(admission.connections(TransportClass::Data), count + 1);
+    drop(holders);
+    assert_eq!(admission.connections(TransportClass::Data), 1);
     assert!(source.is_none());
     no_io(&socket);
     drop(target.take());
@@ -612,10 +592,10 @@ async fn async_follower_wakes_from_original_leader_exit_and_keeps_same_generatio
     runtime.close_rpc_outgoing().unwrap();
 }
 #[tokio::test]
-async fn async_handshake_refusal_ignores_its_own_partial_exit_until_real_ready() {
+async fn async_leader_does_not_wait_for_unrelated_handshakes() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerData);
     let admission = runtime.transport_admission();
-    let count = admission.handshake_positions(TransportClass::Data);
+    let count = 128;
     let mut holders = Vec::with_capacity(count);
     for _ in 0..count {
         holders.push(
@@ -630,27 +610,10 @@ async fn async_handshake_refusal_ignores_its_own_partial_exit_until_real_ready()
             .unwrap(),
     );
     let identity = observed(&source);
-    let (wakes, wake) = ready_context();
+    let (_, wake) = ready_context();
     let mut cx = Context::from_waker(&wake);
     let mut target = None;
-    assert!(RpcChannelSource::poll_reserve_in(&mut source, &mut target, &mut cx).is_pending());
-    let refused = admission.refused_connections(TransportClass::Data);
-    for _ in 0..32 {
-        assert!(RpcChannelSource::poll_selected_ready(&mut source, &mut cx).is_pending());
-    }
-    assert_eq!(
-        wakes.0.load(Ordering::SeqCst),
-        0,
-        "its partial physical Drop cannot wake this waiter"
-    );
-    assert_eq!(
-        admission.refused_connections(TransportClass::Data),
-        refused,
-        "no physical try while the actual author is still full"
-    );
     original_source(&source, &identity, true);
-    drop(holders.pop());
-    assert!(wakes.0.load(Ordering::SeqCst) > 0);
     assert!(matches!(
         RpcChannelSource::poll_selected_ready(&mut source, &mut cx),
         Poll::Ready(Ok(()))

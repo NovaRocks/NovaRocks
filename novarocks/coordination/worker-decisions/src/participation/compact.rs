@@ -646,7 +646,6 @@ impl LiveParticipationCore {
             && self.retirement_origin.is_some()
             && self.tasks.is_empty()
             && self.custody_retired.is_empty()
-            && self.preparing == 0
             && self.unretired_tasks == 0
             && !self.host_releasing
             && self.release_request.is_none()

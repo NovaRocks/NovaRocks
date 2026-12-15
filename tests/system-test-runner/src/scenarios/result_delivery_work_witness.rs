@@ -17,7 +17,7 @@
 
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
-use novarocks_execution_types::{TaskIdentity, result_support::ResultSupportGeometry};
+use novarocks_execution_types::TaskIdentity;
 use novarocks_observation_markers::{QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup};
 use serde::Serialize;
 use std::{
@@ -124,7 +124,8 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             end_sequence: number("end_sequence")?,
             input_sealed: true,
         };
-        let segment = ResultSupportGeometry::V1.root_segment_backing_capacity_bytes;
+        let segment = (novarocks_result_types::RootProfileV1::SEGMENT_BYTES
+            + novarocks_result_types::RootProfileV1::ENVELOPE_BYTES) as u64;
         ensure!(
             value.query_generation > 0
                 && value.limit > 0

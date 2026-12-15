@@ -132,8 +132,6 @@ mod tests {
 
     #[derive(Debug)]
     struct Input {
-        // This real backing exceeds the fixture's task-byte admission bound;
-        // Core rejects the actual measured geometry without a fake cost.
         bytes: Vec<u8>,
         getters: Arc<AtomicUsize>,
         drops: Arc<AtomicUsize>,
@@ -162,7 +160,7 @@ mod tests {
         Arc<AtomicUsize>,
         Arc<AtomicUsize>,
     ) {
-        let mut f = Fixture::with_policy_byte_limits(4096);
+        let mut f = Fixture::with_policy();
         let task = task(f.identity, 1);
         let host = f.adopt_task_host(task);
         let request = Arc::new(
@@ -194,7 +192,9 @@ mod tests {
                     drops: drops.clone(),
                 }),
             ),
-            ingress_retained_bytes: 1,
+            // Exercise disposal after a real checked-sum failure, independently
+            // of the request's measured payload and the executor queue.
+            ingress_retained_bytes: usize::MAX,
         };
         (f, host, payload, getters, drops)
     }
@@ -403,8 +403,7 @@ mod tests {
     fn executor(
         _backend: novarocks_cluster_types::WorkerProcessId,
     ) -> HostExecutor<LoadingHostJob, fn(LoadingHostJob)> {
-        let limits =
-            HostExecutorLimits::for_loading(1, 1, 1).expect("the same actual fixed-Task inventory");
+        let limits = HostExecutorLimits::for_workers(std::num::NonZeroUsize::MIN);
         match HostExecutor::start(limits, LoadingHostJob::run_on_host as fn(LoadingHostJob)) {
             Ok(executor) => executor,
             Err((error, _original)) => panic!("actual host executor start failed: {error}"),

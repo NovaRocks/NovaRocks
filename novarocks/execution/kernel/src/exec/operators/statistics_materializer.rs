@@ -36,7 +36,6 @@ use arrow::record_batch::RecordBatch;
 use novarocks_connector_types::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_local_program::SlotId;
 use novarocks_result_types::RootProfileV1;
 
@@ -387,7 +386,7 @@ fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> 
     let metadata = borrowed_root_chunk_schema_storage(
         schema,
         RootArrayStorageLimits {
-            bytes: ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize,
+            bytes: novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize,
             nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
             depth: RootProfileV1::MAX_DEPTH,
         },

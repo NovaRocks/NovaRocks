@@ -2135,7 +2135,6 @@ mod tests {
             "test-deployment",
             "test-build",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("test descriptor");
@@ -2754,7 +2753,7 @@ mod tests {
 
     async fn assert_abandoned_synchronous_window() {
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
             WorkloadConfig::default(),
@@ -2765,9 +2764,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let (root, window) = workload
             .root_admission()
@@ -2827,7 +2824,7 @@ mod tests {
 
     async fn assert_cancelled_cpu_window_until_worker_exit(class: ResultWindowClass) {
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
             WorkloadConfig::default(),
@@ -2838,9 +2835,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let root = workload
             .root_admission()

@@ -1082,7 +1082,6 @@ mod tests {
     fn decoded_metadata_reserves_actual_bytes_without_waiting_for_source_progress() {
         use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
         use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
-        use novarocks_connector_types::ConnectorErrorKind;
 
         let (control, mut driver, _) = fixture();
         let root = control
@@ -1112,19 +1111,15 @@ mod tests {
         ));
         let binding = original.root_capacity().unwrap();
         let window = binding.window_alias();
-        let limit = window.payload_capacity_bytes();
+        let limit = (1u64 << 30) + 1;
         let mut list = source.reserve_metadata_backing(limit - 2).unwrap();
         let candidate = original.reserve_metadata_backing(2).unwrap();
         assert_eq!(window.retained_payload_bytes(), limit);
-        assert_eq!(
-            list.try_grow(1).unwrap_err().kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
-        let Err(refused) = source.reserve_metadata_backing(1) else {
-            panic!("a decoded candidate must refuse rather than wait for capacity");
-        };
-        assert_eq!(refused.kind(), ConnectorErrorKind::ResourceExhausted);
-        assert_eq!(window.retained_payload_bytes(), limit);
+        list.try_grow(1).unwrap();
+        let next = source.reserve_metadata_backing(1).unwrap();
+        assert_eq!(window.retained_payload_bytes(), limit + 2);
+        list.release_destroyed(1);
+        drop(next);
         drop(candidate);
         list.try_grow(1).unwrap();
         list.release_destroyed(1);

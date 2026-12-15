@@ -16,37 +16,18 @@
 // under the License.
 
 //! RPC connection admission held outside the HTTP/2 stack.
-//!
-//! Every RPC connection, accepted or dialed, first takes one physical
-//! position of its transport class and one handshake position. Both are
-//! counts only: the bytes Tokio, Hyper, H2 and Tonic allocate for that
-//! connection stay inside those libraries, bounded by their public
-//! configuration and verified by the transport measurement gate (spec v6
-//! §5.9). Positions are returned at public exit events: the handshake
-//! position when bootstrap completes or the connection is dropped, and the
-//! physical position when the connection's IO wrapper is dropped.
-//!
-//! Peer/lane quotas for dialed connections and the incoming key a connection
-//! is sealed to are tracked here too, with the same exit points.
-//!
-//! Design: ADR-0170 (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
 
 use std::fmt;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcMethod};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
-use crate::rpc_connection_key_capacity::{RpcConnectionKeyCapacity, RpcConnectionKeySlot};
 use crate::rpc_incoming_key_capacity::RpcIncomingKey;
-use crate::rpc_lane::{
-    PositionKind, RpcLane, RpcLaneStreamGate, RpcLaneStreamPermit, RpcTransportObserver,
-    SharedObserver, StreamDirection, exchange_control_streams_per_connection,
-};
+use crate::rpc_lane::{PositionKind, RpcLane, RpcLaneStreamPermit, SharedObserver};
 
 /// Independent Data and Control admission domains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,139 +55,8 @@ impl TransportClass {
     }
 }
 
-/// Position counts derived from the frozen result support geometry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AdmissionDimensions {
-    pub data_positions: usize,
-    pub control_positions: usize,
-    pub data_handshakes: usize,
-    pub control_handshakes: usize,
-}
-
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
-}
-
-fn add(a: usize, b: usize) -> io::Result<usize> {
-    a.checked_add(b).ok_or_else(invalid)
-}
-
-fn mul(a: usize, b: usize) -> io::Result<usize> {
-    a.checked_mul(b).ok_or_else(invalid)
-}
-
-fn value(value: u64) -> io::Result<usize> {
-    usize::try_from(value).map_err(|_| invalid())
-}
-
-impl AdmissionDimensions {
-    /// The Backend role's dimensions from the frozen geometry.
-    pub fn frozen() -> io::Result<Self> {
-        Self::backend(&ResultSupportGeometry::V1)
-    }
-
-    /// Checked arithmetic over a Backend's support geometry. The counts cover
-    /// every legal FE lane and both peer directions with their connecting and
-    /// closing headroom, plus the handshake positions of each class.
-    pub fn backend(g: &ResultSupportGeometry) -> io::Result<Self> {
-        let coordinators = value(g.transport_authenticated_live_coordinators_per_worker)?;
-        let connecting = value(g.transport_connecting_positions_per_lane)?;
-        let closing = value(g.transport_closing_positions_per_lane)?;
-        let fe_live = add(
-            add(
-                value(g.transport_connections_per_coordinator_worker_result)?,
-                value(crate::rpc_lane::observation_connections(g)?)?,
-            )?,
-            value(g.transport_connections_per_coordinator_worker_submission)?,
-        )?;
-        // FE data is incoming only: coordinators * (live + 3 lanes * (connecting + closing)).
-        let incoming_fe_data = mul(
-            coordinators,
-            add(fe_live, mul(3, add(connecting, closing)?)?)?,
-        )?;
-        let exchange = add(
-            value(g.transport_exchange_connections_per_peer)?,
-            add(
-                value(g.transport_exchange_connecting_positions_per_peer)?,
-                value(g.transport_exchange_closing_positions_per_peer)?,
-            )?,
-        )?;
-        let filters = add(
-            value(g.transport_runtime_filter_connections_per_peer)?,
-            add(
-                value(g.transport_runtime_filter_connecting_positions_per_peer)?,
-                value(g.transport_runtime_filter_closing_positions_per_peer)?,
-            )?,
-        )?;
-        // Both peer directions conservatively include every live peer.
-        let peer_data = mul(
-            mul(2, value(g.transport_maximum_live_workers)?)?,
-            add(exchange, filters)?,
-        )?;
-        let data_handshakes = value(g.transport_data_handshake_positions)?;
-        let control_handshakes = value(g.transport_control_handshake_positions)?;
-        let data_floor = add(add(incoming_fe_data, peer_data)?, data_handshakes)?;
-        // Incoming lifecycle lane per coordinator, with connecting/closing headroom.
-        let control_lane = mul(
-            coordinators,
-            add(
-                value(g.transport_connections_per_coordinator_worker_lifecycle_control)?,
-                add(connecting, closing)?,
-            )?,
-        )?;
-        // Backend announce/report uses the data client runtime in the outgoing
-        // FE direction; reserve another control-lane worth there rather than
-        // borrowing incoming Control positions.
-        let data_positions = add(data_floor, control_lane)?;
-        let control_positions = add(mul(2, control_lane)?, control_handshakes)?;
-        if data_handshakes == 0 || control_handshakes == 0 {
-            return Err(invalid());
-        }
-        Ok(Self {
-            data_positions,
-            control_positions,
-            data_handshakes,
-            control_handshakes,
-        })
-    }
-
-    /// Checked arithmetic over a Coordinator's outgoing lanes: for every live
-    /// Backend, each lane's connections with their connecting and closing
-    /// headroom. A dial (including Tonic's internal reconnect) holds one
-    /// handshake position until its IO is established; each lane of each
-    /// Backend may have its connecting positions in flight at once.
-    pub fn coordinator(g: &ResultSupportGeometry) -> io::Result<Self> {
-        let backends = value(g.transport_maximum_live_workers)?;
-        let connecting = value(g.transport_connecting_positions_per_lane)?;
-        let tails = add(connecting, value(g.transport_closing_positions_per_lane)?)?;
-        let data_live = add(
-            add(
-                value(g.transport_connections_per_coordinator_worker_result)?,
-                value(crate::rpc_lane::observation_connections(g)?)?,
-            )?,
-            value(g.transport_connections_per_coordinator_worker_submission)?,
-        )?;
-        let control_live = value(g.transport_connections_per_coordinator_worker_lifecycle_control)?;
-        let data_positions = mul(backends, add(data_live, mul(3, tails)?)?)?;
-        let control_positions = mul(backends, add(control_live, tails)?)?;
-        let data_handshakes = mul(backends, mul(3, connecting)?)?;
-        let control_handshakes = mul(backends, connecting)?;
-        if data_handshakes == 0 || control_handshakes == 0 {
-            return Err(invalid());
-        }
-        Ok(Self {
-            data_positions,
-            control_positions,
-            data_handshakes,
-            control_handshakes,
-        })
-    }
-
-    /// Every connection position of both classes; handshakes are a subset
-    /// of these, because a bootstrapping connection is already a connection.
-    pub fn connection_positions(&self) -> io::Result<usize> {
-        add(self.data_positions, self.control_positions)
-    }
 }
 
 /// Which role's lanes an admission serves. A Backend serves RPC lanes and
@@ -217,24 +67,10 @@ pub enum TransportRole {
     Coordinator,
 }
 
+#[derive(Default)]
 struct ClassState {
-    physical_limit: usize,
-    handshake_limit: usize,
-    physical: Arc<Semaphore>,
-    handshake: Arc<Semaphore>,
-    refused: AtomicU64,
-}
-
-impl ClassState {
-    fn new(positions: usize, handshakes: usize) -> Self {
-        Self {
-            physical_limit: positions,
-            handshake_limit: handshakes,
-            physical: Arc::new(Semaphore::new(positions)),
-            handshake: Arc::new(Semaphore::new(handshakes)),
-            refused: AtomicU64::new(0),
-        }
-    }
+    physical: AtomicUsize,
+    handshake: AtomicUsize,
 }
 
 // Fixed observations of the original Coordinator call/body holders, not capacity.
@@ -269,91 +105,12 @@ impl CoordinatorOutgoingSnapshot {
 
 struct Core {
     role: TransportRole,
-    dimensions: AdmissionDimensions,
     classes: [ClassState; 2],
-    connection_keys: RpcConnectionKeyCapacity,
-    incoming_streams: [RpcLaneStreamGate; RpcLane::COUNT],
-    incoming_exchange_control: RpcLaneStreamGate,
-    root_result_ingress_owners: usize,
     observer: SharedObserver,
     coordinator_outgoing: Mutex<CoordinatorOutgoingState>,
     coordinator_outgoing_changed: Arc<Notify>,
 }
 
-/// Local stream positions for Worker resources tied to a lane. Observation
-/// sizes the Worker subscription sources; unary reads go through the
-/// ordinary request gate and run on their own physical connections.
-pub fn incoming_lane_stream_limit(
-    role: TransportRole,
-    lane: RpcLane,
-    g: &ResultSupportGeometry,
-) -> io::Result<usize> {
-    if role == TransportRole::Coordinator {
-        return Ok(0);
-    }
-    let coordinators = value(g.transport_authenticated_live_coordinators_per_worker)?;
-    let backends = value(g.transport_maximum_live_workers)?;
-    let connections = match lane {
-        RpcLane::ResultData => mul(
-            coordinators,
-            value(g.transport_connections_per_coordinator_worker_result)?,
-        )?,
-        RpcLane::Submission => mul(
-            coordinators,
-            value(g.transport_connections_per_coordinator_worker_submission)?,
-        )?,
-        RpcLane::Observation => mul(
-            coordinators,
-            value(g.transport_connections_per_coordinator_worker_observation)?,
-        )?,
-        RpcLane::LifecycleControl => mul(
-            coordinators,
-            value(g.transport_connections_per_coordinator_worker_lifecycle_control)?,
-        )?,
-        RpcLane::Exchange => mul(backends, value(g.transport_exchange_connections_per_peer)?)?,
-        RpcLane::RuntimeFilter => mul(
-            backends,
-            value(g.transport_runtime_filter_connections_per_peer)?,
-        )?,
-    };
-    mul(connections, value(g.transport_streams_per_connection)?)
-}
-
-/// Bound Root unary ingress owners, including tails whose DATA still lives in h2.
-/// Each RPC has one permit shared by its body and DATA. The existing sizing
-/// covers live result streams and a conservative inventory of Root tails.
-/// This permits structures, not query bytes: the BE transport report bounds
-/// Tonic's independent encoder backing using these positions and Root delivery.
-pub fn root_result_ingress_owner_limit(
-    role: TransportRole,
-    g: &ResultSupportGeometry,
-) -> io::Result<usize> {
-    if role == TransportRole::Coordinator {
-        return Ok(0);
-    }
-    let roots = mul(
-        value(g.transport_authenticated_live_coordinators_per_worker)?,
-        value(g.transport_worst_case_roots_per_coordinator_per_worker)?,
-    )?;
-    // Retain the existing tail allowance for the ingress gate and Worker
-    // request pool. The extra send-holder term is sizing headroom, not a
-    // second ingress permit or an independently funded encoder backing.
-    let metadata = add(
-        add(
-            value(g.root_maximum_root_drivers)?,
-            value(g.root_live_send_holders)?,
-        )?,
-        1,
-    )?;
-    let tails = mul(roots, add(metadata, value(g.root_live_send_holders)?)?)?;
-    add(
-        incoming_lane_stream_limit(role, RpcLane::ResultData, g)?,
-        tails,
-    )
-}
-
-/// Process-scoped RPC connection admission. Clones share one set of
-/// positions; there is exactly one per role process.
 #[derive(Clone)]
 pub struct RpcTransportAdmission {
     core: Arc<Core>,
@@ -363,7 +120,6 @@ impl fmt::Debug for RpcTransportAdmission {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RpcTransportAdmission")
             .field("role", &self.core.role)
-            .field("dimensions", &self.core.dimensions)
             .finish_non_exhaustive()
     }
 }
@@ -374,78 +130,19 @@ impl RpcTransportAdmission {
         Self::backend(None)
     }
 
-    /// The Backend role's admission from the frozen geometry.
-    pub fn backend(observer: Option<Arc<dyn RpcTransportObserver>>) -> io::Result<Self> {
-        Self::with_parts(
-            TransportRole::Worker,
-            AdmissionDimensions::frozen()?,
-            observer,
-        )
+    pub fn backend(observer: SharedObserver) -> io::Result<Self> {
+        Self::with_parts(TransportRole::Worker, observer)
     }
 
-    /// The Coordinator role's outgoing and incoming membership admission from the frozen geometry.
-    pub fn coordinator(observer: Option<Arc<dyn RpcTransportObserver>>) -> io::Result<Self> {
-        Self::with_parts(
-            TransportRole::Coordinator,
-            AdmissionDimensions::coordinator(&ResultSupportGeometry::V1)?,
-            observer,
-        )
+    pub fn coordinator(observer: SharedObserver) -> io::Result<Self> {
+        Self::with_parts(TransportRole::Coordinator, observer)
     }
 
-    pub fn with_dimensions(dimensions: AdmissionDimensions) -> io::Result<Self> {
-        Self::with_parts(TransportRole::Worker, dimensions, None)
-    }
-
-    pub(crate) fn with_parts(
-        role: TransportRole,
-        dimensions: AdmissionDimensions,
-        observer: SharedObserver,
-    ) -> io::Result<Self> {
-        let g = ResultSupportGeometry::V1;
-        let mut limits = [0; RpcLane::COUNT];
-        for lane in RpcLane::ALL {
-            limits[lane.index()] = incoming_lane_stream_limit(role, lane, &g)?;
-        }
-        let exchange_limit = limits[RpcLane::Exchange.index()];
-        let exchange_connections = exchange_limit / value(g.transport_streams_per_connection)?;
-        let exchange_control_limit = mul(
-            exchange_connections,
-            exchange_control_streams_per_connection(),
-        )?;
-        let incoming_exchange_control = RpcLaneStreamGate::with_lane_limit(
-            RpcLane::Exchange,
-            StreamDirection::Incoming,
-            exchange_control_limit,
-            exchange_limit,
-            observer.clone(),
-        );
-        let root_result_ingress_owners = root_result_ingress_owner_limit(role, &g)?;
-        let incoming_streams = RpcLane::ALL.map(|lane| {
-            let lane_limit = limits[lane.index()];
-            let limit = match lane {
-                RpcLane::Exchange => lane_limit - exchange_control_limit,
-                _ => lane_limit,
-            };
-            RpcLaneStreamGate::with_lane_limit(
-                lane,
-                StreamDirection::Incoming,
-                limit,
-                lane_limit,
-                observer.clone(),
-            )
-        });
+    pub(crate) fn with_parts(role: TransportRole, observer: SharedObserver) -> io::Result<Self> {
         let admission = Self {
             core: Arc::new(Core {
                 role,
-                dimensions,
-                classes: [
-                    ClassState::new(dimensions.data_positions, dimensions.data_handshakes),
-                    ClassState::new(dimensions.control_positions, dimensions.control_handshakes),
-                ],
-                connection_keys: RpcConnectionKeyCapacity::new()?,
-                incoming_streams,
-                incoming_exchange_control,
-                root_result_ingress_owners,
+                classes: Default::default(),
                 observer,
                 coordinator_outgoing: Mutex::new(CoordinatorOutgoingState::default()),
                 coordinator_outgoing_changed: Arc::new(Notify::new()),
@@ -470,12 +167,6 @@ impl RpcTransportAdmission {
                 .coordinator_outgoing
                 .lock()
                 .expect("outgoing state lock");
-            // The same lock linearizes call registration against close. Dial
-            // acquisitions linearize at the original Semaphore::close calls.
-            for class in [TransportClass::Data, TransportClass::Control] {
-                self.core.classes[class.index()].physical.close();
-                self.core.classes[class.index()].handshake.close();
-            }
             state.closed = true;
         }
         self.core.coordinator_outgoing_changed.notify_waiters();
@@ -493,14 +184,10 @@ impl RpcTransportAdmission {
             .expect("outgoing state lock");
         Ok(CoordinatorOutgoingSnapshot {
             closed: state.closed,
-            data_connections: self.positions(TransportClass::Data)
-                - self.available_positions(TransportClass::Data),
-            control_connections: self.positions(TransportClass::Control)
-                - self.available_positions(TransportClass::Control),
-            data_handshakes: self.handshake_positions(TransportClass::Data)
-                - self.available_handshakes(TransportClass::Data),
-            control_handshakes: self.handshake_positions(TransportClass::Control)
-                - self.available_handshakes(TransportClass::Control),
+            data_connections: self.connections(TransportClass::Data),
+            control_connections: self.connections(TransportClass::Control),
+            data_handshakes: self.handshakes(TransportClass::Data),
+            control_handshakes: self.handshakes(TransportClass::Control),
             requests: state.requests,
         })
     }
@@ -580,67 +267,21 @@ impl RpcTransportAdmission {
         self.core.role
     }
 
-    pub fn dimensions(&self) -> AdmissionDimensions {
-        self.core.dimensions
-    }
-
-    pub fn positions(&self, class: TransportClass) -> usize {
-        self.core.classes[class.index()].physical_limit
-    }
-
-    pub fn available_positions(&self, class: TransportClass) -> usize {
+    pub fn connections(&self, class: TransportClass) -> usize {
         self.core.classes[class.index()]
             .physical
-            .available_permits()
+            .load(Ordering::Acquire)
     }
 
-    pub fn handshake_positions(&self, class: TransportClass) -> usize {
-        self.core.classes[class.index()].handshake_limit
-    }
-
-    pub fn available_handshakes(&self, class: TransportClass) -> usize {
+    pub fn handshakes(&self, class: TransportClass) -> usize {
         self.core.classes[class.index()]
             .handshake
-            .available_permits()
+            .load(Ordering::Acquire)
     }
 
-    /// Connections of `class` refused for lack of a position since start.
-    pub fn refused_connections(&self, class: TransportClass) -> u64 {
-        self.core.classes[class.index()]
-            .refused
-            .load(Ordering::Relaxed)
-    }
-
-    /// The positions of streams this process serves on `lane`.
-    pub fn incoming_streams(&self, lane: RpcLane) -> &RpcLaneStreamGate {
-        &self.core.incoming_streams[lane.index()]
-    }
-
-    pub fn root_result_ingress_owner_limit(&self) -> usize {
-        self.core.root_result_ingress_owners
-    }
-
-    /// Take one served stream position for `method`'s lane, or refuse.
-    pub(crate) fn try_incoming_stream(
-        &self,
-        method: RpcMethod,
-    ) -> Option<Option<RpcLaneStreamPermit>> {
-        let Some(lane) = RpcLane::of(method.contract().traffic) else {
-            return Some(None);
-        };
-        let gate = if method.is_exchange_control() {
-            &self.core.incoming_exchange_control
-        } else {
-            self.incoming_streams(lane)
-        };
-        // The H2 server already limits open streams per connection. Do
-        // not let a long subscription or an overlapping old connection
-        // consume a short unary's response position. RpcIngress still
-        // checks the request gate, deadline and method-specific limits.
-        if self.role() == TransportRole::Worker && crate::rpc_lane::uses_peer_stream_limit(method) {
-            return Some(Some(gate.response_holder()));
-        }
-        gate.try_acquire().map(Some)
+    pub(crate) fn incoming_stream(&self, method: RpcMethod) -> Option<RpcLaneStreamPermit> {
+        let lane = RpcLane::of(method.contract().traffic)?;
+        Some(RpcLaneStreamPermit::incoming(lane, self.observer()))
     }
 
     pub(crate) fn observer(&self) -> SharedObserver {
@@ -651,54 +292,44 @@ impl RpcTransportAdmission {
         let Some(observer) = &self.core.observer else {
             return;
         };
-        let state = &self.core.classes[class.index()];
-        let (limit, available) = match kind {
-            PositionKind::Connection => (state.physical_limit, state.physical.available_permits()),
-            PositionKind::Handshake => (state.handshake_limit, state.handshake.available_permits()),
-        };
-        observer.positions(class, kind, limit.saturating_sub(available), limit);
+        observer.positions(class, kind, self.count(class, kind).load(Ordering::Acquire));
     }
 
-    fn refuse(&self, class: TransportClass) -> io::Error {
-        self.core.classes[class.index()]
-            .refused
-            .fetch_add(1, Ordering::Relaxed);
-        if let Some(observer) = &self.core.observer {
-            observer.refused(class);
-        }
-        io::ErrorKind::WouldBlock.into()
-    }
-
-    fn class_permit(&self, class: TransportClass, kind: PositionKind) -> io::Result<ClassPermit> {
+    fn count(&self, class: TransportClass, kind: PositionKind) -> &AtomicUsize {
         let state = &self.core.classes[class.index()];
-        let semaphore = match kind {
+        match kind {
             PositionKind::Connection => &state.physical,
             PositionKind::Handshake => &state.handshake,
-        };
-        let permit = Arc::clone(semaphore)
-            .try_acquire_owned()
-            .map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
-        self.publish(class, kind);
-        Ok(ClassPermit {
-            permit: Some(permit),
-            admission: self.clone(),
-            class,
-            kind,
-        })
+        }
     }
 
     fn try_positions(&self, class: TransportClass) -> io::Result<(ClassPermit, ClassPermit)> {
-        let positions = self
-            .class_permit(class, PositionKind::Connection)
-            .and_then(|physical| {
-                self.class_permit(class, PositionKind::Handshake)
-                    .map(|handshake| (physical, handshake))
-            });
-        positions.map_err(|_| self.refuse(class))
+        // Serialize registration with outgoing close. Existing IO and bootstrap
+        // holders remain observable through their own independent exit points.
+        let state = self
+            .core
+            .coordinator_outgoing
+            .lock()
+            .expect("outgoing state lock");
+        if state.closed {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        let register = |kind| {
+            self.count(class, kind).fetch_add(1, Ordering::AcqRel);
+            ClassPermit {
+                admission: self.clone(),
+                class,
+                kind,
+            }
+        };
+        let physical = register(PositionKind::Connection);
+        let handshake = register(PositionKind::Handshake);
+        drop(state);
+        self.publish(class, PositionKind::Connection);
+        self.publish(class, PositionKind::Handshake);
+        Ok((physical, handshake))
     }
 
-    /// Admit one accepted socket. Refusal (`WouldBlock`) takes nothing; the
-    /// caller closes the socket.
     pub(crate) fn try_accept(&self, class: TransportClass) -> io::Result<AcceptedConnection> {
         let (physical, handshake) = self.try_positions(class)?;
         let seal = Arc::new(IncomingSeal {
@@ -717,29 +348,12 @@ impl RpcTransportAdmission {
         })
     }
 
-    /// Admit one outgoing connection attempt before any IO. A peer/lane key
-    /// claims its connecting position first; refusal rolls everything back.
     pub(crate) fn try_dial(
         &self,
         class: TransportClass,
         key: Option<InlineRpcChannelIdentity>,
     ) -> io::Result<DialAdmission> {
         let lane = key.and_then(|key| RpcLane::of(key.method().contract().traffic));
-        let key = key
-            .map(|key| {
-                self.core
-                    .connection_keys
-                    .claim(key)
-                    .map(|token| KeyClaim {
-                        admission: self.clone(),
-                        token,
-                    })
-                    .map_err(|error| match error.kind() {
-                        io::ErrorKind::WouldBlock => self.refuse(class),
-                        _ => error,
-                    })
-            })
-            .transpose()?;
         let (physical, handshake) = self.try_positions(class)?;
         Ok(DialAdmission {
             connection: RpcConnectionPermit {
@@ -751,35 +365,6 @@ impl RpcTransportAdmission {
             handshake: RpcHandshakePermit::new(handshake),
             lane,
         })
-    }
-
-    /// Wait for both physical resources before dialing. Retain no partial
-    /// probe across an await. A raced refusal releases its partial position
-    /// before the waiter is armed again. Root's dedicated path is unchanged.
-    pub(crate) async fn coordinator_dial(
-        &self,
-        lane: CoordinatorRpcLane,
-    ) -> io::Result<DialAdmission> {
-        if lane == CoordinatorRpcLane::ResultData {
-            return self.try_dial_lane(lane);
-        }
-        let class = RpcLane::coordinator(lane).class();
-        loop {
-            let changed = self.coordinator_outgoing_notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.coordinator_outgoing_is_closed() {
-                return Err(io::ErrorKind::ConnectionAborted.into());
-            }
-            if self.available_positions(class) == 0 || self.available_handshakes(class) == 0 {
-                changed.await;
-                continue;
-            }
-            match self.try_dial_lane(lane) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                result => return result,
-            }
-        }
     }
 
     /// Admit one Coordinator dial of `lane`, before any IO.
@@ -801,7 +386,6 @@ impl RpcTransportAdmission {
 
 /// One held class position; dropping it publishes the new count.
 struct ClassPermit {
-    permit: Option<OwnedSemaphorePermit>,
     admission: RpcTransportAdmission,
     class: TransportClass,
     kind: PositionKind,
@@ -809,7 +393,9 @@ struct ClassPermit {
 
 impl Drop for ClassPermit {
     fn drop(&mut self) {
-        drop(self.permit.take());
+        self.admission
+            .count(self.class, self.kind)
+            .fetch_sub(1, Ordering::AcqRel);
         // Wake from the original permit return, before optional diagnostics.
         self.admission
             .core
@@ -888,9 +474,6 @@ impl DialAdmission {
             admission: Some(self),
         };
         let admission = custody.admission.as_mut().expect("original dial installed");
-        if let Some(key) = &admission.connection.key {
-            key.admission.core.connection_keys.install(key.token)?;
-        }
         admission.handshake.release();
         if let (Some(lane), Some(observer)) = (
             admission.lane,
@@ -908,25 +491,8 @@ impl DialAdmission {
     }
 }
 
-struct KeyClaim {
-    admission: RpcTransportAdmission,
-    token: RpcConnectionKeySlot,
-}
-
-impl Drop for KeyClaim {
-    fn drop(&mut self) {
-        let keys = &self.admission.core.connection_keys;
-        let _ = keys.retire(self.token);
-        keys.exit(self.token)
-            .expect("exact physical key generation exits once");
-    }
-}
-
-/// Held by the connection's IO wrapper. Dropping it (after the IO itself) is
-/// the connection's public exit: the peer key and the incoming key are
-/// cleared first, then the physical position is returned.
 pub struct RpcConnectionPermit {
-    key: Option<KeyClaim>,
+    key: Option<InlineRpcChannelIdentity>,
     incoming: Option<Arc<IncomingSeal>>,
     /// The established outgoing lane, counted in the observer.
     lane: Option<RpcLane>,
@@ -948,7 +514,6 @@ impl Drop for RpcConnectionPermit {
         if let Some(seal) = self.incoming.take() {
             seal.close();
         }
-        drop(self.key.take());
         if let (Some(lane), Some(observer)) = (self.lane, &self._physical.admission.core.observer) {
             observer.lane_connections(lane, -1);
         }
@@ -1045,134 +610,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn served_exchange_data_cannot_consume_the_control_positions() {
-        let admission = RpcTransportAdmission::new().unwrap();
-        let data = admission.incoming_streams(RpcLane::Exchange);
-        let held = (0..data.limit())
-            .map(|_| {
-                admission
-                    .try_incoming_stream(RpcMethod::DeliverExchangeUnit)
-                    .unwrap()
-                    .unwrap()
-            })
+    fn accepted_sockets_and_handshakes_are_counted_until_their_own_exit() {
+        let role = RpcTransportAdmission::new().unwrap();
+        let data = TransportClass::Data;
+        let control = TransportClass::Control;
+        let mut sockets = (0..100)
+            .map(|_| role.try_accept(data).unwrap())
             .collect::<Vec<_>>();
-        assert!(
-            admission
-                .try_incoming_stream(RpcMethod::DeliverExchangeUnit)
-                .is_none()
-        );
-        let register = admission
-            .try_incoming_stream(RpcMethod::RegisterExchangeDemand)
-            .unwrap()
-            .unwrap();
-        let subscription = admission
-            .try_incoming_stream(RpcMethod::SubscribeExchangeGrants)
-            .unwrap()
-            .unwrap();
-        drop(register);
-        drop(subscription);
-        assert_eq!(data.available(), 0);
-        drop(held);
-        assert_eq!(data.available(), data.limit());
-    }
-
-    #[test]
-    fn root_ingress_owner_geometry_covers_live_streams_and_both_root_tail_owners() {
-        let g = ResultSupportGeometry::V1;
-        assert_eq!(
-            root_result_ingress_owner_limit(TransportRole::Worker, &g).unwrap(),
-            45_184
-        );
-        assert_eq!(
-            root_result_ingress_owner_limit(TransportRole::Coordinator, &g).unwrap(),
-            0
-        );
-        let mut invalid = g;
-        invalid.transport_worst_case_roots_per_coordinator_per_worker = u64::MAX;
-        assert!(root_result_ingress_owner_limit(TransportRole::Worker, &invalid).is_err());
-        invalid = g;
-        invalid.root_maximum_root_drivers = u64::MAX;
-        assert!(root_result_ingress_owner_limit(TransportRole::Worker, &invalid).is_err());
-    }
-
-    fn small() -> RpcTransportAdmission {
-        RpcTransportAdmission::with_dimensions(AdmissionDimensions {
-            data_positions: 2,
-            control_positions: 1,
-            data_handshakes: 1,
-            control_handshakes: 1,
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn frozen_dimensions_are_checked_and_nonzero() {
-        let dimensions = AdmissionDimensions::frozen().unwrap();
-        assert!(dimensions.data_positions > dimensions.data_handshakes);
-        assert!(dimensions.control_positions > dimensions.control_handshakes);
-        assert_eq!(dimensions.data_handshakes, 32);
-        assert_eq!(dimensions.control_handshakes, 8);
-    }
-
-    #[test]
-    fn control_and_data_positions_never_borrow_from_each_other() {
-        let admission = small();
-        let control = admission.try_accept(TransportClass::Control).unwrap();
-        assert_eq!(
-            admission
-                .try_accept(TransportClass::Control)
-                .err()
-                .map(|error| error.kind()),
-            Some(io::ErrorKind::WouldBlock)
-        );
-        assert_eq!(admission.available_positions(TransportClass::Data), 2);
-        let data = admission.try_accept(TransportClass::Data).unwrap();
-        assert_eq!(admission.available_positions(TransportClass::Control), 0);
-        drop(control);
-        drop(data);
-        assert_eq!(admission.available_positions(TransportClass::Control), 1);
-        assert_eq!(admission.available_positions(TransportClass::Data), 2);
-    }
-
-    #[test]
-    fn handshake_position_returns_at_bootstrap_while_physical_stays_until_drop() {
-        let admission = small();
-        let accepted = admission.try_accept(TransportClass::Data).unwrap();
-        assert_eq!(admission.available_handshakes(TransportClass::Data), 0);
-        assert!(
-            admission.try_accept(TransportClass::Data).is_err(),
-            "an incomplete bootstrap holds the only data handshake position"
-        );
-        accepted.handshake.release();
-        assert!(!accepted.handshake.is_held());
-        assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
-        assert_eq!(admission.available_positions(TransportClass::Data), 1);
-        drop(accepted.connection);
-        assert_eq!(admission.available_positions(TransportClass::Data), 2);
-    }
-
-    #[test]
-    fn dropping_an_unfinished_bootstrap_returns_its_handshake_position() {
-        let admission = small();
-        let accepted = admission.try_accept(TransportClass::Data).unwrap();
-        let AcceptedConnection {
-            connection,
-            handshake,
-            binding,
-        } = accepted;
-        drop(handshake);
-        drop(binding);
-        assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
-        drop(connection);
-        assert_eq!(admission.available_positions(TransportClass::Data), 2);
-    }
-
-    #[test]
-    fn refused_handshake_rolls_back_the_physical_position() {
-        let admission = small();
-        let first = admission.try_accept(TransportClass::Data).unwrap();
-        assert!(admission.try_accept(TransportClass::Data).is_err());
-        assert_eq!(admission.available_positions(TransportClass::Data), 1);
-        drop(first);
+        let other = role.try_accept(control).unwrap();
+        assert_eq!(role.connections(data), 100);
+        assert_eq!(role.handshakes(data), 100);
+        sockets[0].handshake.release();
+        sockets[0].handshake.release();
+        assert_eq!(role.handshakes(data), 99);
+        drop(sockets.pop());
+        assert_eq!(role.handshakes(data), 98);
+        assert_eq!(role.connections(data), 99);
+        drop(sockets);
+        assert_eq!(role.handshakes(data), 0);
+        assert_eq!(role.connections(data), 0);
+        assert_eq!(role.connections(control), 1);
+        drop(other);
+        assert_eq!(role.handshakes(control), 0);
+        assert_eq!(role.connections(control), 0);
     }
 }

@@ -19,9 +19,7 @@
 //!
 //! Source identity and lifecycle readiness do not grant resource capacity.
 
-use crate::query_execution::internal_result_cpu::{
-    CoordinatorResultCapacityProfile, InternalResultCpu,
-};
+use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::rpc::transport_capacity::TransportCapacityFacts;
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
@@ -108,14 +106,12 @@ impl CoordinatorCapacityInputs {
     pub(crate) fn capture_sources(
         &self,
         workload: &WorkloadConfig,
-        result: CoordinatorResultCapacityProfile,
         internal_cpu: &InternalResultCpu,
     ) -> Result<CoordinatorCapacitySources, WorkError> {
         self.validate_pool_declarations(workload, internal_cpu.configured_capacity())?;
         Ok(CoordinatorCapacitySources {
             rpc: self.rpc,
             cpu_capacity: internal_cpu.configured_capacity(),
-            result: result.declared(),
             internal_cpu: internal_cpu.clone(),
         })
     }
@@ -125,15 +121,12 @@ impl CoordinatorCapacityInputs {
 pub(crate) struct CoordinatorCapacitySources {
     pub(crate) rpc: Option<ProcessCapacitySources>,
     pub(crate) cpu_capacity: CoordinatorCpuExecutorConfig,
-    pub(crate) result: novarocks_workload_control::ResultCapacityConfig,
     pub(crate) internal_cpu: InternalResultCpu,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessCapacitySources {
     pub(crate) apply_records: usize,
     pub(crate) transport: TransportCapacityFacts,
-    #[cfg(test)]
-    pub(crate) physical: novarocks_native_adapter::rpc_transport_admission::AdmissionDimensions,
 }
 
 #[cfg(test)]

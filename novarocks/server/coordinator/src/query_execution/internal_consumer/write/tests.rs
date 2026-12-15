@@ -1281,12 +1281,8 @@ async fn run_arrival_order_with_summary_source(
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = crate::rpc::task_transport::tests::Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
-    let mut result_config = novarocks_workload_control::ResultCapacityConfig::V1;
-    result_config.positions[2] = 1;
-    result_config.all_objects_bytes[2] = 1024 * 1024;
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -1302,7 +1298,6 @@ async fn run_arrival_order_with_summary_source(
         &data,
         descriptor,
         history.clone(),
-        result_config,
         Some(&mut cpu_owner),
         Duration::from_secs(1),
         Duration::from_secs(5),

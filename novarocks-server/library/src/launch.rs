@@ -508,30 +508,6 @@ fn prepare_role_config(
     config.cluster.validate().map_err(anyhow::Error::msg)?;
     let logging = LoggingSettings::prepare_for_launch(&mut input, background_log)?;
     ensure_no_endpoint_overlap(&endpoints, &[])?;
-    // The frozen RPC transport geometry is refused before any startup
-    // side effect if its counts and sizes are inconsistent or overflow.
-    crate::app_config::validate_rpc_transport_geometry(
-        &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-    )
-    .with_context(|| {
-        format!(
-            "validate {} RPC transport geometry: {}",
-            role_name(expected),
-            path.display()
-        )
-    })?;
-    // Observe the operational limit before any logging/runtime/listener startup.
-    // This check neither reserves descriptors nor advertises result support.
-    novarocks_native_adapter::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-        expected,
-    )
-    .with_context(|| {
-        format!(
-            "verify {} RPC file descriptor baseline: {}",
-            role_name(expected),
-            path.display()
-        )
-    })?;
     let rpc_trust = build_directory_rpc_trust_snapshot(
         expected,
         config

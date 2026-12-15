@@ -18,6 +18,7 @@
 //! Future Task roles move once from the original Accepted object's unused inventory.
 
 use super::*;
+use novarocks_control_runtime_core::capacity::ResourceVector;
 use novarocks_control_runtime_core::{
     capacity::ReservationResources, owned_storage::OwnedSlotNeed,
 };
@@ -31,11 +32,7 @@ fn source_slot_storage(cut_count: usize) -> ReservationResources {
 }
 fn accepted_resources() -> ReservationResources {
     ReservationResources::new(
-        ResourceVector::new([
-            (Dimension::PreparingTasks.id(), 1),
-            (Dimension::PreparingBytes.id(), 10),
-        ])
-        .unwrap(),
+        ResourceVector::default(),
         OwnedSlotNeed {
             work_headers: 1,
             completions: 2,
@@ -56,6 +53,7 @@ fn admitted() -> (
     let mut fixture = Fixture {
         ledger: RuntimeLedger::new(resources.quota.clone()),
         scopes: Vec::new(),
+        usage: Arc::default(),
     };
     let scope = fixture.scope();
     let (work, mut capacity) = scope
@@ -99,11 +97,12 @@ fn admitted() -> (
         reports,
         input(drops.clone()),
     );
+    job.observe_handoff(fixture.usage.observe(10));
     (fixture, custody, job, drops)
 }
 fn assert_preparing(f: &Fixture, count: u64, bytes: u64) {
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), count);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), bytes);
+    assert_eq!(f.usage.live.load(Ordering::Relaxed), count);
+    assert_eq!(f.usage.bytes.load(Ordering::Relaxed), bytes);
 }
 
 #[test]
@@ -152,9 +151,13 @@ fn invalid_and_failed_splits_keep_the_original_storage_and_single_transfer_oppor
     let mut wrong_profile = valid.clone();
     wrong_profile.owned_slots.completions += 1;
     invalid.push(wrong_profile);
-    for dimension in [Dimension::PreparingTasks, Dimension::PreparingBytes] {
+    for dimension in [1, 2] {
         let mut wrong_quota = valid.clone();
-        wrong_quota.quota = ResourceVector::new([(dimension.id(), 1)]).unwrap();
+        wrong_quota.quota = ResourceVector::new([(
+            novarocks_control_runtime_core::identity::DimensionId::new(dimension).unwrap(),
+            1,
+        )])
+        .unwrap();
         invalid.push(wrong_quota);
     }
     for need in invalid {

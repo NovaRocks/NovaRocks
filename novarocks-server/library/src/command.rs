@@ -98,6 +98,7 @@ fn start_backend_scan_io(
 
 fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Runtime> {
     logging::init_role(&role.logging)?;
+    novarocks_native_adapter::rpc_fd_capacity::log_process_limits();
     let config = &role.config;
     memory_observation::log_installed();
     memory_observation::log_allocator_configuration();

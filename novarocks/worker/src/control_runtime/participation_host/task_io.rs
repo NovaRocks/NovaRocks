@@ -859,12 +859,14 @@ impl ParticipationHostRecord {
             return Ok(());
         }
         if let WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+            measured_bytes,
             task,
             initial_progressions,
             initial_pending,
             ..
         }) = &ticket.effect
         {
+            let measured_bytes = *measured_bytes;
             let task = *task;
             let plan = initial_progressions.clone();
             let initial_pending = *initial_pending;
@@ -909,6 +911,8 @@ impl ParticipationHostRecord {
                 Ok(job) => job,
                 Err(error) => return Err(reject(TaskIoError::Host(error), ticket)),
             };
+            job.original()
+                .observe_handoff(executor.usage().observe(measured_bytes));
             let capture = match owner.issue_preparation_capture() {
                 Ok(capture) => capture,
                 Err(error) => {
@@ -953,7 +957,7 @@ impl ParticipationHostRecord {
             let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
             if initial_pending {
                 assert!(self.task_io.jobs.insert(task, job).is_none());
-            } else if let Err((_, job)) = executor.try_submit(job) {
+            } else if let Err((_, job)) = job.submit_preparation(executor) {
                 assert!(self.task_io.jobs.insert(task, job).is_none());
                 if let (Some(capacity), Some(before)) = (&ports.capacity, before)
                     && let Err(error) = capacity.register_waiter(self.registration(), before)
@@ -1002,7 +1006,7 @@ impl ParticipationHostRecord {
                     "Original rejected initial plan reached its paid preparation job");
             }
             let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-            if let Err((_, job)) = executor.try_submit(job) {
+            if let Err((_, job)) = job.submit_preparation(executor) {
                 if refusal.is_some() {
                     tracing::debug!(pid = std::process::id(), ?task, work = ?diagnostic_key,
                         "Original rejected preparation remains queued after physical pool refusal");
@@ -1488,7 +1492,7 @@ impl ParticipationHostRecord {
                     self.task_io.jobs.insert(task, job);
                 } else if let Some(executor) = &ports.preparation {
                     let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
-                    if let Err((_, original)) = executor.try_submit(job) {
+                    if let Err((_, original)) = job.submit_preparation(executor) {
                         self.task_io.jobs.insert(task, original);
                         if let (Some(capacity), Some(before)) = (&ports.capacity, before) {
                             capacity
@@ -2040,6 +2044,18 @@ impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
     }
 }
 impl TaskIoHostJob {
+    fn submit_preparation(
+        self,
+        executor: &HostExecutorHandle<Self>,
+    ) -> Result<(), (super::super::host_executor::HostSubmitError, Self)> {
+        let Self::Prepare { job, .. } = &self else {
+            unreachable!("original preparation job")
+        };
+        let custody = job.original().custody();
+        executor.try_submit(self)?;
+        custody.submitted();
+        Ok(())
+    }
     pub(crate) fn run_on_host(self) {
         match self {
             Self::FailedTask(job) => job.run(),

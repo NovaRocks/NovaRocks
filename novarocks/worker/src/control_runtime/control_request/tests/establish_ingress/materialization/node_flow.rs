@@ -193,13 +193,7 @@ impl<T: Send + 'static> Scenario<T> {
         eprintln!(
             "original execution observation={:?}; original charge observation={:?}",
             self.node.try_execution_quiescence_snapshot(),
-            self.ledger.try_capacity_usage(
-                [
-                    Dimension::PreparingTasks.id(),
-                    Dimension::PreparingBytes.id(),
-                ],
-                Dimension::PreparingTasks.id()
-            )
+            self.node.try_preparation_snapshot()
         );
         retain_failure(stage, (self, original));
     }
@@ -265,8 +259,6 @@ fn start_scenario<T: Send + 'static>(
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         max_batch_items: 1,
         root_read_holders: 1,
     })
@@ -309,27 +301,13 @@ fn start_scenario<T: Send + 'static>(
     };
     // Fixture supplies only the original Root/bootstrap geometry. No Fixture
     // method polls, dispatches, publishes or tears down after this point.
-    // The production Node configures this actual usage index at bootstrap.
-    // A missing index is an unavailable observation, never a zero sample.
     let mut f = Fixture::with_control_storage_and_usage(
         positions,
         positions,
         storage.clone(),
         additional,
-        [Dimension::PreparingTasks.id()],
+        [],
     );
-    let configured = f
-        .ledger
-        .try_capacity_usage(
-            [
-                Dimension::PreparingTasks.id(),
-                Dimension::PreparingBytes.id(),
-            ],
-            Dimension::PreparingTasks.id(),
-        )
-        .unwrap()
-        .expect("no physical producer or poller exists during this original ledger check");
-    assert!(configured.used.iter().all(|used| *used == 0));
     let (raw, getters, source_drops) = request(&f, None, None, false);
     let one = NonZeroUsize::new(1).unwrap();
     let sources = match f.root.start_establish_executors(one, one) {
@@ -384,8 +362,6 @@ fn start_scenario<T: Send + 'static>(
         make_factory(calls.clone()),
         NodeParticipationConfig {
             core: ParticipationConfig {
-                max_preparing: 1,
-                max_task_bytes: 1024,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: Duration::from_millis(100),
@@ -464,7 +440,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     };
     eprintln!(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
-        task_geometry.quota.get(Dimension::PreparingTasks.id()) > 0,
+        !task_geometry.is_empty(),
     );
     let StartedScenario {
         mut scene,

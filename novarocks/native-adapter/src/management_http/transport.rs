@@ -26,7 +26,7 @@ use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::watch,
     task::JoinSet,
 };
@@ -46,10 +46,11 @@ pub(super) struct Stop {
     )
 )]
 pub(super) async fn serve(
-    listener: TcpListener,
+    listener: impl Into<novarocks_transport_io::accept::TcpAcceptor>,
     router: Router,
     mut stop: watch::Receiver<Stop>,
 ) -> io::Result<()> {
+    let mut listener = listener.into();
     let mut connections = JoinSet::new();
     let mut result = Ok(());
     while !stop.borrow().closing {
@@ -62,7 +63,7 @@ pub(super) async fn serve(
                     break;
                 }
             }
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept("Management HTTP") => match accepted {
                 Ok((socket, _peer)) => {
                     let accepted_after_deadline = stop.borrow().write_deadline
                         .is_some_and(|deadline| deadline <= Instant::now());

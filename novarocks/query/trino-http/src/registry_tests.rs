@@ -62,8 +62,8 @@ use novarocks_query::{
 };
 use novarocks_result_types::BorrowedPayloadSpan;
 use novarocks_workload_control::{
-    ResultCapacityConfig, ResultCapacityHandle, ResultWindowClass, WorkClass, WorkError, WorkScope,
-    WorkloadConfig, WorkloadControl,
+    ResultCapacityHandle, ResultWindowClass, WorkClass, WorkError, WorkScope, WorkloadConfig,
+    WorkloadControl,
 };
 use serde_json::Value;
 use std::{
@@ -233,9 +233,7 @@ impl Fixture {
         })
         .unwrap()
         .owner;
-        let capacity = host
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = host.result_handles();
         host.mark_ready().unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
@@ -967,7 +965,7 @@ async fn prepared_effects_are_frozen_on_the_successful_terminal_page() {
 }
 
 #[tokio::test]
-async fn page_bounds_are_derived_from_the_original_window_and_refuse_oversized_rows() {
+async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refused() {
     let fixture = Fixture::standard();
     let lease = fixture
         .state
@@ -991,16 +989,35 @@ async fn page_bounds_are_derived_from_the_original_window_and_refuse_oversized_r
         )
         .unwrap();
     let window = owner.result_window_alias().unwrap();
-    let total = window.all_objects_bytes().unwrap() as usize;
-    let row_limit = total
-        - 2 * novarocks_result_types::RootProfileV1::SEGMENT_BYTES
-        - crate::paging::PIPELINE_ENVELOPE_HEADROOM as usize;
-    let mut pipeline = PagePipeline::new(
-        window,
-        crate::paging::ResultSourceBacking::RootSegments,
-        Arc::new(Notify::new()),
-    )
-    .unwrap();
+    let row_limit = novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES as usize;
+    let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
+    let mut expected = vec![b'x'; 7 * 1024 * 1024];
+    expected[..2].copy_from_slice(b"[\"");
+    let last = expected.len() - 2;
+    expected[last..].copy_from_slice(b"\"]");
+    for i in 1..7 {
+        expected[i * 1024 * 1024] = b'0' + i as u8;
+    }
+    let mut encoded = (expected.len() as u32).to_le_bytes().to_vec();
+    encoded.extend_from_slice(&expected);
+    let mut cursor = novarocks_result_types::ClientRowStreamCursor::new();
+    let profile =
+        novarocks_result_types::ClientRowProfile::try_new(1024 * 1024, row_limit as u32).unwrap();
+    for chunk in encoded.chunks(1024 * 1024) {
+        let body = cursor.validate_body(profile, chunk).unwrap();
+        for span in body.payload_spans() {
+            assert_eq!(
+                pipeline.append(span).unwrap(),
+                crate::paging::AppendOutcome::Appended
+            );
+            if !span.completes_row {
+                assert!(pipeline.take_rows().is_none())
+            }
+        }
+        cursor = body.after();
+    }
+    cursor.validate_end().unwrap();
+    assert_eq!(pipeline.take_rows().unwrap().rows.as_ref(), expected);
     let row = NonZeroU32::new((row_limit + 1).try_into().unwrap()).unwrap();
     let error = pipeline
         .append(BorrowedPayloadSpan {
@@ -1233,7 +1250,7 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
 }
 
 #[tokio::test]
-async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_replay_exit() {
+async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_replay_exit() {
     use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor};
     let fixture = Fixture::standard();
     let lease = fixture
@@ -1259,10 +1276,8 @@ async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_re
         .unwrap();
     let mut pipeline = PagePipeline::new(
         owner.result_window_alias().unwrap(),
-        crate::paging::ResultSourceBacking::RootSegments,
         Arc::new(Notify::new()),
-    )
-    .unwrap();
+    );
     // The first RPC body ends inside the second JSON row. Expectations do
     // not use a JSON parser or the adapter's page serialization helper.
     let mut first = Vec::from(3u32.to_le_bytes());
@@ -1273,23 +1288,20 @@ async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_re
     let first_body = ClientRowStreamCursor::new()
         .validate_body(profile, &first)
         .unwrap();
-    for span in first_body.payload_spans() {
-        pipeline.append(span).unwrap();
-    }
+    use crate::paging::AppendOutcome::*;
+    let mut spans = first_body.payload_spans();
+    assert_eq!(pipeline.append(spans.next().unwrap()).unwrap(), Appended);
+    let pending = spans.next().unwrap();
+    assert_eq!(pipeline.append(pending).unwrap(), PublishPrefix);
     let page = pipeline.take_rows().unwrap();
     assert_eq!(page.rows.as_ref(), b"[1]");
-    assert!(!pipeline.at_row_boundary());
     let in_flight_body = page.rows.clone();
-    drop(page); // successor token acknowledged the logical replay owner
-    let next_body = first_body.after().validate_body(profile, b"2,3]").unwrap();
-    for span in next_body.payload_spans() {
-        assert_eq!(
-            pipeline.append(span).unwrap(),
-            crate::paging::AppendOutcome::WaitForPublished,
-            "a live HTTP body owns the original backing"
-        );
-    }
+    drop(page);
+    assert_eq!(pipeline.append(pending).unwrap(), WaitForPublished);
     drop(in_flight_body);
+    assert_eq!(pipeline.append(pending).unwrap(), Appended);
+    assert!(!pipeline.at_row_boundary());
+    let next_body = first_body.after().validate_body(profile, b"2,3]").unwrap();
     for span in next_body.payload_spans() {
         assert_eq!(
             pipeline.append(span).unwrap(),
@@ -1404,7 +1416,7 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
         .as_ref()
         .expect("data retains its original author");
     assert_eq!(window.class(), ResultWindowClass::Internal);
-    assert!(window.all_objects_bytes().is_err());
+    assert!(window.is_root_backed_internal());
     fixture.outcome(&entry).await;
     fixture.assert_decided();
     assert_eq!(fixture.captured().scope.check(), Err(WorkError::Released));
@@ -1433,18 +1445,11 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
 }
 
 #[tokio::test]
-async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows() {
-    // An intentionally non-default finite budget detects a guessed V1 envelope.
-    let budget = 128 * 1024u64;
+async fn internal_root_tracks_source_and_published_rows_separately() {
     let host = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    let capacity = host
-        .configure_result_capacity(ResultCapacityConfig {
-            all_objects_bytes: [budget; 4],
-            ..ResultCapacityConfig::V1
-        })
-        .unwrap();
+    let capacity = host.result_handles();
     host.mark_ready().unwrap();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::new(
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1467,27 +1472,10 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .await
         .unwrap();
     let window = owner.result_window_alias().unwrap();
-    assert!(window.all_objects_bytes().is_err());
-    let source = window.reserve_payload_bytes(17).unwrap();
-    let mut pipeline = PagePipeline::new(
-        window,
-        crate::paging::ResultSourceBacking::Local,
-        Arc::new(Notify::new()),
-    )
-    .unwrap();
-    // The source's actual receipt and both envelope slots affect row
-    // admission. Immutable client column metadata is outside that budget.
-    let expected = (budget - source.bytes() - crate::paging::PIPELINE_ENVELOPE_HEADROOM) as usize;
-    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-    let error = pipeline
-        .append(BorrowedPayloadSpan {
-            starts_row: NonZeroU32::new((expected + 1).try_into().unwrap()),
-            bytes: b"",
-            completes_row: false,
-        })
-        .unwrap_err();
-    assert!(matches!(error, crate::paging::PageAppendError::Capacity));
-    assert!(!pipeline.has_rows());
+    assert!(window.is_root_backed_internal());
+    let source = window.track_payload_bytes(17).unwrap();
+    let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
+    assert_eq!(capacity.snapshot().retained_bytes, 17);
     pipeline
         .append(BorrowedPayloadSpan {
             starts_row: NonZeroU32::new(3),
@@ -1497,9 +1485,12 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .unwrap();
     let rows = pipeline.take_rows().unwrap();
     assert_eq!(rows.rows.as_ref(), b"[7]");
-    drop(rows);
     drop(pipeline);
+    assert!(capacity.snapshot().retained_bytes > 17);
+    drop(rows);
+    assert_eq!(capacity.snapshot().retained_bytes, 17);
     drop(source);
+    assert_eq!(capacity.snapshot().retained_bytes, 0);
     assert!(matches!(
         owner.seal_success_visibility(),
         novarocks_query::session_control::GovernedStatementVisibilitySealOutcome::Sealed

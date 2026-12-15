@@ -309,8 +309,6 @@ struct CoordinatorExecutionRuntimeOwner {
     statement_control_installed: bool,
 }
 
-pub use crate::query_execution::internal_result_cpu::CoordinatorResultCapacityProfile;
-
 /// Frozen read policy consumed while Server composes one Coordinator role
 /// graph.
 ///
@@ -332,7 +330,6 @@ impl CoordinatorExecutionRuntimeOwner {
         coordinator_process_id: CoordinatorProcessId,
         supervisor_config: LogicalExecutionSupervisorConfig,
         workload_config: WorkloadConfig,
-        result_profile: CoordinatorResultCapacityProfile,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Result<Self, CoordinatorApplicationError> {
         let cpu_config = capacity_profile.inputs().cpu_capacity();
@@ -351,17 +348,7 @@ impl CoordinatorExecutionRuntimeOwner {
                     error,
                 )
             })?;
-        // The frozen result profile must cover computation admission; a
-        // concurrency limit beyond its client positions is refused here.
-        let result_capacity = workload
-            .owner
-            .configure_result_capacity(result_profile.declared())
-            .map_err(|error| {
-                CoordinatorApplicationError::new(
-                    CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                    format!("install result window capacity: {error}"),
-                )
-            })?;
+        let result_capacity = workload.owner.result_handles();
         let dispatcher = DispatchExecutorOwner::new();
         let mut cpu = CoordinatorCpuExecutorOwner::try_new(cpu_config).map_err(|error| {
             CoordinatorApplicationError::new(
@@ -388,11 +375,7 @@ impl CoordinatorExecutionRuntimeOwner {
             })?;
         // Actual pool/factory capture precedes starting the logical-role service.
         let capacity_sources = capacity_profile
-            .capture_sources(
-                &workload_config,
-                result_profile,
-                &internal_result_cpu_runtime,
-            )
+            .capture_sources(&workload_config, &internal_result_cpu_runtime)
             .map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
@@ -843,21 +826,18 @@ pub struct CoordinatorLogicalExecutionRuntimeConfig {
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     supervisor: LogicalExecutionSupervisorConfig,
     workload: WorkloadConfig,
-    result_profile: CoordinatorResultCapacityProfile,
 }
 
 impl CoordinatorLogicalExecutionRuntimeConfig {
     pub fn new(
         supervisor: LogicalExecutionSupervisorConfig,
         workload: WorkloadConfig,
-        result_profile: CoordinatorResultCapacityProfile,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Self {
         Self {
             capacity_profile,
             supervisor,
             workload,
-            result_profile,
         }
     }
 
@@ -877,10 +857,6 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
                 LogicalExecutionRowsConfig::new(DEFAULT_RESULT_DELIVERY_CAPACITY),
             ),
             crate::workload::original_owner_test_workload(),
-            CoordinatorResultCapacityProfile::try_new(
-                novarocks_workload_control::ResultCapacityConfig::V1,
-            )
-            .expect("test result profile"),
             Self::test_capacity_profile(CoordinatorCpuExecutorConfig::new(
                 DEFAULT_COORDINATOR_CPU_WORKER_COUNT,
                 DEFAULT_COORDINATOR_CPU_WORKER_COUNT,
@@ -1021,7 +997,6 @@ pub struct CoordinatorExecutionConfig {
     transport_budget: CoordinatorTaskTransportBudget,
     logical_execution_supervisor: LogicalExecutionSupervisorConfig,
     workload: WorkloadConfig,
-    result_profile: CoordinatorResultCapacityProfile,
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
     connector_split_initial_dynamic_filter_wait_cap: Duration,
@@ -1073,7 +1048,6 @@ impl CoordinatorExecutionConfig {
             capacity_profile: logical_runtime.capacity_profile,
             logical_execution_supervisor: logical_runtime.supervisor,
             workload: logical_runtime.workload,
-            result_profile: logical_runtime.result_profile,
             connector_split_initial_dynamic_filter_wait_cap:
                 DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
             catalog_materialization: CatalogMaterializationConfig::default(),
@@ -1119,17 +1093,6 @@ impl CoordinatorExecutionConfig {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn try_with_local_result_bytes_for_test(
-        mut self,
-        bytes: u64,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
-        let mut declared = self.result_profile.declared();
-        declared.all_objects_bytes[1] = bytes;
-        self.result_profile = CoordinatorResultCapacityProfile::try_new(declared)?;
-        self.try_with_empty_provider_read_profile_for_test()
-    }
-
     /// Full original-source composition for real statement-entry
     /// tests whose host has no Connector factories and an empty BE topology.
     /// Other lifecycle-only tests keep their explicit original profile.
@@ -1153,7 +1116,6 @@ impl CoordinatorExecutionConfig {
         self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
             inputs,
             &self.workload,
-            self.result_profile,
             self.transport_budget,
         )?;
         Ok(self)
@@ -1446,7 +1408,6 @@ impl CoordinatorApplicationHost {
             coordinator_process_id,
             execution.logical_execution_supervisor,
             execution.workload.clone(),
-            execution.result_profile,
             capacity_profile,
         )?;
         let catalog_runtime_projection =
@@ -2577,8 +2538,7 @@ mod tests {
 
     use super::{
         CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
-        CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner,
-        CoordinatorResultCapacityProfile, LogicalExecutionRowsConfig,
+        CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner, LogicalExecutionRowsConfig,
         LogicalExecutionSupervisorConfig, test_rpc_trust,
     };
     use novarocks_native_adapter::CoordinatorRpcTransport;
@@ -2609,7 +2569,6 @@ mod tests {
         let sources = profile
             .capture_sources(
                 &crate::workload::original_owner_test_workload(),
-                CoordinatorResultCapacityProfile::for_test(),
                 &cpu.runtime(),
             )
             .unwrap();
@@ -2653,7 +2612,6 @@ mod tests {
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
-            CoordinatorResultCapacityProfile::for_test(),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
                 CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
@@ -2694,7 +2652,6 @@ mod tests {
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
-            CoordinatorResultCapacityProfile::for_test(),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
                 CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
@@ -2746,7 +2703,6 @@ mod tests {
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
-            CoordinatorResultCapacityProfile::for_test(),
             super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
                 CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),

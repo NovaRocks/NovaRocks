@@ -33,8 +33,8 @@ use novarocks_state_store_sqlite::{
     SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
 };
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, RootWork, WorkClass, WorkOwner, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, RootWork, WorkClass, WorkOwner, WorkRequest, WorkloadConfig,
+    WorkloadControl,
     joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
 };
 use std::{future::Future, num::NonZeroUsize, path::Path, task::Poll};
@@ -105,9 +105,7 @@ fn original_control() -> (WorkloadControl, JointProgressDriver) {
     control
         .configure_control_storage(ControlStorageConfig::new(4, &[]))
         .unwrap();
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     (control, driver)
 }

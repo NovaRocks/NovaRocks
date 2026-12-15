@@ -682,9 +682,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     };
     use novarocks_execution_types::AdmissionEpochCapability;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    };
+    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     use std::time::{Duration, Instant};
     use tokio::sync::{Notify, oneshot};
 
@@ -748,8 +746,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let remote_budget = Duration::from_secs(60);
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
@@ -766,7 +763,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         &data,
         descriptor,
         history,
-        ResultCapacityConfig::V1,
         None,
         diagnostic_budget,
         remote_budget,
@@ -986,7 +982,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
     )]
     .into();
-    start.plan.preparation_positions = [(backend, start.plan.deployment_window)].into();
     start.plan.establish_material = [(
         participation,
         FrozenEstablish {

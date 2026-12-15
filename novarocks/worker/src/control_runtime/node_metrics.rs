@@ -17,7 +17,55 @@
 
 //! Read-only observations of this same Node's actual admission ledger.
 
-use crate::control_admission::Dimension;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+/// The original preparation job updates these observations. They are never
+/// consulted when deciding whether to accept or execute work.
+#[derive(Default)]
+pub(crate) struct PreparationUsage {
+    pub live: AtomicU64,
+    pub bytes: AtomicU64,
+    pub waiting: AtomicU64,
+    pub withdrawn: AtomicU64,
+    pub exited: AtomicU64,
+}
+
+pub(crate) struct ObservedPreparation {
+    usage: Arc<PreparationUsage>,
+    bytes: u64,
+    waiting: bool,
+}
+impl PreparationUsage {
+    pub(crate) fn observe(self: &Arc<Self>, bytes: u64) -> ObservedPreparation {
+        self.live.fetch_add(1, Relaxed);
+        self.bytes.fetch_add(bytes, Relaxed);
+        self.waiting.fetch_add(1, Relaxed);
+        ObservedPreparation {
+            usage: self.clone(),
+            bytes,
+            waiting: true,
+        }
+    }
+}
+impl ObservedPreparation {
+    pub(crate) fn submitted(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            self.usage.waiting.fetch_sub(1, Relaxed);
+        }
+    }
+    pub(crate) fn withdrawn(&self) {
+        self.usage.withdrawn.fetch_add(1, Relaxed);
+    }
+    pub(crate) fn exited(mut self) {
+        self.submitted();
+        self.usage.bytes.fetch_sub(self.bytes, Relaxed);
+        self.usage.live.fetch_sub(1, Relaxed);
+        self.usage.exited.fetch_add(1, Relaxed);
+    }
+}
 pub use novarocks_control_runtime::observation::{
     CapacityRefusalKind as WorkerCapacityRefusalKind,
     LedgerInventoryObservation as WorkerRuntimeInventory,
@@ -26,7 +74,6 @@ pub use novarocks_control_runtime::observation::{
     ScopeWorkInventory as WorkerDetachmentBlockers,
 };
 pub use novarocks_control_runtime::transaction::CapacityObservationError as WorkerRuntimeObservationError;
-use novarocks_control_runtime::transaction::RuntimeLedger;
 pub use novarocks_control_runtime_core::mailbox::InputClass as WorkerRuntimeInputClass;
 
 /// The original Control Core's one published admission projection. Only the
@@ -46,11 +93,7 @@ pub struct WorkerAdmissionSnapshot {
     pub logical_live_grants: u64,
 }
 
-/// Resources are independently sampled from the original ledger. Contexts
-/// count original metadata addresses, including retained actors, without a
-/// quota. These samples are neither a coherent instant nor exit receipts.
-/// Queue/running counts, Root census and limits are absent: no actual read port
-/// for those observations is inferred from these charged-resource samples.
+/// Live task and request observations from independent owners.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerNodeMetricsSnapshot {
     pub active_tasks: u64,
@@ -61,15 +104,15 @@ pub struct WorkerNodeMetricsSnapshot {
 }
 impl WorkerNodeMetricsSnapshot {
     pub(super) fn sample(
-        ledger: &RuntimeLedger,
+        usage: &PreparationUsage,
         participations: usize,
         active_tasks: u64,
         registered: usize,
     ) -> Self {
         Self {
             active_tasks,
-            preparing_tasks: ledger.used(Dimension::PreparingTasks.id()),
-            preparing_bytes: ledger.used(Dimension::PreparingBytes.id()),
+            preparing_tasks: usage.live.load(Relaxed),
+            preparing_bytes: usage.bytes.load(Relaxed),
             requests: u64::try_from(registered).expect("registered requests fit u64"),
             participations: u64::try_from(participations)
                 .expect("Participation metadata count fits u64"),
@@ -77,34 +120,28 @@ impl WorkerNodeMetricsSnapshot {
     }
 }
 
-/// Actual preparation charges and the original physical queue's occupancy.
-/// The ledger fields share one transaction; queue fields share its own lock.
-/// The two owners are sampled independently, never an exit/coherence receipt.
+/// Live job ownership and physical executor occupancy sampled independently.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerPreparationSnapshot {
     pub positions: u64,
-    pub position_limit: u64,
-    pub participation_positions: u64,
-    pub participation_position_limit: u64,
+    pub waiting: u64,
+    pub withdrawn: u64,
+    pub exited: u64,
     pub queued_positions: u64,
     pub workers: u64,
     pub worker_limit: u64,
     pub bytes: u64,
-    pub byte_limit: u64,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkerPreparationObservationError {
-    Capacity(novarocks_control_runtime::transaction::CapacityObservationError),
     QueuePoisoned,
     MissingPhysicalOwner,
 }
 impl WorkerPreparationSnapshot {
     pub(super) fn sample(
-        ledger: &RuntimeLedger,
         preparation: &super::host_executor::HostExecutorHandle<
             super::participation_host::task_io::TaskIoHostJob,
         >,
-        participation_limit: usize,
     ) -> Result<Option<Self>, WorkerPreparationObservationError> {
         let Some(queue) = preparation
             .try_preparation_snapshot()
@@ -112,30 +149,17 @@ impl WorkerPreparationSnapshot {
         else {
             return Ok(None);
         };
-        let Some(charges) = ledger
-            .try_capacity_usage(
-                [
-                    Dimension::PreparingTasks.id(),
-                    Dimension::PreparingBytes.id(),
-                ],
-                Dimension::PreparingTasks.id(),
-            )
-            .map_err(WorkerPreparationObservationError::Capacity)?
-        else {
-            return Ok(None);
-        };
+        let usage = preparation.usage();
         Ok(Some(Self {
-            positions: charges.used[0],
-            position_limit: charges.limits[0],
-            participation_positions: charges.max_owner_usage,
-            participation_position_limit: u64::try_from(participation_limit)
-                .expect("configured Participation limit fits u64"),
+            positions: usage.live.load(Relaxed),
+            waiting: usage.waiting.load(Relaxed),
+            withdrawn: usage.withdrawn.load(Relaxed),
+            exited: usage.exited.load(Relaxed),
             queued_positions: u64::try_from(queue.queued).expect("bounded physical queue fits u64"),
             workers: u64::try_from(queue.running).expect("configured physical workers fit u64"),
             worker_limit: u64::try_from(queue.worker_limit)
                 .expect("configured physical worker limit fits u64"),
-            bytes: charges.used[1],
-            byte_limit: charges.limits[1],
+            bytes: usage.bytes.load(Relaxed),
         }))
     }
 }
@@ -171,26 +195,17 @@ pub struct WorkerExecutionQuiescenceSnapshot {
 }
 impl WorkerExecutionQuiescenceSnapshot {
     pub(super) fn sample(
-        ledger: &RuntimeLedger,
+        usage: &PreparationUsage,
         registered: usize,
         participations_with_execution_custody: u64,
         participation_records: usize,
         active_tasks: u64,
         root: crate::root_result_channel::RootOwnershipSnapshot,
     ) -> Option<Self> {
-        let charges = ledger
-            .try_capacity_usage(
-                [
-                    Dimension::PreparingTasks.id(),
-                    Dimension::PreparingBytes.id(),
-                ],
-                Dimension::PreparingTasks.id(),
-            )
-            .ok()??;
         Some(Self {
             active_tasks,
-            preparing_tasks: charges.used[0],
-            preparing_bytes: charges.used[1],
+            preparing_tasks: usage.live.load(Relaxed),
+            preparing_bytes: usage.bytes.load(Relaxed),
             requests: u64::try_from(registered).ok()?,
             participation_records: u64::try_from(participation_records).ok()?,
             participations_with_execution_custody,

@@ -21,17 +21,15 @@
 
 use super::participation_host::PARTICIPATION_BOOTSTRAP_STORAGE;
 use crate::{
-    control_admission::{AdmissionStorage, Dimension},
+    control_admission::AdmissionStorage,
     control_runtime_policy::{ControlRuntimePolicy, PolicyError},
 };
 use novarocks_control_runtime_core::capacity::ResourceVector;
 use std::num::NonZeroUsize;
 
-/// Preparation and ingress supply the checked limits for physical work.
+/// Live ingress and storage policy for the original role.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeGeometryInputs {
-    pub preparing_tasks: NonZeroUsize,
-    pub preparing_bytes: NonZeroUsize,
     pub policy: ControlRuntimePolicy,
     /// Supplied by the actual result geometry.
     pub rpc_root_data_holders: NonZeroUsize,
@@ -76,10 +74,6 @@ pub struct NodeGeometry {
     pub(crate) inputs: NodeGeometryInputs,
 }
 
-fn units(value: usize) -> Result<u64, NodeGeometryError> {
-    u64::try_from(value).map_err(|_| NodeGeometryError::Overflow)
-}
-
 impl NodeGeometry {
     pub fn try_new(inputs: NodeGeometryInputs) -> Result<Self, NodeGeometryError> {
         let policy = inputs.policy;
@@ -90,17 +84,7 @@ impl NodeGeometry {
         if policy.ingress.root_read_holders != inputs.rpc_root_data_holders.get() {
             return Err(NodeGeometryError::RootHolderMismatch);
         }
-        let limits = ResourceVector::new([
-            (
-                Dimension::PreparingTasks.id(),
-                units(inputs.preparing_tasks.get())?,
-            ),
-            (
-                Dimension::PreparingBytes.id(),
-                units(inputs.preparing_bytes.get())?,
-            ),
-        ])
-        .map_err(|_| NodeGeometryError::Overflow)?;
+        let limits = ResourceVector::default();
         let admission = AdmissionStorage {
             loading: policy.loading.resources()?,
             accepted: policy.accepted.resources()?,

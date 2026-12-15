@@ -31,8 +31,8 @@ use novarocks_state_store_sqlite::{
     SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
 };
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, ResultWindowGrant, RootWork, WorkClass,
-    WorkRequest, WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
     joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
 };
 use std::{
@@ -172,9 +172,7 @@ impl Fixture {
         control
             .configure_control_storage(ControlStorageConfig::new(8, &[]))
             .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),

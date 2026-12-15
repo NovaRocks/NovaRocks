@@ -18,7 +18,6 @@
 //! These tests drive the actual common runtime and synchronous capacity port.
 //! The host records neutral effects; they do not claim Execution wiring.
 use super::*;
-use crate::control_admission::Dimension;
 use crate::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, StorageNeed};
 use novarocks_control_runtime::{
     actor::ActorConfig,
@@ -226,7 +225,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     f.runtime.effect_completed(ticket).unwrap();
     f.runtime.effect_completed(publication).unwrap();
     f.drain(loaded);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     assert!(matches!(
         queue.pop().unwrap().run(|input, _| {
             let (_, assignment) = input.into_parts();
@@ -241,7 +239,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     assert!(custody.publish_whole_exit().unwrap());
     f.run(
         ParticipationInput::Physical {
@@ -256,7 +253,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     }
     let mut retained = custody.take_after_exit().unwrap().unwrap();
     assert_eq!(retained.id(), reservation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
 
     let resources = retained.resources().unwrap();
     retained.release_quota(&resources.quota).unwrap();
@@ -473,35 +469,24 @@ pub(in crate::control_runtime) struct Fixture {
 }
 impl Fixture {
     pub(in crate::control_runtime) fn new() -> Self {
-        Self::with_byte_limits(100)
+        Self::with_admission_storage(None)
     }
-    pub(in crate::control_runtime) fn with_byte_limits(bytes: u64) -> Self {
-        Self::with_admission_storage(bytes, None)
-    }
-    pub(in crate::control_runtime) fn with_policy_byte_limits(bytes: u64) -> Self {
+    pub(in crate::control_runtime) fn with_policy() -> Self {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })
         .unwrap();
-        Self::with_admission_storage(bytes, Some(policy))
+        Self::with_admission_storage(Some(policy))
     }
-    fn with_admission_storage(bytes: u64, policy: Option<ControlRuntimePolicy>) -> Self {
-        let limits = ResourceVector::new([
-            (Dimension::PreparingTasks.id(), 1),
-            (Dimension::PreparingBytes.id(), bytes),
-        ])
-        .unwrap();
+    fn with_admission_storage(policy: Option<ControlRuntimePolicy>) -> Self {
+        let limits = ResourceVector::default();
         let effective_policy = policy.unwrap_or_else(|| {
             ControlRuntimePolicy::try_new(IngressPositionLimits {
                 ordinary_running: 1,
                 ordinary_waiting: 0,
-                control_running: 1,
-                control_waiting: 0,
                 max_batch_items: 1,
                 root_read_holders: 1,
             })
@@ -553,8 +538,6 @@ impl Fixture {
             generation(),
             initial_establishment(),
             ParticipationConfig {
-                max_preparing: 1,
-                max_task_bytes: bytes,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: Duration::from_millis(100),
@@ -913,7 +896,7 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     use crate::control_runtime::task::{TaskHostBinding, TaskHostRecord};
     use std::sync::Arc;
 
-    let mut f = Fixture::with_policy_byte_limits(100);
+    let mut f = Fixture::with_policy();
     let _policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let original = f.scope.snapshot().unwrap();
@@ -1074,7 +1057,7 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
         }
     }
 
-    let mut f = Fixture::with_policy_byte_limits(4096);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let participation_headers = f.scope.snapshot().unwrap().work;
@@ -1275,8 +1258,8 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
 }
 
 #[test]
-fn request_fixture_holds_three_current_loading_tasks_with_one_preparation_position() {
-    let mut fixture = Fixture::with_policy_byte_limits(100);
+fn request_fixture_holds_three_current_loading_tasks() {
+    let mut fixture = Fixture::with_policy();
     let identities = [
         task(fixture.identity, 1),
         task(fixture.identity, 2),
@@ -1302,7 +1285,6 @@ fn request_fixture_holds_three_current_loading_tasks_with_one_preparation_positi
         let reservation = fixture.loading_reservation(task);
         assert_eq!(fixture.jobs[&reservation].1.id(), reservation);
     }
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 0);
     fixture.finish();
 }
 
@@ -1375,7 +1357,7 @@ fn actual_fair_delivery_uses_each_envelope_token_even_when_issuance_order_differ
     assert_eq!(replied[1].request.token, second);
     assert_eq!(
         replied[1].result,
-        RequestResult::Outcome(OperationOutcome::PreparationBusy)
+        RequestResult::Outcome(OperationOutcome::Accepted)
     );
     f.finish();
 }
@@ -1402,8 +1384,6 @@ fn accepted_preparation_keeps_its_original_bundle_after_the_body_fact() {
         None,
     );
     assert!(outputs.iter().any(|action| matches!(action, WorkerAction::Reply(reply) if reply.result == RequestResult::Outcome(OperationOutcome::Accepted))));
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
 
     f.run(
         ParticipationInput::Physical {
@@ -1419,8 +1399,6 @@ fn accepted_preparation_keeps_its_original_bundle_after_the_body_fact() {
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
 
     f.finish();
 }
@@ -1603,7 +1581,6 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
     );
     assert!(!f.runtime.snapshot(actor()).unwrap().failed);
     // The host still owns all accepted physical work after logical shutdown.
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     f.finish();
 }
 
@@ -1639,7 +1616,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     let control_scope = f.ledger.open_scope_next(None, generation()).unwrap();
     let mut roles = Vec::new();
     for kind in [WorkKind::Cleanup, WorkKind::Step, WorkKind::Step] {
@@ -1803,7 +1779,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     assert_eq!(control_scope.snapshot().unwrap().work, work_before_grant);
     assert_eq!(f.jobs.len(), jobs_before_grant);
 
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
     let semantics = EstablishSemanticFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
@@ -1867,7 +1842,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     );
     assert!(f.runtime.snapshot(actor()).unwrap().failed);
     assert!(!f.runtime.snapshot(target).unwrap().failed);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     let healthy_participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7403, 7404), AttemptId::new(1).unwrap()).unwrap(),
         c.coordinator_process_id(),
@@ -2227,7 +2201,7 @@ fn exercise_fragment_roles_with_preparation(
             self
         }
     }
-    let mut f = Fixture::with_policy_byte_limits(4096);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.expect("actual fixed Task aggregate policy");
     assert_eq!(
         policy.loading.checked_add(policy.accepted).unwrap(),
@@ -2671,8 +2645,6 @@ fn exercise_fragment_roles_with_preparation(
         report.consume(ConsumerId::new(2).unwrap()).unwrap();
     }
     assert!(host.collect_preparation_remainder().unwrap());
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 0);
 
     let completion = host.completion().unwrap().clone();
     assert!(
@@ -3063,22 +3035,8 @@ fn exercise_fragment_roles_with_preparation(
         "the Task remainder excludes Source4, both original loader holders, host calls and disposal"
     );
 
-    assert_eq!(
-        retained
-            .resources()
-            .unwrap()
-            .quota
-            .get(Dimension::PreparingTasks.id()),
-        0
-    );
-    assert_eq!(
-        retained
-            .resources()
-            .unwrap()
-            .quota
-            .get(Dimension::PreparingBytes.id()),
-        0
-    );
+    assert!(retained.resources().unwrap().quota.is_empty());
+    assert!(retained.resources().unwrap().quota.is_empty());
 
     crate::control_runtime::task::retire_unused_host_calls_for_test(&host_calls, &f.ledger);
     let mut disposal_retired = false;

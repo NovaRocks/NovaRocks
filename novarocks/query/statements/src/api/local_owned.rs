@@ -345,9 +345,7 @@ fn reserve_local(
 ) -> Result<ResultPayloadBytes, QueryServiceError> {
     let bytes =
         u64::try_from(bytes).map_err(|_| local_work_error(WorkError::ArithmeticOverflow))?;
-    window
-        .reserve_payload_bytes(bytes)
-        .map_err(local_work_error)
+    window.track_payload_bytes(bytes).map_err(local_work_error)
 }
 
 /// No Clone, raw-batch getter or graph extraction is provided. All copies made
@@ -709,20 +707,10 @@ mod tests {
     use super::*;
     use novarocks_result_types::{RenderPresentation, RenderType};
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
+        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     fn fixture() -> (
-        WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
-    ) {
-        fixture_with_capacity(ResultCapacityConfig::V1)
-    }
-
-    fn fixture_with_capacity(
-        configured: ResultCapacityConfig,
-    ) -> (
         WorkloadControl,
         novarocks_workload_control::ResultCapacityHandle,
     ) {
@@ -735,7 +723,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = host.configure_result_capacity(configured).unwrap();
+        let capacity = host.result_handles();
         host.mark_ready().unwrap();
         (host, capacity)
     }
@@ -744,11 +732,8 @@ mod tests {
     fn narrow_local_rows_use_actual_layout_in_both_result_windows() {
         const ROWS: usize = 65_537;
         let texts = (0..ROWS).map(|row| format!("r{row}")).collect::<Vec<_>>();
-        let mut config = ResultCapacityConfig::V1;
-        config.all_objects_bytes[1] = 2 * 1024 * 1024;
-        config.all_objects_bytes[2] = 2 * 1024 * 1024;
         for class in [ResultWindowClass::Local, ResultWindowClass::Internal] {
-            let (host, _) = fixture_with_capacity(config);
+            let (host, _) = fixture();
             let (root, window) = host
                 .root_admission()
                 .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
@@ -779,10 +764,8 @@ mod tests {
     }
 
     #[test]
-    fn independent_local_budget_in_the_same_root_requires_funded_destination_storage() {
-        let mut config = ResultCapacityConfig::V1;
-        config.all_objects_bytes[1] = 4096;
-        let (host, _) = fixture_with_capacity(config);
+    fn independent_local_copy_tracks_its_own_destination_storage() {
+        let (host, _) = fixture();
         let (root, window) = host
             .root_admission()
             .try_begin_root_with_result(
@@ -808,15 +791,15 @@ mod tests {
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();
-        let Err(error) = producer.text_row(&[("value", values.value(0))]) else {
-            panic!("the destination cannot afford an independent backing");
-        };
-        assert!(matches!(
-            error
-                .failure_cause()
-                .and_then(|cause| cause.downcast_ref::<WorkError>()),
-            Some(WorkError::Capacity(_))
-        ));
+        let copied = producer.text_row(&[("value", values.value(0))]).unwrap();
+        let column = copied.result.batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(column.value(0), values.value(0));
+        assert!(local.retained_payload_bytes() >= 8192);
+        drop(copied);
         assert_eq!(original.retained_payload_bytes(), old_bytes);
         assert_eq!(local.retained_payload_bytes(), 0);
         drop(source);

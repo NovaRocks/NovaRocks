@@ -29,8 +29,8 @@ use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_st
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
 use novarocks_workload_control::{
-    ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
 };
 use std::sync::{
     Condvar, RwLock,
@@ -110,7 +110,7 @@ struct Fixture {
     live: SessionSqlState,
 }
 impl Fixture {
-    fn new(capacity: ResultCapacityConfig) -> Self {
+    fn new() -> Self {
         let (executors, _supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),
@@ -119,7 +119,7 @@ impl Fixture {
         let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
-        workload.configure_result_capacity(capacity).unwrap();
+
         workload.mark_ready().unwrap();
         let (root, window) = workload
             .root_admission()
@@ -239,7 +239,7 @@ fn assert_old_live(fixture: &Fixture) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn set_borrowed_wait_drop_keeps_real_cpu_and_result_custody_distinct() {
-    let fixture = Fixture::new(ResultCapacityConfig::V1);
+    let fixture = Fixture::new();
     let gate = CheckpointGate::new();
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
@@ -285,7 +285,7 @@ async fn set_borrowed_wait_drop_keeps_real_cpu_and_result_custody_distinct() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn set_cancel_observation_waits_for_original_cpu_exit_without_property14() {
-    let fixture = Fixture::new(ResultCapacityConfig::V1);
+    let fixture = Fixture::new();
     let gate = CheckpointGate::new();
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
@@ -325,11 +325,9 @@ async fn set_cancel_observation_waits_for_original_cpu_exit_without_property14()
 #[tokio::test(flavor = "current_thread")]
 async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_property14() {
     for resource_refusal in [false, true] {
-        let mut capacity = ResultCapacityConfig::V1;
-        if resource_refusal {
-            capacity.all_objects_bytes[1] = 1;
-        }
-        let fixture = Fixture::new(capacity);
+        let fixture = Fixture::new();
+        let overflow =
+            resource_refusal.then(|| fixture.window.track_payload_bytes(u64::MAX).unwrap());
         let mut tail = fixture.tail();
         tail.start(fixture.input(
             "SET SESSION query_max_run_time = concat(CAST(2 + 1 / 0 AS varchar), 's')",
@@ -369,6 +367,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
             );
         }
         drop(error);
+        drop(overflow);
         fixture.close(tail).await;
     }
 }
@@ -445,12 +444,7 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         ),
     ] {
         let reset = expected_kind == StatementKind::ResetSession;
-        let mut capacity = ResultCapacityConfig::V1;
-        if reset {
-            // A value evaluation could not allocate even its first backing.
-            capacity.all_objects_bytes[1] = 1;
-        }
-        let mut fixture = Fixture::new(capacity);
+        let mut fixture = Fixture::new();
         fixture.registry = Arc::clone(&registry);
         if reset {
             let value = metadata
@@ -571,7 +565,7 @@ async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
             Some("query.execution.invalid_function_argument"),
         ),
     ] {
-        let mut fixture = Fixture::new(ResultCapacityConfig::V1);
+        let mut fixture = Fixture::new();
         let original = TimeZoneKey::parse("Asia/Shanghai").unwrap();
         let original_effects: SessionEffects = fixture
             .registry
@@ -646,7 +640,7 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
             None,
         ),
     ] {
-        let fixture = Fixture::new(ResultCapacityConfig::V1);
+        let fixture = Fixture::new();
         let (kind, TrinoSessionWork::Mutation(mutation)) = parse_session_action(source) else {
             panic!("expected a scoped mutation");
         };
@@ -749,7 +743,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
 
     let observations = Arc::new(NamespaceCatalog::default());
     let resolver: SessionCatalogService = observations.clone();
-    let fixture = Fixture::new(ResultCapacityConfig::V1);
+    let fixture = Fixture::new();
     let capacity =
         QueryResultCapacityBinding::try_new(&fixture.root.owner.scope(), fixture.window.clone())
             .unwrap();
@@ -906,7 +900,7 @@ impl SqlCancellationObservation for PanickingCheckpoint {
 
 #[tokio::test(flavor = "current_thread")]
 async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
-    let fixture = Fixture::new(ResultCapacityConfig::V1);
+    let fixture = Fixture::new();
     let mut tail = fixture.tail();
     tail.start(fixture.input(
         "SET SESSION novarocks_pipeline_dop = 2 + 0",

@@ -21,7 +21,7 @@
 
 #[cfg(test)]
 use std::num::NonZeroUsize;
-use std::{future::Future, pin::Pin, time::Instant};
+use std::time::Instant;
 
 use crate::query_execution::internal_consumer::domain_state::{
     InternalDomainFailure, InternalDomainSlot,
@@ -39,27 +39,21 @@ use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{
-    ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, WorkError, WorkScope,
-};
+use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 use tokio::sync::oneshot;
 
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::wake::StatusIntakeWake;
 use novarocks_workload_control::joint_admission::{
-    InternalComputationGrant, InternalCpuActionAdmission, InternalCpuActionSource,
-    InternalCpuFactoryBinding, JointLocalGrant,
+    InternalComputationGrant, InternalCpuActionSource, InternalCpuFactoryBinding,
 };
 use std::sync::{Arc, Weak};
 
 mod execution_control;
 use execution_control::CpuWorkControl;
 mod creator_job;
-mod metadata_geometry;
 mod scoped_statistics;
 pub(crate) use creator_job::CreatorCpuJob;
-pub use metadata_geometry::InternalCpuActionQuote;
-pub use metadata_geometry::InternalCpuMetadataGeometry;
 use scoped_statistics::ClosedCreatorInput;
 pub(crate) use scoped_statistics::StatisticsPlanCpuJob;
 pub(crate) use scoped_statistics::scoped_mv_refresh::{MvCpuJob, MvRefreshCpuTurn};
@@ -77,9 +71,6 @@ pub(crate) fn require_internal_result_capacity(
     if window.class() != ResultWindowClass::Internal {
         return Err("internal result CPU requires an admitted Internal window".into());
     }
-    window
-        .check_backing_total(0)
-        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -100,7 +91,7 @@ impl InternalResultRetention {
             .map_err(|error| error.to_string())?;
         require_internal_result_capacity(binding.scope(), &window)?;
         let bytes = window
-            .reserve_payload_bytes(0)
+            .track_payload_bytes(0)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             binding: binding.try_clone().map_err(|error| error.to_string())?,
@@ -182,7 +173,7 @@ impl InternalResultRetention {
         let window = binding.try_window_alias().map_err(|error| {
             ConnectorError::from_domain(ConnectorErrorKind::InvalidRequest, error)
         })?;
-        let receipt = window.reserve_payload_bytes(bytes).map_err(|error| {
+        let receipt = window.track_payload_bytes(bytes).map_err(|error| {
             ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, error)
         })?;
         // This receipt, rather than the whole collector's other buffers,
@@ -204,49 +195,6 @@ impl novarocks_connector_api::connector::ConnectorPayloadByteBudget for Internal
 impl std::fmt::Debug for InternalResultRetention {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("InternalResultRetention")
-    }
-}
-
-/// Frozen FE result-window configuration. CPU workers and their queue use
-/// the original executor configuration independently of retained windows.
-#[derive(Clone, Copy, Debug)]
-pub struct CoordinatorResultCapacityProfile {
-    capacity: ResultCapacityConfig,
-}
-impl CoordinatorResultCapacityProfile {
-    pub fn try_new(
-        capacity: ResultCapacityConfig,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
-        let capacity = capacity.validate()?;
-        Ok(Self { capacity })
-    }
-
-    /// Known metadata from the actual closed production job factory.
-    /// The result is not payment or a complete task/payload quote. In
-    /// particular, Internal window positions do not bound all forwarders
-    /// waiting for queue admission; composition must supply its real job cap.
-    pub fn internal_cpu_metadata_geometry(
-        self,
-    ) -> Result<
-        InternalCpuMetadataGeometry,
-        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
-    > {
-        metadata_geometry::geometry()
-    }
-
-    /// Same actual closed call factory and original queue record as dispatch.
-    /// This quote alone does not authorize a CPU action or fund its lifetime.
-    pub fn internal_cpu_action_quote(self) -> Result<InternalCpuActionQuote, WorkError> {
-        metadata_geometry::operation_action_quote_for_composition()
-    }
-
-    pub const fn declared(self) -> ResultCapacityConfig {
-        self.capacity
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test() -> Self {
-        Self::try_new(ResultCapacityConfig::V1).expect("test result capacity is supported")
     }
 }
 
@@ -475,8 +423,7 @@ type OperationResult = Result<InternalResultValue<OperationOutput>, ExecutionFai
 // This is a field of the same original retirement packet, not another queue.
 #[derive(Default)]
 struct CpuActionState {
-    admission: Option<InternalCpuActionAdmission>,
-    physical: Option<JointLocalGrant<CpuQueueReservation>>,
+    physical: Option<CpuQueueReservation>,
     receipt: Option<ExecutorJobReceipt<OperationResult>>,
     published: bool,
 }
@@ -1146,10 +1093,6 @@ impl InternalResultCpu {
     pub(crate) fn configured_capacity(&self) -> CoordinatorCpuExecutorConfig {
         self.executor.configured_capacity()
     }
-    #[cfg(test)]
-    pub(crate) fn operation_action_quote(&self) -> Result<InternalCpuActionQuote, WorkError> {
-        metadata_geometry::operation_action_quote(&self.executor)
-    }
 
     pub(crate) fn submit_operation(
         &self,
@@ -1332,7 +1275,6 @@ impl Drop for CpuActionLoan<'_> {
 
 #[derive(Clone, Copy, Debug)]
 enum CpuActionFailureSite {
-    Begin,
     LocalOffer,
     PreparePublication,
     Publish,
@@ -1486,12 +1428,6 @@ fn make_cpu_work(
     }
 }
 
-enum CpuOfferProgress {
-    Accepted,
-    WaitingForPosition,
-    ReleasedPosition,
-}
-
 fn cpu_wait_failure(
     packet: &InternalCpuRetirement<OperationOutput>,
     control: &CpuWorkControl,
@@ -1525,120 +1461,30 @@ fn cpu_wait_failure(
     action_failure(packet, CpuActionFailureSite::LocalOffer, error)
 }
 
-fn poll_cpu_offer(
-    packet: &InternalCpuRetirement<OperationOutput>,
-    control: &CpuWorkControl,
-    wait: Pin<&mut impl Future<Output = Result<CpuQueueReservation, CpuQueueWaitError>>>,
-    original: &mut Option<CpuQueueReservation>,
-    cx: &mut std::task::Context<'_>,
-) -> std::task::Poll<Result<CpuOfferProgress, ExecutionFailureInput>> {
-    use std::task::Poll;
-    let mut lease = CpuActionLoan::take(packet);
-    let mut notification = None;
-    let mut wait_failure = None;
-    let result = (|| {
-        let CpuActionState {
-            admission,
-            physical,
-            ..
-        } = lease.state();
-        let mut offer = match admission
-            .as_mut()
-            .expect("same finite CPU request")
-            .poll_local_offer(cx)
-        {
-            Poll::Pending if original.is_some() => {
-                return Poll::Ready(Ok(CpuOfferProgress::ReleasedPosition));
-            }
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(failure)) => return Poll::Ready(Err(failure.error)),
-            Poll::Ready(Ok(offer)) => offer,
-        };
-        if original.is_none() {
-            match wait.poll(cx) {
-                Poll::Ready(Ok(reservation)) => *original = Some(reservation),
-                Poll::Pending => {
-                    notification = Some(offer.reobserve_after_drop(original)?);
-                    return Poll::Ready(Ok(CpuOfferProgress::WaitingForPosition));
-                }
-                Poll::Ready(Err(error)) => {
-                    notification = Some(offer.reobserve_after_drop(original)?);
-                    wait_failure = Some(error);
-                    return Poll::Ready(Err(WorkError::Conflict));
-                }
-            }
-        }
-        match offer.accept_in(original, physical) {
-            Ok(notify) => notification = Some(notify),
-            Err(error) => {
-                notification = Some(offer.reobserve_after_drop(original)?);
-                return Poll::Ready(Err(error));
-            }
-        }
-        Poll::Ready(Ok(CpuOfferProgress::Accepted))
-    })();
-    drop(lease);
-    // Stable original admission/physical phase precedes either notification.
-    if let Some(notification) = notification {
-        notification.notify();
-    }
-    if let Some(error) = wait_failure {
-        return Poll::Ready(Err(cpu_wait_failure(packet, control, error)));
-    }
-    result.map(|result| {
-        result.map_err(|error| action_failure(packet, CpuActionFailureSite::LocalOffer, error))
-    })
-}
-
-async fn acquire_cpu_offer(
+async fn acquire_cpu_position(
     packet: &InternalCpuRetirement<OperationOutput>,
     executor: &CoordinatorCpuExecutor,
     factory: &InternalCpuFactoryBinding,
     control: &CpuWorkControl,
 ) -> Result<(), ExecutionFailureInput> {
-    loop {
-        let wait = executor.reserve_internal_result_closed_factory(
+    let reservation = executor
+        .reserve_internal_result_closed_factory(
             factory,
             control.queue_cancellation(),
             control.deadline(),
-        );
-        tokio::pin!(wait);
-        let mut original = None;
-        match std::future::poll_fn(|cx| {
-            poll_cpu_offer(packet, control, wait.as_mut(), &mut original, cx)
-        })
-        .await?
-        {
-            CpuOfferProgress::Accepted => return Ok(()),
-            CpuOfferProgress::WaitingForPosition => {}
-            CpuOfferProgress::ReleasedPosition => {
-                unreachable!("the first offer owns no CPU position")
-            }
-        }
-        original = Some(
-            wait.as_mut()
-                .await
-                .map_err(|error| cpu_wait_failure(packet, control, error))?,
-        );
-        match std::future::poll_fn(|cx| {
-            poll_cpu_offer(packet, control, wait.as_mut(), &mut original, cx)
-        })
-        .await?
-        {
-            CpuOfferProgress::Accepted => return Ok(()),
-            CpuOfferProgress::ReleasedPosition => drop(original.take()),
-            CpuOfferProgress::WaitingForPosition => {
-                unreachable!("the second offer owns the original CPU position")
-            }
-        }
-    }
+        )
+        .await
+        .map_err(|error| cpu_wait_failure(packet, control, error))?;
+    let mut state = packet.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.action.as_mut().expect("one CPU publisher").physical = Some(reservation);
+    Ok(())
 }
 
 // Publication borrows only the physical field: the original receipt must
 // already remain in the packet while the row becomes visible to a worker.
 struct CpuPublicationLoan<'a> {
     packet: &'a InternalCpuRetirement<OperationOutput>,
-    physical: Option<JointLocalGrant<CpuQueueReservation>>,
+    physical: Option<CpuQueueReservation>,
 }
 impl<'a> CpuPublicationLoan<'a> {
     fn take(packet: &'a InternalCpuRetirement<OperationOutput>) -> Self {
@@ -1705,7 +1551,7 @@ fn publish_cpu_work(
     let mut publication = CpuPublicationLoan::take(packet);
     // This local frame owns only a Weak packet call, never its original input.
     let mut prepared = Some(prepared);
-    let result = executor.publish_joint_in(&mut publication.physical, &mut prepared);
+    let result = executor.publish_reserved_in(&mut publication.physical, &mut prepared);
     if result.is_ok() {
         packet
             .state
@@ -1749,10 +1595,8 @@ fn publish_cpu_work(
 fn finish_unpublished(packet: &InternalCpuRetirement<OperationOutput>) {
     let mut lease = CpuActionLoan::take(packet);
     assert!(!lease.state().published, "unpublished original CPU action");
-    let admission = lease.state().admission.take();
     let physical = lease.state().physical.take();
     drop(lease);
-    drop(admission);
     drop(physical);
 }
 
@@ -1797,7 +1641,7 @@ fn poll_cpu_actual_exit(
     }
 }
 
-// Execution and geometry use this exact production factory. The original
+// The original
 // packet already owns input/Operation before the forwarder can first poll.
 async fn make_operation_forwarder(
     executor: CoordinatorCpuExecutor,
@@ -1827,34 +1671,7 @@ async fn make_operation_forwarder(
         make_closed_legacy_forwarder(executor, control, wake, packet, completed).await;
         return;
     };
-    let setup = (|| {
-        let quote = metadata_geometry::operation_action_quote(&executor)?;
-        let admission = source
-            .begin(quote.metadata_bytes, quote.physical_queue_bytes)
-            .map_err(|failure| failure.error)?;
-        packet
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .action
-            .as_mut()
-            .expect("same original CPU action")
-            .admission = Some(admission);
-        Ok::<(), WorkError>(())
-    })();
-    if let Err(error) = setup {
-        let error = action_failure(&packet, CpuActionFailureSite::Begin, error);
-        finish_unpublished(&packet);
-        if let Err(original) = completed.send(Err(error)) {
-            packet
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .outcome = Some(original);
-        }
-        packet.notify(0, wake.as_ref());
-        return;
-    }
+    drop(source);
     let factory = factory
         .as_ref()
         .expect("Root source captured from the same bound CPU owner");
@@ -1862,7 +1679,7 @@ async fn make_operation_forwarder(
         biased;
         failure = control.stopped() => Err(failure),
         _ = completed.closed() => Err(cpu_execution_failure("internal CPU consumer closed before publication")),
-        result = acquire_cpu_offer(&packet, &executor, factory, &control) => result,
+        result = acquire_cpu_position(&packet, &executor, factory, &control) => result,
     };
     let admission = admission.and_then(|()| publish_cpu_work(&packet, &executor, &control));
     if let Err(error) = admission {
@@ -2035,9 +1852,7 @@ pub(crate) fn admitted_internal_fixture() -> (
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let (root, window) = control
         .root_admission()
@@ -2082,9 +1897,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         (control, capacity)
     }
@@ -2515,9 +2328,6 @@ mod tests {
         {
             let state = packet.state.lock().unwrap();
             let action = state.action.as_ref().unwrap();
-            // reobserve_after_drop keeps the original admission; no new Source
-            // or request is constructed by the CPU position wait.
-            assert!(action.admission.is_some());
             assert!(!action.published && action.receipt.is_none() && action.physical.is_none());
         }
         assert!(matches!(
@@ -2534,17 +2344,6 @@ mod tests {
             )),
             Poll::Pending
         ));
-        // The waiter has its position assigned. Repoll without advancing WC
-        // and verify it returns that position while the other offer waits.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
-        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
-            cpu.executor
-                .reserve_internal_result_closed_factory(factory, None, None)
-        )) else {
-            panic!("the original forwarder must release CPU capacity while the joint offer waits");
-        };
-        drop(released);
-        assert_original_metadata_input(&packet, &observation);
         finish_original_forwarder(&mut fixture, &mut forwarder).await;
         let output = completion.try_recv().unwrap().unwrap();
         assert!(matches!(
@@ -2636,16 +2435,6 @@ mod tests {
             )),
             Poll::Pending
         ));
-        // The forwarder observes its assigned position, then gives it back
-        // because the original joint offer has not advanced.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
-        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
-            cpu.executor
-                .reserve_internal_result_closed_factory(factory, None, None)
-        )) else {
-            panic!("the original forwarder must release CPU capacity while the joint offer waits");
-        };
-        drop(released);
         cancellation.request(QueryCancellationReason::ExecutionCancellationRequested);
         assert!(poll_original_forwarder(&mut forwarder).is_ready());
         let result = completion.try_recv().unwrap();
@@ -2656,7 +2445,7 @@ mod tests {
             let state = packet.state.lock().unwrap();
             let action = state.action.as_ref().unwrap();
             assert!(!action.published && action.receipt.is_none());
-            assert!(action.admission.is_none() && action.physical.is_none());
+            assert!(action.physical.is_none());
         }
         assert_eq!(cancelled.calls.load(Ordering::Acquire), 0);
         assert_eq!(cancelled.drops.load(Ordering::Acquire), 0);
@@ -2717,9 +2506,11 @@ mod tests {
             "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
             "界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
         );
-        let detail =
-            cpu_action_failure_detail(CpuActionFailureSite::Begin, &WorkError::Capacity(TEXT));
-        assert!(detail.as_str().contains("Begin"));
+        let detail = cpu_action_failure_detail(
+            CpuActionFailureSite::PreparePublication,
+            &WorkError::Capacity(TEXT),
+        );
+        assert!(detail.as_str().contains("PreparePublication"));
         assert!(detail.as_str().len() <= CPU_ACTION_DETAIL_BYTES);
         assert!(detail.as_str().len() > CPU_ACTION_DETAIL_BYTES - 4);
         assert!(std::str::from_utf8(detail.as_str().as_bytes()).is_ok());
@@ -2752,7 +2543,7 @@ mod tests {
         );
         let later = action_failure(
             &packet,
-            CpuActionFailureSite::Begin,
+            CpuActionFailureSite::PreparePublication,
             WorkError::Capacity("original executor queue"),
         );
         assert_eq!(
@@ -2773,23 +2564,10 @@ mod tests {
 
     #[tokio::test]
     async fn result_windows_and_actual_cpu_geometry_are_independent() {
-        let profile = CoordinatorResultCapacityProfile::try_new(ResultCapacityConfig {
-            positions: [320, 16, 1, 64],
-            all_objects_bytes: [
-                8 * 1024 * 1024,
-                96 * 1024 * 1024,
-                TEST_PAYLOAD_BYTES,
-                8 * 1024 * 1024,
-            ],
-            ..ResultCapacityConfig::V1
-        })
-        .unwrap();
         let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
-        let capacity = control
-            .configure_result_capacity(profile.declared())
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Management))
@@ -2797,23 +2575,17 @@ mod tests {
         let window = capacity
             .try_acquire(&root.owner.scope(), ResultWindowClass::Internal)
             .unwrap();
-        assert!(matches!(
-            capacity.try_acquire(&root.owner.scope(), ResultWindowClass::Internal),
-            Err(novarocks_workload_control::WorkError::Capacity(_))
-        ));
-        assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-        assert!(
-            window
-                .retain_alias()
-                .check_backing_total(TEST_PAYLOAD_BYTES)
-                .is_ok()
-        );
-        assert!(
-            window
-                .retain_alias()
-                .check_backing_total(TEST_PAYLOAD_BYTES + 1)
-                .is_err()
-        );
+        let second = capacity
+            .try_acquire(&root.owner.scope(), ResultWindowClass::Internal)
+            .unwrap();
+        assert_eq!(capacity.snapshot().held_positions, [0, 0, 2, 0]);
+        let held = window
+            .retain_alias()
+            .track_payload_bytes((1 << 30) + 1)
+            .unwrap();
+        assert_eq!(capacity.snapshot().retained_bytes, (1 << 30) + 1);
+        drop((held, second));
+        assert_eq!(capacity.snapshot().retained_bytes, 0);
         let mut owner = InternalResultCpuOwner::new_workers(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(3).unwrap(),
@@ -2829,20 +2601,6 @@ mod tests {
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
-    }
-
-    #[test]
-    fn invalid_result_declarations_fail_but_small_actual_budgets_are_supported() {
-        for (positions, bytes) in [(0, 64), (1, 0)] {
-            let mut capacity = ResultCapacityConfig::V1;
-            capacity.positions[2] = positions;
-            capacity.all_objects_bytes[2] = bytes;
-            assert!(CoordinatorResultCapacityProfile::try_new(capacity).is_err());
-        }
-        let mut capacity = ResultCapacityConfig::V1;
-        capacity.positions[2] = 1;
-        capacity.all_objects_bytes[2] = 64;
-        assert!(CoordinatorResultCapacityProfile::try_new(capacity).is_ok());
     }
 
     #[test]
@@ -2897,12 +2655,7 @@ mod tests {
             },
         )
         .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig {
-                all_objects_bytes: [64; 4],
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+
         control.mark_ready().unwrap();
         let (root, window) = control
             .root_admission()

@@ -28,8 +28,8 @@ use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_workload_control::{
-    CancellationReason, ControlStorageConfig, ResultCapacityConfig, ResultWindowClass,
-    ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    CancellationReason, ControlStorageConfig, ResultWindowClass, ResultWindowGrant, RootWork,
+    WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
 };
 use std::{
@@ -69,7 +69,6 @@ impl Fixture {
             provider,
             class,
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-            ResultCapacityConfig::V1,
             Duration::from_secs(5),
         )
         .await
@@ -78,35 +77,24 @@ impl Fixture {
         provider: &ListingFixture,
         class: ResultWindowClass,
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-        capacity_config: ResultCapacityConfig,
         compile_duration: Duration,
     ) -> Self {
         let pin = crate::connector::metadata_binding_typed(provider.registry.as_ref(), "catalog")
             .unwrap();
-        Self::new_with_pin(pin, class, registry, capacity_config, compile_duration).await
+        Self::new_with_pin(pin, class, registry, compile_duration).await
     }
     async fn new_with_pin(
         pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
         class: ResultWindowClass,
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-        capacity_config: ResultCapacityConfig,
         compile_duration: Duration,
     ) -> Self {
-        Self::with_root_deadline(
-            pin,
-            class,
-            registry,
-            capacity_config,
-            compile_duration,
-            None,
-        )
-        .await
+        Self::with_root_deadline(pin, class, registry, compile_duration, None).await
     }
     async fn with_root_deadline(
         pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
         class: ResultWindowClass,
         registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-        capacity_config: ResultCapacityConfig,
         compile_duration: Duration,
         root_deadline: Option<Instant>,
     ) -> Self {
@@ -128,7 +116,7 @@ impl Fixture {
         control
             .configure_control_storage(ControlStorageConfig::new(8, &[]))
             .unwrap();
-        control.configure_result_capacity(capacity_config).unwrap();
+
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
@@ -281,16 +269,6 @@ async fn broad_listing_charges_fe_names_until_the_original_observation_retires()
     let window = fixture.window.as_ref().unwrap().retain_alias();
     let schema_bytes = (2 * size_of::<String>() + "a".len() + "b".len()) as u64;
     let table_bytes = (size_of::<String>() + "existing_table".len()) as u64;
-    let occupied = window.payload_capacity_bytes() - schema_bytes + 1;
-    let competing = window.reserve_payload_bytes(occupied).unwrap();
-
-    let error = source.schema_names("catalog", context).await.unwrap_err();
-    assert!(
-        matches!(error, SystemTableError::Provider(error) if error.kind() == ConnectorErrorKind::ResourceExhausted)
-    );
-    assert_eq!(window.retained_payload_bytes(), occupied);
-    drop(competing);
-
     let schemas = source.schema_names("catalog", context).await.unwrap();
     assert_eq!(&*schemas, ["a", "b"]);
     assert_eq!(window.retained_payload_bytes(), schema_bytes);
@@ -300,7 +278,7 @@ async fn broad_listing_charges_fe_names_until_the_original_observation_retires()
         .unwrap();
     assert_eq!(&*tables, ["existing_table"]);
     assert_eq!(window.retained_payload_bytes(), schema_bytes + table_bytes);
-    assert_eq!(provider.calls(), ["namespaces", "namespaces", "tables:a"]);
+    assert_eq!(provider.calls(), ["namespaces", "tables:a"]);
     drop(tables);
     assert_eq!(window.retained_payload_bytes(), schema_bytes);
     drop(schemas);
@@ -474,7 +452,6 @@ async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
             pin,
             class,
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-            ResultCapacityConfig::V1,
             Duration::from_secs(5),
             Some(Instant::now() + Duration::from_secs(1)),
         )

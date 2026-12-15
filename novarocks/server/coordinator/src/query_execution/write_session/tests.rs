@@ -152,7 +152,7 @@ type RecordedQueryRegistration = (
 
 #[derive(Default)]
 pub(crate) struct Recorded {
-    decoded_fragments: usize,
+    pub(crate) decoded_fragments: usize,
     pub(crate) begin: usize,
     begin_async: usize,
     begin_declaration: Option<ConnectorDocumentPublicationDeclaration>,

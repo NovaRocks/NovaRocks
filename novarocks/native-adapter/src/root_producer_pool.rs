@@ -2399,9 +2399,7 @@ mod tests {
             exit.poll(RootExitOwner::Preparation, &pw).unwrap(),
             RootProducerExitStatus::Pending
         );
-        for _ in 0..novarocks_execution_types::result_support::ResultSupportGeometry::V1
-            .root_maximum_root_drivers
-        {
+        for _ in 0..novarocks_execution_types::root_result::MAX_ROOT_DRIVERS {
             assert_eq!(
                 exit.poll(RootExitOwner::Runtime, &rw).unwrap(),
                 RootProducerExitStatus::Pending

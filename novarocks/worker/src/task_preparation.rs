@@ -1026,7 +1026,6 @@ mod host_handoff_tests {
         }
     }
     fn scope() -> TestScope {
-        use crate::control_admission::Dimension;
         use crate::control_runtime::preparation::{
             PREPARATION_STORAGE, PreparationBinding, PreparationCustody,
         };
@@ -1042,7 +1041,7 @@ mod host_handoff_tests {
             TaskId::new(1).unwrap(),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let quota = ResourceVector::new([(Dimension::PreparingTasks.id(), 1)]).unwrap();
+        let quota = ResourceVector::default();
         let ledger = RuntimeLedger::new(quota.clone());
         let generation = Generation::new(1).unwrap();
         let financial_scope = ledger.open_scope_next(None, generation).unwrap();

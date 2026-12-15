@@ -23,8 +23,8 @@ use crate::task_execution::blocking_io::{
 };
 use novarocks_workload_control::joint_admission::{JointProgressDriver, ResponsibilityConfig};
 use novarocks_workload_control::{
-    ControlStorageConfig, PollRoleSourceBacking, ResultCapacityConfig, ResultCapacityHandle,
-    ResultWindowAlias, ResultWindowGrant, RootWork, WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, PollRoleSourceBacking, ResultCapacityHandle, ResultWindowAlias,
+    ResultWindowGrant, RootWork, WorkloadConfig, WorkloadControl,
 };
 
 struct AliasCase {
@@ -90,9 +90,7 @@ async fn actual_last_backing_scope_cut(deadline: Instant) {
         .unwrap();
     control.configure_control_storage(ControlStorageConfig::new(2, &[]).with_process_source_backing(
         PollRoleSourceBacking::from_layouts(&crate::query_execution::backend_execution_adapter::source_cohort::process_source_backing_layouts().unwrap(), &[]).unwrap())).unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))

@@ -29,8 +29,7 @@ use novarocks_sql::compiler::{
     prepare_required_constant,
 };
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
+    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 
 struct Fixture {
@@ -43,9 +42,6 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self::with_capacity(ResultCapacityConfig::V1)
-    }
-    fn with_capacity(config: ResultCapacityConfig) -> Self {
         let compile = SqlCompileControl::unbounded();
         let (interpreter, metadata) = super::test_support::test_product();
         let query = novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
@@ -63,7 +59,7 @@ impl Fixture {
             },
         )
         .unwrap();
-        control.configure_result_capacity(config).unwrap();
+
         control.mark_ready().unwrap();
         let (root, grant) = control
             .root_admission()
@@ -275,10 +271,9 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
 }
 
 #[test]
-fn required_constant_root_capacity_refusal_is_not_invalid_property_data() {
-    let mut capacity = ResultCapacityConfig::V1;
-    capacity.all_objects_bytes[1] = 1;
-    let fixture = Fixture::with_capacity(capacity);
+fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
+    let fixture = Fixture::new();
+    let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate("1 + 2", RequiredConstantTarget::Integer)
         .unwrap_err();
@@ -292,6 +287,7 @@ fn required_constant_root_capacity_refusal_is_not_invalid_property_data() {
             .is_some()
     );
     drop(source);
+    drop(overflow);
     fixture.close();
 }
 
@@ -1024,9 +1020,8 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     drop(error);
     fixture.close();
 
-    let mut capacity = ResultCapacityConfig::V1;
-    capacity.all_objects_bytes[1] = 1;
-    let fixture = Fixture::with_capacity(capacity);
+    let fixture = Fixture::new();
+    let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate_ddl_property("1 + 2", DdlPropertyType::Integer, &control)
         .unwrap_err();
@@ -1046,6 +1041,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     );
     drop(error);
     drop(source);
+    drop(overflow);
     fixture.close();
 }
 

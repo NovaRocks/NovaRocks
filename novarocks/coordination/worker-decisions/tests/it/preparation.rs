@@ -27,7 +27,7 @@ use novarocks_worker_decisions::{
 
 #[test]
 fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_cost() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -101,8 +101,8 @@ fn exact_create_replays_share_one_loader_and_reserve_the_complete_preparation_co
 }
 
 #[test]
-fn installed_and_body_exit_do_not_return_the_preparation_position() {
-    let mut core = core(1);
+fn additional_creations_are_accepted_before_and_after_actual_exit() {
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -126,7 +126,7 @@ fn installed_and_body_exit_do_not_return_the_preparation_position() {
     let settled = loaded(&mut core, &mut port, 2);
     assert!(settled.requests().any(|reply| reply.request.token
         == port.request_token(operation(2))
-        && reply.result == RequestResult::Outcome(OperationOutcome::PreparationBusy)
+        && reply.result == RequestResult::Outcome(OperationOutcome::Accepted)
         && reply.body.matches(reply.result)));
     core.handle(
         at(0),
@@ -147,7 +147,7 @@ fn installed_and_body_exit_do_not_return_the_preparation_position() {
 
 #[test]
 fn expired_creation_replies_release_each_waiter_without_canceling_the_loader() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     core.handle_request(
@@ -234,7 +234,7 @@ fn expired_creation_replies_release_each_waiter_without_canceling_the_loader() {
 
 #[test]
 fn simultaneous_create_waiters_share_one_loader_and_receive_each_reply_in_order() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let mut requests = Vec::new();

@@ -22,7 +22,7 @@ use crate::{
         TrinoErrorSource, TrinoQueryError, query_error_for_entry, query_error_for_query,
         query_error_for_query_with_effect,
     },
-    paging::{AppendOutcome, PageAppendError, PagePipeline, ResultSourceBacking},
+    paging::{AppendOutcome, PageAppendError, PagePipeline},
     request::RequestSessionError,
     settlement::{Disposition, Settlement, SettlementOwner},
 };
@@ -123,7 +123,7 @@ fn command_outcome(query_id: &str, disposition: Disposition) -> Outcome {
 fn failed(error: TrinoQueryError) -> Outcome {
     Outcome {
         settlement: None,
-        replay_budget: None,
+        replay_usage: None,
         error: Some(error),
         disposition: Disposition::Fail,
         effects: SessionEffects::default(),
@@ -296,7 +296,7 @@ pub(crate) async fn run(
                     "Trino statement logical query identity"
                 );
                 let render = schema.schema().client_render().ok_or_else(|| internal(entry.id.as_str(), "stream has no frozen client presentation"))?;
-                initialize(&entry, render, result.result_window_alias().map_err(|_| internal(entry.id.as_str(), "statement result window is absent"))?, ResultSourceBacking::RootSegments, external_effect)?;
+                initialize(&entry, render, result.result_window_alias().map_err(|_| internal(entry.id.as_str(), "statement result window is absent"))?, external_effect)?;
                 schema.complete();
                 loop {
                     if let Some(disposition) = *commands.borrow() { return Err(DriverFailure::ProtocolCommand(disposition)); }
@@ -454,7 +454,7 @@ pub(crate) async fn run(
     publish(
         &entry,
         Outcome {
-            replay_budget: owner.replay_budget(),
+            replay_usage: owner.replay_usage(),
             settlement: Some(Settlement {
                 owner,
                 terminal,
@@ -505,7 +505,6 @@ fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,
     window: novarocks_workload_control::ResultWindowAlias,
-    source: ResultSourceBacking,
     effect: Option<StatementExternalEffectDisposition>,
 ) -> Result<(), TrinoQueryError> {
     let internal = |id: &str, message: &str| internal_with_effect(id, message, effect);
@@ -534,8 +533,7 @@ fn initialize(
             .map_err(|_| resource_error("Column metadata serialization failed"))?,
     );
     drop(projected);
-    let pipeline = PagePipeline::new(window, source, Arc::clone(&entry.progress))
-        .map_err(|_| resource_error("Original result window cannot hold a page"))?;
+    let pipeline = PagePipeline::new(window, Arc::clone(&entry.progress));
     let mut production = entry.production.lock().expect("query pipeline");
     if production
         .columns
@@ -588,11 +586,15 @@ async fn append(
                     }
                     Ok(AppendOutcome::PublishPrefix) => entry.progress.notify_waiters(),
                     Ok(AppendOutcome::WaitForPublished) => {}
-                    Err(PageAppendError::Capacity | PageAppendError::Allocation) => {
+                    Err(error @ (PageAppendError::Capacity | PageAppendError::Allocation)) => {
                         return Err(query_error_for_query(
                             entry.id.as_str(),
                             TrinoErrorSource::RowTooLarge {
-                                message: "Trino row cannot fit its original result window",
+                                message: if matches!(error, PageAppendError::Allocation) {
+                                    "Trino page allocation failed"
+                                } else {
+                                    "Trino row exceeds the encoded row limit"
+                                },
                             },
                         )
                         .into());
@@ -613,7 +615,7 @@ async fn append(
 
 fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposition) {
     entry.prepare_terminal_envelope();
-    let replay_budget = settlement.owner.replay_budget();
+    let replay_usage = settlement.owner.replay_usage();
     entry
         .production
         .lock()
@@ -631,7 +633,7 @@ fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposi
     let (disposition, error) =
         command_receipt(entry.id.as_str(), requested, outcome, actual_reason, effect);
     let mut result = failed(error);
-    result.replay_budget = replay_budget;
+    result.replay_usage = replay_usage;
     result.disposition = disposition;
     publish(entry, result);
 }
@@ -757,17 +759,10 @@ async fn produce_local(
     let mut cursor = local.into_cursor();
     let window = cursor.retain_physical_guard();
     if empty {
-        return initialize(
-            entry,
-            cursor.client_render(),
-            window,
-            ResultSourceBacking::Local,
-            effect,
-        )
-        .map_err(Into::into);
+        return initialize(entry, cursor.client_render(), window, effect).map_err(Into::into);
     }
     let scratch = RootProfileV1::EMIT_BYTES_PER_TURN;
-    let _scratch_receipt = window.reserve_payload_bytes(scratch as u64).map_err(|_| {
+    let _scratch_receipt = window.track_payload_bytes(scratch as u64).map_err(|_| {
         resource_error("Local result window cannot hold the original rendering scratch")
     })?;
     let mut bytes = Vec::new();
@@ -782,13 +777,7 @@ async fn produce_local(
         .into());
     }
     bytes.resize(scratch, 0);
-    initialize(
-        entry,
-        cursor.client_render(),
-        window,
-        ResultSourceBacking::Local,
-        effect,
-    )?;
+    initialize(entry, cursor.client_render(), window, effect)?;
     let mut frontier = ClientRowStreamCursor::new();
     let profile = ClientRowProfile::try_new(
         RootProfileV1::SEGMENT_BYTES,

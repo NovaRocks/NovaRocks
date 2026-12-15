@@ -145,7 +145,7 @@ impl RootWireFixture {
             "admission, Establish and Create are actual paid RPCs, not peer state edits"
         );
         let transport = RpcTaskResultTransport::new(
-            Arc::from([original.loopback.bounded_root_descriptor(backend)]),
+            Arc::from([original.loopback.descriptor(backend)]),
             original.runtime.clone(),
             TaskReadGrace::new(Duration::from_secs(1)),
         )
@@ -233,7 +233,7 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
     let fixture = RootWireFixture::with_root_reply_gate(None, true).await;
     let backend = fixture.root.worker_process_id();
     let client = crate::rpc::transport::Client::for_backend(
-        fixture.original.loopback.bounded_root_descriptor(backend),
+        fixture.original.loopback.descriptor(backend),
         fixture.original.runtime.clone(),
     );
     let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(

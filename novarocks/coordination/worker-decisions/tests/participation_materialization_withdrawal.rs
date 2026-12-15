@@ -87,8 +87,6 @@ fn core() -> ParticipationCore {
             elected_at: at(0),
         },
         ParticipationConfig {
-            max_preparing: 2,
-            max_task_bytes: 1024,
             step_budget: ParticipationCore::MAX_STEP_WORK,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: Duration::from_millis(100),

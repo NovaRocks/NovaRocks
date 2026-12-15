@@ -2533,8 +2533,7 @@ mod partition_planning_tests {
         StateStoreReadExecution,
     };
     use novarocks_workload_control::{
-        ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
+        ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
         joint_admission::{JointProgress, ResponsibilityConfig},
     };
     use std::{
@@ -2663,9 +2662,7 @@ mod partition_planning_tests {
         control
             .configure_control_storage(ControlStorageConfig::new(8, &[]))
             .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),

@@ -667,17 +667,10 @@ impl MetadataIoAdmission {
         if !initial_dependencies.contains(&SharedDependency::LocalHost) {
             initial_dependencies.push(SharedDependency::LocalHost);
         }
-        let capacity =
-            novarocks_query::admitted_query_context::QueryResultCapacityBinding::from_root_owner(
-                owner,
-            )?;
-        let configured_bytes = NonZeroU64::new(capacity.window_alias().payload_capacity_bytes())
-            .ok_or(WorkError::NotReady)?;
-        // Carry the original configured payload budget and fixed Body
-        // responsibility declaration. Source/header/F storage remains with
-        // the original per-root process backing, not another allocation quota.
-        // Actual result allocations still require their original byte receipt.
+        // Start with the actual local Body. Provider requests carry their own
+        // observed growth and do not inherit a process result quota.
         let body_bytes = Self::body_metadata_bytes()?;
+        let configured_bytes = NonZeroU64::new(body_bytes).ok_or(WorkError::ArithmeticOverflow)?;
         Self::from_original_facts(
             owner.scope(),
             initial_dependencies,
@@ -2157,7 +2150,7 @@ impl ConnectorIoAdmissionPort for MetadataIoAdmission {
         let root = window.root_scope();
         root.check().map_err(metadata_source_error)?;
         let bytes = window
-            .reserve_payload_bytes(bytes)
+            .track_payload_bytes(bytes)
             .map_err(metadata_source_error)?;
         Ok(Box::new(MetadataBacking {
             bytes,
@@ -2214,7 +2207,6 @@ mod original_governor_tests {
     use super::fixtures::{drive_original, original_governor};
     use super::*;
     use novarocks_connector_api::connector::ConnectorIoPermit;
-    use novarocks_workload_control::ResultCapacityConfig;
     use std::{
         num::NonZeroUsize,
         sync::atomic::{AtomicUsize, Ordering},
@@ -2776,7 +2768,7 @@ mod original_governor_tests {
                 .window_alias()
                 .shares_capacity_with(&captured.window_alias())
         );
-        let held = captured.window_alias().reserve_payload_bytes(64).unwrap();
+        let held = captured.window_alias().track_payload_bytes(64).unwrap();
         let data = vec![0u8; 64];
         assert_eq!(original.window_alias().retained_payload_bytes(), 64);
         {
@@ -2913,9 +2905,7 @@ mod original_governor_tests {
         // Borrow exactly the same API as Statistics ReadOriginalCheck BEFORE
         // either prospective request; no fresh alias can conceal a stale cap.
         let original = source.root_capacity().unwrap();
-        original.window_alias().check_backing_total(128).unwrap();
-        let actual_budget = ResultCapacityConfig::V1.all_objects_bytes[2];
-        let held = original.window_alias().reserve_payload_bytes(64).unwrap();
+        let held = original.window_alias().track_payload_bytes(64).unwrap();
         let recorded = || {
             source
                 .original
@@ -2932,10 +2922,7 @@ mod original_governor_tests {
         for required in [768, 1536] {
             let before = recorded();
             assert!(before < required);
-            original
-                .window_alias()
-                .check_backing_total(required)
-                .unwrap();
+
             let mut request = Box::pin(
                 source
                     .request_owned(NonZeroU64::new(required).unwrap())
@@ -2959,16 +2946,16 @@ mod original_governor_tests {
                 }
             }
             let permit = permit.expect("same original Root positive growth installed");
-            original
+
+            let actual = original
                 .window_alias()
-                .check_backing_total(required)
+                .track_payload_bytes(required)
                 .unwrap();
-            assert!(
-                original
-                    .window_alias()
-                    .check_backing_total(actual_budget + 1)
-                    .is_err()
+            assert_eq!(
+                original.window_alias().retained_payload_bytes(),
+                64 + required
             );
+            drop(actual);
             assert!(recorded() >= required);
             assert_eq!(original.window_alias().retained_payload_bytes(), 64);
             drop((request, permit));
@@ -3091,7 +3078,6 @@ mod original_governor_tests {
             768,
             "keep the admitted Provider peak, not only the pre-stage 128 bytes"
         );
-        alias.check_backing_total(768).unwrap();
         assert!(
             source
                 .retire_unaccepted_formation_in(&mut formation)

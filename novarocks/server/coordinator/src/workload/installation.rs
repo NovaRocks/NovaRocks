@@ -24,14 +24,12 @@ use novarocks_workload_control::{ControlStorageConfig, ResponsibilityConfig, Wor
 pub struct CoordinatorWorkloadCapacityProfile {
     pub(super) inputs: CoordinatorCapacityInputs,
     pub(super) workload: WorkloadConfig,
-    pub(super) result: Option<novarocks_workload_control::ResultCapacityConfig>,
     pub(super) transport_budget: Option<novarocks_native_adapter::CoordinatorTaskTransportBudget>,
 }
 impl CoordinatorWorkloadCapacityProfile {
     pub(super) fn from_configuration(
         inputs: CoordinatorCapacityInputs,
         workload: &WorkloadConfig,
-        result: Option<novarocks_workload_control::ResultCapacityConfig>,
         transport_budget: Option<novarocks_native_adapter::CoordinatorTaskTransportBudget>,
     ) -> Result<Self, WorkError> {
         workload.validate()?;
@@ -39,7 +37,6 @@ impl CoordinatorWorkloadCapacityProfile {
         Ok(Self {
             inputs,
             workload: workload.clone(),
-            result,
             transport_budget,
         })
     }
@@ -87,17 +84,10 @@ impl CoordinatorWorkloadCapacityProfile {
     pub(crate) fn capture_sources(
         &self,
         workload: &WorkloadConfig,
-        result: CoordinatorResultCapacityProfile,
         cpu: &InternalResultCpu,
     ) -> Result<CoordinatorCapacitySources, WorkError> {
         self.validate_pool_declarations(workload, cpu.configured_capacity())?;
-        if self
-            .result
-            .is_some_and(|expected| expected != result.declared())
-        {
-            return Err(WorkError::Conflict);
-        }
-        self.inputs.capture_sources(workload, result, cpu)
+        self.inputs.capture_sources(workload, cpu)
     }
     pub(crate) fn install(
         &self,
@@ -106,12 +96,6 @@ impl CoordinatorWorkloadCapacityProfile {
     ) -> Result<(JointAdmissionHandle, JointProgressDriver), WorkError> {
         self.inputs
             .validate_pool_declarations(&self.workload, sources.cpu_capacity)?;
-        if self
-            .result
-            .is_some_and(|expected| expected != sources.result)
-        {
-            return Err(WorkError::Conflict);
-        }
         #[cfg(not(test))]
         if sources.rpc.is_none() {
             return Err(WorkError::NotReady);
@@ -179,7 +163,6 @@ pub(crate) fn original_owner_test_profile(
     CoordinatorWorkloadCapacityProfile::from_configuration(
         CoordinatorCapacityInputs::try_new(policy, blocking).unwrap(),
         &workload,
-        None,
         None,
     )
     .unwrap()

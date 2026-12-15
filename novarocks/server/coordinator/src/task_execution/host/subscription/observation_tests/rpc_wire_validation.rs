@@ -404,10 +404,8 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
     start.plan.graph.tasks = [(identity.task_id(), task)].into();
     start.plan.graph.stages = [(identity.stage_id(), Box::<[_]>::from([identity]))].into();
     let epoch = *start.plan.admission_epochs.values().next().unwrap();
-    let positions = *start.plan.preparation_positions.values().next().unwrap();
     let material = *start.plan.establish_material.values().next().unwrap();
     start.plan.admission_epochs = [(identity.worker_process_id(), epoch)].into();
-    start.plan.preparation_positions = [(identity.worker_process_id(), positions)].into();
     start.plan.establish_material = [(original.participation, material)].into();
     start.activation.identity =
         AttemptActivationIdentity::from_parts(92, identity.query_execution_id(), 1);

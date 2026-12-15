@@ -29,7 +29,6 @@ use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, CatalogManifestProgress,
     CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
-    result_support::ResultSupportGeometry,
 };
 use novarocks_rpc_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
@@ -43,32 +42,17 @@ use crate::rpc::data_runtime::CoordinatorDataRuntime;
 
 #[derive(Clone, Copy)]
 pub(super) struct CatalogManifestFetchLimits {
-    concurrent_targets: NonZeroUsize,
     response_bytes: NonZeroUsize,
 }
 
 impl CatalogManifestFetchLimits {
     pub(super) fn from_runtime(runtime: &CoordinatorDataRuntime) -> Result<Self, String> {
-        let geometry = ResultSupportGeometry::V1;
-        // Use one outstanding page per supported live process and keep each
-        // encoded response within the original non-root wire backing. The
-        // configured Tonic control limit may be more restrictive.
-        let concurrent_targets = usize::try_from(geometry.transport_maximum_live_workers)
-            .ok()
-            .and_then(NonZeroUsize::new)
-            .ok_or("invalid catalog manifest concurrency")?;
-        let response_bytes = usize::try_from(geometry.transport_nonroot_wire_logical_bytes)
-            .ok()
-            .and_then(|geometry| {
-                NonZeroUsize::new(
-                    geometry.min(runtime.task_message_limits().control_response_max_bytes),
-                )
-            })
-            .ok_or("invalid catalog manifest page response budget")?;
-        Ok(Self {
-            concurrent_targets,
-            response_bytes,
-        })
+        let response_bytes = NonZeroUsize::new(
+            novarocks_execution_types::result_support::NONROOT_WIRE_LOGICAL_BYTES
+                .min(runtime.task_message_limits().control_response_max_bytes),
+        )
+        .ok_or("invalid catalog manifest page response budget")?;
+        Ok(Self { response_bytes })
     }
 }
 
@@ -133,7 +117,6 @@ impl ClusterWorkerService {
                         !active.contains_key(source.endpoint.rpc_endpoint())
                             && !failed.contains(&(source.registration_id, source.process_id))
                     })
-                    .take(limits.concurrent_targets.get() - active.len())
                     .collect::<Vec<_>>()
             });
 

@@ -58,9 +58,7 @@ fn fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
     control.configure_control_storage(storage).unwrap();
     // The canonical production fixture creates actual RootStage computations.
     // Install their original result owner, independently of responsibility rows.
-    control
-        .configure_result_capacity(crate::ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     (control, handle, driver)
 }

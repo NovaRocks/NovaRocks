@@ -72,7 +72,7 @@ impl Drop for OriginalFailure {
 
 #[test]
 fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake() {
-    let mut f = Fixture::with_policy_byte_limits(100);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let loading = f.run(

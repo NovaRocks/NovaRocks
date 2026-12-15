@@ -32,19 +32,20 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::watch,
     task::JoinSet,
 };
 use tower::ServiceExt;
 
 pub(crate) async fn serve(
-    listener: TcpListener,
+    listener: impl Into<novarocks_transport_io::accept::TcpAcceptor>,
     router: Router,
     mut shutdown: watch::Receiver<bool>,
     observation: TrinoProtocolObservation,
 ) -> io::Result<()> {
     let (stop, stopped) = watch::channel(false);
+    let mut listener = listener.into();
     let mut connections = JoinSet::new();
     let mut result = Ok(());
     loop {
@@ -52,7 +53,7 @@ pub(crate) async fn serve(
             break;
         }
         tokio::select! {
-            accepted = listener.accept() => {
+            accepted = listener.accept("Trino HTTP") => {
                 match accepted {
                     Ok((socket, peer)) => {
                         let router = router.clone();
@@ -213,6 +214,7 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     #[tokio::test]
     async fn blocked_tcp_write_exits_without_waiting_for_another_body_poll() {
         static CHUNK: [u8; 32768] = [b'x'; 32768];
@@ -365,5 +367,74 @@ mod tests {
                 .unwrap(),
             ConnectionExit::Complete
         ));
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test(start_paused = true)]
+    async fn descriptor_exhaustion_only_pauses_accept_and_shutdown_interrupts_backoff() {
+        use novarocks_transport_io::accept::testkit::{drive_io, exhausted};
+        use std::sync::atomic::Ordering;
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::watch;
+        use tokio::time::{Duration, Instant, advance};
+
+        async fn request(mut socket: TcpStream) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            socket
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert!(response.ends_with("ready"));
+        }
+        for recover in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let first = TcpStream::connect(address).await.unwrap();
+            let (listener, attempts) = exhausted(listener, 66);
+            let (stop, shutdown) = watch::channel(false);
+            let serving = tokio::spawn(serve(
+                listener,
+                axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
+                shutdown,
+                TrinoProtocolObservation::new().unwrap(),
+            ));
+            drive_io(request(first)).await;
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            if recover {
+                let second = drive_io(TcpStream::connect(address)).await.unwrap();
+                for expected in 1..=66 {
+                    advance(Duration::from_millis(99)).await;
+                    tokio::task::yield_now().await;
+                    assert_eq!(attempts.load(Ordering::SeqCst), expected);
+                    advance(Duration::from_millis(1)).await;
+                    tokio::task::yield_now().await;
+                }
+                drive_io(request(second)).await;
+            }
+            let now = Instant::now();
+            stop.send(true).unwrap();
+            drive_io(serving).await.unwrap().unwrap();
+            assert_eq!(Instant::now(), now);
+            TcpListener::bind(address).await.unwrap();
+        }
+    }
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_accept_error_retains_listener_policy() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = novarocks_transport_io::accept::testkit::broken(listener);
+        let (_stop, shutdown) = tokio::sync::watch::channel(false);
+        let error = serve(
+            listener,
+            axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
+            shutdown,
+            TrinoProtocolObservation::new().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 }

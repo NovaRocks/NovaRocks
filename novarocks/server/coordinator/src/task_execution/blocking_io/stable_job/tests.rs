@@ -688,9 +688,7 @@ fn admitted_provider_work_refuses_foreign_window_and_scope_record_saturation() {
     )
     .unwrap()
     .owner;
-    control
-        .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     let (root, window) = control
         .root_admission()

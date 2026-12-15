@@ -231,9 +231,7 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
         })
         .unwrap()
         .owner;
-        let capacity = control
-            .configure_result_capacity(crate::ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .begin_query_root(WorkRequest::new(WorkClass::Query))

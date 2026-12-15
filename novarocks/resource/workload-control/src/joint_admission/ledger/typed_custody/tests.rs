@@ -57,9 +57,7 @@ fn fixture_with_optional_closed_factory(
     });
     let (handle, driver) = control.configure_responsibility(config).unwrap();
     control.configure_control_storage(storage).unwrap();
-    control
-        .configure_result_capacity(crate::ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     (control, handle, driver, binding)
 }

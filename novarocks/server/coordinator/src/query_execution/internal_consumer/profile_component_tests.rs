@@ -226,9 +226,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use novarocks_coordination_types::MonotonicClock;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    };
+    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     let probe = Arc::new(FinalInfoProbe::default());
     let (release, gate) = tokio::sync::oneshot::channel();
     let transport: Arc<dyn TaskResultTransport> = Arc::new(HeldOriginalFinalInfo {
@@ -237,8 +235,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     });
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // These are the original first-two fixture budgets, not defaults and not
     // the independent pumps diagnostic case's 10ms/60s policy.
@@ -259,7 +256,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         &data,
         descriptor,
         history,
-        ResultCapacityConfig::V1,
         None,
         diagnostic_budget,
         remote_budget,
@@ -570,13 +566,10 @@ impl IndependentProfileSource {
         };
         use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
         use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-        use novarocks_workload_control::{
-            ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        };
+        use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
-        let descriptor =
-            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
         let PreparedOriginalRecipeProcess {
             mut fixture,
@@ -593,7 +586,6 @@ impl IndependentProfileSource {
             &data,
             descriptor,
             history,
-            ResultCapacityConfig::V1,
             None,
             namespace,
             (Duration::from_secs(1), Duration::from_secs(5)),

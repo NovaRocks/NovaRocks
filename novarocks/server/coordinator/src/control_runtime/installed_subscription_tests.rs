@@ -141,8 +141,7 @@ async fn run_original_recipe_shape(
     let wait = Duration::from_secs(5);
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let OriginalFixture {
         mut fixture,
@@ -1130,8 +1129,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
         tokio::runtime::Handle::current(),
     ));
     let peer = std::mem::ManuallyDrop::new(Loopback::start().await);
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // Keep this WHOLE same original fixture, including the original Work and
     // joins. Neither a test assertion nor Source exit retires its Backend UNKNOWN.

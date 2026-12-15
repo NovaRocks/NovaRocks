@@ -15,9 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed result-owner capabilities. A position covers one complete declared
-//! backing envelope; it does not reserve allocator bytes or imply reclamation.
-//! Product admission commits this grant together with the computation permit.
+//! Live result data follows its original statement. A data reference cannot
+//! grant a place in the resource group or authorize a new execution.
 
 use crate::{
     WorkError, WorkId, WorkScope, WorkloadControl,
@@ -29,8 +28,8 @@ use std::sync::{
 };
 
 pub(crate) mod retained_bytes;
-use retained_bytes::{ProcessReplayBytes, RetainedBytes};
-pub use retained_bytes::{ResultPayloadBytes, ResultReplayBudget, ResultReplayBytes};
+use retained_bytes::RetainedBytes;
+pub use retained_bytes::{ResponseBytes, ResultPayloadBytes, ResultReplayBytes, ResultReplayUsage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResultWindowClass {
@@ -55,84 +54,17 @@ impl ResultWindowClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ResultCapacityConfig {
-    pub client_compute_positions: usize,
-    pub client_short_tail_positions: usize,
-    pub supported_cancel_burst: u64,
-    pub sustained_cancels_per_second: u64,
-    pub short_tail_exit_millis: u64,
-    pub positions: [usize; 4],
-    pub all_objects_bytes: [u64; 4],
-}
-impl ResultCapacityConfig {
-    pub const V1: Self = Self {
-        client_compute_positions: 256,
-        client_short_tail_positions: 64,
-        supported_cancel_burst: 32,
-        sustained_cancels_per_second: 16,
-        short_tail_exit_millis: 2000,
-        positions: [320, 16, 4, 64],
-        all_objects_bytes: [
-            8 * 1024 * 1024,
-            96 * 1024 * 1024,
-            1024 * 1024 * 1024,
-            8 * 1024 * 1024,
-        ],
-    };
-    pub fn validate(self) -> Result<Self, WorkError> {
-        let tail = self
-            .sustained_cancels_per_second
-            .checked_mul(self.short_tail_exit_millis)
-            .and_then(|value| value.checked_add(999))
-            .map(|value| value / 1000)
-            .and_then(|value| value.checked_add(self.supported_cancel_burst))
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        let full = self
-            .client_compute_positions
-            .checked_add(self.client_short_tail_positions)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        if self.client_compute_positions == 0
-            || self.short_tail_exit_millis == 0
-            || tail > self.client_short_tail_positions as u64
-            || full > self.positions[0]
-        {
-            return Err(WorkError::InvalidConfig(
-                "client result computation and short-tail capacity",
-            ));
-        }
-        // Positions count actual holders; each holder or Internal Root uses
-        // its own byte budget. No product of these declarations is reserved.
-        for (positions, bytes) in self.positions.into_iter().zip(self.all_objects_bytes) {
-            if positions == 0 || bytes == 0 {
-                return Err(WorkError::InvalidConfig("result owner capacity"));
-            }
-        }
-        self.replay_capacity_bytes()?;
-        Ok(self)
-    }
-
-    /// Derive the detached replay ceiling from the existing result geometry.
-    /// Complete positions still govern active results and are reusable while
-    /// terminal pages hold paid replay backing.
-    fn replay_capacity_bytes(self) -> Result<u128, WorkError> {
-        self.positions
-            .into_iter()
-            .zip(self.all_objects_bytes)
-            .try_fold(0_u128, |total, (positions, bytes)| {
-                let class = (positions as u128)
-                    .checked_mul(u128::from(bytes))
-                    .ok_or(WorkError::ArithmeticOverflow)?;
-                total
-                    .checked_add(class)
-                    .ok_or(WorkError::ArithmeticOverflow)
-            })
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ResultCapacitySnapshot {
+    /// Actual live holders by class. Byte observations are shared by the
+    /// original statement, including delegated work and immutable replies.
     pub held_positions: [usize; 4],
+    pub retained_bytes: u64,
+    pub peak_retained_bytes: u64,
+    /// Buffers, system snapshots, internal data, immutable pages and socket
+    /// responses. The last two measure wire references and can overlap.
+    pub current_bytes: [u64; 5],
+    pub peak_bytes: [u64; 5],
 }
 
 #[derive(Clone)]
@@ -140,44 +72,19 @@ pub struct ResultCapacityHandle {
     inner: Arc<Inner>,
 }
 impl WorkloadControl {
-    /// Host composition installs the complete profile once, before readiness.
-    /// Existing callers remain unsupported until they explicitly install it.
-    pub fn configure_result_capacity(
-        &self,
-        config: ResultCapacityConfig,
-    ) -> Result<ResultCapacityHandle, WorkError> {
-        let config = config.validate()?;
-        if self.inner.config.query_concurrency_limit > config.client_compute_positions {
-            return Err(WorkError::InvalidConfig(
-                "result capacity does not cover computation admission",
-            ));
+    pub fn result_handles(&self) -> ResultCapacityHandle {
+        ResultCapacityHandle {
+            inner: self.inner.clone(),
         }
-        let replay_bytes = Arc::new(ProcessReplayBytes::new(config.replay_capacity_bytes()?));
-        self.inner.update(|state| {
-            if state.ready
-                || state.root_admission_is_closed()
-                || !state.nodes.is_empty()
-                || state.result_capacity.is_some()
-            {
-                return Err(WorkError::Conflict);
-            }
-            state.result_capacity = Some(config);
-            state.result_replay_bytes = Some(replay_bytes);
-            Ok(ResultCapacityHandle {
-                inner: Arc::clone(&self.inner),
-            })
-        })
     }
 }
 impl ResultCapacityHandle {
     pub fn snapshot(&self) -> ResultCapacitySnapshot {
-        self.inner.state.lock().unwrap().result_windows
+        let state = self.inner.state.lock().unwrap();
+        state.result_usage.snapshot(state.result_windows)
     }
 
-    /// Nonblocking complete-position acquisition. Queue admission invokes the
-    /// same reservation operation under its one authority transaction. A
-    /// Closing grant may only be requested after an accepted cancellation or
-    /// originating failure cut; it must never host a normal slow response.
+    /// Bind an original data holder without changing execution admission.
     pub fn try_acquire(
         &self,
         scope: &WorkScope,
@@ -219,11 +126,16 @@ impl ResultCapacityHandle {
 }
 
 impl WorkScope {
-    /// Access this scope's original installed host capacity. This never creates a
-    /// fallback pool or changes the admission geometry.
     pub fn result_capacity(&self) -> Result<ResultCapacityHandle, WorkError> {
-        if self.inner.state.lock().unwrap().result_capacity.is_none() {
-            return Err(WorkError::NotReady);
+        if !self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .nodes
+            .contains_key(&self.id)
+        {
+            return Err(WorkError::Released);
         }
         Ok(ResultCapacityHandle {
             inner: Arc::clone(&self.inner),
@@ -247,33 +159,16 @@ pub(crate) fn reserve_window(
     if class != ResultWindowClass::Closing {
         node.check(&state.cancellations)?;
     }
-    let all_objects_bytes = count_window(state, scope.id, class)?;
-    Ok(adopt_window(state, scope, class, all_objects_bytes))
+    count_window(state, scope.id, class)?;
+    Ok(adopt_window(state, scope, class))
 }
 
-/// Whether one more complete position of `class` fits right now.
-pub(crate) fn window_room(
-    capacity: &Option<ResultCapacityConfig>,
-    held: &ResultCapacitySnapshot,
-    class: ResultWindowClass,
-) -> bool {
-    capacity
-        .is_some_and(|config| held.held_positions[class.index()] < config.positions[class.index()])
-}
-
-/// Count one complete position for `scope` under the authority transaction and
-/// return its all-objects envelope. The caller turns the counted position into
-/// exactly one grant, or gives it back with [`uncount_window`].
 pub(crate) fn count_window(
     state: &mut State,
     scope: WorkId,
     class: ResultWindowClass,
-) -> Result<u64, WorkError> {
-    let config = state.result_capacity.ok_or(WorkError::NotReady)?;
+) -> Result<(), WorkError> {
     let index = class.index();
-    if state.result_windows.held_positions[index] >= config.positions[index] {
-        return Err(WorkError::Capacity("complete result window"));
-    }
     let node = state.nodes.get_mut(&scope).ok_or(WorkError::Released)?;
     node.resource_holders = node
         .resource_holders
@@ -281,10 +176,10 @@ pub(crate) fn count_window(
         .ok_or(WorkError::ArithmeticOverflow)?;
     node.result_windows.held_positions[index] += 1;
     state.result_windows.held_positions[index] += 1;
-    Ok(config.all_objects_bytes[index])
+    Ok(())
 }
 
-/// Give back a counted position that never became a grant.
+/// Retire the data holder on last exit.
 pub(crate) fn uncount_window(state: &mut State, scope: WorkId, class: ResultWindowClass) {
     state.result_windows.held_positions[class.index()] -= 1;
     let node = state
@@ -295,19 +190,17 @@ pub(crate) fn uncount_window(state: &mut State, scope: WorkId, class: ResultWind
     node.result_windows.held_positions[class.index()] -= 1;
 }
 
-/// The unique grant for a position already counted for `scope`.
+/// Bind data observations to the statement that owns this scope.
 pub(crate) fn adopt_window(
     state: &State,
     scope: &WorkScope,
     class: ResultWindowClass,
-    all_objects_bytes: u64,
 ) -> ResultWindowGrant {
     ResultWindowGrant {
         holder: Arc::new(WindowHolder {
             scope: scope.clone(),
             class,
-            all_objects_bytes,
-            retained_bytes: Arc::new(RetainedBytes::new(all_objects_bytes, state)),
+            retained_bytes: Arc::new(RetainedBytes::new(scope.id, state)),
             computation: Arc::new(ClientComputationPosition::default()),
         }),
         closing_cut: None,
@@ -369,7 +262,6 @@ pub(crate) struct WindowHolder {
     retained_bytes: Arc<RetainedBytes>,
     scope: WorkScope,
     class: ResultWindowClass,
-    all_objects_bytes: u64,
 }
 impl Drop for WindowHolder {
     fn drop(&mut self) {
@@ -411,19 +303,6 @@ impl ResultWindowGrant {
     pub fn is_for_scope(&self, scope: &WorkScope) -> bool {
         self.holder.scope.id == scope.id && Arc::ptr_eq(&self.holder.scope.inner, &scope.inner)
     }
-    pub fn all_objects_bytes(&self) -> u64 {
-        self.holder.all_objects_bytes
-    }
-    pub fn check_backing_total(&self, simultaneously_live_bytes: u64) -> Result<(), WorkError> {
-        if simultaneously_live_bytes > self.all_objects_bytes() {
-            Err(WorkError::Capacity("result backing envelope"))
-        } else {
-            Ok(())
-        }
-    }
-    /// Transfer/copy only after checking all simultaneously live backing
-    /// capacities, including old + new. This guard covers the original grant
-    /// and keeps its position live until the last physical alias exits.
     pub fn retain_alias(&self) -> ResultWindowAlias {
         ResultWindowAlias {
             backing: AliasBacking::Window {
@@ -541,15 +420,11 @@ impl RpcCapacityFence {
     }
 }
 fn internal_root_budget(state: &mut State, root: WorkId) -> Result<Arc<RetainedBytes>, WorkError> {
-    let limit = state
-        .result_capacity
-        .ok_or(WorkError::NotReady)?
-        .all_objects_bytes[ResultWindowClass::Internal.index()];
     let node = state.nodes.get(&root).ok_or(WorkError::Released)?;
     Ok(match node.internal_result_bytes.upgrade() {
         Some(budget) => budget,
         None => {
-            let budget = Arc::new(RetainedBytes::new(limit, state));
+            let budget = Arc::new(RetainedBytes::new(root, state));
             let node = state.nodes.get_mut(&root).expect("checked original Root");
             node.internal_result_bytes = Arc::downgrade(&budget);
             budget
@@ -836,22 +711,6 @@ impl ResultWindowAlias {
         *client_computation = Some(binding.computation_identity());
         *manifest = Some((binding, retained));
         Ok(alias)
-    }
-    /// Observe the exact admitted window envelope. This grants no additional capacity.
-    pub fn all_objects_bytes(&self) -> Result<u64, WorkError> {
-        match &self.backing {
-            AliasBacking::Window { holder, .. } => Ok(holder.all_objects_bytes),
-            _ => Err(WorkError::Conflict),
-        }
-    }
-    /// Read the SAME original Client envelope, never a guessed peak constant.
-    pub fn client_all_objects_bytes(&self) -> Result<u64, WorkError> {
-        match &self.backing {
-            AliasBacking::Window { holder, .. } if holder.class == ResultWindowClass::Client => {
-                Ok(holder.all_objects_bytes)
-            }
-            _ => Err(WorkError::Conflict),
-        }
     }
     /// Borrow the exact positive-grant-derived capability carried by this
     /// original alias. Plain payload/retention constructors cannot mint one.
@@ -1142,24 +1001,6 @@ impl ResultWindowAlias {
             }
         }
     }
-    pub fn check_backing_total(&self, simultaneously_live_bytes: u64) -> Result<(), WorkError> {
-        match &self.backing {
-            AliasBacking::Window { holder, .. }
-                if simultaneously_live_bytes > holder.all_objects_bytes =>
-            {
-                Err(WorkError::Capacity("result backing envelope"))
-            }
-            AliasBacking::Window { .. } => Ok(()),
-            AliasBacking::InternalRoot { budget, .. }
-            | AliasBacking::RootRetention { budget, .. } => {
-                if simultaneously_live_bytes > budget.limit() {
-                    Err(WorkError::Capacity("result backing envelope"))
-                } else {
-                    Ok(())
-                }
-            }
-        }
-    }
 }
 // Existing callers still have an infallible Clone contract. Typed Internal
 // producers use try_clone; overflow preserves the original pin then fails fast.
@@ -1181,16 +1022,7 @@ mod tests {
         })
         .unwrap()
         .owner;
-        let handle = control
-            .configure_result_capacity(ResultCapacityConfig {
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                positions: [1; 4],
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let handle = control.result_handles();
         assert!(matches!(control.resources(), Err(WorkError::NotReady)));
         assert_eq!(control.snapshot().resource_limit_bytes, None);
         control.mark_ready().unwrap();
@@ -1238,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn nonqueued_root_window_refusal_is_atomic_and_aliases_keep_the_root() {
+    fn nonqueued_aliases_keep_the_root_without_blocking_other_results() {
         let (control, capacity) = control();
         let admission = control.root_admission();
         let (root, window) = admission
@@ -1248,20 +1080,6 @@ mod tests {
             )
             .unwrap();
         let alias = window.retain_alias();
-        let before = control.snapshot();
-        assert!(matches!(
-            admission.try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local
-            ),
-            Err(WorkError::Capacity("complete result window"))
-        ));
-        assert_eq!(
-            control.snapshot().root_responsibilities,
-            before.root_responsibilities
-        );
-        assert_eq!(control.snapshot().businesses, before.businesses);
-        assert_eq!(control.inner.state.lock().unwrap().nodes.len(), 1);
         root.owner.complete();
         root.business.release();
         drop(window);
@@ -1284,21 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn nonqueued_root_rejects_unconfigured_or_closing_window_without_work() {
-        let unconfigured = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        unconfigured.mark_ready().unwrap();
-        assert!(matches!(
-            unconfigured.root_admission().try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local
-            ),
-            Err(WorkError::NotReady)
-        ));
-        assert_eq!(unconfigured.snapshot().root_responsibilities, 0);
-        assert_eq!(unconfigured.snapshot().businesses, 0);
-        assert!(unconfigured.inner.state.lock().unwrap().nodes.is_empty());
+    fn nonqueued_root_rejects_closing_or_query_class_without_work() {
         let (control, capacity) = control();
         assert!(matches!(
             control.root_admission().try_begin_root_with_result(
@@ -1520,19 +1324,6 @@ mod tests {
             Some(ResultClosingCut::AcceptedCancellation)
         );
         assert!(closing.is_for_scope(&scope));
-        assert!(
-            closing
-                .check_backing_total(closing.all_objects_bytes())
-                .is_ok()
-        );
-        assert!(matches!(
-            closing.check_backing_total(closing.all_objects_bytes() + 1),
-            Err(WorkError::Capacity("result backing envelope"))
-        ));
-        assert!(matches!(
-            capacity.try_acquire_closing(&scope, ResultClosingCut::AcceptedCancellation),
-            Err(WorkError::Capacity("complete result window"))
-        ));
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 0, 1]);
 
         let alias = closing.retain_alias();
@@ -1542,10 +1333,6 @@ mod tests {
         assert_eq!(control.snapshot().businesses, 0);
         assert_eq!(control.snapshot().root_responsibilities, 1);
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 0, 1]);
-        assert!(matches!(
-            capacity.try_acquire_closing(&scope, ResultClosingCut::AcceptedCancellation),
-            Err(WorkError::Capacity("complete result window"))
-        ));
         drop(alias);
         assert_eq!(control.snapshot().root_responsibilities, 0);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
@@ -1574,10 +1361,6 @@ mod tests {
         assert!(matches!(
             capacity.try_acquire_closing(&scope, ResultClosingCut::AcceptedCancellation),
             Err(WorkError::Conflict)
-        ));
-        assert!(matches!(
-            capacity.try_acquire_closing(&scope, ResultClosingCut::OriginatingFailure),
-            Err(WorkError::Capacity("complete result window"))
         ));
         root.owner.complete();
         root.business.release();
@@ -1631,14 +1414,20 @@ mod tests {
         let window = capacity
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap();
-        assert!(window.check_backing_total(8 * 1024 * 1024 + 1).is_err());
+        assert!(
+            window
+                .retain_alias()
+                .track_payload_bytes(8 * 1024 * 1024 + 1)
+                .is_ok()
+        );
         let alias = window.retain_alias();
         drop(window);
-        assert!(
-            capacity
-                .try_acquire(&scope, ResultWindowClass::Client)
-                .is_err()
-        );
+        let second = capacity
+            .try_acquire(&scope, ResultWindowClass::Client)
+            .unwrap();
+        assert_eq!(capacity.snapshot().held_positions, [2, 0, 0, 0]);
+        drop(second);
+        assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
         // A separate protocol closing position does not borrow the ordinary
         // window; its release cannot settle the fetch/transport alias.
         assert!(
@@ -1670,24 +1459,14 @@ mod tests {
         drop(alias);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }
-    /// Two query permits but one Client window, so the window decides.
-    fn window_bound_control() -> (WorkloadControl, ResultCapacityHandle) {
+    fn two_permit_control() -> (WorkloadControl, ResultCapacityHandle) {
         let control = WorkloadControl::try_new_counted(WorkloadConfig {
             query_concurrency_limit: 2,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let handle = control
-            .configure_result_capacity(ResultCapacityConfig {
-                client_compute_positions: 2,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                positions: [2, 1, 1, 1],
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let handle = control.result_handles();
         assert!(matches!(control.resources(), Err(WorkError::NotReady)));
         assert_eq!(control.snapshot().resource_limit_bytes, None);
         control.mark_ready().unwrap();
@@ -1703,8 +1482,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn permit_and_window_are_one_dequeue_transaction() {
-        let (control, capacity) = window_bound_control();
+    async fn only_the_running_group_limits_dequeue_while_old_data_is_still_live() {
+        let (control, capacity) = two_permit_control();
         let first = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1714,7 +1493,6 @@ mod tests {
         let other = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        // Another owner already holds one of the two Client windows.
         let held = capacity
             .try_acquire(&other.owner.scope(), ResultWindowClass::Client)
             .unwrap();
@@ -1729,31 +1507,25 @@ mod tests {
         assert!(window.is_for_scope(&first.owner.scope()));
         assert_eq!(capacity.snapshot().held_positions, [2, 0, 0, 0]);
         assert_eq!(admitted_queries(&control), 1);
-        // A permit is free but no Client window is: the second query waits
-        // without taking its permit.
-        let mut waiting = second
+        let (second_permit, second_window) = second
             .owner
             .scope()
             .admit_query_with_result(ResultWindowClass::Client)
-            .unwrap();
-        assert!(pending(&mut waiting).await);
-        assert_eq!(admitted_queries(&control), 1);
-        // A query of another class is not blocked behind it.
-        let (local_permit, local) = other
-            .owner
-            .scope()
-            .admit_query_with_result(ResultWindowClass::Local)
             .unwrap()
             .await
             .unwrap();
         assert_eq!(admitted_queries(&control), 2);
-        drop((local_permit, local));
-        // Returning the permit alone does not admit the waiter; the window
-        // it needs must exit too.
-        drop(permit);
+        assert_eq!(capacity.snapshot().held_positions, [3, 0, 0, 0]);
+        let mut waiting = other
+            .owner
+            .scope()
+            .admit_query_with_result(ResultWindowClass::Local)
+            .unwrap();
         assert!(pending(&mut waiting).await);
-        drop(window);
-        let (second_permit, second_window) = waiting.await.unwrap();
+        drop(permit);
+        let (local_permit, local) = waiting.await.unwrap();
+        assert_eq!(capacity.snapshot().held_positions, [3, 1, 0, 0]);
+        drop((window, local_permit, local));
         assert!(second_window.is_for_scope(&second.owner.scope()));
         assert_eq!(capacity.snapshot().held_positions, [2, 0, 0, 0]);
         drop((second_permit, second_window, held));
@@ -1763,7 +1535,7 @@ mod tests {
 
     #[tokio::test]
     async fn abandoned_or_cancelled_admission_returns_both_parts() {
-        let (control, capacity) = window_bound_control();
+        let (control, capacity) = two_permit_control();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1792,8 +1564,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn result_admission_requires_profile_and_an_ordinary_class() {
-        let (control, _) = window_bound_control();
+    async fn query_results_bind_without_startup_profile_and_reject_closing() {
+        let (control, _) = two_permit_control();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1821,74 +1593,67 @@ mod tests {
         let root = unconfigured
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        assert!(matches!(
-            root.owner.scope().result_capacity(),
-            Err(WorkError::NotReady)
-        ));
-        assert!(matches!(
-            root.owner
-                .scope()
-                .admit_query_with_result(ResultWindowClass::Client),
-            Err(WorkError::NotReady)
-        ));
+        let (permit, window) = root
+            .owner
+            .scope()
+            .admit_query_with_result(ResultWindowClass::Client)
+            .unwrap()
+            .await
+            .unwrap();
+        drop((permit, window));
+        root.business.release();
+        root.owner.complete();
     }
 
     #[test]
-    fn large_position_configuration_only_charges_actual_holder_and_bytes() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+    fn replay_is_observed_after_holder_exit_and_root_peak_is_shared_with_nested_results() {
+        let (control, usage) = control();
+        let root = control
+            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .unwrap();
+        let scope = root.owner.scope();
+        let local = usage
+            .try_acquire(&scope, ResultWindowClass::Local)
             .unwrap()
-            .owner;
-        // Independent finite configuration, not a request to allocate this
-        // many holders or prepay their hypothetical combined payload.
-        let positions = 1_000_001;
-        let budget = 1u64 << 50;
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [320, 16, positions, 64],
-                all_objects_bytes: [8 << 20, 96 << 20, budget, 8 << 20],
-                ..ResultCapacityConfig::V1
-            })
+            .retain_alias();
+        let client = usage
+            .try_acquire(&scope, ResultWindowClass::Client)
+            .unwrap()
+            .retain_alias();
+        let data = local.track_snapshot_bytes(48).unwrap();
+        let page = client.replay_usage().page(32);
+        let first = page.response();
+        let retry = page.response();
+        let replay = Arc::new(client.replay_usage().track(32).unwrap());
+        let frame = replay.clone();
+        assert_eq!(usage.snapshot().retained_bytes, 80);
+        assert_eq!(usage.snapshot().current_bytes, [32, 48, 0, 32, 64]);
+        drop((first, page));
+        drop((data, replay, local, client));
+        let query = control
+            .snapshot()
+            .scopes
+            .into_iter()
+            .find(|row| row.id == scope.id())
             .unwrap();
-        assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        control.mark_ready().unwrap();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
-        let alias = window.retain_alias();
-        let receipt = alias.reserve_payload_bytes(64).unwrap();
-        let backing = vec![0u8; 64];
-        assert_eq!(receipt.bytes(), backing.capacity() as u64);
-        assert_eq!(window.all_objects_bytes(), budget);
-        assert_eq!(alias.retained_payload_bytes(), 64);
-        assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-        assert!(matches!(
-            alias.reserve_payload_bytes(budget),
-            Err(WorkError::Capacity("retained result bytes"))
-        ));
-        assert_eq!(alias.retained_payload_bytes(), 64);
-        drop(window);
-        drop(backing);
-        drop(receipt);
-        assert_eq!(alias.retained_payload_bytes(), 0);
-        assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-        drop(alias);
-        assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+        assert_eq!(query.result_windows.retained_bytes, 32);
+        assert_eq!(query.result_windows.peak_retained_bytes, 80);
         root.owner.complete();
         root.business.release();
+        assert_eq!(control.snapshot().root_responsibilities, 0);
+        assert_eq!(usage.snapshot().held_positions, [0; 4]);
+        assert_eq!(usage.snapshot().retained_bytes, 32);
+        assert_eq!(usage.snapshot().current_bytes, [32, 0, 0, 0, 32]);
+        drop((frame, retry));
+        assert_eq!(usage.snapshot().current_bytes, [0; 5]);
+        assert_eq!(usage.snapshot().peak_bytes, [32, 48, 0, 32, 64]);
+        assert_eq!(usage.snapshot().retained_bytes, 0);
+        assert_eq!(usage.snapshot().peak_retained_bytes, 80);
     }
 
     #[test]
-    fn capacity_is_explicit_startup_only_and_foreign_scopes_reject() {
-        let (owner, capacity) = control();
-        assert!(
-            owner
-                .configure_result_capacity(ResultCapacityConfig::V1)
-                .is_err()
-        );
+    fn original_result_handles_reject_foreign_scopes() {
+        let (_owner, capacity) = control();
         let (other, other_capacity) = control();
         let root = other
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1905,14 +1670,6 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         drop(window);
         assert_eq!(other_capacity.snapshot().held_positions, [0; 4]);
-        assert!(
-            ResultCapacityConfig {
-                all_objects_bytes: [0; 4],
-                ..ResultCapacityConfig::V1
-            }
-            .validate()
-            .is_err()
-        );
     }
 }
 

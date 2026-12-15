@@ -37,9 +37,8 @@ use novarocks_query::{
     coordination::LogicalExecutionSupervisor,
 };
 use novarocks_workload_control::{
-    BusinessPermit, ResultCapacityConfig, ResultCapacityHandle, ResultWindowClass,
-    ResultWindowGrant, WorkClass, WorkRequest, WorkScope, WorkloadControl,
-    joint_admission::JointProgressDriver,
+    BusinessPermit, ResultCapacityHandle, ResultWindowClass, ResultWindowGrant, WorkClass,
+    WorkRequest, WorkScope, WorkloadControl, joint_admission::JointProgressDriver,
 };
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -93,8 +92,7 @@ impl HandoffCase {
         let mailbox = Arc::downgrade(&pair.1.mailbox);
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
-        let descriptor =
-            peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
         let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
         let PreparedOriginalRecipeProcess {
             mut fixture,
@@ -111,7 +109,6 @@ impl HandoffCase {
             &data,
             descriptor,
             history.clone(),
-            ResultCapacityConfig::V1,
             None,
             Duration::from_secs(1),
             Duration::from_secs(5),

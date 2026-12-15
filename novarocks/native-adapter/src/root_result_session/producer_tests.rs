@@ -42,7 +42,6 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_execution_types::root_result::{RootReadOutcome, RootResultRead};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -826,10 +825,9 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 async fn root_after_the_last_input_completes_or_reports_the_original_query_refusal() {
     use novarocks_execution_types::failure::ResourceScope;
 
-    let geometry = ResultSupportGeometry::V1;
-    let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
-    let scratch = geometry.root_scratch_capacity_bytes;
-    let segment = geometry.root_segment_backing_capacity_bytes;
+    let fixed = novarocks_worker::root_result_channel::ROOT_FIXED_BYTES;
+    let scratch = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES;
+    let segment = novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
     for cap in [scratch, fixed + scratch + segment] {
         let execution = task().query_execution_id();
         let id = execution.query_id();
@@ -1183,7 +1181,7 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     drop(fixture);
     assert!(!channel.physical_idle());
     let before_release = producer.snapshot().tagged_bytes;
-    let expected = i128::from(ResultSupportGeometry::V1.root_segment_backing_capacity_bytes)
+    let expected = i128::from(novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES)
         + ATTRIBUTION_TOKEN_BYTES as i128;
     assert_eq!(before_release, expected);
     releasing_task.run(|| drop(alias)).unwrap();

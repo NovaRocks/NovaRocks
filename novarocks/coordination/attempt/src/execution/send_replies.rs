@@ -68,10 +68,9 @@ fn prior_result_resolves(route: PriorReplyRoute, reply: &OperationReply) -> bool
         // still on its way. A retryable earlier refusal cannot mask a later
         // successful dispatch. The current physical generation decides.
         PriorReplyRoute::Emitted => match reply.kind() {
-            OperationKind::CreateTask => !matches!(
-                reply.worker_outcome(),
-                Some(OperationOutcome::NotReady | OperationOutcome::PreparationBusy)
-            ),
+            OperationKind::CreateTask => {
+                !matches!(reply.worker_outcome(), Some(OperationOutcome::NotReady))
+            }
             _ => true,
         },
     }

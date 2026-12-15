@@ -15,30 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed cache rows, single-flight election and notification tests.
+//! Active cache rows, single-flight election and notification tests.
 //! Lazy Channels are publication values only: their tasks and connections are
 //! outside this fixture.
 
 use super::*;
+use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_rpc_codec::rpc::RpcMethod;
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Weak;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::{RawWaker, RawWakerVTable, Wake};
-use tonic::transport::Channel;
-
-// Election mechanics do not depend on the published value; these fixtures
-// publish bare lazy Channels.
-type RpcChannelCache = super::RpcChannelCache<Channel>;
-type Acquire = super::Acquire<Channel>;
-type Election = super::Election<Channel>;
-type Leader = super::Leader<Channel>;
-type Core = super::Core<Channel>;
 
 fn fixture() -> (RpcChannelCache, (), (), ()) {
-    (RpcChannelCache::bounded().unwrap(), (), (), ())
+    (RpcChannelCache::default(), (), (), ())
+}
+fn lazy_channel() -> RpcLaneChannel {
+    RpcLaneChannel::new(
+        tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy(),
+        crate::rpc_lane::RpcLane::Exchange,
+        None,
+    )
 }
 
 fn identity(suffix: u8, port: u16, method: RpcMethod) -> InlineRpcChannelIdentity {
@@ -105,8 +105,8 @@ async fn concurrent_waiters_share_one_dial_and_observe_the_same_publication() {
         assert!(poll(waiter, &waker).is_pending());
     }
     assert_eq!(count.calls.load(Ordering::SeqCst), 0);
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
-    leader.publish(channel).unwrap();
+    let channel = lazy_channel();
+    let _active = leader.publish(channel).unwrap();
     assert_eq!(count.calls.load(Ordering::SeqCst), waiting.len());
     for waiter in &mut waiting {
         assert!(matches!(
@@ -135,13 +135,13 @@ async fn one_waiter_deadline_withdraws_only_that_shared_dial_registration() {
             .is_err()
     );
     assert_eq!(
-        cache.core().state.lock().unwrap()[leader.entry]
+        cache.core.state.lock().unwrap().entries[&leader.entry]
             .waiters
             .len(),
         1
     );
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
-    leader.publish(channel).unwrap();
+    let channel = lazy_channel();
+    let _active = leader.publish(channel).unwrap();
     assert_eq!(count.calls.load(Ordering::SeqCst), 1);
     assert!(matches!(retained.await, Ok(Election::Ready(_))));
 }
@@ -209,7 +209,7 @@ async fn stale_election_cannot_publish_or_cancel_the_replacement_generation() {
         generation,
         completed: false,
     };
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+    let channel = lazy_channel();
     assert_eq!(
         stale.publish(channel.clone()).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
@@ -227,20 +227,12 @@ async fn stale_election_cannot_publish_or_cancel_the_replacement_generation() {
 fn exhausted_entry_generations_refuse_without_wrapping() {
     let (cache, _factory, _budget, _) = fixture();
     let key = identity(1, 9000, RpcMethod::DeliverExchangeUnit);
-    {
-        let mut state = cache.core().state.lock().unwrap();
-        let entries = &mut *state;
-        for entry in entries.iter_mut() {
-            entry.generation = u64::MAX;
-        }
-    }
+    cache.core.state.lock().unwrap().generation = u64::MAX;
     assert_error(
         poll(&mut cache.acquire(key), Waker::noop()),
-        io::ErrorKind::WouldBlock,
+        io::ErrorKind::InvalidInput,
     );
-    let state = cache.core().state.lock().unwrap();
-    let entries = &*state;
-    assert!(entries.iter().all(|entry| entry.generation == u64::MAX));
+    assert!(cache.core.state.lock().unwrap().entries.is_empty());
 }
 
 struct ReentrantWake {
@@ -301,7 +293,7 @@ fn arbitrary_waker_clone_drop_and_wake_can_reenter_the_unlocked_cache() {
     let key = identity(1, 9000, RpcMethod::DeliverExchangeUnit);
     let leader = elect(&cache, key);
     let owner = Arc::new(ReentrantWake {
-        core: Arc::downgrade(cache.core()),
+        core: Arc::downgrade(&cache.core),
         clones: AtomicUsize::new(0),
         drops: AtomicUsize::new(0),
         wakes: AtomicUsize::new(0),
@@ -332,7 +324,7 @@ async fn first_notification_panic_does_not_skip_second_or_poison_published_resul
     let mut second = cache.acquire(key);
     assert!(poll(&mut first, &first_waker).is_pending());
     assert!(poll(&mut second, &second_waker).is_pending());
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+    let channel = lazy_channel();
     let panic = catch_unwind(AssertUnwindSafe(|| leader.publish(channel))).unwrap_err();
     assert_eq!(
         panic.downcast_ref::<&str>(),
@@ -382,107 +374,25 @@ fn leader_cancellation_during_outer_unwind_notifies_all_without_double_panic() {
 }
 
 #[tokio::test]
-async fn full_ready_cache_recycles_cold_entries_with_fresh_generations_and_rotation() {
-    let (cache, _factory, _budget, _) = fixture();
-    let count = entry_positions().unwrap();
-    assert_eq!(count, 230);
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
-    let keys: Vec<_> = (1..=count)
-        .map(|suffix| {
-            identity(
-                u8::try_from(suffix).unwrap(),
-                9000,
-                RpcMethod::DeliverExchangeUnit,
-            )
-        })
+async fn active_dials_and_notified_waiters_survive_growth_and_retire_on_last_exit() {
+    let cache = RpcChannelCache::default();
+    let keys: Vec<_> = (1..=240)
+        .map(|i| identity(i, 9000, RpcMethod::DeliverExchangeUnit))
         .collect();
-    let mut previous_generations = vec![0; count];
-    for &key in &keys {
-        let leader = elect(&cache, key);
-        previous_generations[leader.entry] = leader.generation;
-        leader.publish(channel.clone()).unwrap();
-    }
-    let first_key = identity(231, 9000, RpcMethod::DeliverExchangeUnit);
-    let first = elect(&cache, first_key);
-    let first_entry = first.entry;
-    assert_eq!(first.generation, previous_generations[first_entry] + 1);
-    first.publish(channel.clone()).unwrap();
-    // A warm hit remains usable rather than causing another cold-key eviction.
-    assert!(matches!(
-        poll(&mut cache.acquire(first_key), Waker::noop()),
-        Poll::Ready(Ok(Election::Ready(_)))
-    ));
-    let second = elect(&cache, identity(232, 9000, RpcMethod::DeliverExchangeUnit));
-    assert_ne!(
-        second.entry, first_entry,
-        "eviction must rotate instead of replacing the newest row repeatedly"
-    );
-    assert_eq!(second.generation, previous_generations[second.entry] + 1);
-    second.publish(channel.clone()).unwrap();
-    // The genuinely evicted key is a miss again, with another exact election.
-    let old_key = keys[first_entry];
-    let replacement = elect(&cache, old_key);
-    replacement.publish(channel).unwrap();
-    assert!(matches!(
-        poll(&mut cache.acquire(old_key), Waker::noop()),
-        Poll::Ready(Ok(Election::Ready(_)))
-    ));
-}
-
-#[tokio::test]
-async fn full_connecting_occupied_ready_or_exhausted_rows_refuse_cold_eviction() {
-    let (cache, _factory, _budget, _) = fixture();
-    let count = entry_positions().unwrap();
-    let keys: Vec<_> = (1..=count)
-        .map(|suffix| {
-            identity(
-                u8::try_from(suffix).unwrap(),
-                9000,
-                RpcMethod::DeliverExchangeUnit,
-            )
-        })
-        .collect();
-    let cold_key = identity(231, 9000, RpcMethod::DeliverExchangeUnit);
     let leaders: Vec<_> = keys.iter().map(|&key| elect(&cache, key)).collect();
-    assert_error(
-        poll(&mut cache.acquire(cold_key), Waker::noop()),
-        io::ErrorKind::WouldBlock,
-    );
-    drop(leaders);
-
-    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
-    let mut waiting = Vec::with_capacity(count);
-    for key in keys {
-        let leader = elect(&cache, key);
+    let mut waiting = Vec::new();
+    for (key, leader) in keys.into_iter().zip(leaders) {
         let mut waiter = cache.acquire(key);
         assert!(poll(&mut waiter, Waker::noop()).is_pending());
-        leader.publish(channel.clone()).unwrap();
-        // Notification is not waiter exit: these Ready rows still have users
-        // that must be able to observe the original published generation.
+        drop(leader.publish(lazy_channel()).unwrap());
         waiting.push(waiter);
     }
-    assert_error(
-        poll(&mut cache.acquire(cold_key), Waker::noop()),
-        io::ErrorKind::WouldBlock,
-    );
-    drop(waiting);
-
-    {
-        let mut state = cache.core().state.lock().unwrap();
-        let entries = &mut *state;
-        for entry in entries.iter_mut() {
-            entry.generation = u64::MAX;
-        }
+    let cold = elect(&cache, identity(241, 9000, RpcMethod::DeliverExchangeUnit));
+    assert_eq!(cache.core.state.lock().unwrap().entries.len(), 241);
+    drop(cold);
+    drop(waiting.pop());
+    for waiter in waiting {
+        assert!(matches!(waiter.await, Ok(Election::Ready(_))));
     }
-    assert_error(
-        poll(&mut cache.acquire(cold_key), Waker::noop()),
-        io::ErrorKind::WouldBlock,
-    );
-    let state = cache.core().state.lock().unwrap();
-    let entries = &*state;
-    assert!(
-        entries
-            .iter()
-            .all(|entry| matches!(entry.phase, Phase::Ready(_)) && entry.generation == u64::MAX)
-    );
+    assert!(cache.core.state.lock().unwrap().entries.is_empty());
 }

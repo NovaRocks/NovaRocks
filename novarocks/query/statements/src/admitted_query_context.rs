@@ -1084,9 +1084,7 @@ mod tests {
         novarocks_workload_control::WorkloadControl,
         novarocks_workload_control::ResultCapacityHandle,
     ) {
-        use novarocks_workload_control::{
-            ResourceConfig, ResultCapacityConfig, WorkloadConfig, WorkloadControl,
-        };
+        use novarocks_workload_control::{ResourceConfig, WorkloadConfig, WorkloadControl};
         let control = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {
@@ -1096,9 +1094,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         (control, capacity)
     }
@@ -1278,7 +1274,6 @@ mod tests {
                         "test-deployment",
                         "test-build",
                         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        4096,
                         Some(
                             novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                                 .unwrap(),
@@ -1310,7 +1305,6 @@ mod tests {
                     "test-deployment",
                     "test-build",
                     novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    4096,
                     Some(
                         novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),

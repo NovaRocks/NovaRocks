@@ -34,7 +34,6 @@ async fn fixture(provider: &CurrentCaptureFixture, class: ResultWindowClass) -> 
         provider.pin(),
         class,
         Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-        ResultCapacityConfig::V1,
         Duration::from_secs(5),
     )
     .await

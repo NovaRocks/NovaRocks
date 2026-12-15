@@ -89,8 +89,7 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         OperationOutcome::OperationTimedOut => CoordinatorAction::FailOperationClosed,
         OperationOutcome::ReleaseNotReady
         | OperationOutcome::AdmissionTicketStillActive
-        | OperationOutcome::NotReady
-        | OperationOutcome::PreparationBusy => CoordinatorAction::RetryAfterProgress,
+        | OperationOutcome::NotReady => CoordinatorAction::RetryAfterProgress,
         OperationOutcome::ParticipationTerminalReceipt
         | OperationOutcome::Gone
         | OperationOutcome::TerminalRejected => CoordinatorAction::StopSendingAndReconcile,

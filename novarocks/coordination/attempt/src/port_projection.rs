@@ -318,7 +318,6 @@ impl TaskProtocolFailureReason {
             | OperationOutcome::Idempotent
             | OperationOutcome::ReleaseNotReady
             | OperationOutcome::NotReady
-            | OperationOutcome::PreparationBusy
             | OperationOutcome::AdmissionTicketStillActive => Self::NonterminalVerdictAtFailure,
         }
     }

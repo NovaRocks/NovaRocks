@@ -334,9 +334,6 @@ pub enum OperationOutcome {
     /// Create arrived before its exact Participation establishment became Active.
     /// No task was accepted; wait for the Establish receipt before retrying.
     NotReady,
-    /// The bounded preparation queue is full while charged work can still
-    /// leave it. No task was accepted by this operation.
-    PreparationBusy,
     /// Admission found an older unredeemed ticket for the same participation. The
     /// new operation created no grant and may retry after bounded backoff.
     AdmissionTicketStillActive,

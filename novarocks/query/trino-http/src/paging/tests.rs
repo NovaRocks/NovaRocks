@@ -16,29 +16,22 @@
 // under the License.
 
 use super::{
-    AppendOutcome, PAGE_ENVELOPE_RESERVE_BYTES, PAGE_TARGET, PIPELINE_ENVELOPE_HEADROOM,
-    PageAppendError, PagePipeline, ResultSourceBacking, ResultWindowAlias, StageTreeNode,
-    StageTreeUnavailable, stage_json_bound, try_stage_tree,
+    AppendOutcome, PAGE_ENVELOPE_RESERVE_BYTES, PAGE_TARGET, PageAppendError, PagePipeline,
+    ResultWindowAlias, StageTreeNode, stage_json_bound, try_stage_tree,
 };
 use novarocks_result_types::BorrowedPayloadSpan;
 use novarocks_workload_control::{
-    ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
+    ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use serde_json::json;
 use std::{cell::Cell, num::NonZeroU32};
 
-fn with_window(budget: u64, run: impl FnOnce(ResultWindowAlias)) {
+fn with_window(run: impl FnOnce(ResultWindowAlias)) {
     let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    let capacity = workload
-        .configure_result_capacity(ResultCapacityConfig {
-            all_objects_bytes: [budget; 4],
-            ..ResultCapacityConfig::V1
-        })
-        .unwrap();
+    let capacity = workload.result_handles();
     workload.mark_ready().unwrap();
     let (root, window) = workload
         .root_admission()
@@ -104,7 +97,6 @@ impl<'a> StageTreeNode for Stage<'a> {
 
 #[test]
 fn shared_stage_is_encoded_once_after_full_reservation_and_replay_keeps_its_charge() {
-    let budget = 64 * 1024;
     let stages = [
         Stage::new("root", &[2, 1]),
         Stage::new("right", &[3, 4]),
@@ -117,32 +109,8 @@ fn shared_stage_is_encoded_once_after_full_reservation_and_replay_keeps_its_char
         .iter()
         .map(|stage| stage_json_bound(stage).unwrap() as u64)
         .sum::<u64>();
-    with_window(budget, |window| {
-        let blocker = window
-            .reserve_payload_bytes(budget - PIPELINE_ENVELOPE_HEADROOM - bound + 1)
-            .unwrap();
-        assert_eq!(
-            try_stage_tree(
-                0,
-                &stages,
-                &window.replay_budget(),
-                PIPELINE_ENVELOPE_HEADROOM,
-                None,
-            ),
-            Err(StageTreeUnavailable::InsufficientCapacity)
-        );
-        assert!(stages.iter().all(|stage| stage.fields.encodes.get() == 0));
-        assert_eq!(window.retained_payload_bytes(), blocker.bytes());
-        drop(blocker);
-
-        let tree = try_stage_tree(
-            0,
-            &stages,
-            &window.replay_budget(),
-            PIPELINE_ENVELOPE_HEADROOM,
-            None,
-        )
-        .unwrap();
+    with_window(|window| {
+        let tree = try_stage_tree(0, &stages, &window.replay_usage()).unwrap();
         let node =
             |id: &str, stages| json!({"stageId": id, "nodes": u64::MAX, "subStages": stages});
         let leaf = node("leaf", vec![]);
@@ -176,15 +144,8 @@ fn a_deep_output_chain_uses_the_same_iterative_encoder() {
     let stages: Vec<_> = (0..depth)
         .map(|index| Stage::new("stage", upstream.get(index..index + 1).unwrap_or_default()))
         .collect();
-    with_window(2 * PAGE_TARGET as u64, |window| {
-        let tree = try_stage_tree(
-            0,
-            &stages,
-            &window.replay_budget(),
-            PIPELINE_ENVELOPE_HEADROOM,
-            None,
-        )
-        .unwrap();
+    with_window(|window| {
+        let tree = try_stage_tree(0, &stages, &window.replay_usage()).unwrap();
         assert_eq!(
             tree.iter()
                 .rev()
@@ -206,16 +167,13 @@ fn span_start(bytes: usize, data: &[u8], completes_row: bool) -> BorrowedPayload
 
 #[test]
 fn local_row_storage_waits_only_for_actual_published_exits() {
-    let budget = (3 * PAGE_TARGET) as u64;
-    with_window(budget, |window| {
-        let own_source = window.reserve_payload_bytes(17).unwrap();
+    with_window(|window| {
+        let own_source = window.track_payload_bytes(17).unwrap();
         let mut pipeline = PagePipeline::new(
             window.clone(),
-            ResultSourceBacking::Local,
             std::sync::Arc::new(tokio::sync::Notify::new()),
-        )
-        .unwrap();
-        let limit = (budget - own_source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;
+        );
+        let limit = 7 * PAGE_TARGET;
         assert_eq!(
             pipeline.append(span_start(3, b"[1]", true)).unwrap(),
             AppendOutcome::Appended,
@@ -224,26 +182,18 @@ fn local_row_storage_waits_only_for_actual_published_exits() {
             window.retained_payload_bytes(),
             own_source.bytes() + 3 + PAGE_ENVELOPE_RESERVE_BYTES as u64,
         );
-        let tree = try_stage_tree(
-            0,
-            &[Stage::new("stage", &[])],
-            &window.replay_budget(),
-            pipeline.stage_tree_headroom(),
-            Some(&pipeline.published),
-        )
-        .unwrap();
+        let tree = try_stage_tree(0, &[Stage::new("stage", &[])], &window.replay_usage()).unwrap();
         let next = span_start(limit, b"[", false);
         assert_eq!(pipeline.append(next).unwrap(), AppendOutcome::PublishPrefix);
         assert!(pipeline.ready());
         let first = pipeline.take_rows().unwrap();
         assert_eq!(first.rows.as_ref(), b"[1]");
         let data = first.rows.clone();
-        let super::EnvelopeFunding::Local { storage, receipt } = first.envelope else {
-            panic!("expected the original Local envelope backing");
-        };
+        let super::EnvelopeFunding { storage, receipt } = first.envelope;
         let header = super::retain_bytes(storage.finish(), receipt);
         drop(first.rows);
-        for retained in [Some(data), Some(header), Some(tree)] {
+        drop(tree);
+        for retained in [data, header] {
             assert_eq!(
                 pipeline.append(next).unwrap(),
                 AppendOutcome::WaitForPublished
@@ -263,16 +213,13 @@ fn local_row_storage_waits_only_for_actual_published_exits() {
 
 #[test]
 fn local_page_needs_the_complete_row_before_its_first_span() {
-    let budget = 128 * 1024;
-    with_window(budget, |window| {
-        let source = window.reserve_payload_bytes(1024).unwrap();
+    with_window(|window| {
+        let source = window.track_payload_bytes(1024).unwrap();
         let mut pipeline = PagePipeline::new(
             window.clone(),
-            ResultSourceBacking::Local,
             std::sync::Arc::new(tokio::sync::Notify::new()),
-        )
-        .unwrap();
-        let fits = (budget - source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;
+        );
+        let fits = novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES as usize;
         assert!(matches!(
             pipeline.append(span_start(fits + 1, b"[", false)),
             Err(PageAppendError::Capacity)
@@ -287,7 +234,8 @@ fn local_page_needs_the_complete_row_before_its_first_span() {
         );
         assert!(pipeline.take_rows().is_none());
         let charged = window.retained_payload_bytes();
-        let blocker = window.reserve_payload_bytes(budget - charged).unwrap();
+        let blocker = window.track_payload_bytes(128 * 1024).unwrap();
+        assert_eq!(window.retained_payload_bytes(), charged + blocker.bytes());
         assert_eq!(
             pipeline
                 .append(BorrowedPayloadSpan {

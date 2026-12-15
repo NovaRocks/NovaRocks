@@ -755,18 +755,14 @@ impl RpcTaskExecutionHost {
                 // allowance. Legacy Arrow results keep their original limit;
                 // both paths still debit the same process budget below.
                 let bounded_limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-                    usize::try_from(
-                        novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                            .root_joint_retained_bytes_per_root,
-                    )
-                    .map_err(|source| {
-                        host_failure(RootPreparationFailure::LimitWidth {
-                            required:
-                                novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                                    .root_joint_retained_bytes_per_root,
-                            source,
-                        })
-                    })?,
+                    usize::try_from(novarocks_worker::root_result_channel::ROOT_RETAINED_BYTES)
+                        .map_err(|source| {
+                            host_failure(RootPreparationFailure::LimitWidth {
+                                required:
+                                    novarocks_worker::root_result_channel::ROOT_RETAINED_BYTES,
+                                source,
+                            })
+                        })?,
                     self.result_retained_limits.per_process().get(),
                 )
                 .map_err(host_failure)?;

@@ -809,7 +809,7 @@ mod tests {
         Arc<AtomicUsize>,
         Arc<AtomicUsize>,
     ) {
-        let mut f = Fixture::with_policy_byte_limits(4096);
+        let mut f = Fixture::with_policy();
         let identity = task(f.identity, 1);
         let mut host = f.adopt_task_host(identity);
         let descriptor = TaskDescriptor::try_new(
@@ -1076,7 +1076,7 @@ mod tests {
         );
         // A later report lookup failure cannot consume or swallow this
         // already-returned author's token. The same token remains usable.
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
         let mut other_host = other_fixture.adopt_task_host(other_task);
         assert_eq!(
@@ -1399,7 +1399,7 @@ mod tests {
             .expect("the original canceled author returned")
             .binding()
             .cut();
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
         let mut other_host = other_fixture.adopt_task_host(other_task);
         let (error, returned) = returned
@@ -1488,7 +1488,7 @@ mod tests {
             "a refused start grants no normal author return"
         );
         let origin = returned.origin.clone();
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
         let mut other_host = other_fixture.adopt_task_host(other_task);
         let (error, returned) = other_host

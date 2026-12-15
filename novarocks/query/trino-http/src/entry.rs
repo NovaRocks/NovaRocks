@@ -28,7 +28,7 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::{ResultReplayBudget, ResultWindowAlias};
+use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -41,6 +41,7 @@ pub(crate) struct Page {
     pub(crate) status: StatusCode,
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
+    pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
 }
 #[derive(Default)]
 pub(crate) struct Production {
@@ -73,7 +74,7 @@ impl Production {
         }
         let mut outcome = self.outcome.take().expect("original terminal outcome");
         if let Some(pipeline) = self.pipeline.take() {
-            outcome.replay_budget = Some(pipeline.window.replay_budget());
+            outcome.replay_usage = Some(pipeline.window.replay_usage());
         }
         self.retained = false;
         Some((self.columns.take(), outcome))
@@ -82,9 +83,8 @@ impl Production {
 
 pub(crate) struct Outcome {
     pub(crate) settlement: Option<Settlement>,
-    /// Original byte capacity, including when a driver has already settled a
-    /// command and relinquished its row pipeline.
-    pub(crate) replay_budget: Option<ResultReplayBudget>,
+    /// Count immutable response data even after statement settlement.
+    pub(crate) replay_usage: Option<ResultReplayUsage>,
     pub(crate) error: Option<TrinoQueryError>,
     pub(crate) disposition: Disposition,
     pub(crate) effects: SessionEffects,

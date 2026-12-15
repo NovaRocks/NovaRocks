@@ -198,7 +198,7 @@ pub(crate) struct NodeExecutorGeometry {
     pub participation_materialization: HostExecutorLimits,
     pub participation_cleanup: HostExecutorLimits,
     pub loading: HostExecutorLimits,
-    pub preparation: HostExecutorLimits,
+    pub preparation: NonZeroUsize,
     pub lifecycle: HostExecutorLimits,
 }
 fn add(a: usize, b: usize) -> Result<usize, NodeGeometryError> {
@@ -207,27 +207,14 @@ fn add(a: usize, b: usize) -> Result<usize, NodeGeometryError> {
 fn mul(a: usize, b: usize) -> Result<usize, NodeGeometryError> {
     a.checked_mul(b).ok_or(NodeGeometryError::Overflow)
 }
-fn nz(value: usize) -> Result<NonZeroUsize, NodeGeometryError> {
-    NonZeroUsize::new(value).ok_or(NodeGeometryError::InvalidBootstrapManifest)
-}
 impl NodeExecutorGeometry {
     fn checked(config: &NodeBootstrapConfig) -> Result<Self, NodeGeometryError> {
-        let g = &config.geometry;
-        let p = g.inputs.preparing_tasks.get();
         let participation_materialization =
             HostExecutorLimits::for_workers(config.workers.participation_materialization);
         let participation_cleanup =
             HostExecutorLimits::for_workers(config.workers.participation_cleanup);
-        let per_preparing = p.min(config.participation.max_preparing);
-        let loading =
-            HostExecutorLimits::for_loading(p, per_preparing, config.workers.loading.get())?;
-        let preparation = HostExecutorLimits {
-            jobs: nz(add(p, config.workers.preparation.get())?)?,
-            // Preparation membership includes the actual running body tail.
-            // Its later activation uses the paid lifecycle continuation slot.
-            per_group: nz(add(per_preparing, config.workers.preparation.get())?)?,
-            workers: config.workers.preparation,
-        };
+        let loading = HostExecutorLimits::for_workers(config.workers.loading);
+        let preparation = config.workers.preparation;
         let lifecycle = HostExecutorLimits::for_workers(config.workers.lifecycle);
         Ok(Self {
             participation_materialization,
@@ -329,7 +316,6 @@ impl OwnedNodeRuntime {
         };
         let invalid = if state.config.control.step_budget != ControlCore::MAX_STEP_WORK
             || state.config.participation.step_budget != ParticipationCore::MAX_STEP_WORK
-            || state.config.participation.max_preparing == 0
             || state.config.next_actor.get() <= state.config.root_actor.get()
         {
             Some("Node configuration differs from its checked geometry")
@@ -374,7 +360,7 @@ impl OwnedNodeRuntime {
             ActorRuntime::with_observation(state.config.history.clone(), observation.clone());
         let ledger = match RuntimeLedger::with_owner_usage_dimensions_and_observation(
             state.config.geometry.limits.clone(),
-            [crate::control_admission::Dimension::PreparingTasks.id()],
+            [],
             state.config.history.clone(),
             observation,
         ) {

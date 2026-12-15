@@ -162,3 +162,74 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
     let rebound = TcpListener::bind(address).unwrap();
     drop(rebound);
 }
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn descriptor_exhaustion_only_pauses_accept_and_shutdown_interrupts_backoff() {
+    use novarocks_transport_io::accept::testkit::{drive_io, exhausted};
+    use std::sync::atomic::Ordering;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::watch;
+    use tokio::time::{Duration, Instant, advance};
+
+    async fn request(mut socket: TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        socket
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("ready"));
+    }
+    for recover in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = TcpStream::connect(address).await.unwrap();
+        let (listener, attempts) = exhausted(listener, 66);
+        let (stop, shutdown) = watch::channel(super::transport::Stop::default());
+        let serving = tokio::spawn(super::transport::serve(
+            listener,
+            axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
+            shutdown,
+        ));
+        drive_io(request(first)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        if recover {
+            let second = drive_io(TcpStream::connect(address)).await.unwrap();
+            for expected in 1..=66 {
+                advance(Duration::from_millis(99)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(attempts.load(Ordering::SeqCst), expected);
+                advance(Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+            }
+            drive_io(request(second)).await;
+        }
+        let now = Instant::now();
+        stop.send(super::transport::Stop {
+            closing: true,
+            ..Default::default()
+        })
+        .unwrap();
+        drive_io(serving).await.unwrap().unwrap();
+        assert_eq!(Instant::now(), now);
+        TcpListener::bind(address).await.unwrap();
+    }
+}
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn ordinary_accept_error_retains_listener_policy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = novarocks_transport_io::accept::testkit::broken(listener);
+    let (_stop, shutdown) = tokio::sync::watch::channel(super::transport::Stop::default());
+    let error = super::transport::serve(
+        listener,
+        axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
+        shutdown,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}

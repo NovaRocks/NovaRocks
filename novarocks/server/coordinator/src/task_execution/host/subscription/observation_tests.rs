@@ -2804,10 +2804,6 @@ fn ordered_protocol_fixture(
         .plan
         .admission_epochs
         .insert(backend, start.plan.admission_epochs[&root_backend]);
-    start
-        .plan
-        .preparation_positions
-        .insert(backend, start.plan.preparation_positions[&root_backend]);
     start.sources = sources;
 
     let activation = start.activation.identity;

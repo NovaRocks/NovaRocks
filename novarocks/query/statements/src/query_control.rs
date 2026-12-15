@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn nonqueued_result_admission_rolls_back_registration_failure_and_retains_aliases() {
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass, WorkClass};
+        use novarocks_workload_control::{ResultWindowClass, WorkClass};
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new(
@@ -1158,16 +1158,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1, 2, 1, 1],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let session = register(&control, "root");
         let other = register(&control, "root");
@@ -1192,12 +1183,11 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         let second = begin(other).unwrap();
         let third = register(&control, "root");
-        assert!(matches!(
-            begin(third),
-            Err(GovernedQueryStatementBeginError::Admission(_))
-        ));
-        assert_eq!(workload.snapshot().root_responsibilities, 2);
-        assert_eq!(workload.snapshot().businesses, 2);
+        let concurrent = begin(third).unwrap();
+        assert_eq!(capacity.snapshot().held_positions, [0, 3, 0, 0]);
+        assert_eq!(workload.snapshot().root_responsibilities, 3);
+        assert_eq!(workload.snapshot().businesses, 3);
+        drop(concurrent);
         assert_eq!(workload.snapshot().admitted_queries, 0);
         let alias = statement.result_window_alias().unwrap();
         drop(statement);
@@ -1208,7 +1198,7 @@ mod tests {
         drop(alias);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
-        // The failed capacity admission did not start a protocol generation.
+        // After exit the same session can start a new statement.
         drop(begin(third).unwrap());
         assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
@@ -1219,9 +1209,7 @@ mod tests {
     #[tokio::test]
     async fn internal_statement_custody_does_not_take_another_compute_position() {
         use futures::FutureExt;
-        use novarocks_workload_control::{
-            ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        };
+        use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new_counted(WorkloadConfig {
@@ -1230,17 +1218,7 @@ mod tests {
         })
         .unwrap()
         .owner;
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                all_objects_bytes: [64; 4],
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let (busy, physical) = workload
             .root_admission()
@@ -1281,9 +1259,13 @@ mod tests {
         assert!(data.is_root_backed_internal());
         assert!(data.internal_manifest_binding().unwrap().is_none());
         assert!(data.backend_action_authority().is_err());
-        let receipt = data.reserve_payload_bytes(40).unwrap();
+        let receipt = data.track_payload_bytes(40).unwrap();
         let backing = vec![0u8; 40];
-        assert!(data.reserve_payload_bytes(25).is_err());
+        let extra = data.track_payload_bytes(25).unwrap();
+        assert_eq!(capacity.snapshot().retained_bytes, 65);
+        drop(extra);
+        assert_eq!(capacity.snapshot().retained_bytes, 40);
+        assert_eq!(capacity.snapshot().peak_retained_bytes, 65);
         drop(queued);
         drop(nonqueued);
         assert_eq!(workload.snapshot().admitted_queries, 0);
@@ -1301,7 +1283,7 @@ mod tests {
 
     #[tokio::test]
     async fn result_statement_takes_its_window_with_the_permit_and_keeps_it_for_aliases() {
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+        use novarocks_workload_control::ResultWindowClass;
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new(
@@ -1316,16 +1298,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let session = register(&control, "root");
         let mut statement = service
@@ -3269,9 +3242,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         (workload, capacity)
     }
@@ -3813,9 +3784,7 @@ mod tests {
         use crate::session_control::{
             GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
         };
-        use novarocks_workload_control::{
-            ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, WorkClass,
-        };
+        use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkClass};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Tail {
             gate: futures::channel::oneshot::Receiver<()>,
@@ -3909,16 +3878,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let slot = crate::session_control::StatementProgressSlot::empty();
         slot.install(service.clone(), source_slots).unwrap();
@@ -4595,11 +4555,11 @@ mod tests {
                 SharedFailureCause::new(failure)
             } else {
                 let failure = window
-                    .check_backing_total(u64::MAX)
+                    .track_payload_bytes(u64::MAX)
                     .expect_err("actual original backing envelope refuses overflow");
                 assert_eq!(
                     failure,
-                    novarocks_workload_control::WorkError::Capacity("result backing envelope")
+                    novarocks_workload_control::WorkError::ArithmeticOverflow
                 );
                 let _ = protocol.fail();
                 SharedFailureCause::new(failure)

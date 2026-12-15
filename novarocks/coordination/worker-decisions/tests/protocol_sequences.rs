@@ -157,7 +157,7 @@ fn proposal(conclusion: TaskConclusion) -> Proposal {
 
 #[test]
 fn settlement_flushes_its_predecessors_without_freezing_later_conclusions_or_claiming_exit() {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -238,7 +238,7 @@ fn settlement_flushes_its_predecessors_without_freezing_later_conclusions_or_cla
 #[test]
 fn quiesce_counts_retired_tasks_without_scanning_them() {
     fn visits_with_history(retired: u32) -> usize {
-        let mut model = core(1);
+        let mut model = core();
         let mut port = Port::default();
         activate(&mut model, &mut port);
 
@@ -378,7 +378,7 @@ fn quiesce_counts_retired_tasks_without_scanning_them() {
 
 #[test]
 fn abort_predecessor_is_applied_before_a_late_loader_result() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -448,7 +448,7 @@ fn abort_predecessor_is_applied_before_a_late_loader_result() {
 }
 #[test]
 fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_custody_exit() {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let mut ordinal = 9_100_000;
@@ -609,7 +609,7 @@ fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_
 
 #[test]
 fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -1132,7 +1132,7 @@ fn terminal_participation_commands() -> Vec<ParticipationCommand> {
 
 #[test]
 fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let step = core
@@ -1173,7 +1173,7 @@ fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
 }
 #[test]
 fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes() {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let generation = core.generation();
@@ -1740,7 +1740,7 @@ fn source_fence_follows_first_status_and_survives_replay() {
 
 #[test]
 fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let request = RequestReplyTag {
@@ -1801,7 +1801,7 @@ fn absolute_request_deadline_settles_only_reply_and_keeps_accepted_loader_owned(
 }
 #[test]
 fn a_late_request_never_starts_work_and_same_operation_tokens_share_only_the_created_entity() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let command = || ParticipationCommand::Create {
@@ -1885,7 +1885,7 @@ fn a_late_request_never_starts_work_and_same_operation_tokens_share_only_the_cre
 #[test]
 fn preparation_publication_hold_defers_runtime_exit_without_requiring_the_normal_tail_to_exit() {
     use novarocks_worker_decisions::participation::PreparationExitOwner;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -1959,7 +1959,7 @@ fn preparation_failure_phase_is_chosen_at_the_installed_cut_by_the_core() {
         diagnostic: None,
     };
     for installed in [false, true] {
-        let mut core = core(2);
+        let mut core = core();
         let mut port = Port::default();
         activate(&mut core, &mut port);
         create(&mut core, &mut port, 1);
@@ -1999,7 +1999,7 @@ fn preparation_failure_phase_is_chosen_at_the_installed_cut_by_the_core() {
 }
 #[test]
 fn resources_converged_cannot_precede_the_actual_runtime_stop_receipt() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2027,7 +2027,7 @@ fn a_losing_summary_releases_its_source_without_republishing_the_accepted_genera
     };
     use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::num::NonZeroU16;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2093,7 +2093,7 @@ fn source_disposal_is_addressed_to_the_exact_task_when_occurrence_ordinals_match
         failure::{FailureClass, FailureFact, FailureReason, domain},
     };
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let proposal = |source| Proposal {
@@ -2148,7 +2148,7 @@ fn source_disposal_is_addressed_to_the_exact_task_when_occurrence_ordinals_match
 
 #[test]
 fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2191,7 +2191,7 @@ fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created()
 #[test]
 fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
     use novarocks_execution_types::TaskResourceFacts;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -2287,7 +2287,7 @@ fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
     use novarocks_execution_types::{
         OperatorStatistics, SafeDetail, TaskResourceFacts, TaskWriterFacts,
     };
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -3019,7 +3019,7 @@ fn assert_establishment_contract<T: EstablishmentContract>(actual: T, expected: 
 }
 
 fn active_establishment_decision() -> ParticipationEstablishmentDecision {
-    let mut original = core(1);
+    let mut original = core();
     let step = original
         .handle(
             at(0),
@@ -3100,7 +3100,7 @@ fn materialize_preserves_the_complete_original_establishment_for_the_participati
         vec![(participation(), original, Generation::new(1).unwrap())]
     );
     let (identity, establishment, generation) = materializations[0];
-    let mut participation_core = core_with_establishment(establishment, 1);
+    let mut participation_core = core_with_establishment(establishment);
     assert_eq!(participation_core.identity(), identity);
     assert_eq!(participation_core.generation(), generation);
     assert_eq!(participation_core.establishment(), original);
@@ -3137,7 +3137,7 @@ fn matching_participation_and_generation_do_not_replace_the_original_establish_h
         semantics: semantics(),
         elected_at: at(0),
     };
-    let original_core = core_with_establishment(original, 1);
+    let original_core = core_with_establishment(original);
     // Each original header field remains independently meaningful, even when
     // the routing identity and protocol generation happen to be identical.
     for changed in 0..10 {
@@ -3159,7 +3159,7 @@ fn matching_participation_and_generation_do_not_replace_the_original_establish_h
             _ => unreachable!(),
         }
         assert_ne!(candidate, original);
-        let candidate_core = core_with_establishment(candidate, 1);
+        let candidate_core = core_with_establishment(candidate);
         assert_eq!(candidate_core.identity(), original_core.identity());
         assert_eq!(candidate_core.generation(), original_core.generation());
         assert_eq!(candidate_core.establishment(), candidate);
@@ -3203,7 +3203,7 @@ fn materialize_carries_the_winning_step_time_without_resetting_the_initial_lease
     assert_eq!(establishment.elected_at, at(2));
     // The first observed driver input can be delayed; construction has no
     // independent clock or lease argument that could move the origin.
-    let mut participation_core = core_with_establishment(establishment, 1);
+    let mut participation_core = core_with_establishment(establishment);
     let delayed = participation_core
         .handle(at(19), ParticipationInput::Tick, &mut port)
         .unwrap();
@@ -3283,7 +3283,7 @@ fn materialize_carries_the_winning_step_time_without_resetting_the_initial_lease
 
 #[test]
 fn a_late_first_establishment_reports_expiry_and_cannot_reopen_on_repetition() {
-    let mut participation_core = core_with_initial_lease(1, at(2));
+    let mut participation_core = core_with_initial_lease(at(2));
     let mut port = Port::default();
     for now in [at(32), at(33)] {
         let closed = participation_core
@@ -3314,7 +3314,7 @@ fn a_late_first_establishment_reports_expiry_and_cannot_reopen_on_repetition() {
 
 #[test]
 fn an_abort_before_establishment_keeps_its_original_closed_outcome() {
-    let mut participation_core = core(1);
+    let mut participation_core = core();
     let mut port = Port::default();
     let aborted = participation_core
         .apply_fixture(
@@ -3357,7 +3357,7 @@ fn an_abort_before_establishment_keeps_its_original_closed_outcome() {
 
 #[test]
 fn quiesce_during_materialization_fences_late_establishment_and_settles_each_actual_token() {
-    let mut participation_core = core(1);
+    let mut participation_core = core();
     let mut port = Port::default();
     let quiesce = participation_core
         .apply_fixture(
@@ -3491,7 +3491,7 @@ fn a_same_time_coordinator_fence_defeats_either_participation_establishment_deli
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for close_first in [false, true] {
         let mut control = control();
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         let mut port = Port::default();
         let ticket = grant(&mut control, &mut port);
         control
@@ -3785,7 +3785,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
     use std::num::NonZeroU16;
     for refine_peer in [false, true] {
-        let mut core = core(2);
+        let mut core = core();
         let mut port = Port::default();
         activate(&mut core, &mut port);
         for n in [1, 2] {
@@ -3991,7 +3991,7 @@ fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participat
     };
     use novarocks_worker_decisions::proposal_summary::SourceId;
     use std::num::NonZeroU16;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4059,7 +4059,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
     };
     use novarocks_worker_decisions::proposal_summary::{ProposalSummary, SourceId};
     use std::num::NonZeroU16;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4139,7 +4139,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
 }
 #[test]
 fn expired_repeated_abort_reply_roles_do_not_leave_ghost_waiters_behind_a_slow_task_cut() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4338,7 +4338,7 @@ fn expired_establish_routes_do_not_fill_the_request_bound_or_revoke_materializat
 }
 #[test]
 fn a_creation_wait_position_survives_until_its_last_real_reply_token_exits() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     for (token, deadline) in [(1, 1), (2, 10)] {
@@ -4426,7 +4426,7 @@ fn typed_admission_refusal_survives_loader_exit_and_exact_entity_replay() {
         unreachable!();
     };
     let expected = DomainRefusal { outcome, failure };
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     core.handle_request(
@@ -4544,7 +4544,7 @@ fn typed_admission_refusal_survives_loader_exit_and_exact_entity_replay() {
 #[test]
 fn typed_loader_failure_preserves_its_domain_body() {
     let refusal = typed_resource_refusal();
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -4640,15 +4640,15 @@ fn every_control_reply_carries_its_original_body_when_a_later_decision_reuses_th
     assert!(port.calls.is_empty());
 }
 #[test]
-fn a_single_task_byte_refusal_keeps_precedence_over_a_full_preparation_position() {
-    let mut core = core(1);
+fn unrepresentable_input_size_refuses_only_the_overflowing_creation() {
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
     loaded(&mut core, &mut port, 1);
     create(&mut core, &mut port, 2);
     let mut oversized = cost();
-    oversized.input_retained_bytes = 101;
+    oversized.input_retained_bytes = u64::MAX;
     let rejected = core
         .handle(
             at(0),
@@ -4668,7 +4668,7 @@ fn a_single_task_byte_refusal_keeps_precedence_over_a_full_preparation_position(
     let full = loaded(&mut core, &mut port, 3);
     assert!(full.requests().any(
         |reply| reply.request.token == port.request_token(operation(3))
-            && reply.result == RequestResult::Outcome(OperationOutcome::PreparationBusy)
+            && reply.result == RequestResult::Outcome(OperationOutcome::Accepted)
             && reply.body.matches(reply.result)
     ));
 }
@@ -4714,12 +4714,12 @@ fn typed_participation_materialization_capacity_refusal_keeps_its_failure_projec
     assert_eq!(control.route(participation()), ParticipationState::Absent);
 }
 #[test]
-fn aggregate_preparation_capacity_refusal_remains_preparation_busy() {
-    let mut core = core(2);
+fn actual_storage_refusal_preserves_resource_exhaustion_without_enqueuing() {
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
-    port.reject = Some(OperationOutcome::PreparationBusy);
+    port.reject = Some(OperationOutcome::ResourceExhausted);
     let step = core
         .handle(
             at(0),
@@ -4733,7 +4733,7 @@ fn aggregate_preparation_capacity_refusal_remains_preparation_busy() {
     assert!(has_verdict(
         &step.requests,
         port.request_token(operation(1)),
-        OperationOutcome::PreparationBusy
+        OperationOutcome::ResourceExhausted
     ));
     assert!(
         !step
@@ -4747,7 +4747,7 @@ fn aggregate_preparation_capacity_refusal_remains_preparation_busy() {
 #[test]
 fn independent_creation_reply_tokens_follow_runtime_consumption_order_not_numeric_order() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     // The earlier issued role 10 belongs to another source. Runtime fairness
@@ -4829,8 +4829,8 @@ fn independent_creation_reply_tokens_follow_runtime_consumption_order_not_numeri
     assert_eq!(replies[2].request.operation, operation(4));
     assert_eq!(
         replies[2].result,
-        RequestResult::Outcome(OperationOutcome::PreparationBusy),
-        "the independent third loader reaches the original two-position preparation limit"
+        RequestResult::Outcome(OperationOutcome::Accepted),
+        "the independent third loader is also accepted"
     );
     assert!(
         replies
@@ -5204,7 +5204,7 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
 #[test]
 fn succeeded_proposal_requires_actual_stop_and_complete_output_before_handoff() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -5269,7 +5269,7 @@ fn succeeded_proposal_requires_actual_stop_and_complete_output_before_handoff() 
 }
 
 fn completion_fixture() -> (ParticipationCore, Port) {
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -6236,7 +6236,7 @@ fn finishing_a_prior_termination_clears_the_waiting_intent_and_late_success_neve
 #[test]
 fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_facts() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
@@ -7244,7 +7244,7 @@ fn typed_materialization_failure_is_original_and_does_not_decide_a_routed_reques
     let expected = DomainRefusal { outcome, failure };
     let mut f = ActiveControlFixture::new(1);
     let route = f.request(2, 1, active_establish_input(f.ticket, 2));
-    let mut participation_core = core(1);
+    let mut participation_core = core();
     let finished = participation_core
         .handle(
             at(0),
@@ -7309,7 +7309,7 @@ fn materialization_quiesce_completion_keeps_its_won_fence_until_a_tick_upgrades_
     for failed in [false, true] {
         for now in [2, 30] {
             for tick_first in [false, true] {
-                let mut participation_core = core(1);
+                let mut participation_core = core();
                 let mut port = Port::default();
                 participation_core
                     .apply_fixture(
@@ -7398,7 +7398,7 @@ fn materialization_quiesce_completion_keeps_its_won_fence_until_a_tick_upgrades_
 #[test]
 fn materialization_host_error_preserves_domain_facts_without_replacing_the_first_close_cause() {
     for expired in [false, true] {
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         let mut port = Port::default();
         let now = if expired { 30 } else { 1 };
         if !expired {
@@ -7476,7 +7476,7 @@ fn root_fence_blocks_late_active_without_erasing_typed_failure_or_lease_expiry()
                 .handle(at(0), ControlInput::ContinueFence, &mut f.port)
                 .unwrap();
         }
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         let now = if branch == 2 { 30 } else { 0 };
         let finished = participation_core
             .handle(
@@ -7562,7 +7562,7 @@ fn late_materialization_error_reports_actual_releasing_or_terminal_state_without
     use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
     for host_released in [false, true] {
         let mut f = ActiveControlFixture::new(100);
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         if host_released {
             // Logical host release is an environment fact. It does not assert
@@ -7638,7 +7638,7 @@ fn original_participation_materialization_failure_keeps_its_reply_and_a_pending_
     let mut f = ActiveControlFixture::new(100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
     let calls = f.port.calls.len();
-    let mut participation_core = core(1);
+    let mut participation_core = core();
     let original_m = participation_core
         .handle(
             at(0),
@@ -7742,7 +7742,7 @@ fn original_participation_expiry_and_execution_retirement_keep_one_horizon_in_ei
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for execution_first in [false, true] {
         let mut f = ActiveControlFixture::new(200);
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
         participation_core
             .handle(at(0), ParticipationInput::HostReleased, &mut f.port)
@@ -7959,7 +7959,7 @@ fn materialization_decisions_reject_impossible_shapes_and_unknown_participations
 fn a_quiesced_participation_does_not_accept_a_success_disguised_as_host_refusal() {
     use novarocks_worker_decisions::participation::CoreError;
     for outcome in [OperationOutcome::Accepted, OperationOutcome::Idempotent] {
-        let mut participation_core = core(1);
+        let mut participation_core = core();
         let mut port = Port::default();
         participation_core
             .apply_fixture(
@@ -7989,7 +7989,7 @@ fn a_quiesced_participation_does_not_accept_a_success_disguised_as_host_refusal(
 fn original_execution_retirement_does_not_backdate_a_delayed_materialization_reply() {
     use novarocks_worker_decisions::control::ControlInput;
     let mut f = ActiveControlFixture::new(1);
-    let mut participation_core = core(1);
+    let mut participation_core = core();
     release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
     participation_core
         .handle(at(0), ParticipationInput::HostReleased, &mut f.port)
@@ -8784,7 +8784,7 @@ fn an_ingress_failure_requires_a_valid_unique_rpc_token_and_monotonic_time() {
 #[test]
 fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
     use novarocks_worker_decisions::participation::CoreError;
-    let mut core = core(1);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let command = || ParticipationCommand::Create {
@@ -8824,7 +8824,7 @@ fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
 
 #[test]
 fn the_same_wire_operation_does_not_join_distinct_tasks_or_replace_a_settled_body() {
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let requests = [

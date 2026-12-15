@@ -40,23 +40,6 @@ impl fmt::Debug for CoordinatorDialReservation {
 }
 
 impl RpcTransportAdmission {
-    /// Wait before starting the network connect timer. Physical pressure
-    /// belongs to the caller's original deadline, not the DNS/TCP/TLS budget.
-    pub async fn reserve_coordinator_dial(
-        &self,
-        lane: CoordinatorRpcLane,
-    ) -> std::io::Result<CoordinatorDialReservation> {
-        if self.role() != TransportRole::Coordinator {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        let original = self.coordinator_dial(lane).await?;
-        Ok(CoordinatorDialReservation {
-            original,
-            admission: self.clone(),
-            lane,
-        })
-    }
-
     /// Take the original physical and handshake positions without waiting or
     /// IO. Call outside every State/cache/receiver lock: the original author
     /// publishes observer transitions and permit Drop may wake another task.
@@ -67,16 +50,7 @@ impl RpcTransportAdmission {
         if self.role() != TransportRole::Coordinator {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        if self.coordinator_outgoing_is_closed() {
-            return Err(std::io::ErrorKind::ConnectionAborted.into());
-        }
-        let original = match self.try_dial_lane(lane) {
-            Ok(original) => original,
-            Err(_) if self.coordinator_outgoing_is_closed() => {
-                return Err(std::io::ErrorKind::ConnectionAborted.into());
-            }
-            Err(error) => return Err(error),
-        };
+        let original = self.try_dial_lane(lane)?;
         if self.coordinator_outgoing_is_closed() {
             drop(original);
             return Err(std::io::ErrorKind::ConnectionAborted.into());
@@ -90,9 +64,8 @@ impl RpcTransportAdmission {
 }
 
 impl CoordinatorDialReservation {
-    /// Move the original physical and handshake positions into the first
-    /// connection. Reconnects use fresh positions from the same admission,
-    /// waiting on actual releases until the connector is cancelled or closed.
+    /// Register the first dial once. Reconnects register independently
+    /// with the original role until close.
     /// The typed connector continues to own DNS and TLS.
     pub fn into_connector(
         self,
@@ -121,9 +94,9 @@ impl CoordinatorDialReservation {
             async move {
                 let original = match original {
                     Some(holder) => holder,
-                    None => admission.coordinator_dial(lane).await?,
+                    None => admission.try_dial_lane(lane)?,
                 };
-                // Original Semaphore::close prevents new reconnect holders.
+                // Role close prevents new reconnect registrations.
                 // A first holder reserved before close is checked again before
                 // starting IO. A later close does not counterfeit its exit.
                 if admission.coordinator_outgoing_is_closed() {

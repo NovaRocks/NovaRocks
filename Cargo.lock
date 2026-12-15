@@ -4695,7 +4695,9 @@ dependencies = [
 name = "novarocks-transport-io"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4722,6 +4724,7 @@ dependencies = [
  "novarocks-result-types",
  "novarocks-sql",
  "novarocks-sql-parser",
+ "novarocks-transport-io",
  "novarocks-user-error",
  "novarocks-workload-control",
  "prometheus",

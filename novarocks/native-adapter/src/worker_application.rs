@@ -1023,18 +1023,8 @@ impl WorkerApplicationHost {
                 "backend advertised Control and data endpoints must be distinct",
             ));
         }
-        crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-            novarocks_cluster_types::ClusterRole::Worker,
-        )
-        .map_err(|error| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                format!("verify backend RPC file descriptor baseline: {error}"),
-            )
-        })?;
         let bounded_root_process_bytes = usize::try_from(
-            novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                .root_joint_retained_bytes_per_process,
+            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES,
         )
         .map_err(|_| {
             WorkerApplicationError::new(
@@ -1051,21 +1041,6 @@ impl WorkerApplicationHost {
         let root_process_limit = result_retained_limits.per_process();
         let result_retained_budget =
             novarocks_worker::result_buffer::ResultRetainedBudget::new(root_process_limit);
-        // The frozen transport geometry is refused here if inconsistent; the
-        // count part of its envelope is logged. Per-object coefficients are
-        // frozen by P00b, so no byte bound is claimed before then.
-        let transport_geometry = crate::rpc_transport_geometry::validate_rpc_transport_geometry(
-            &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-        )
-        .map_err(|error| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                format!("validate RPC transport geometry: {error}"),
-            )
-        })?;
-        // One process-wide RPC connection admission: physical and handshake
-        // positions per transport class and served stream positions per lane,
-        // held outside the HTTP/2 stack. Metrics only observe it.
         let transport_admission = RpcTransportAdmission::backend(Some(
             crate::worker_metrics::backend_rpc_transport_observer(),
         ))
@@ -1075,41 +1050,6 @@ impl WorkerApplicationHost {
                 format!("compose RPC transport admission: {error}"),
             )
         })?;
-        tracing::info!(
-            data_positions = transport_admission.positions(TransportClass::Data),
-            control_positions = transport_admission.positions(TransportClass::Control),
-            data_handshakes = transport_admission.handshake_positions(TransportClass::Data),
-            control_handshakes = transport_admission.handshake_positions(TransportClass::Control),
-            connections = transport_geometry.backend.connections,
-            streams = transport_geometry.backend.streams,
-            structural_bytes = transport_geometry.backend.structural_bytes,
-            rpc_sockets = transport_geometry.backend_socket_positions,
-            coefficients_frozen = transport_geometry.backend.coefficients.is_some(),
-            "RPC transport admission composed; envelope count part only until P00b \
-             freezes per-object coefficients"
-        );
-        let root_ingress_limit = transport_admission.root_result_ingress_owner_limit();
-        match transport_geometry.backend_root_encoding_report(
-            &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-            root_process_limit.get(),
-            root_ingress_limit,
-        ) {
-            Ok(report) => tracing::info!(
-                root_process_limit_bytes = report.root_process_limit_bytes,
-                root_ingress_owner_limit = report.ingress_owner_limit,
-                root_data_owner_limit = report.data_owner_limit,
-                lane_structural_bytes = transport_geometry.backend.structural_bytes,
-                root_encoding_requested_bytes = report.encoding_requested_bytes,
-                known_structural_bytes = report.known_structural_bytes,
-                "BE RPC transport known structural request bytes"
-            ),
-            Err(error) => tracing::warn!(
-                %error,
-                root_process_limit_bytes = root_process_limit.get(),
-                root_ingress_owner_limit = root_ingress_limit,
-                "BE RPC transport Root encoding request bound unavailable"
-            ),
-        }
         // The same process identity signs RPC calls and appears in the
         // announce, heartbeat and local execution owners. Bind before channels
         // or role workers can issue an outbound RPC.
@@ -1196,7 +1136,6 @@ impl WorkerApplicationHost {
                 native_trust.deployment_id().as_str(),
                 &build_identity,
                 node_version,
-                preparation_limits.per_participation(),
                 Some(installation_id.clone()),
             )
             .map_err(|error| {
@@ -1218,18 +1157,6 @@ impl WorkerApplicationHost {
             };
             // The composed host has installed all V1 domain producers and their
             // exact exit guards before this immutable descriptor can be announced.
-            let root_support = novarocks_execution_types::result_support::BoundedRootSupport::new(
-                process_descriptor.control_endpoint().clone(),
-                novarocks_result_types::RootProfileId::V1,
-            );
-            let process_descriptor = process_descriptor
-                .with_bounded_root_support(root_support)
-                .map_err(|error| {
-                    WorkerApplicationError::new(
-                        WorkerApplicationErrorKind::Configuration,
-                        format!("advertise backend bounded root support: {error}"),
-                    )
-                })?;
             let metrics_registry = Arc::new(
                 WorkerMetricsRegistry::new()
                     .and_then(|registry| registry.with_process_memory(process_memory))

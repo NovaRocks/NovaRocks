@@ -572,14 +572,11 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     use crate::query_execution::internal_consumer::profile::profile_computation_consumer;
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    };
+    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     use std::sync::atomic::Ordering;
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
@@ -592,7 +589,7 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(&data, descriptor, history, ResultCapacityConfig::V1, None);
+    } = prepare_original_recipe_process(&data, descriptor, history, None);
     let root_work = workload
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();

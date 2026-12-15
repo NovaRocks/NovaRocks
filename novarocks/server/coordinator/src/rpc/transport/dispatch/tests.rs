@@ -258,26 +258,25 @@ async fn queue_expiry_cancellation_and_stale_ready_never_submit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn original_deadline_covers_cold_physical_wait_and_cancellation() {
-    use novarocks_native_adapter::rpc_transport_admission::TransportClass;
+async fn original_deadline_covers_shared_cold_dial_wait_and_cancellation() {
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let client = client(&runtime, "127.0.0.1:1".parse().unwrap());
     let admission = runtime.transport_admission();
     let key = client.channel_key(SHORT).unwrap();
-    let stock = (0..admission.handshake_positions(TransportClass::Data))
-        .map(|_| admission.try_reserve_coordinator_dial(key.lane).unwrap())
-        .collect::<Vec<_>>();
+    let stock = runtime
+        .begin_dial(runtime.select_slot(&key).unwrap())
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    let mut leader = Box::pin(client.ready_call(SHORT, deadline));
-    assert!(futures::poll!(&mut leader).is_pending());
+    let mut first = Box::pin(client.ready_call(SHORT, deadline));
+    assert!(futures::poll!(&mut first).is_pending());
     let mut follower = Box::pin(client.ready_call(FILTER, deadline + Duration::from_secs(1)));
     assert!(futures::poll!(&mut follower).is_pending());
-    // The 2s network timer has not started while waiting on handshake stock.
     tokio::time::advance(Duration::from_secs(3)).await;
-    assert!(futures::poll!(&mut leader).is_pending());
+    assert!(futures::poll!(&mut first).is_pending());
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(leader.await.is_err());
-    assert!(matches!(futures::poll!(&mut follower), Poll::Ready(Err(_))));
+    assert!(first.await.is_err());
+    assert!(futures::poll!(&mut follower).is_pending());
+    drop(follower);
     assert_eq!(runtime.cached_connections(&key), 0);
     drop(stock);
     runtime.close_rpc_outgoing().unwrap();

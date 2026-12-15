@@ -32,10 +32,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Frame;
 use hyper::http::{Request, Response};
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_endpoint};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
-use novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry;
 use tokio::sync::mpsc;
 use tonic::codegen::{Body as HttpBody, Service};
 use tower::ServiceExt;
@@ -122,8 +120,7 @@ async fn result_lane_stream_position_follows_the_response_body_to_its_exit() {
     .unwrap()
     .unwrap();
     let mut lane = RpcLaneChannel::new(channel, RpcLane::ResultData, Some(&admission));
-    let limit =
-        usize::try_from(ResultSupportGeometry::V1.transport_streams_per_connection).unwrap();
+    let limit = 128;
     assert_eq!(lane.stream_limit(), limit);
 
     // End of stream.
@@ -170,13 +167,4 @@ async fn result_lane_stream_position_follows_the_response_body_to_its_exit() {
     assert_eq!(clone.available_streams(), limit - 1);
     drop(response);
     server.abort();
-}
-
-#[test]
-fn frozen_geometry_validates_and_reports_only_its_count_envelope() {
-    let report = validate_rpc_transport_geometry(&ResultSupportGeometry::V1).unwrap();
-    assert!(report.coordinator.structural_bytes > 0);
-    assert!(report.backend.structural_bytes > 0);
-    assert_eq!(report.coordinator.total_bytes().unwrap(), None);
-    assert_eq!(report.backend.total_bytes().unwrap(), None);
 }

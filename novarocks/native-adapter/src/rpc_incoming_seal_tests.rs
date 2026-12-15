@@ -146,10 +146,8 @@ impl Fixture {
         self.shutdown.send(true).unwrap();
         assert_eq!(bounded(self.serving).await.unwrap(), Ok(()));
         bounded(async {
-            while self.admission.available_positions(TransportClass::Data)
-                != self.admission.positions(TransportClass::Data)
-                || self.admission.available_handshakes(TransportClass::Data)
-                    != self.admission.handshake_positions(TransportClass::Data)
+            while self.admission.connections(TransportClass::Data) != 0
+                || self.admission.handshakes(TransportClass::Data) != 0
             {
                 tokio::task::yield_now().await;
             }
@@ -222,10 +220,7 @@ async fn same_process_and_lane_share_one_sealed_connection() {
     }
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 3);
     // The authenticated request ended the bootstrap.
-    assert_eq!(
-        fixture.admission.available_handshakes(TransportClass::Data),
-        fixture.admission.handshake_positions(TransportClass::Data)
-    );
+    assert_eq!(fixture.admission.handshakes(TransportClass::Data), 0);
     client.closed().await;
     fixture.finish().await;
 }
@@ -300,10 +295,7 @@ async fn unknown_method_wrong_endpoint_and_bad_auth_fall_through_without_sealing
         assert_eq!(client.rpc(caller, path).await.as_deref(), Some("0"));
     }
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 3);
-    assert!(
-        fixture.admission.available_handshakes(TransportClass::Data)
-            < fixture.admission.handshake_positions(TransportClass::Data)
-    );
+    assert!(fixture.admission.handshakes(TransportClass::Data) > 0);
     // A different process may still seal it first.
     assert_eq!(
         client
@@ -312,10 +304,7 @@ async fn unknown_method_wrong_endpoint_and_bad_auth_fall_through_without_sealing
             .as_deref(),
         Some("0")
     );
-    assert_eq!(
-        fixture.admission.available_handshakes(TransportClass::Data),
-        fixture.admission.handshake_positions(TransportClass::Data)
-    );
+    assert_eq!(fixture.admission.handshakes(TransportClass::Data), 0);
     client.closed().await;
     fixture.finish().await;
 }

@@ -64,7 +64,7 @@ fn observe_task(
         .statement_execution_writer(fixture.captured().statement)
         .expect("original session owns its execution observation");
     let retention_bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
-    let charge = window.reserve_payload_bytes(retention_bytes).unwrap();
+    let charge = window.track_payload_bytes(retention_bytes).unwrap();
     writer
         .register_retained_attempt(
             task,
@@ -865,10 +865,8 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
             .unwrap();
         let mut pipeline = PagePipeline::new(
             owner.result_window_alias().unwrap(),
-            crate::paging::ResultSourceBacking::Local,
             Arc::new(Notify::new()),
-        )
-        .unwrap();
+        );
         pipeline
             .append(BorrowedPayloadSpan {
                 starts_row: NonZeroU32::new(3),
@@ -894,7 +892,7 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
                     settlement: None,
                     error: None,
                     disposition: Disposition::Complete,
-                    replay_budget: None,
+                    replay_usage: None,
                     effects: SessionEffects::default(),
                 });
                 let state = state.lock().unwrap();
@@ -914,6 +912,7 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
                 chunks: vec![data.rows],
                 headers: HeaderMap::new(),
                 status: StatusCode::OK,
+                wire: None,
                 _window: Some(pipeline.window.clone()),
             });
             state.publish_page(&mut original, 1, page);

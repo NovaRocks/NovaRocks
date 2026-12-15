@@ -1190,8 +1190,7 @@ fn owned_consumer_computation() -> (
         JointLane, JointResource, JointResources, ResponsibilityConfig, RetainedPayloadGrant,
     };
     use novarocks_workload_control::{
-        ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
+        ControlStorageConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
     let count = 8;
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
@@ -1211,10 +1210,7 @@ fn owned_consumer_computation() -> (
     control
         .configure_control_storage(ControlStorageConfig::new(count, &[]))
         .unwrap();
-    let mut capacity = ResultCapacityConfig::V1;
-    capacity.positions[2] = 1;
-    capacity.all_objects_bytes[2] = 16;
-    control.configure_result_capacity(capacity).unwrap();
+
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -2050,8 +2046,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
     };
     use novarocks_result_types::{RootOutputKind, RootProfileId};
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
     let control = WorkloadControl::try_new(
         WorkloadConfig::default(),
@@ -2062,9 +2057,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -2455,7 +2448,7 @@ fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_ta
 
 #[tokio::test]
 async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_panics() {
-    use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+    use novarocks_workload_control::ResultWindowClass;
     struct OriginalReadPort {
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
@@ -2577,9 +2570,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = control
         .try_begin_root(novarocks_workload_control::WorkRequest::new(

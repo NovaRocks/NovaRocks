@@ -18,8 +18,8 @@
 use super::*;
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
     joint_admission::{
         JointAdjustmentReceipt, JointProgress, JointProgressDriver, JointTryBegin,
         ResponsibilityConfig,
@@ -82,9 +82,7 @@ impl Governed {
             })
             .unwrap();
         control.configure_control_storage(storage).unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

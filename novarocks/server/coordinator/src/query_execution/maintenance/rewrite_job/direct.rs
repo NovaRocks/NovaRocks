@@ -498,8 +498,7 @@ impl GovernedStatementResidual for DirectResidual {
 mod tests {
     use super::*;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
+        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     #[test]
@@ -558,9 +557,7 @@ mod tests {
         })
         .unwrap()
         .owner;
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         let (_, mut driver) = control
             .configure_responsibility(ResponsibilityConfig {
                 work_per_turn: NonZeroUsize::new(7).unwrap(),
@@ -741,9 +738,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         // Match the actual Internal SQL admission: one registered Query Root,
         // a byte-retention owner and the original warehouse queue permit.

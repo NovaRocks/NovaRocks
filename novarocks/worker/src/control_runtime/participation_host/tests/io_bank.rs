@@ -35,10 +35,6 @@ fn adopted_metadata_participation() -> Harness {
     fixture
 }
 
-fn bank_charges(fixture: &Harness) -> [u64; 2] {
-    actual_admission_usage(fixture)
-}
-
 #[test]
 fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new_charge() {
     let mut fixture = adopted_metadata_participation();
@@ -52,7 +48,6 @@ fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new
         .clone();
     let baseline = scope.snapshot().unwrap();
     let original_callbacks = fixture.runtime.snapshot(participation_actor()).unwrap();
-    let paid = bank_charges(&fixture);
     fixture
         .service
         .participation(fixture.identity)
@@ -63,7 +58,6 @@ fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new
         .unwrap();
     let admitted = scope.snapshot().unwrap();
     let callbacks = fixture.runtime.snapshot(participation_actor()).unwrap();
-    let unchanged_charge_on_admit = bank_charges(&fixture) == paid;
     let duplicate_refused = matches!(
         fixture
             .service
@@ -108,7 +102,6 @@ fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new
         .reap_scope_ready(scope.id(), PARTICIPATION_IO_COMPLETIONS)
         .unwrap();
     let restored = scope.snapshot().unwrap();
-    let bank_still_paid = bank_charges(&fixture) == paid;
     let (host, retirement) = fixture.actual_model_refusal_retirement();
     fixture.finish_retired_participation(host, retirement);
 
@@ -122,7 +115,6 @@ fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new
         original_callbacks.standing_inputs + PARTICIPATION_IO_CALLBACKS
     );
     assert_eq!(callbacks.inputs, 0);
-    assert!(unchanged_charge_on_admit);
     assert!(duplicate_refused);
     assert!(duplicate_unchanged);
     assert_eq!(withdrawn.work, admitted.work);
@@ -137,7 +129,6 @@ fn an_original_participation_binds_and_withdraws_its_prepaid_io_bank_without_new
     assert_eq!(reaped, PARTICIPATION_IO_COMPLETIONS);
     assert_eq!(restored.work, baseline.work);
     assert_eq!(restored.storage, baseline.storage);
-    assert!(bank_still_paid);
 }
 
 #[test]
@@ -152,7 +143,6 @@ fn a_stopped_and_sealed_participation_refuses_io_before_binding_any_partial_role
         .scope()
         .clone();
     let baseline = scope.snapshot().unwrap();
-    let paid = bank_charges(&fixture);
     // Obtain the actual pure Core close while its real lifecycle source is
     // still open. A later driver seal cannot be reopened to invent that fact.
     fixture.close_model_core();
@@ -216,7 +206,6 @@ fn a_stopped_and_sealed_participation_refuses_io_before_binding_any_partial_role
         .io
         .is_none();
     let callbacks = fixture.runtime.snapshot(participation_actor()).unwrap();
-    let unchanged_charge_on_refusal = bank_charges(&fixture) == paid;
     let failed_bank_cannot_rebind = matches!(
         fixture
             .service
@@ -235,7 +224,6 @@ fn a_stopped_and_sealed_participation_refuses_io_before_binding_any_partial_role
         .reap_scope_ready(scope.id(), PARTICIPATION_IO_COMPLETIONS)
         .unwrap();
     let restored = scope.snapshot().unwrap();
-    let bank_still_paid = bank_charges(&fixture) == paid;
     // The actual seal can be repeated by the ordinary metadata cleanup path.
     // Its success grants neither an Active fact nor a materialization result.
     let resealed = fixture.runtime.seal_actor(participation_actor()).is_ok();
@@ -251,13 +239,11 @@ fn a_stopped_and_sealed_participation_refuses_io_before_binding_any_partial_role
     assert_eq!(partial.storage, baseline.storage);
     assert_eq!(callbacks.inputs, 0);
     assert_eq!(callbacks.standing_inputs, 0);
-    assert!(unchanged_charge_on_refusal);
     assert!(failed_bank_cannot_rebind);
     assert!(refusal_retry_unchanged);
     assert_eq!(reaped, 0);
     assert_eq!(restored.work, baseline.work);
     assert_eq!(restored.storage, baseline.storage);
-    assert!(bank_still_paid);
     assert!(resealed);
 }
 
@@ -285,7 +271,6 @@ fn an_actual_holder_cleanup_retires_with_only_its_host_observer_and_no_core_call
         .clone();
     let baseline = scope.snapshot().unwrap();
     let original_callbacks = fixture.runtime.snapshot(participation_actor()).unwrap();
-    let paid = bank_charges(&fixture);
     fixture
         .service
         .participation(fixture.identity)
@@ -361,7 +346,6 @@ fn an_actual_holder_cleanup_retires_with_only_its_host_observer_and_no_core_call
         .unwrap();
     let restored = scope.snapshot().unwrap();
     let callbacks = fixture.runtime.snapshot(participation_actor()).unwrap();
-    let bank_still_paid = bank_charges(&fixture) == paid;
     let (host, retirement) = fixture.actual_model_refusal_retirement();
     fixture.finish_retired_participation(host, retirement);
 
@@ -380,5 +364,4 @@ fn an_actual_holder_cleanup_retires_with_only_its_host_observer_and_no_core_call
         original_callbacks.standing_inputs
     );
     assert_eq!(callbacks.inputs, 0);
-    assert!(bank_still_paid);
 }

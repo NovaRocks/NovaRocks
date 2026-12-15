@@ -1170,7 +1170,6 @@ fn an_absent_state_has_no_wire_form_and_every_worker_outcome_round_trips() {
         OperationOutcome::ReplyCapacityExceeded,
         OperationOutcome::AdmissionTicketStillActive,
         OperationOutcome::NotReady,
-        OperationOutcome::PreparationBusy,
     ] {
         assert_eq!(
             decode_operation_outcome(
@@ -2845,7 +2844,7 @@ fn operation_domain_failure_requires_facts_and_a_domain_refusal_outcome() {
                 1 => domain.failure = None,
                 2 => domain.failure.as_mut().unwrap().fact = None,
                 3 => domain.outcome = novarocks::TaskOperationOutcome::Accepted as i32,
-                4 => domain.outcome = novarocks::TaskOperationOutcome::PreparationBusy as i32,
+                4 => domain.outcome = 20,
                 5 => {
                     domain
                         .failure
@@ -2872,7 +2871,7 @@ fn operation_domain_failure_requires_facts_and_a_domain_refusal_outcome() {
     let wire = super::operation::encode_receipt(
         operation,
         OperationResult::Verdict {
-            outcome: OperationOutcome::PreparationBusy,
+            outcome: OperationOutcome::NotReady,
             detail: None,
             acknowledgement: None,
         },
@@ -2882,7 +2881,7 @@ fn operation_domain_failure_requires_facts_and_a_domain_refusal_outcome() {
     assert!(matches!(
         header.result(),
         OperationResult::Verdict {
-            outcome: OperationOutcome::PreparationBusy,
+            outcome: OperationOutcome::NotReady,
             ..
         }
     ));

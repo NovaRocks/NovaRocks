@@ -1463,14 +1463,12 @@ pub(crate) fn prepare_original_recipe_process(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
 ) -> PreparedOriginalRecipeProcess {
     prepare_original_recipe_process_inner(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(None),
@@ -1484,7 +1482,6 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     diagnostics: Duration,
     remote: Duration,
@@ -1493,7 +1490,6 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(Some((diagnostics, remote))),
@@ -1509,7 +1505,6 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     namespace: novarocks_execution_types::QueryProcessNamespace,
     observation: (Duration, Duration),
@@ -1518,7 +1513,6 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(Some(observation)),
@@ -1561,18 +1555,16 @@ pub(crate) fn prepare_original_recipe_process_with_policy(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     policy: OriginalRecipeProcessPolicy,
 ) -> PreparedOriginalRecipeProcess {
-    prepare_original_recipe_process_inner(data, descriptor, history, result, cpu, policy)
+    prepare_original_recipe_process_inner(data, descriptor, history, cpu, policy)
 }
 
 fn prepare_original_recipe_process_inner(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     policy: OriginalRecipeProcessPolicy,
 ) -> PreparedOriginalRecipeProcess {
@@ -1627,7 +1619,7 @@ fn prepare_original_recipe_process_inner(
         })
         .unwrap();
     workload.configure_control_storage(storage).unwrap();
-    let capacity = workload.configure_result_capacity(result).unwrap();
+    let capacity = workload.result_handles();
     let (supervisor, client) = LogicalExecutionSupervisor::try_with_clock(
         &mut workload,
         0,
@@ -2045,13 +2037,7 @@ pub(crate) fn install_original_fixture_shape(
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(
-        data,
-        descriptor,
-        history,
-        novarocks_workload_control::ResultCapacityConfig::V1,
-        None,
-    );
+    } = prepare_original_recipe_process(data, descriptor, history, None);
     let original = workload
         .try_begin_root(novarocks_workload_control::WorkRequest::new(
             novarocks_workload_control::WorkClass::Query,

@@ -29,11 +29,6 @@ use std::{
     task::{Context, Poll, Waker},
 };
 fn fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
-    fixture_with_positions(4)
-}
-fn fixture_with_positions(
-    positions: usize,
-) -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
     let count = 8;
     let storage = ControlStorageConfig::new(count, &[]);
     let config = ResponsibilityConfig {
@@ -48,13 +43,6 @@ fn fixture_with_positions(
     })
     .unwrap()
     .owner;
-    control
-        .configure_result_capacity(ResultCapacityConfig {
-            all_objects_bytes: [8 * 1024 * 1024, 96 * 1024 * 1024, 64, 8 * 1024 * 1024],
-            positions: [320, 16, positions, 64],
-            ..ResultCapacityConfig::V1
-        })
-        .unwrap();
     let (handle, driver) = control.configure_responsibility(config).unwrap();
     control.configure_control_storage(storage).unwrap();
     control.mark_ready().unwrap();
@@ -187,7 +175,6 @@ fn typed_root_alias_keeps_payload_but_not_the_delegated_stage_node() {
         retired.is_reclaimed().unwrap(),
         "payload-only attribution cannot pin the old stage control"
     );
-    view.check_backing_total(8).unwrap();
     assert_eq!(
         control
             .inner
@@ -286,18 +273,14 @@ fn actual_root_buffer_receipts_share_the_original_budget_independently_of_record
         _data: Vec<u8>,
         _receipt: ResultPayloadBytes,
     }
-    let receipt = first.reserve_payload_bytes(40).unwrap();
+    let receipt = first.track_payload_bytes(40).unwrap();
     let original = Arc::new(ActualBuffer {
         _data: vec![0; 40],
         _receipt: receipt,
     });
     let retained = Arc::clone(&original);
     assert_eq!(second.retained_payload_bytes(), 40);
-    assert!(matches!(
-        second.reserve_payload_bytes(25),
-        Err(WorkError::Capacity(_))
-    ));
-    let transient = second.reserve_payload_bytes(24).unwrap();
+    let transient = second.track_payload_bytes(24).unwrap();
     assert_eq!(first.retained_payload_bytes(), 64);
     drop(transient);
     drop(original);
@@ -308,12 +291,14 @@ fn actual_root_buffer_receipts_share_the_original_budget_independently_of_record
     );
     drop(retained);
     assert_eq!(first.retained_payload_bytes(), 0);
-    // Neither the old responsibility quantity eight nor a fresh alias mints a
-    // new budget. Both views share the original configured sixty-four bytes.
-    let mut full = first.reserve_payload_bytes(64).unwrap();
-    assert!(matches!(full.try_grow(1), Err(WorkError::Capacity(_))));
-    assert_eq!(full.bytes(), 64);
-    assert!(second.reserve_payload_bytes(1).is_err());
+    let mut full = first.track_payload_bytes(64).unwrap();
+    full.try_grow(1).unwrap();
+    assert_eq!(second.retained_payload_bytes(), 65);
+    assert!(matches!(
+        full.try_grow(u64::MAX),
+        Err(WorkError::ArithmeticOverflow)
+    ));
+    assert_eq!(full.bytes(), 65);
     drop(full);
     assert_eq!(second.retained_payload_bytes(), 0);
     drop(second);
@@ -359,7 +344,7 @@ fn install_stage(
 
 #[test]
 fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
-    let (control, handle, mut driver) = fixture_with_positions(1);
+    let (control, handle, mut driver) = fixture();
     let work = root(&control);
     let scope = work.owner.scope();
     let original = ResultWindowAlias::from_root_owner(&work.owner).unwrap();
@@ -382,7 +367,7 @@ fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
         _data: Vec<u8>,
         _receipt: ResultPayloadBytes,
     }
-    let receipt = original.reserve_payload_bytes(40).unwrap();
+    let receipt = original.track_payload_bytes(40).unwrap();
     let buffer = Arc::new(ActualBuffer {
         _data: vec![0; 40],
         _receipt: receipt,
@@ -405,11 +390,7 @@ fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
     let old = ResultWindowAlias::from_internal_payload(&scope, &scope, &payload).unwrap();
     assert!(old.shares_capacity_with(&original));
     assert_eq!(old.retained_payload_bytes(), 40);
-    assert!(matches!(
-        old.reserve_payload_bytes(25),
-        Err(WorkError::Capacity(_))
-    ));
-    let transient = old.reserve_payload_bytes(24).unwrap();
+    let transient = old.track_payload_bytes(24).unwrap();
     assert_eq!(peer.retained_payload_bytes(), 64);
     drop(transient);
 
@@ -430,18 +411,12 @@ fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
     let second = joint_child(&scope, &mut driver);
     let mut waiting = stage_request(&payload, &scope, &second);
     drive(&mut driver);
-    assert!(
-        Pin::new(&mut waiting)
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-    // The payload tail cannot release a still-used computation position.
+    let next_compute = install_stage(&mut waiting, &scope, &payload, &second);
     drop(attributed);
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 1);
+    assert_eq!(control.snapshot().result_windows.held_positions[2], 2);
     drop(live_compute);
     drive(&mut driver);
     assert!(first_exit.is_reclaimed().unwrap());
-    let next_compute = install_stage(&mut waiting, &scope, &payload, &second);
     drop(waiting);
     assert_eq!(peer.retained_payload_bytes(), 40);
     drop(next_compute);
@@ -480,7 +455,7 @@ fn root_owner_data_does_not_occupy_single_compute_and_last_buffer_keeps_root() {
 }
 
 #[test]
-fn root_owner_retention_rejects_child_cancel_and_missing_result_author() {
+fn root_owner_retention_rejects_child_and_cancelled_owners() {
     let (control, _, mut driver) = fixture();
     let work = root(&control);
     let scope = work.owner.scope();
@@ -516,10 +491,7 @@ fn root_owner_retention_rejects_child_cancel_and_missing_result_author() {
         .owner;
     unconfigured.mark_ready().unwrap();
     let work = root(&unconfigured);
-    assert!(matches!(
-        ResultWindowAlias::from_root_owner(&work.owner),
-        Err(WorkError::NotReady)
-    ));
+    drop(ResultWindowAlias::from_root_owner(&work.owner).unwrap());
     work.business.release();
     work.owner.complete();
 }

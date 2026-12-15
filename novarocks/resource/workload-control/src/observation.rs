@@ -191,10 +191,11 @@ impl WorkloadObservationHandle {
         snapshot(&self.inner)
     }
 
-    /// Copy only the four result-class counters under their original owner lock.
+    /// Observe process result holders and live data, including detached replay.
     /// This does not enumerate scopes, retain windows, or grant capacity.
     pub fn result_capacity_snapshot(&self) -> crate::ResultCapacitySnapshot {
-        self.inner.state.lock().unwrap().result_windows
+        let state = self.inner.state.lock().unwrap();
+        state.result_usage.snapshot(state.result_windows)
     }
 
     /// Identity of the observed authority alone grants no access or capacity.
@@ -257,7 +258,7 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
             .saturating_add(state.control_reserved)
             .saturating_add(state.control_used),
         peak_held_bytes: state.peak_held_bytes,
-        result_windows: state.result_windows,
+        result_windows: state.result_usage.snapshot(state.result_windows),
         root_lifecycle: state.root_lifecycle.clone(),
         scopes: state
             .nodes
@@ -275,7 +276,9 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
                 occupied_stages: node.stages.iter().copied().collect(),
                 reserved_bytes: node.reserved_bytes,
                 used_bytes: node.used_bytes,
-                result_windows: node.result_windows,
+                result_windows: state.nodes[&node.root]
+                    .result_usage
+                    .snapshot(node.result_windows),
                 resource_holders: node.resource_holders,
                 resource_waiters: node.resource_waiters,
                 obligations: node

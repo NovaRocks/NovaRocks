@@ -470,6 +470,9 @@ struct HostPreparationBinding {
     health: Arc<ExecutionHealth>,
 }
 impl TaskPreparationJob {
+    pub(super) fn original(&self) -> &PreparationJob {
+        self.job.as_ref().expect("original preparation job")
+    }
     /// The actual failed owner took this still-unexposed job from its own
     /// adoption slot. Dispose all original captures inside the same prepaid
     /// preparation body, before that custodian observes capture exit.

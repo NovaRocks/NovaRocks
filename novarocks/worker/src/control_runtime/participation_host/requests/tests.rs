@@ -1515,8 +1515,6 @@ fn accepted_task_fixture() -> (Harness, TaskIdentity, HostMetadataResources) {
     f.runtime
         .retire_input(participation_actor(), loaded)
         .unwrap();
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 3);
     (
         f,
         task,
@@ -1551,8 +1549,6 @@ fn finish_accepted_task_fixture_with(
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     finish_unused_bundle(&mut preparation.capacity);
     drop(preparation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 0);
     finish_task_fixture_with(f, task, before_finish);
 }
 
@@ -1630,10 +1626,9 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
         }
     }
     let own_r_returned = retired && ready.registered() == 0;
-    let queued_preparation_still_paid = f.ledger.used(Dimension::PreparingTasks.id()) == 1
-        && f.ledger.used(Dimension::PreparingBytes.id()) == 3;
+    let queued_preparation_still_owned = !preparation.capacity.is_released();
     finish_accepted_task_fixture(f, task, preparation);
-    assert!(own_r_returned && queued_preparation_still_paid);
+    assert!(own_r_returned && queued_preparation_still_owned);
 }
 
 #[test]

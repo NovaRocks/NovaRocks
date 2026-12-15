@@ -91,9 +91,9 @@ pub use resource::{
     ResourceSnapshot,
 };
 pub use result_window::{
-    ResultCapacityConfig, ResultCapacityHandle, ResultCapacitySnapshot, ResultClosingCut,
-    ResultPayloadBytes, ResultReplayBudget, ResultReplayBytes, ResultWindowAlias,
-    ResultWindowClass, ResultWindowGrant,
+    ResponseBytes, ResultCapacityHandle, ResultCapacitySnapshot, ResultClosingCut,
+    ResultPayloadBytes, ResultReplayBytes, ResultReplayUsage, ResultWindowAlias, ResultWindowClass,
+    ResultWindowGrant,
 };
 pub use role_poll::{PollRoleGeometry, PollRoleSourceBacking};
 pub use scope::{

@@ -190,6 +190,7 @@ impl WorkloadConfig {
 }
 
 pub(crate) struct Node {
+    pub(crate) result_usage: Arc<crate::result_window::retained_bytes::Usage>,
     pub(crate) internal_result_bytes:
         std::sync::Weak<crate::result_window::retained_bytes::RetainedBytes>,
     pub(crate) root_domains: Option<crate::joint_admission::ledger::root_domains::RootDomains>,
@@ -229,6 +230,7 @@ pub(crate) struct Node {
 impl Node {
     fn new(parent: Option<WorkId>, root: WorkId, class: WorkClass, cancellation: SlotId) -> Self {
         Self {
+            result_usage: Arc::default(),
             internal_result_bytes: std::sync::Weak::new(),
             root_domains: None,
             parent,
@@ -308,8 +310,7 @@ pub(crate) struct State {
     pub control_reserved: u64,
     pub control_used: u64,
     pub peak_held_bytes: u64,
-    pub result_capacity: Option<crate::ResultCapacityConfig>,
-    pub result_replay_bytes: Option<Arc<crate::result_window::retained_bytes::ProcessReplayBytes>>,
+    pub(crate) result_usage: Arc<crate::result_window::retained_bytes::Usage>,
     pub result_windows: crate::ResultCapacitySnapshot,
     pub peak_waiting: usize,
     pub peak_waiting_records: usize,

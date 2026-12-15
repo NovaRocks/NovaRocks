@@ -27,8 +27,6 @@ use novarocks_control_runtime::actor::ActorConfig;
 pub struct IngressPositionLimits {
     pub ordinary_running: usize,
     pub ordinary_waiting: usize,
-    pub control_running: usize,
-    pub control_waiting: usize,
     pub max_batch_items: usize,
     pub root_read_holders: usize,
 }
@@ -45,7 +43,7 @@ pub enum PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::ZeroRunningPositions => "control runtime running positions must be positive",
+            Self::ZeroRunningPositions => "ordinary running positions must be positive",
             Self::ZeroBatchItems => "control runtime batch items must be positive",
             Self::ZeroRootReadHolders => "control runtime root read holders must be positive",
             Self::Overflow => "control runtime storage geometry overflowed",
@@ -62,7 +60,7 @@ impl std::error::Error for PolicyError {}
 
 impl IngressPositionLimits {
     fn validate(self) -> Result<(), PolicyError> {
-        if self.ordinary_running == 0 || self.control_running == 0 {
+        if self.ordinary_running == 0 {
             return Err(PolicyError::ZeroRunningPositions);
         }
         if self.max_batch_items == 0 {
@@ -287,13 +285,6 @@ pub struct ControlRuntimePolicy {
 
 impl ControlRuntimePolicy {
     pub fn try_new(ingress: IngressPositionLimits) -> Result<Self, PolicyError> {
-        Self::try_new_with_request_sources(ingress, 0, 0)
-    }
-    pub fn try_new_with_request_sources(
-        ingress: IngressPositionLimits,
-        _root_request_positions: usize,
-        _observation_request_positions: usize,
-    ) -> Result<Self, PolicyError> {
         ingress.validate()?;
         // Provider callback phases own no independent causal roles. Only the
         // actual Task lifecycle authors contribute fixed cuts; the Accepted
@@ -422,8 +413,6 @@ pub(crate) fn tests_loading_storage()
     ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         max_batch_items: 1,
         root_read_holders: 1,
     })
@@ -440,8 +429,6 @@ mod tests {
         IngressPositionLimits {
             ordinary_running: 3,
             ordinary_waiting: 2,
-            control_running: 2,
-            control_waiting: 1,
             max_batch_items: 7,
             root_read_holders: 2,
         }
@@ -490,8 +477,6 @@ mod tests {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })

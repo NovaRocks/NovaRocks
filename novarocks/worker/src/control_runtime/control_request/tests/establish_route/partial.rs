@@ -200,8 +200,6 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let partial_report_retired = scope.snapshot().unwrap().storage == baseline.storage + 1;
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
-    let dimensions = [Dimension::PreparingTasks, Dimension::PreparingBytes];
-    let quota_after_first = dimensions.map(|dimension| f.f.ledger.used(dimension.id()));
     let (second, removed_address_refused) = if first {
         // A true first retirement removed this exact directory entry. The
         // retained original Arc still observes its own completed retirement;
@@ -221,8 +219,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
             false,
         )
     };
-    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first
-        && dimensions.map(|dimension| f.f.ledger.used(dimension.id())) == quota_after_first;
+    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first;
     assert!(
         f.f.ledger
             .reap_observed_header(&backlog.retirement)
@@ -282,8 +279,6 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
             .unwrap();
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
-    let dimensions = [Dimension::PreparingTasks, Dimension::PreparingBytes];
-    let quota_after_first = dimensions.map(|dimension| f.f.ledger.used(dimension.id()));
     let (second, removed_address_refused) = if first {
         // A true first retirement removed this exact directory entry. The
         // retained original Arc still observes its own completed retirement;
@@ -303,8 +298,7 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
             false,
         )
     };
-    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first
-        && dimensions.map(|dimension| f.f.ledger.used(dimension.id())) == quota_after_first;
+    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first;
     let exact_refund = route.participation_retired();
     let root_return_still_filled =
         f.f.runtime

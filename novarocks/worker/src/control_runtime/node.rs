@@ -260,6 +260,7 @@ pub(crate) struct WorkerNodeHost {
     root_registration: ActorRegistration,
     control: ControlHostCell,
     metrics_ledger: novarocks_control_runtime::transaction::RuntimeLedger,
+    preparation_usage: Arc<super::node_metrics::PreparationUsage>,
     poller_observation: OnceLock<PollerObservation>,
     root_ready_scan: AtomicUsize,
     serving: Arc<WorkerDrainState>,
@@ -1416,6 +1417,11 @@ impl WorkerNodeHost {
             directory: root.service().directory(),
             requests: root.request_ready().clone(),
             metrics_ledger: root.ledger().clone(),
+            preparation_usage: tasks
+                .preparation
+                .as_ref()
+                .map(|pool| pool.usage().clone())
+                .unwrap_or_default(),
             poller_observation: OnceLock::new(),
             control: ControlHostCell::new(root),
             root_ready_scan: AtomicUsize::new(0),
@@ -2779,17 +2785,13 @@ impl WorkerNodeHost {
             self.tasks.preparation.as_ref().ok_or(
                 super::node_metrics::WorkerPreparationObservationError::MissingPhysicalOwner,
             )?;
-        super::node_metrics::WorkerPreparationSnapshot::sample(
-            &self.metrics_ledger,
-            original,
-            self.config.core.max_preparing,
-        )
+        super::node_metrics::WorkerPreparationSnapshot::sample(original)
     }
     pub(crate) fn metrics_snapshot(&self) -> super::node_metrics::WorkerNodeMetricsSnapshot {
         // Resource units and the metadata row count come from their original
         // owners; neither observation grants capacity or proves actual exit.
         super::node_metrics::WorkerNodeMetricsSnapshot::sample(
-            &self.metrics_ledger,
+            &self.preparation_usage,
             self.directory.len(),
             self.directory.live_tasks(),
             self.requests.registered(),
@@ -2875,7 +2877,7 @@ impl WorkerNodeHost {
             roots.try_add(root)?;
         }
         let sample = super::node_metrics::WorkerExecutionQuiescenceSnapshot::sample(
-            &self.metrics_ledger,
+            &self.preparation_usage,
             self.requests.try_registered()?,
             active_participations,
             addresses.len(),

@@ -208,8 +208,6 @@ impl RouteFixture {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: positions - 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })
@@ -344,8 +342,6 @@ impl RouteFixture {
                 generation(),
                 establishment,
                 ParticipationConfig {
-                    max_preparing: 1,
-                    max_task_bytes: 1024,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),

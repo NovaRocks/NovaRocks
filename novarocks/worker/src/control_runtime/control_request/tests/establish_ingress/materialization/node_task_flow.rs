@@ -1196,10 +1196,9 @@ fn start_tasks_with_lifecycle_gate(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
-    let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
     let result_bytes = usize::try_from(
-        geometry.root_fixed_schema_cursor_driver_capacity_bytes
-            + geometry.root_original_input_backing_capacity_bytes,
+        crate::root_result_channel::ROOT_FIXED_BYTES
+            + novarocks_execution_types::root_result::ROOT_INPUT_BYTES,
     )
     .unwrap();
     let result_limits =
@@ -1272,8 +1271,8 @@ fn trace_original_preparation_stage(
         bundle.prepare.released.load(Ordering::Acquire),
         bundle.host_entries.load(Ordering::SeqCst),
         scene.node.registered_requests_for_test() as u64,
-        scene.ledger.used(Dimension::PreparingTasks.id()),
-        scene.ledger.used(Dimension::PreparingBytes.id()),
+        scene.node.metrics_snapshot().preparing_tasks,
+        scene.node.metrics_snapshot().preparing_bytes,
         scene
             .node
             .preparation_fixture_inventory(participation, task),
@@ -1441,12 +1440,12 @@ fn exercise_root_with_preparing_read_hook(
                 "original preparation was not handed to its physical runner",
             ));
         }
-        let held_bytes = scene.ledger.used(Dimension::PreparingBytes.id());
+        let held_bytes = scene.node.metrics_snapshot().preparing_bytes;
         let before = bundle.inventory(task);
         assert!(before.preparation_key.is_some());
         assert!(!before.body_exited);
         assert!(!before.whole_report_retired);
-        assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 1);
+        assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
         assert!(held_bytes > 0);
         if on_preparing_read_held.is_some() {
             if bundle.stopped_before_host {
@@ -1538,7 +1537,6 @@ fn exercise_root_with_preparing_read_hook(
         }
         if bundle.abort_before_task_close.load(Ordering::Acquire) {
             let node = scene.node.clone();
-            let ledger = scene.ledger.clone();
             let host = resources.host.clone();
             let bundle = bundle.clone();
             let prepare_release = prepare_release_guard
@@ -1583,8 +1581,8 @@ fn exercise_root_with_preparing_read_hook(
                 let before_close = reporter.current().unwrap();
                 assert!(!before_close.is_terminal());
                 assert_eq!(before_close.termination(), None);
-                assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 1);
-                assert_eq!(ledger.used(Dimension::PreparingBytes.id()), held_bytes);
+                assert_eq!(node.metrics_snapshot().preparing_tasks, 1);
+                assert_eq!(node.metrics_snapshot().preparing_bytes, held_bytes);
                 assert_eq!(bundle.host_entries.load(Ordering::SeqCst), 0);
                 bundle.prepare.release();
                 assert!(
@@ -1819,11 +1817,8 @@ fn exercise_root_with_preparing_read_hook(
                 ));
             }
             assert_eq!(bundle.host_entries.load(Ordering::SeqCst), 0);
-            assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 1);
-            assert_eq!(
-                scene.ledger.used(Dimension::PreparingBytes.id()),
-                held_bytes
-            );
+            assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
+            assert_eq!(scene.node.metrics_snapshot().preparing_bytes, held_bytes);
             trace_original_preparation_stage(
                 scene,
                 participation,
@@ -1833,8 +1828,8 @@ fn exercise_root_with_preparing_read_hook(
             );
             bundle.prepare.release();
             if !wait_until(|| {
-                scene.ledger.used(Dimension::PreparingTasks.id()) == 0
-                && scene.ledger.used(Dimension::PreparingBytes.id()) == 0
+                scene.node.metrics_snapshot().preparing_tasks == 0
+                && scene.node.metrics_snapshot().preparing_bytes == 0
                 && scene.node.registered_requests_for_test() as u64 == 1
                 && resources.host.observed.protocol_events.lock().unwrap().iter().any(|event|
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, state }
@@ -1883,11 +1878,8 @@ fn exercise_root_with_preparing_read_hook(
             "the original provider callback/capture is still executing"
         );
         assert!(!body.whole_report_retired);
-        assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 1);
-        assert_eq!(
-            scene.ledger.used(Dimension::PreparingBytes.id()),
-            held_bytes
-        );
+        assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
+        assert_eq!(scene.node.metrics_snapshot().preparing_bytes, held_bytes);
         assert_eq!(bundle.whole_refusals.load(Ordering::SeqCst), 1);
         assert_eq!(bundle.transfers.load(Ordering::SeqCst), 1);
         assert_eq!(bundle.second_take_refusals.load(Ordering::SeqCst), 1);
@@ -1913,8 +1905,8 @@ fn exercise_root_with_preparing_read_hook(
                     .current()
                     .is_ok_and(|status| status.installed() && status.state() == expected_state)
             })
-            && scene.ledger.used(Dimension::PreparingTasks.id()) == 0
-            && scene.ledger.used(Dimension::PreparingBytes.id()) == 0
+            && scene.node.metrics_snapshot().preparing_tasks == 0
+            && scene.node.metrics_snapshot().preparing_bytes == 0
     }) {
         let reporter = resources.host.observed.reporter.lock().unwrap().clone();
         let status = reporter.as_ref().map(TaskStatusReporter::current);
@@ -1932,8 +1924,8 @@ fn exercise_root_with_preparing_read_hook(
             status.as_ref().map(|value| value
                 .as_ref()
                 .map(|status| (status.state(), status.installed()))),
-            scene.ledger.used(Dimension::PreparingTasks.id()),
-            scene.ledger.used(Dimension::PreparingBytes.id()),
+            scene.node.metrics_snapshot().preparing_tasks,
+            scene.node.metrics_snapshot().preparing_bytes,
         );
         eprintln!(
             "actual Execution stages: inputs={}, rows={}, finish_input={}, producer_exit={}, kernel_publisher={}, completion_entered={}",
@@ -2189,30 +2181,17 @@ pub(super) fn compiled_task_geometry() -> ReservationResources {
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         max_batch_items: 1,
         root_read_holders: 1,
     })
     .unwrap();
     // Exact empty input/descriptor retained geometry: zero assignment/domain/
     // topology members, four owned frozen bytes, no inbound normal-close row.
-    let preparation_bytes =
-        (std::mem::size_of::<TaskCreationInput>() + 4 + std::mem::size_of::<CreateTask>()) as u64;
     policy
         .task_base
         .checked_add(policy.root_read_pool_per_root)
         .unwrap()
         .resources()
-        .unwrap()
-        .checked_add(&ReservationResources::new(
-            ResourceVector::new([
-                (Dimension::PreparingTasks.id(), 1),
-                (Dimension::PreparingBytes.id(), preparation_bytes),
-            ])
-            .unwrap(),
-            Default::default(),
-        ))
         .unwrap()
 }
 #[test]

@@ -19,8 +19,8 @@ use crate::{
     error_mapping::TrinoQueryError,
     json_bytes::{BoundedJsonBytes, exact_json_bytes},
     paging::{
-        EnvelopeFunding, PAGE_ENVELOPE_RESERVE_BYTES, PublishedPages, StageTreeNode,
-        StageTreeUnavailable, retain_bytes, try_stage_tree,
+        EnvelopeFunding, PAGE_ENVELOPE_RESERVE_BYTES, StageTreeNode, StageTreeUnavailable,
+        retain_bytes, try_stage_tree,
     },
 };
 use bytes::Bytes;
@@ -28,9 +28,8 @@ use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
     StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
 };
-use novarocks_workload_control::ResultReplayBudget;
+use novarocks_workload_control::ResultReplayUsage;
 use serde::Serialize;
-use std::sync::Arc;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,16 +172,14 @@ impl<'a> StageTreeNode for ProjectedStage<'a> {
 
 pub(crate) fn encode_root_stage(
     graph: &StatementOutputStageGraph,
-    budget: &ResultReplayBudget,
-    protected_minimum: u64,
-    published: Option<&Arc<PublishedPages>>,
+    budget: &ResultReplayUsage,
 ) -> Result<Bytes, StageTreeUnavailable> {
     let nodes = graph
         .stages
         .iter()
         .map(ProjectedStage::from)
         .collect::<Vec<_>>();
-    try_stage_tree(graph.root, &nodes, budget, protected_minimum, published)
+    try_stage_tree(graph.root, &nodes, budget)
 }
 pub(crate) fn envelope<'a>(
     id: &'a str,
@@ -250,7 +247,7 @@ pub(crate) fn page_chunks(
                 .expect("minimal terminal envelope fits its reserved backing");
             Bytes::from(finish_prefix(prepared.finish()).into_boxed_slice())
         }
-        PageEnvelopeStorage::Data(EnvelopeFunding::Local {
+        PageEnvelopeStorage::Data(EnvelopeFunding {
             mut storage,
             receipt,
         }) => {
@@ -258,9 +255,6 @@ pub(crate) fn page_chunks(
                 .begin_object(&envelope)
                 .expect("minimal running envelope fits its admitted backing");
             retain_bytes(Bytes::from(finish_prefix(storage.finish())), receipt)
-        }
-        PageEnvelopeStorage::Data(EnvelopeFunding::Root(receipt)) => {
-            retain_bytes(exact_prefix(), receipt)
         }
         PageEnvelopeStorage::Control => exact_prefix(),
     };

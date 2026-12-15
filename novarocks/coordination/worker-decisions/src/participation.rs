@@ -148,8 +148,6 @@ pub enum EstablishReplayResult {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParticipationConfig {
-    pub max_preparing: usize,
-    pub max_task_bytes: u64,
     /// Maximum charged work in one actor step. This core uses one-record
     /// continuation slices; the bound includes internal class probes, not storage.
     pub step_budget: usize,
@@ -707,6 +705,7 @@ pub enum ParticipationEffect {
         payload: PayloadId,
     },
     EnqueuePreparation {
+        measured_bytes: u64,
         task: TaskIdentity,
         payload: PayloadId,
         reservation: ReservationId,
@@ -927,7 +926,6 @@ struct LiveParticipationCore {
     materialization_decided: bool,
     accepted_count: u64,
     live_accepted: BTreeSet<TaskIdentity>,
-    preparing: usize,
     unretired_tasks: usize,
     closing: Option<Closing>,
     close_applied: bool,
@@ -988,7 +986,7 @@ impl LiveParticipationCore {
         establishment: ParticipationEstablishment,
         config: ParticipationConfig,
     ) -> Result<Self, CoreError> {
-        if config.max_preparing == 0 || config.step_budget != Self::MAX_STEP_WORK {
+        if config.step_budget != Self::MAX_STEP_WORK {
             return Err(CoreError::InvalidConfiguration);
         }
         let now = establishment.elected_at;
@@ -1013,7 +1011,6 @@ impl LiveParticipationCore {
             materialization_decided: false,
             accepted_count: 0,
             live_accepted: BTreeSet::new(),
-            preparing: 0,
             unretired_tasks: 0,
             closing: None,
             close_applied: false,
@@ -2006,9 +2003,6 @@ impl LiveParticipationCore {
                     PhysicalFact::LoaderExited => t.loader_exited = true,
                     PhysicalFact::PreparationBodyExited => t.preparation_body_exited = true,
                     PhysicalFact::PreparationExited => {
-                        if !t.preparation_exited && t.preparation_reservation.is_some() {
-                            self.preparing -= 1;
-                        }
                         t.preparation_exited = true;
                     }
                     PhysicalFact::ActualStopped => t.runtime_actual_stopped_received = true,
@@ -2636,25 +2630,19 @@ impl LiveParticipationCore {
             return Err(CoreError::IllegalFact);
         }
         let cost = result.and_then(|c| {
-            c.preparation_bytes()
-                .filter(|b| *b <= self.config.max_task_bytes)
-                .ok_or(AdmissionRefusal::Verdict(
-                    OperationOutcome::ResourceExhausted,
-                ))
+            c.preparation_bytes().ok_or(AdmissionRefusal::Verdict(
+                OperationOutcome::ResourceExhausted,
+            ))
         });
-        let preparing = self.preparing;
+        let measured_bytes = cost.as_ref().ok().copied();
         let reserved = if self.state != ParticipationState::Active {
             Err(AdmissionRefusal::Verdict(self.closed_outcome()))
         } else {
             cost.and_then(|bytes| {
-                if preparing >= self.config.max_preparing {
-                    return Err(AdmissionRefusal::Verdict(OperationOutcome::PreparationBusy));
-                }
                 capacity.try_reserve(AdmissionNeed::Preparation {
                     participation: self.identity,
                     task,
                     generation: self.generation,
-                    preparing_in_participation: preparing,
                     bytes,
                 })
             })
@@ -2664,7 +2652,6 @@ impl LiveParticipationCore {
             Ok(reservation) => {
                 t.phase = CreationPhase::Accepted;
                 t.preparation_reservation = Some(reservation);
-                self.preparing += 1;
                 self.accepted_count = self
                     .accepted_count
                     .checked_add(1)
@@ -2720,6 +2707,7 @@ impl LiveParticipationCore {
             // Initial-domain classification may finish later; the original
             // queued holder parks until that neutral plan is ready.
             step.effects.push(ParticipationEffect::EnqueuePreparation {
+                measured_bytes: measured_bytes.expect("Accepted with a measured input"),
                 task,
                 payload: t.payload,
                 reservation: t

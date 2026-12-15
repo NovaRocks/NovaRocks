@@ -24,7 +24,7 @@ use crate::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
     },
     json_bytes::BoundedJsonBytes,
-    paging::{DataPage, PIPELINE_ENVELOPE_HEADROOM, PublishedPages},
+    paging::DataPage,
     request::{ParsedStatementRequest, session_effect_headers},
     settlement::Disposition,
     update_type::update_type,
@@ -42,7 +42,7 @@ use novarocks_query::{
     session_control::QueryControlService,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultReplayBudget, ResultWindowAlias};
+use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
 use rand::RngCore;
 use std::{
     collections::HashMap,
@@ -452,13 +452,7 @@ impl TrinoQueryRegistry {
                 {
                     production.update_count = Some(count);
                 }
-                let window = production.pipeline.as_ref().map(|p| {
-                    (
-                        p.window.clone(),
-                        p.stage_tree_headroom(),
-                        Arc::clone(&p.published),
-                    )
-                });
+                let window = production.pipeline.as_ref().map(|p| p.window.clone());
                 let page = ordinary_page(
                     entry,
                     Some(next),
@@ -711,7 +705,7 @@ fn settle_outcome(
         headers,
         update,
         count,
-        replay_budget: outcome.replay_budget,
+        replay_usage: outcome.replay_usage,
         minimum: Some(entry.take_terminal_envelope()),
         settled_at: Instant::now(),
     }
@@ -735,7 +729,7 @@ async fn cancel_locked(
     let executing = matches!(state.phase, Phase::Executing);
     let mut effective = requested;
     let mut selected_error = None;
-    let mut replay_budget = None;
+    let mut replay_usage = None;
     if executing {
         entry.command.send_if_modified(|current| {
             if current.is_none() {
@@ -759,10 +753,10 @@ async fn cancel_locked(
             if let Some(mut outcome) = outcome {
                 let mut production = entry.production.lock().expect("query pipeline");
                 let pipeline = production.pipeline.take();
-                replay_budget = outcome.replay_budget.take().or_else(|| {
+                replay_usage = outcome.replay_usage.take().or_else(|| {
                     pipeline
                         .as_ref()
-                        .map(|pipeline| pipeline.window.replay_budget())
+                        .map(|pipeline| pipeline.window.replay_usage())
                 });
                 production.columns.take();
                 drop(production);
@@ -801,7 +795,7 @@ async fn cancel_locked(
     } else if failed == novarocks_query::query_control::ABANDONED_QUERY {
         effective = Disposition::Abandon;
     }
-    let page = terminal_error_page(entry, error, replay_budget);
+    let page = terminal_error_page(entry, error, replay_usage);
     if executing {
         entry.observation.settle(true, effective);
     }
@@ -961,14 +955,14 @@ fn execution_snapshot(entry: &QueryEntry) -> StatementExecutionSnapshot {
 fn root_stage(
     entry: &QueryEntry,
     snapshot: &StatementExecutionSnapshot,
-    replay: Option<(&ResultReplayBudget, u64, Option<&Arc<PublishedPages>>)>,
+    replay: Option<&ResultReplayUsage>,
 ) -> Option<Bytes> {
     let graph = snapshot.output_stage.as_ref()?;
-    let Some((budget, headroom, published)) = replay else {
+    let Some(budget) = replay else {
         tracing::debug!(query_id = %entry.id, "Trino stage tree has no original result window");
         return None;
     };
-    match encode_root_stage(graph, budget, headroom, published) {
+    match encode_root_stage(graph, budget) {
         Ok(bytes) => Some(bytes),
         Err(reason) => {
             tracing::debug!(query_id = %entry.id, ?reason, "Trino stage tree omitted");
@@ -983,7 +977,7 @@ fn ordinary_page(
     state: &str,
     columns: Option<&Bytes>,
     data: Option<DataPage>,
-    window: Option<(ResultWindowAlias, u64, Arc<PublishedPages>)>,
+    window: Option<ResultWindowAlias>,
     update: Option<&str>,
     count: Option<u64>,
 ) -> Arc<Page> {
@@ -991,16 +985,8 @@ fn ordinary_page(
     let mut envelope = timed_envelope(entry, next, state, None, update, Instant::now());
     envelope.stats.apply_execution(&snapshot);
     envelope.update_count = count;
-    let replay = window
-        .as_ref()
-        .map(|(window, headroom, published)| (window.replay_budget(), *headroom, published));
-    let tree = root_stage(
-        entry,
-        &snapshot,
-        replay
-            .as_ref()
-            .map(|(budget, headroom, published)| (budget, *headroom, Some(*published))),
-    );
+    let replay = window.as_ref().map(ResultWindowAlias::replay_usage);
+    let tree = root_stage(entry, &snapshot, replay.as_ref());
     // Status-only frames have no live result row or envelope backing in
     // the original window. Their optional stage tree owns its replay bytes.
     let window = window.filter(|_| data.is_some());
@@ -1008,18 +994,20 @@ fn ordinary_page(
         Some(data) => (Some(data.rows), PageEnvelopeStorage::Data(data.envelope)),
         None => (None, PageEnvelopeStorage::Control),
     };
+    let chunks = page_chunks(envelope, columns, rows, tree, storage);
     Arc::new(Page {
-        chunks: page_chunks(envelope, columns, rows, tree, storage),
+        wire: replay.map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
+        chunks,
         headers: HeaderMap::new(),
         status: StatusCode::OK,
-        _window: window.map(|(window, _, _)| window),
+        _window: window,
     })
 }
 
 fn terminal_error_page(
     entry: &QueryEntry,
     error: TrinoQueryError,
-    replay_budget: Option<ResultReplayBudget>,
+    replay_usage: Option<ResultReplayUsage>,
 ) -> Arc<Page> {
     TerminalPage {
         columns: None,
@@ -1027,7 +1015,7 @@ fn terminal_error_page(
         headers: HeaderMap::new(),
         update: None,
         count: None,
-        replay_budget,
+        replay_usage,
         minimum: entry
             .registration
             .as_ref()
@@ -1043,7 +1031,7 @@ struct TerminalPage {
     headers: HeaderMap,
     update: Option<&'static str>,
     count: Option<u64>,
-    replay_budget: Option<ResultReplayBudget>,
+    replay_usage: Option<ResultReplayUsage>,
     minimum: Option<BoundedJsonBytes>,
     settled_at: Instant,
 }
@@ -1065,19 +1053,16 @@ impl TerminalPage {
         );
         envelope.update_count = self.count;
         envelope.stats.apply_execution(snapshot);
-        // Keep the existing fixed protection for preceding frame backing.
-        let tree = root_stage(
-            entry,
-            snapshot,
-            self.replay_budget
-                .as_ref()
-                .map(|budget| (budget, PIPELINE_ENVELOPE_HEADROOM, None)),
-        );
+        let tree = root_stage(entry, snapshot, self.replay_usage.as_ref());
         let storage = self
             .minimum
             .map_or(PageEnvelopeStorage::Control, PageEnvelopeStorage::Terminal);
+        let chunks = page_chunks(envelope, self.columns.as_ref(), None, tree, storage);
         Arc::new(Page {
-            chunks: page_chunks(envelope, self.columns.as_ref(), None, tree, storage),
+            wire: self
+                .replay_usage
+                .map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
+            chunks,
             headers: self.headers,
             status: StatusCode::OK,
             _window: None,

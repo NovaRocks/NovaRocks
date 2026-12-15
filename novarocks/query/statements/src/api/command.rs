@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn command_window_is_exact_and_survives_until_the_last_consumer_exit() {
-        use novarocks_workload_control::{ResultCapacityConfig, ResultClosingCut};
+        use novarocks_workload_control::ResultClosingCut;
         let control = WorkloadControl::try_new(
             WorkloadConfig {
                 query_concurrency_limit: 1,
@@ -684,16 +684,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let (root, window) = control
             .root_admission()

@@ -76,50 +76,33 @@ pub(crate) fn task(n: u32) -> TaskIdentity {
         c.worker_process_id(),
     )
 }
-pub(crate) fn core(max_preparing: usize) -> ParticipationCore {
-    core_with_initial_lease(max_preparing, at(0))
+pub(crate) fn core() -> ParticipationCore {
+    core_with_initial_lease(at(0))
 }
-pub(crate) fn core_with_initial_lease(
-    max_preparing: usize,
-    elected_at: MonotonicInstant,
-) -> ParticipationCore {
-    core_with_establishment(
-        ParticipationEstablishment {
-            operation: operation(2),
-            ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-            payload: PayloadId(1),
-            semantics: semantics(),
-            elected_at,
-        },
-        max_preparing,
-    )
+pub(crate) fn core_with_initial_lease(elected_at: MonotonicInstant) -> ParticipationCore {
+    core_with_establishment(ParticipationEstablishment {
+        operation: operation(2),
+        ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
+        payload: PayloadId(1),
+        semantics: semantics(),
+        elected_at,
+    })
 }
 pub(crate) fn core_with_establishment(
     establishment: ParticipationEstablishment,
-
-    max_preparing: usize,
 ) -> ParticipationCore {
-    core_from_original_establishment(
-        participation(),
-        Generation::new(1).unwrap(),
-        establishment,
-        max_preparing,
-    )
+    core_from_original_establishment(participation(), Generation::new(1).unwrap(), establishment)
 }
 pub(crate) fn core_from_original_establishment(
     identity: ParticipationRef,
     generation: Generation,
     establishment: ParticipationEstablishment,
-
-    max_preparing: usize,
 ) -> ParticipationCore {
     ParticipationCore::new(
         identity,
         generation,
         establishment,
         ParticipationConfig {
-            max_preparing,
-            max_task_bytes: 100,
             step_budget: ParticipationCore::MAX_STEP_WORK,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: Duration::from_millis(100),
@@ -418,7 +401,7 @@ pub(crate) fn active_decision_from_original_materialization(
         original.next().is_none(),
         "one Participation per original handoff"
     );
-    let mut core = core_from_original_establishment(identity, generation, establishment, 1);
+    let mut core = core_from_original_establishment(identity, generation, establishment);
     let completed = core
         .handle(
             at(0),

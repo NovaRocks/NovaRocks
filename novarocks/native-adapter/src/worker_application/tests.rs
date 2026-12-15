@@ -207,8 +207,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
             16 * 1024 * 1024,
-            novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                .root_joint_retained_bytes_per_process as usize,
+            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
         )
         .expect("valid test result retained-byte limits"),
         root_producer_limits: super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
@@ -442,8 +441,7 @@ fn insufficient_joint_root_process_capacity_refuses_before_listener_binds() {
     let mut config = worker_config(data_port, data_port);
     let control_port = config.control_grpc_port;
     let metrics_port = config.metrics_http_port;
-    let required = novarocks_execution_types::result_support::ResultSupportGeometry::V1
-        .root_joint_retained_bytes_per_process as usize;
+    let required = novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize;
     config.result_retained_limits =
         WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
     let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();

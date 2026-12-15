@@ -26,11 +26,10 @@ async fn one_worker_installs_original_cpu_factory_without_a_topology_formula() {
     );
     let workload = original_owner_test_workload();
     let profile = original_owner_test_profile(blocking_config);
-    let result = CoordinatorResultCapacityProfile::for_test();
     let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
     let mut cpu = InternalResultCpuOwner::try_new(blocking_config, &mut control.owner).unwrap();
     let installed = profile
-        .capture_sources(&workload, result, &cpu.runtime())
+        .capture_sources(&workload, &cpu.runtime())
         .and_then(|sources| profile.install(&mut control.owner, &sources));
     let installation_ok = installed.is_ok();
     drop(installed);
@@ -51,13 +50,10 @@ async fn foreign_original_cpu_factory_is_refused_without_a_layout_quote() {
     );
     let workload = original_owner_test_workload();
     let profile = original_owner_test_profile(config);
-    let result = CoordinatorResultCapacityProfile::for_test();
     let mut original = WorkloadControl::try_new_counted(workload.clone()).unwrap();
     let mut foreign = WorkloadControl::try_new_counted(workload.clone()).unwrap();
     let mut cpu = InternalResultCpuOwner::try_new(config, &mut original.owner).unwrap();
-    let sources = profile
-        .capture_sources(&workload, result, &cpu.runtime())
-        .unwrap();
+    let sources = profile.capture_sources(&workload, &cpu.runtime()).unwrap();
     let refused = profile.install(&mut foreign.owner, &sources);
     let refusal = matches!(refused, Err(WorkError::ForeignAuthority));
     drop(sources);

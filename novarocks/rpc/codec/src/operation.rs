@@ -1199,9 +1199,6 @@ fn decode_outcome(value: i32, path: FieldPath) -> Result<OperationOutcome, Proto
             Ok(OperationOutcome::ReplyCapacityExceeded)
         }
         Ok(novarocks::TaskOperationOutcome::NotReady) => Ok(OperationOutcome::NotReady),
-        Ok(novarocks::TaskOperationOutcome::PreparationBusy) => {
-            Ok(OperationOutcome::PreparationBusy)
-        }
         Ok(novarocks::TaskOperationOutcome::AdmissionTicketStillActive) => {
             Ok(OperationOutcome::AdmissionTicketStillActive)
         }
@@ -1245,7 +1242,6 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
             novarocks::TaskOperationOutcome::ReplyCapacityExceeded
         }
         OperationOutcome::NotReady => novarocks::TaskOperationOutcome::NotReady,
-        OperationOutcome::PreparationBusy => novarocks::TaskOperationOutcome::PreparationBusy,
         OperationOutcome::AdmissionTicketStillActive => {
             novarocks::TaskOperationOutcome::AdmissionTicketStillActive
         }

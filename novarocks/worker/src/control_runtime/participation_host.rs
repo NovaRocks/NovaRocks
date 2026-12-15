@@ -1230,7 +1230,6 @@ mod tests {
     #[path = "../requests/tests.rs"]
     mod requests;
     use super::*;
-    use crate::control_admission::Dimension;
     use crate::control_runtime::actors::{
         ControlActor, ControlMessage, RequestMetadata, WorkerMessage,
     };
@@ -1278,10 +1277,6 @@ mod tests {
             u64::try_from(root.work + child.map_or(0, |s| s.work)).unwrap(),
             u64::try_from(root.storage + child.map_or(0, |s| s.storage)).unwrap(),
         ]
-    }
-    fn actual_admission_usage(fixture: &Harness) -> [u64; 2] {
-        [Dimension::PreparingTasks, Dimension::PreparingBytes]
-            .map(|dimension| fixture.ledger.used(dimension.id()))
     }
     fn finish_unused_bundle(bundle: &mut ReservationObligation) {
         let quota = bundle.resources().unwrap().quota;
@@ -1364,19 +1359,13 @@ mod tests {
             let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
                 ordinary_running: 1,
                 ordinary_waiting: 0,
-                control_running: 1,
-                control_waiting: 0,
                 max_batch_items: 1,
                 root_read_holders: 1,
             })
             .unwrap();
             // Control owns its three actual roles, a timer and one sequential
             // return/request position. Only the real Participation pays separately.
-            let limits = ResourceVector::new([
-                (Dimension::PreparingTasks.id(), 1),
-                (Dimension::PreparingBytes.id(), 1024),
-            ])
-            .unwrap();
+            let limits = ResourceVector::default();
             let ledger = RuntimeLedger::new(limits);
             let scope = ledger.open_scope_next(None, generation()).unwrap();
             let mut metadata_resources = Vec::new();
@@ -1539,8 +1528,6 @@ mod tests {
                     generation(),
                     establishment,
                     ParticipationConfig {
-                        max_preparing: 1,
-                        max_task_bytes: 1024,
                         step_budget: ParticipationCore::MAX_STEP_WORK,
                         lease_bounds: LeaseBounds::DEFAULT,
                         metric_publish_interval: Duration::from_millis(100),

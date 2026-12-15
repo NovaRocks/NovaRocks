@@ -41,7 +41,7 @@ use novarocks_query::api::{
 use novarocks_query::coordination::{
     LogicalExecutionExitReceipt, LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
 };
-use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest};
+use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 use std::{
     mem::ManuallyDrop,
     num::NonZeroU16,
@@ -237,12 +237,12 @@ async fn run() {
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        .descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let sibling_descriptor = storage
         .sibling_peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        .descriptor(novarocks_cluster_types::testkit::worker_process_id());
     assert_ne!(descriptor.process_id(), sibling_descriptor.process_id());
     assert_ne!(descriptor.endpoint(), sibling_descriptor.endpoint());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
@@ -250,7 +250,6 @@ async fn run() {
         &storage.data,
         descriptor.clone(),
         history.clone(),
-        ResultCapacityConfig::V1,
         None,
         OriginalRecipeProcessPolicy {
             // Preserve the existing recipe's exact default supervisor policy.

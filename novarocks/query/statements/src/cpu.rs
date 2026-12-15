@@ -937,7 +937,7 @@ impl<O: ExecutorOriginalJob> FixtureQueueOriginalSubmitter<O> {
         let inner = self.executor.handle.publish_ordinary_in(
             &mut original.inner,
             reservation,
-            original_call_type::<O>(),
+            Some(original_call_type::<O>()),
         )?;
         prepared.take();
         Ok(CpuQueuePublication { inner })
@@ -1376,12 +1376,9 @@ impl CoordinatorCpuExecutor {
 
     /// The original caller supplies an empty stable receipt slot before any
     /// queue publication. Refusing a nonempty slot or foreign accepted reservation returns the untouched F.
-    /// Invoke only after original admission pays this actual call/frame/input.
     pub fn prepare_preserving_in<T, F>(
         &self,
-        physical: &mut novarocks_workload_control::joint_admission::JointLocalGrant<
-            CpuQueueReservation,
-        >,
+        physical: &mut CpuQueueReservation,
         work: F,
         receipt: &mut Option<ExecutorJobReceipt<T>>,
     ) -> Result<CpuQueuePreparedJob, CpuQueuePrepareRefusal<F>>
@@ -1389,19 +1386,14 @@ impl CoordinatorCpuExecutor {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let factory_matches = match self.handle.closed_factory_descriptor() {
-            Some(descriptor) => physical.matches_internal_result_closed_factory(&descriptor),
-            None => !physical.is_internal_result_closed_factory(),
-        };
-        let reason = if !factory_matches
-            || !self
-                .handle
-                .accepts_call_type(preserving_call_type::<T, F>())
+        let reason = if !self
+            .handle
+            .accepts_call_type(preserving_call_type::<T, F>())
         {
             Some(CpuQueuePublishRefusal::FactoryMismatch)
         } else if receipt.is_some() {
             Some(CpuQueuePublishRefusal::Empty)
-        } else if !self.handle.same_pool(&physical.physical_mut().inner) {
+        } else if !self.handle.same_pool(&physical.inner) {
             Some(CpuQueuePublishRefusal::ForeignPool)
         } else {
             None
@@ -1422,23 +1414,11 @@ impl CoordinatorCpuExecutor {
         })
     }
 
-    /// Move only the same accepted grant and prepared call into the original
-    /// row. All refusal paths leave both original slots populated/unexecuted.
-    /// The same receipt must remain in its original stable caller through exit.
-    /// ```compile_fail
-    /// use novarocks_query::cpu::{CoordinatorCpuExecutor,
-    ///     CpuQueueReservation, CpuQueuePreparedJob};
-    /// fn raw_is_not_a_grant(executor: &CoordinatorCpuExecutor,
-    ///     mut raw: Option<CpuQueueReservation>,
-    ///     mut job: Option<CpuQueuePreparedJob>) {
-    ///     executor.publish_joint_in(&mut raw, &mut job);
-    /// }
-    /// ```
-    pub fn publish_joint_in(
+    /// Publish only to the pool that supplied both the position and the call.
+    /// Refusal preserves both inputs and the actual-exit receiver.
+    pub fn publish_reserved_in(
         &self,
-        physical: &mut Option<
-            novarocks_workload_control::joint_admission::JointLocalGrant<CpuQueueReservation>,
-        >,
+        physical: &mut Option<CpuQueueReservation>,
         prepared: &mut Option<CpuQueuePreparedJob>,
     ) -> Result<CpuQueuePublication, CpuQueuePublishRefusal> {
         // Borrow the original prepared field without allocating an adapter.
@@ -1446,7 +1426,7 @@ impl CoordinatorCpuExecutor {
             return Err(CpuQueuePublishRefusal::Empty);
         };
         self.handle
-            .publish_joint_in(&mut original.inner, physical)
+            .publish_ordinary_in(&mut original.inner, physical, None)
             .map(|inner| {
                 prepared.take();
                 CpuQueuePublication { inner }
@@ -2037,16 +2017,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod joint_queue_tests {
+mod physical_queue_tests {
     use super::*;
-    use novarocks_resource_api::SharedDependency;
-    use novarocks_workload_control::joint_admission::*;
-    use novarocks_workload_control::{
-        ControlStorageConfig, WorkClass, WorkOwner, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
-        pin::Pin,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::{Context, Poll, Wake, Waker},
     };
@@ -2517,111 +2492,6 @@ mod joint_queue_tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
-    fn joint_fixture() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
-        let fixture = joint_fixture_before_ready();
-        fixture.0.mark_ready().unwrap();
-        fixture
-    }
-    fn joint_fixture_before_ready() -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver)
-    {
-        let count = 8;
-        let storage = ControlStorageConfig::new(count, &[]);
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: count,
-            business_limit: count,
-            query_concurrency_limit: count,
-            scope_records_limit: count,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let (handle, driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control.configure_control_storage(storage).unwrap();
-        control
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
-        (control, handle, driver)
-    }
-
-    fn drive(driver: &mut JointProgressDriver) {
-        for _ in 0..10000 {
-            if matches!(driver.step(), JointProgress::Idle(_)) {
-                return;
-            }
-        }
-        panic!("original proof driver failed to reach idle");
-    }
-    fn root(
-        control: &WorkloadControl,
-        driver: &mut JointProgressDriver,
-    ) -> novarocks_workload_control::RootWork {
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        let mut proposal = scope.begin_control_binding().unwrap();
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        let mut admission = proposal.submit().unwrap();
-        drive(driver);
-        let Poll::Ready(Ok(mut batch)) =
-            Pin::new(&mut admission).poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("control FirstBind");
-        };
-        batch
-            .adjustment
-            .as_mut()
-            .unwrap()
-            .install_control_scope_in(&scope)
-            .unwrap()
-            .notify();
-        drop(batch);
-        drive(driver);
-        root
-    }
-    fn request(handle: &JointAdmissionHandle, owner: &WorkOwner) -> JointAdmission {
-        let b = bounded_worker::queue_record_layout::<CpuResult>().size() as u64;
-        let mut proposal = handle.begin_paid_proposal(owner).unwrap();
-        proposal
-            .begin_new(
-                JointLane::Foreground,
-                JointResources::ZERO
-                    .with(JointResource::ClaimRecords, 1)
-                    .with(JointResource::PhysicalQueueRecords, 1)
-                    .with(JointResource::PhysicalQueueBytes, b),
-            )
-            .unwrap();
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        proposal.submit().unwrap()
-    }
-    fn accept(
-        executor: &CoordinatorCpuExecutor,
-        request: &mut JointAdmission,
-        driver: &mut JointProgressDriver,
-    ) -> JointLocalGrant<CpuQueueReservation> {
-        drive(driver);
-        let mut offer = match request.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("expected original finite offer"),
-        };
-        let mut original = Some(executor.try_reserve().unwrap());
-        let mut stable = None;
-        offer
-            .accept_in(&mut original, &mut stable)
-            .unwrap()
-            .notify();
-        stable.unwrap()
-    }
     fn worker() -> (CoordinatorCpuExecutorOwner, CoordinatorCpuExecutor) {
         let owner = CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(3).unwrap(),
@@ -2673,15 +2543,12 @@ mod joint_queue_tests {
 
     #[tokio::test]
     async fn ungranted_reservations_execute_nothing_and_foreign_publish_preserves_originals() {
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
         let (mut a_owner, a) = worker();
         let (mut b_owner, b) = worker();
         let reservation = a.try_reserve().unwrap();
         assert_eq!(a.handle.snapshot().queued, 0);
         drop(reservation);
-        let mut request = request(&handle, &root.owner);
-        let mut physical = Some(accept(&a, &mut request, &mut driver));
+        let mut physical = Some(a.try_reserve().unwrap());
         let runs = Arc::new(AtomicUsize::new(0));
         let original_runs = Arc::clone(&runs);
         let mut receipt = None;
@@ -2705,12 +2572,12 @@ mod joint_queue_tests {
         );
         assert_eq!(prepared.as_ref().unwrap().call_layout(), quoted);
         assert_eq!(
-            b.publish_joint_in(&mut physical, &mut prepared).err(),
+            b.publish_reserved_in(&mut physical, &mut prepared).err(),
             Some(CpuQueuePublishRefusal::ForeignPool)
         );
         assert!(physical.is_some() && prepared.is_some());
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        a.publish_joint_in(&mut physical, &mut prepared)
+        a.publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         assert!(physical.is_none() && prepared.is_none());
@@ -2742,17 +2609,9 @@ mod joint_queue_tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn early_result_does_not_release_running_physical_or_publish_actual_exit() {
-        let (control, handle, mut driver) = joint_fixture();
-        let first = root(&control, &mut driver);
-        let second = root(&control, &mut driver);
-        let third = root(&control, &mut driver);
         let (mut owner, executor) = worker();
-        let mut a = request(&handle, &first.owner);
-        let mut physical = Some(accept(&executor, &mut a, &mut driver));
-        let mut b = request(&handle, &second.owner);
-        let held = accept(&executor, &mut b, &mut driver);
-        let mut blocked = request(&handle, &third.owner);
-        drive(&mut driver);
+        let mut physical = Some(executor.try_reserve().unwrap());
+        let held = executor.try_reserve().unwrap();
         let mut receipt = None;
         let mut prepared = Some(
             executor
@@ -2773,7 +2632,7 @@ mod joint_queue_tests {
                 .is_pending()
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         receive(&did_enter).await;
@@ -2787,17 +2646,7 @@ mod joint_queue_tests {
                 .is_pending()
         );
         assert_eq!(executor.handle.snapshot().running, 1);
-        drive(&mut driver);
-        let mut offer = match blocked.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("responsibility registration does not impose a running-job quota"),
-        };
-        let mut no_physical: Option<CpuQueueReservation> = None;
-        offer
-            .reobserve_after_drop(&mut no_physical)
-            .unwrap()
-            .notify();
-        drop(offer);
+        drop(executor.try_reserve().unwrap());
         // A different request's withdrawal cannot end the original running
         // call or manufacture the actual-exit observer's completion.
         assert!(
@@ -2805,22 +2654,8 @@ mod joint_queue_tests {
                 .poll_actual_exit(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
-        drop(blocked);
         release.send(()).unwrap();
         exited(&receipt).await.unwrap();
-        let mut blocked = request(&handle, &third.owner);
-        drive(&mut driver);
-        let mut offer = match blocked.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("a new valid request remains observable after original actual exit"),
-        };
-        let mut no_physical: Option<CpuQueueReservation> = None;
-        offer
-            .reobserve_after_drop(&mut no_physical)
-            .unwrap()
-            .notify();
-        drop(offer);
-        drop(blocked);
         drop(held);
         shutdown(&mut owner).await;
     }
@@ -2833,15 +2668,9 @@ mod joint_queue_tests {
     }
     #[tokio::test]
     async fn caught_call_panic_returns_physical_but_keeps_the_original_payload() {
-        let (control, handle, mut driver) = joint_fixture();
-        let first = root(&control, &mut driver);
-        let second = root(&control, &mut driver);
-        let third = root(&control, &mut driver);
         let (mut owner, executor) = worker();
-        let mut held_request = request(&handle, &second.owner);
-        let held = accept(&executor, &mut held_request, &mut driver);
-        let mut pending = request(&handle, &first.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let held = executor.try_reserve().unwrap();
+        let mut physical = Some(executor.try_reserve().unwrap());
         let dropped = Arc::new(AtomicUsize::new(0));
         let raw = Arc::clone(&dropped);
         let mut receipt = None;
@@ -2857,7 +2686,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         let mut receipt = receipt.unwrap();
@@ -2865,19 +2694,6 @@ mod joint_queue_tests {
         assert!(cause.original_payload_is::<PanicTag>());
         exited(&receipt).await.unwrap();
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
-        let mut next = request(&handle, &third.owner);
-        drive(&mut driver);
-        let mut next_offer = match next.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("CPU returned while same panic payload remains alive"),
-        };
-        let mut no_physical: Option<CpuQueueReservation> = None;
-        next_offer
-            .reobserve_after_drop(&mut no_physical)
-            .unwrap()
-            .notify();
-        drop(next_offer);
-        drop(next);
         drop(held);
         let reservations = [
             executor.try_reserve().unwrap(),
@@ -2930,15 +2746,12 @@ mod joint_queue_tests {
         releases
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn close_destroys_the_unexecuted_joint_input_before_physical_exit() {
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
+    async fn close_destroys_the_unexecuted_queued_input_before_physical_exit() {
         let (mut owner, executor) = worker();
         // Legacy blockers only force this interoperability close path. They
         // are deliberately not part of a host-finite/profile qualification.
         let parked = park_all_legacy_workers(&executor).await;
-        let mut pending = request(&handle, &root.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let mut physical = Some(executor.try_reserve().unwrap());
         let (start, started) = std::sync::mpsc::sync_channel(1);
         let (release, released) = std::sync::mpsc::sync_channel(1);
         let finished = Arc::new(AtomicBool::new(false));
@@ -2964,7 +2777,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         owner.request_shutdown_for_process_exit();
@@ -2999,12 +2812,9 @@ mod joint_queue_tests {
     }
     #[tokio::test]
     async fn cancelled_input_drop_panic_is_unproven_and_retained_by_the_original_worker_entry() {
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
         let (mut owner, executor) = worker();
         let parked = park_all_legacy_workers(&executor).await;
-        let mut pending = request(&handle, &root.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let mut physical = Some(executor.try_reserve().unwrap());
         let dropped = Arc::new(AtomicUsize::new(0));
         let input = PanicOnDrop(Arc::clone(&dropped));
         let mut receipt = None;
@@ -3021,7 +2831,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         owner.request_shutdown_for_process_exit();
@@ -3082,11 +2892,8 @@ mod joint_queue_tests {
                 }
             }
         }
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
         let (mut owner, executor) = worker();
-        let mut pending = request(&handle, &root.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let mut physical = Some(executor.try_reserve().unwrap());
         let original_drops = Arc::new(AtomicUsize::new(0));
         let successor_drops = Arc::new(AtomicUsize::new(0));
         let input = Original {
@@ -3110,7 +2917,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         receive(&did_start).await;
@@ -3151,11 +2958,8 @@ mod joint_queue_tests {
     }
     #[tokio::test]
     async fn close_between_reserve_and_publish_returns_both_original_slots_without_execution() {
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
         let (mut owner, executor) = worker();
-        let mut pending = request(&handle, &root.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let mut physical = Some(executor.try_reserve().unwrap());
         let dropped = Arc::new(AtomicUsize::new(0));
         let input = DropCount(Arc::clone(&dropped));
         let runs = Arc::new(AtomicUsize::new(0));
@@ -3177,7 +2981,7 @@ mod joint_queue_tests {
         owner.request_shutdown_for_process_exit();
         assert_eq!(
             executor
-                .publish_joint_in(&mut physical, &mut prepared)
+                .publish_reserved_in(&mut physical, &mut prepared)
                 .err(),
             Some(CpuQueuePublishRefusal::Closed)
         );
@@ -3205,16 +3009,10 @@ mod joint_queue_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn undelivered_output_drop_finishes_before_guard_refund_and_actual_exit() {
-        let (control, handle, mut driver) = joint_fixture();
-        let first = root(&control, &mut driver);
-        let second = root(&control, &mut driver);
-        let third = root(&control, &mut driver);
+    async fn undelivered_output_drop_finishes_before_actual_exit() {
         let (mut owner, executor) = worker();
-        let mut held_request = request(&handle, &second.owner);
-        let held = accept(&executor, &mut held_request, &mut driver);
-        let mut pending = request(&handle, &first.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let held = executor.try_reserve().unwrap();
+        let mut physical = Some(executor.try_reserve().unwrap());
         let (started, did_start) = std::sync::mpsc::sync_channel(1);
         let (release_work, released_work) = std::sync::mpsc::sync_channel(1);
         let (dropping, did_drop) = std::sync::mpsc::sync_channel(1);
@@ -3240,7 +3038,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         receive(&did_start).await;
@@ -3257,38 +3055,12 @@ mod joint_queue_tests {
                 .is_pending()
         );
         assert_eq!(executor.handle.snapshot().running, 1);
-        let mut blocked = request(&handle, &third.owner);
-        drive(&mut driver);
-        let mut offer = match blocked.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("responsibility registration does not impose a running-job quota"),
-        };
-        let mut no_physical: Option<CpuQueueReservation> = None;
-        offer
-            .reobserve_after_drop(&mut no_physical)
-            .unwrap()
-            .notify();
-        drop(offer);
-        drop(blocked);
         release_drop.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), poll_fn(|cx| exit.poll(cx)))
             .await
             .unwrap()
             .unwrap();
         assert!(finished.load(Ordering::SeqCst));
-        let mut blocked = request(&handle, &third.owner);
-        drive(&mut driver);
-        let mut offer = match blocked.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("a new valid request remains observable after actual output Drop"),
-        };
-        let mut no_physical: Option<CpuQueueReservation> = None;
-        offer
-            .reobserve_after_drop(&mut no_physical)
-            .unwrap()
-            .notify();
-        drop(offer);
-        drop(blocked);
         drop(held);
         shutdown(&mut owner).await;
     }
@@ -3305,11 +3077,8 @@ mod joint_queue_tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn successful_result_and_failed_physical_cleanup_share_the_actual_original_cause() {
-        let (control, handle, mut driver) = joint_fixture();
-        let root = root(&control, &mut driver);
         let (mut owner, executor) = worker();
-        let mut pending = request(&handle, &root.owner);
-        let mut physical = Some(accept(&executor, &mut pending, &mut driver));
+        let mut physical = Some(executor.try_reserve().unwrap());
         let (started, did_start) = std::sync::mpsc::sync_channel(1);
         let (release, released) = std::sync::mpsc::sync_channel(1);
         let mut receipt = None;
@@ -3327,7 +3096,7 @@ mod joint_queue_tests {
                 .unwrap(),
         );
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         receive(&did_start).await;
@@ -3336,17 +3105,17 @@ mod joint_queue_tests {
             armed: AtomicBool::new(true),
             dropped: Arc::clone(&dropped),
         }));
-        let mut progress = Box::pin(control.wait_progress(control.progress_revision()));
+        let mut receipt = receipt.unwrap();
+        // Inject during result delivery, before the worker publishes exit.
+        // Polling the result again before exit would replace this waker.
         assert!(
-            progress
-                .as_mut()
-                .poll(&mut Context::from_waker(&wake))
+            receipt
+                .poll_result(&mut Context::from_waker(&wake))
                 .is_pending()
         );
         release.send(()).unwrap();
-        let mut receipt = receipt.unwrap();
-        assert_eq!(result(&mut receipt).await.unwrap(), 41);
         assert_eq!(exited(&receipt).await, Err(JobExitFailure::FailedUnproven));
+        assert_eq!(result(&mut receipt).await.unwrap(), 41);
         let cause = receipt
             .actual_exit_failure()
             .expect("successful result is not the physical failure");
@@ -3359,11 +3128,53 @@ mod joint_queue_tests {
         );
         let retained = owner.take_worker_failure().unwrap();
         assert!(retained.cause().unwrap().shares_original_with(&cause));
-        drop(progress);
         drop(retained);
         drop(cause);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         drop(receipt);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn exit_wake_panic_fails_the_worker_after_physical_exit_was_published() {
+        let (mut owner, executor) = worker();
+        let mut physical = Some(executor.try_reserve().unwrap());
+        let mut receipt = None;
+        let mut prepared = Some(
+            executor
+                .prepare_preserving_in(physical.as_mut().unwrap(), || 41usize, &mut receipt)
+                .unwrap(),
+        );
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let wake = Waker::from(Arc::new(PanicOnceWake {
+            armed: AtomicBool::new(true),
+            dropped: Arc::clone(&dropped),
+        }));
+        let mut receipt = receipt.unwrap();
+        assert!(
+            receipt
+                .poll_actual_exit(&mut Context::from_waker(&wake))
+                .is_pending()
+        );
+        executor
+            .publish_reserved_in(&mut physical, &mut prepared)
+            .unwrap()
+            .notify();
+        assert_eq!(result(&mut receipt).await.unwrap(), 41);
+        assert!(
+            owner
+                .shutdown_until(Instant::now() + Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        let failed = owner
+            .take_worker_failure()
+            .expect("notification panic reached the host");
+        assert_eq!(exited(&receipt).await, Ok(()));
+        let cause = receipt.actual_exit_failure().unwrap();
+        assert!(cause.original_payload_is::<PanicTag>());
+        assert!(failed.cause().unwrap().shares_original_with(&cause));
+        drop((failed, cause, receipt));
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
@@ -3378,44 +3189,11 @@ mod joint_queue_tests {
             value
         }
     }
-    fn positive_computation(
-        handle: &JointAdmissionHandle,
-        owner: &WorkOwner,
-        driver: &mut JointProgressDriver,
-    ) -> InternalComputationGrant {
-        let mut proposal = handle.begin_paid_proposal(owner).unwrap();
-        proposal
-            .begin_new(
-                JointLane::Foreground,
-                JointResources::ZERO
-                    .with(JointResource::ClaimRecords, 1)
-                    .with(JointResource::Computations, 1),
-            )
-            .unwrap();
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        let mut admission = proposal.submit().unwrap();
-        drive(driver);
-        let mut batch = match Pin::new(&mut admission).poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(Ok(batch)) => batch,
-            _ => panic!("original positive computation"),
-        };
-        let mut raw = batch.new_claims.pop();
-        let mut grant = None;
-        InternalComputationGrant::adopt_in(&owner.scope(), &mut raw, &mut grant)
-            .unwrap()
-            .notify();
-        drop(batch);
-        drop(admission);
-        grant.unwrap()
-    }
     #[tokio::test(flavor = "current_thread")]
     async fn closed_factory_binds_original_wc_pool_and_call_through_real_worker_exit() {
-        use novarocks_workload_control::WorkError;
-        let (mut control, handle, mut driver) = joint_fixture_before_ready();
+        let mut control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
         let (mut owner, executor) = worker();
         let old_raw_view = executor.clone();
         let descriptor = owner
@@ -3425,21 +3203,6 @@ mod joint_queue_tests {
             .bind_internal_result_closed_factory_for_composition(descriptor)
             .unwrap();
         control.mark_ready().unwrap();
-        let root = root(&control, &mut driver);
-        let computation = positive_computation(&handle, &root.owner, &mut driver);
-        // Pure capture remains available, but cannot create an E CPU request
-        // in this registered WC. The later bound request reuses the same Q=1
-        // original proposal cell and completes on the real worker below.
-        let unbound = computation.cpu_action_source(&root.owner.scope()).unwrap();
-        assert!(matches!(
-            unbound.begin(
-                std::num::NonZeroU64::new(1).unwrap(),
-                std::num::NonZeroU64::new(1).unwrap()
-            ),
-            Err(JointAdmissionFailure {
-                error: WorkError::Conflict
-            })
-        ));
         let runs = Arc::new(AtomicUsize::new(0));
         let wrong_drops = Arc::new(AtomicUsize::new(0));
         let wrong = DropCount(Arc::clone(&wrong_drops));
@@ -3471,11 +3234,6 @@ mod joint_queue_tests {
             .bind_internal_result_closed_factory_for_composition(foreign_descriptor)
             .unwrap();
         assert!(matches!(
-            foreign_binding
-                .bind_source(computation.cpu_action_source(&root.owner.scope()).unwrap()),
-            Err(WorkError::ForeignAuthority)
-        ));
-        assert!(matches!(
             foreign_executor
                 .reserve_internal_result_closed_factory(&binding, None, None)
                 .await,
@@ -3493,59 +3251,12 @@ mod joint_queue_tests {
         ) -> std::alloc::Layout {
             CoordinatorCpuExecutor::preserving_call_layout::<usize, F>()
         }
-        let bytes = bounded_worker::queue_record_layout::<CpuResult>()
-            .size()
-            .checked_add(call_layout(fixture_closed_work).size())
-            .unwrap() as u64;
-        let underquoted = binding
-            .bind_source(computation.cpu_action_source(&root.owner.scope()).unwrap())
-            .unwrap()
-            .begin(
-                std::num::NonZeroU64::new(1).unwrap(),
-                std::num::NonZeroU64::new(1).unwrap(),
-            );
-        assert!(matches!(
-            underquoted,
-            Err(JointAdmissionFailure {
-                error: WorkError::Conflict
-            })
-        ));
-        let source = binding
-            .bind_source(computation.cpu_action_source(&root.owner.scope()).unwrap())
-            .unwrap();
-        let mut action = source
-            .begin(
-                std::num::NonZeroU64::new(1).unwrap(),
-                std::num::NonZeroU64::new(bytes).unwrap(),
-            )
-            .unwrap();
-        drive(&mut driver);
-        let mut physical = None;
-        let mut offer = match action.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("same paid closed action"),
-        };
-        let mut original = Some(
+        let mut physical = Some(
             executor
                 .reserve_internal_result_closed_factory(&binding, None, None)
                 .await
                 .unwrap(),
         );
-        offer
-            .accept_in(&mut original, &mut physical)
-            .unwrap()
-            .notify();
-        drop(offer);
-        assert!(
-            physical
-                .as_ref()
-                .unwrap()
-                .is_internal_result_closed_factory()
-        );
-        assert!(matches!(
-            physical.as_ref().unwrap().claims()[0].view(),
-            Err(WorkError::Conflict)
-        ));
         let wrong = DropCount(Arc::clone(&wrong_drops));
         let mut receipt = None;
         let refused = executor
@@ -3579,22 +3290,20 @@ mod joint_queue_tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(
             foreign_executor
-                .publish_joint_in(&mut physical, &mut prepared)
+                .publish_reserved_in(&mut physical, &mut prepared)
                 .err()
                 .unwrap(),
             CpuQueuePublishRefusal::ForeignPool
         );
         assert!(physical.is_some() && prepared.is_some() && receipt.is_some());
         executor
-            .publish_joint_in(&mut physical, &mut prepared)
+            .publish_reserved_in(&mut physical, &mut prepared)
             .unwrap()
             .notify();
         let mut receipt = receipt.unwrap();
         assert_eq!(result(&mut receipt).await.unwrap(), 42);
         exited(&receipt).await.unwrap();
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        // Same registered call on the old non-Root path remains ordinary E:
-        // no joint grant is minted by the generic execute API.
         assert_eq!(
             tokio::time::timeout(
                 Duration::from_secs(5),
@@ -3607,76 +3316,6 @@ mod joint_queue_tests {
         );
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         drop(receipt);
-        drop(action);
-        // A real unpublished original reservation can also be disposed by its
-        // original caller. Extracting its raw claim cannot turn this finite
-        // action into generic growth, a payload grant or an early refund.
-        let source = binding
-            .bind_source(computation.cpu_action_source(&root.owner.scope()).unwrap())
-            .unwrap();
-        let mut action = source
-            .begin(
-                std::num::NonZeroU64::new(1).unwrap(),
-                std::num::NonZeroU64::new(bytes).unwrap(),
-            )
-            .unwrap();
-        drive(&mut driver);
-        let mut offer = match action.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(offer)) => offer,
-            _ => panic!("same original physical reservation for explicit refusal cleanup"),
-        };
-        let mut original = Some(
-            executor
-                .reserve_internal_result_closed_factory(&binding, None, None)
-                .await
-                .unwrap(),
-        );
-        let mut physical = None;
-        offer
-            .accept_in(&mut original, &mut physical)
-            .unwrap()
-            .notify();
-        drop(offer);
-        let mut original_physical = None;
-        let mut original_claims = None;
-        assert!(
-            physical
-                .take()
-                .unwrap()
-                .transfer_in(&mut original_physical, &mut original_claims)
-                .is_ok()
-        );
-        let mut claims = original_claims.take().unwrap().into_iter();
-        let mut raw = Some(claims.next().unwrap());
-        assert!(claims.next().is_none());
-        drop(claims);
-        assert!(matches!(
-            raw.as_ref().unwrap().view(),
-            Err(WorkError::Conflict)
-        ));
-        assert!(matches!(
-            raw.as_mut()
-                .unwrap()
-                .release_part(JointResources::ZERO.with(JointResource::InternalCpuJobs, 1)),
-            Err(WorkError::Conflict)
-        ));
-        let mut payload = None;
-        assert!(matches!(
-            RetainedPayloadGrant::adopt_in(&root.owner.scope(), &mut raw, &mut payload),
-            Err(WorkError::Conflict)
-        ));
-        assert!(raw.is_some() && payload.is_none());
-        drop(original_physical.take());
-        drop(raw);
-        drop(action);
-        drop(computation);
-        let novarocks_workload_control::RootWork {
-            owner: work_owner,
-            business,
-        } = root;
-        drop(business);
-        work_owner.complete();
-        drive(&mut driver);
         shutdown(&mut owner).await;
         shutdown(&mut foreign_owner).await;
     }

@@ -1387,7 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_result_capacity_refuses_copy_before_observing_statistics_artifact() {
+    fn byte_overflow_preserves_unobserved_statistics_and_retry_keeps_exact_body() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
 
         let (_control, root, binding, _) =
@@ -1399,7 +1399,7 @@ mod tests {
         let body_bytes = super::StatisticsArtifactDraft::copied_body_bytes(4).unwrap() as u64;
         let required = 4 + body_bytes;
         let held = window
-            .reserve_payload_bytes(window.payload_capacity_bytes() - initial - (required - 1))
+            .track_payload_bytes(u64::MAX - initial - (required - 1))
             .unwrap();
         let record = statistics_records(&chunk(&[(&[1], "x", b"body", &[])])).remove(0);
         let error = original_statistics_source(decoder.apply_relay_body(&record).unwrap_err());

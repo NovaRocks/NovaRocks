@@ -53,8 +53,8 @@ use novarocks_execution_types::{
 };
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
     joint_admission::{
         JointLane, JointProgress, JointProgressDriver, ResponsibilityConfig,
         RpcAsyncActionAuthority, RpcQueuedInputGrant, RpcQueuedInputQuote,
@@ -126,9 +126,7 @@ impl Governed {
             })
             .unwrap();
         control.configure_control_storage(storage).unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1937,9 +1935,7 @@ async fn run_actor_send(
             runtime.clone(),
         );
         let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
-        let configured = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        let sdk_positions =
-            usize::try_from(configured.transport_tonic_pending_per_connection).unwrap();
+        let sdk_positions = novarocks_native_adapter::rpc_lane::TONIC_PENDING_PER_CONNECTION;
         assert!(sdk_positions < original.channel().stream_limit());
         let mut held = Vec::with_capacity(sdk_positions);
         for _ in 0..sdk_positions {

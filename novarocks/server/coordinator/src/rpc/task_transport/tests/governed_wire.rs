@@ -22,8 +22,8 @@ use crate::rpc::task_transport::queue_input::queued_header_quote;
 use crate::task_execution::intent::TaskOperationQueuePreparation;
 use novarocks_workload_control::joint_admission::*;
 use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
 };
 use std::{
     num::NonZeroUsize,
@@ -65,9 +65,7 @@ impl GovernedWireRole {
             })
             .unwrap();
         control.configure_control_storage(storage).unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

@@ -58,9 +58,7 @@ use novarocks_query::{
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_workload_control::{
-    ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
-};
+use novarocks_workload_control::{ResultCapacityHandle, WorkloadControl, joint_admission as joint};
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex, OnceLock},
@@ -956,12 +954,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
-    let mut result = ResultCapacityConfig::V1;
-    result.positions[2] = 1;
-    result.all_objects_bytes[2] = 1024 * 1024;
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -973,13 +967,7 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(
-        &data,
-        descriptor,
-        history.clone(),
-        result,
-        Some(&mut cpu_owner),
-    );
+    } = prepare_original_recipe_process(&data, descriptor, history.clone(), Some(&mut cpu_owner));
     let (root, payload, stage, computation, retired) =
         crate::fixtures::recipe::admit_statistics_originals(&workload, &mut joint);
     let mut typed = crate::fixtures::recipe::TypedStatisticsCustody {

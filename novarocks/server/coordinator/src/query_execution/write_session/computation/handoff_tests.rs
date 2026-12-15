@@ -26,7 +26,7 @@ struct ObservedDecoder {
 }
 impl ConnectorWriteFragmentWireDecoder for ObservedDecoder {
     fn owner(&self) -> &str {
-        "outer_byte_budget_test"
+        "write_handoff_test"
     }
     fn decode_commit_fragment_payload(
         &self,
@@ -75,36 +75,6 @@ fn observed_decoder(
 }
 
 #[test]
-fn full_original_budget_refuses_outer_copy_before_provider_and_keeps_canonical_input() {
-    let (_control, root, binding, _) =
-        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-    let window = binding.window_alias();
-    let target = WriteTargetOrdinal::try_new(0).unwrap();
-    let bytes = super::super::tests::commit_fragment_bytes();
-    let count = bytes.len() as u64;
-    let prepared =
-        DecodedPreparedWriteSet::for_test(1, vec![(target, bytes)]).with_test_capacity(&binding);
-    assert_eq!(window.retained_payload_bytes(), count);
-    let limit = novarocks_workload_control::ResultCapacityConfig::V1.all_objects_bytes[2];
-    let other_reserved_backing = window.reserve_payload_bytes(limit - 2 * count + 1).unwrap();
-    let before = window.retained_payload_bytes();
-    let (decoder, calls, alias) = observed_decoder(target);
-    let error = decoder.interpret_borrowed(&prepared).unwrap_err();
-    assert!(error.to_string().contains("retained result bytes"));
-    assert_eq!(calls.load(Ordering::Acquire), 0);
-    assert!(alias.lock().unwrap().is_none());
-    assert_eq!(window.retained_payload_bytes(), before);
-    assert_eq!(prepared.fragments()[0].1.len() as u64, count);
-    drop(other_reserved_backing);
-    assert_eq!(window.retained_payload_bytes(), count);
-    drop(prepared);
-    assert_eq!(window.retained_payload_bytes(), 0);
-    drop((binding, window));
-    root.owner.complete();
-    root.business.release();
-}
-
-#[test]
 fn provider_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     let (_control, root, binding, _) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
@@ -144,7 +114,9 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let count = 16_385;
-    let retained_per_value = 256;
+    // Provider reports its retained size. Exercise the previous GiB boundary
+    // without allocating another copy of the write set.
+    let retained_per_value = 65536;
     fixture.recorded.lock().unwrap().decoded_fragment_charge = Some(retained_per_value);
     use crate::query_execution::write_result::{
         RootWriteDecodeContract,
@@ -166,6 +138,7 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
         decoder.apply_body(&mut root_decoder, &record).unwrap();
     }
     assert_eq!(fixture.received_fragment_count(), count);
+    assert_eq!(fixture.recorded.lock().unwrap().decoded_fragments, count);
     assert_eq!(fixture.recorded.lock().unwrap().write_confirmations, 0);
     decoder
         .apply_body(&mut root_decoder, &row_count_record(1))
@@ -189,9 +162,8 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
 }
 
 #[test]
-fn decoded_object_refusal_returns_already_admitted_receipts() {
+fn decoded_objects_keep_original_data_across_handoff() {
     use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
-    use novarocks_failure_types::{FailureClass, FailureProjection};
     let (_control, root, binding, _) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
@@ -203,21 +175,16 @@ fn decoded_object_refusal_returns_already_admitted_receipts() {
     let outer_bytes = bytes.len() as u64;
     let prepared =
         DecodedPreparedWriteSet::for_test(1, vec![(target, bytes); 2]).with_test_capacity(&binding);
-    let limit = novarocks_workload_control::ResultCapacityConfig::V1.all_objects_bytes[2];
-    let capacity_for_one_decoded_object = outer_bytes + charge as u64;
-    let other = window
-        .reserve_payload_bytes(limit - 2 * outer_bytes - capacity_for_one_decoded_object)
-        .unwrap();
-    let before = window.retained_payload_bytes();
     let decoder = fixture.session.computation_decode(&[target]).unwrap();
-    let error = decoder.interpret_borrowed(&prepared).unwrap_err();
-    let (_, cause) = error.into_parts();
+    let segment = decoder.interpret_borrowed(&prepared).unwrap();
     assert_eq!(
-        cause.unwrap().failure_fact().class(),
-        FailureClass::Resource
+        window.retained_payload_bytes(),
+        2 * outer_bytes + 2 * charge as u64
     );
-    assert_eq!(window.retained_payload_bytes(), before);
-    drop((other, prepared));
+    assert_eq!(fixture.recorded.lock().unwrap().decoded_fragments, 2);
+    drop(prepared);
+    assert_eq!(window.retained_payload_bytes(), 2 * charge as u64);
+    drop(segment);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
     root.owner.complete();

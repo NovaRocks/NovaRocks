@@ -267,8 +267,7 @@ mod tests {
     use super::*;
     use novarocks_result_types::ClientPresentationFamily;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     #[test]
@@ -282,9 +281,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut capacity = ResultCapacityConfig::V1;
-        capacity.all_objects_bytes[1] = 4096;
-        host.configure_result_capacity(capacity).unwrap();
+
         host.mark_ready().unwrap();
         let (root, window) = host
             .root_admission()
@@ -303,19 +300,13 @@ mod tests {
         let mut buffer = LocalResultBuffer::<u8>::new();
         buffer.reserve_exact(&producer, 16).unwrap();
         buffer.extend(&producer, b"abcdef").unwrap();
-        let extra = window.reserve_payload_bytes(4096 - 39).unwrap();
+        let extra = window.track_payload_bytes(4096 - 39).unwrap();
         assert_eq!(window.retained_payload_bytes(), 4096 - 23);
-        let error = buffer.reserve_exact(&producer, 18).unwrap_err();
-        assert!(matches!(
-            error
-                .failure_cause()
-                .and_then(|cause| cause.downcast_ref::<WorkError>()),
-            Some(WorkError::Capacity(_)),
-        ));
-        assert_eq!(window.retained_payload_bytes(), 4096 - 23);
-        assert_eq!(buffer.values.as_slice(), b"abcdef");
-        drop(extra);
         buffer.reserve_exact(&producer, 18).unwrap();
+        assert_eq!(window.retained_payload_bytes(), 4096 - 39 + 24);
+        assert_eq!(buffer.values.as_slice(), b"abcdef");
+        assert!(host.result_handles().snapshot().peak_retained_bytes >= 4096 + 1);
+        drop(extra);
         assert_eq!(window.retained_payload_bytes(), 24);
         let first = buffer.into_arrow(&producer).unwrap();
         let held = window.retained_payload_bytes();

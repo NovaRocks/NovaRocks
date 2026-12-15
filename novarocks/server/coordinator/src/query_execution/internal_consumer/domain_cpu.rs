@@ -991,9 +991,7 @@ pub(crate) mod root_action_tests {
             })
             .unwrap();
         control.configure_control_storage(storage).unwrap();
-        control
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
+
         cpu_owner.bind_for_test_before_ready(&mut control).unwrap();
         control.mark_ready().unwrap();
         (control, handle, driver)
@@ -1148,8 +1146,6 @@ pub(crate) mod root_action_tests {
         let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
         let (control, handle, mut driver) = root_control(&mut cpu_owner);
         let cpu = cpu_owner.runtime();
-        let quote = cpu.operation_action_quote().unwrap();
-        assert!(quote.metadata_bytes.get() > 0 && quote.physical_queue_bytes.get() > 0);
         let work = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1517,10 +1513,12 @@ pub(crate) mod root_action_tests {
             assert!(original_payload.is_for_scope(&root_scope));
             // The same configured result owner supplies bytes; the retained
             // responsibility quantity is not a new resource authorization.
-            binding
-                .window_alias()
-                .check_backing_total(TEST_PAYLOAD_BYTES)
-                .unwrap();
+            drop(
+                binding
+                    .window_alias()
+                    .track_payload_bytes(TEST_PAYLOAD_BYTES)
+                    .unwrap(),
+            );
             drop(original_payload);
             let next = paid_claim(
                 &handle,

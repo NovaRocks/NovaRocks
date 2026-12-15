@@ -51,8 +51,8 @@ mod tests {
     use novarocks_query::sql::session::SessionSqlState;
     use novarocks_sql::compiler::SqlCompileControl;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowAlias, RootWork, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowAlias, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+        WorkloadControl,
     };
     use std::sync::RwLock;
 
@@ -72,9 +72,7 @@ mod tests {
                 },
             )
             .unwrap();
-            control
-                .configure_result_capacity(ResultCapacityConfig::V1)
-                .unwrap();
+
             control.mark_ready().unwrap();
             let (root, grant) = control
                 .root_admission()

@@ -135,7 +135,9 @@ pub struct CoordinatorWorkloadGovernanceSnapshot {
     pub peak_waiting_bytes: u64,
     pub control_ready: usize,
     pub control_inflight: usize,
-    /// Client, Local, Internal and Closing positions held by actual result owners.
+    pub result_bytes: [u64; 5],
+    pub peak_result_bytes: [u64; 5],
+    /// Client, Local, Internal and Closing data holders.
     pub result_window_positions: [usize; 4],
 }
 
@@ -294,6 +296,8 @@ fn coordinator_workload_snapshot(
             control_ready: workload.control_ready,
             control_inflight: workload.control_inflight,
             result_window_positions: workload.result_windows.held_positions,
+            result_bytes: workload.result_windows.current_bytes,
+            peak_result_bytes: workload.result_windows.peak_bytes,
         },
         rejected_admissions,
         completed_during_drain: coordinator_totals_from_root(
@@ -469,9 +473,7 @@ mod tests {
         let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .expect("valid workload control")
             .owner;
-        let capacity = control
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().expect("workload ready");
         let reader = CoordinatorServingWorkloadSnapshotReader::new(
             Arc::clone(&lifecycle),

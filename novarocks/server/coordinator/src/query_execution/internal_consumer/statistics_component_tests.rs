@@ -93,8 +93,7 @@ fn typed_statistics_custody(
     ),
 ) {
     use novarocks_workload_control::{
-        ControlStorageConfig, ResponsibilityConfig, ResultCapacityConfig, WorkloadConfig,
-        WorkloadControl,
+        ControlStorageConfig, ResponsibilityConfig, WorkloadConfig, WorkloadControl,
     };
     let count = 8;
     let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
@@ -106,14 +105,11 @@ fn typed_statistics_custody(
     })
     .unwrap()
     .owner;
-    let mut result = ResultCapacityConfig::V1;
-    result.positions[2] = 1;
-    result.all_objects_bytes[2] = 1024 * 1024;
     assert!(
         original_statistics_body().len() < 16 * 1024,
         "the actual component body fits its explicit small payload budget"
     );
-    let capacity = control.configure_result_capacity(result).unwrap();
+    let capacity = control.result_handles();
     let (_, mut driver) = control
         .configure_responsibility(ResponsibilityConfig {
             work_per_turn: NonZeroUsize::new(7).unwrap(),

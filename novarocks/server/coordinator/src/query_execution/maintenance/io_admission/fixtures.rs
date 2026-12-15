@@ -17,8 +17,8 @@
 
 //! Shared real workload and progress substrate for metadata source tests.
 use novarocks_workload_control::{
-    ControlStorageConfig, ResponsibilityConfig, ResultCapacityConfig, RootWork, WorkClass,
-    WorkRequest, WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, ResponsibilityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
     joint_admission::{JointProgress, JointProgressDriver},
 };
 use std::num::NonZeroUsize;
@@ -36,9 +36,7 @@ pub(crate) fn original_governor() -> (WorkloadControl, JointProgressDriver, Root
     })
     .unwrap()
     .owner;
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     let (_, driver) = control
         .configure_responsibility(ResponsibilityConfig {
             work_per_turn: NonZeroUsize::new(7).unwrap(),

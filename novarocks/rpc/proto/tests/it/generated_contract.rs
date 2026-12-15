@@ -2035,3 +2035,41 @@ fn type_desc_is_only_an_explicit_complete_binding_reference() {
         );
     }
 }
+
+#[test]
+fn membership_and_create_outcomes_reserve_retired_names_and_numbers() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    for message in [
+        "novarocks.ResultSupportGeometry",
+        "novarocks.BoundedRootSupport",
+    ] {
+        assert!(pool.get_message_by_name(message).is_none());
+    }
+    let member = pool
+        .get_message_by_name("novarocks.WorkerProcessDescriptor")
+        .unwrap();
+    for (number, name) in [(6, "preparing_positions"), (7, "bounded_root_support")] {
+        assert!(
+            member
+                .reserved_ranges()
+                .any(|range| range.contains(&number))
+        );
+        assert!(member.reserved_names().any(|reserved| reserved == name));
+    }
+    for (number, name) in [
+        (8, "control_endpoint"),
+        (9, "catalog_manifest"),
+        (10, "node_version"),
+    ] {
+        assert_eq!(member.get_field_by_name(name).unwrap().number(), number);
+    }
+    let outcome = pool
+        .get_enum_by_name("novarocks.TaskOperationOutcome")
+        .unwrap();
+    assert!(outcome.reserved_ranges().any(|range| range.contains(&20)));
+    assert!(
+        outcome
+            .reserved_names()
+            .any(|name| name == "TASK_OPERATION_OUTCOME_PREPARATION_BUSY")
+    );
+}

@@ -36,7 +36,6 @@ use axum::Router;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_rpc_trust::{RpcIncomingAdapter, RpcServerAdmission, RpcTrust};
 use tokio::net::TcpListener as TokioTcpListener;
@@ -64,12 +63,10 @@ use crate::rpc_transport_admission::{
 /// so the bound is what keeps one open stream from holding a stopping process.
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How long to wait after a failed `accept` before trying again, so a full
-/// descriptor table cannot turn this loop into a spin.
 // Deep SQL planning and fragment building need more than the platform default stack.
 const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
 
-const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+use novarocks_transport_io::accept::ACCEPT_ERROR_BACKOFF;
 
 /// How many `accept` calls may fail in a row before the listener is reported
 /// as broken. One transient refusal resets the count; a listener that can no
@@ -89,8 +86,6 @@ pub struct RpcIngressConfig {
     pub ordinary_running: usize,
     pub ordinary_waiting: usize,
     pub control_worker_threads: usize,
-    pub control_running: usize,
-    pub control_waiting: usize,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
@@ -116,8 +111,6 @@ impl Default for RpcIngressConfig {
             ordinary_running: 8,
             ordinary_waiting: 8,
             control_worker_threads: 4,
-            control_running: 4,
-            control_waiting: 4,
             ordinary_request_max_bytes: GRPC_MAX_MESSAGE_BYTES,
             ordinary_response_max_bytes: GRPC_MAX_MESSAGE_BYTES,
             control_request_max_bytes: 1024 * 1024,
@@ -293,17 +286,6 @@ impl RpcListener {
                 return Err("RPC endpoint domain and transport admission class disagree".into());
             }
         }
-        let descriptor_capacity =
-            crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-                novarocks_cluster_types::ClusterRole::Worker,
-            )
-            .map_err(|error| format!("verify {role_label} RPC descriptor capacity: {error}"))?;
-        tracing::info!(
-            role = role_label,
-            endpoint_domain = ?domain,
-            descriptor_capacity = ?descriptor_capacity,
-            "RPC listener descriptor baseline verified"
-        );
         let address = (host, port)
             .to_socket_addrs()
             .map_err(|error| format!("resolve {role_label} gRPC address {host}:{port}: {error}"))?
@@ -594,22 +576,21 @@ pub(crate) fn observe_rpc_work<F: std::future::Future>(
     }
 }
 
-/// Apply the frozen public HTTP/2 limits to one RPC connection, admitted or
-/// not. These bound the counts and per-item sizes inside Hyper/H2; the bytes
-/// those libraries allocate under them are covered by the transport
-/// measurement gate.
+/// Limits of one physical HTTP/2 connection.
 fn configure_rpc_server(builder: &mut http2::Builder<TransportExecutor>) {
-    let g = ResultSupportGeometry::V1;
+    use crate::rpc_lane::{
+        H2_CONNECTION_WINDOW, H2_HEADER_BYTES, H2_STREAM_WINDOW, STREAMS_PER_CONNECTION,
+    };
     builder
-        .initial_stream_window_size(g.transport_h2_stream_receive_window_bytes as u32)
-        .initial_connection_window_size(g.transport_h2_connection_receive_window_bytes as u32)
-        .adaptive_window(g.transport_h2_adaptive_window)
-        .max_concurrent_streams(g.transport_streams_per_connection as u32)
-        .max_pending_accept_reset_streams(g.transport_h2_pending_resets as usize)
-        .max_local_error_reset_streams(g.transport_h2_pending_resets as usize)
-        .max_frame_size(g.transport_h2_frame_bytes as u32)
-        .max_header_list_size(g.transport_h2_header_bytes as u32)
-        .max_send_buf_size(g.transport_h2_send_buffer_bytes as usize);
+        .initial_stream_window_size(H2_STREAM_WINDOW)
+        .initial_connection_window_size(H2_CONNECTION_WINDOW)
+        .adaptive_window(false)
+        .max_concurrent_streams(STREAMS_PER_CONNECTION as u32)
+        .max_pending_accept_reset_streams(32)
+        .max_local_error_reset_streams(32)
+        .max_frame_size(16384)
+        .max_header_list_size(H2_HEADER_BYTES)
+        .max_send_buf_size(65536);
 }
 
 /// Per-connection request-head admission for admitted listeners.
@@ -821,7 +802,7 @@ async fn notified_or_forever(close: Option<&Notify>) {
 }
 
 async fn serve_rpc_listener<S>(
-    listener: TokioTcpListener,
+    listener: impl Into<novarocks_transport_io::accept::TcpAcceptor>,
     app: S,
     incoming: RpcIncomingAdapter,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -840,8 +821,7 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    let bootstrap =
-        Duration::from_millis(ResultSupportGeometry::V1.transport_handshake_deadline_ms);
+    let bootstrap = Duration::from_millis(crate::rpc_lane::HANDSHAKE_DEADLINE_MS);
     // Per listener rather than per process: one all-in-one process hosts both
     // role listeners, and a shared counter would report the other one's work.
     let live_connections = Arc::new(AtomicU64::new(0));
@@ -850,6 +830,7 @@ where
     // sending on this channel is how the listener asks them all to wind down
     // and `closed()` is how it learns that they have.
     let (drain_tx, drain_rx) = watch::channel(());
+    let mut listener = listener.into();
     let mut consecutive_accept_errors = 0_u32;
     loop {
         tokio::select! {
@@ -858,7 +839,7 @@ where
                     break;
                 }
             }
-            accepted = listener.accept() => {
+            accepted = listener.accept(role_label) => {
                 let (stream, peer) = match accepted {
                     Err(error) => {
                         // One refused connection is not a broken listener. A
@@ -877,9 +858,12 @@ where
                                  {consecutive_accept_errors} times in a row: {error}"
                             ));
                         }
-                        // Descriptor exhaustion returns immediately and would
-                        // otherwise spin this loop against a full table.
-                        tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {},
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow(){ break; }
+                            }
+                        }
                         continue;
                     }
                     Ok(accepted) => accepted,
@@ -888,8 +872,9 @@ where
                 let accepted_at = tokio::time::Instant::now();
                 let admitted = match (&admission, &incoming_admission) {
                     (Some(listener_admission), Some((server_admission, domain))) => {
-                        match listener_admission.admission.try_accept(listener_admission.class) {
-                            Ok(accepted) => Some(AdmittedConnection {
+                        let accepted=listener_admission.admission.try_accept(listener_admission.class)
+                            .map_err(|error|format!("RPC accept registration failed: {error}"))?;
+                       Some(AdmittedConnection {
                                 connection: accepted.connection,
                                 head: RpcIncomingHeadAdmission {
                                     binding: accepted.binding,
@@ -899,19 +884,7 @@ where
                                     close: Arc::new(Notify::new()),
                                 },
                                 bootstrap_deadline: accepted_at + bootstrap,
-                            }),
-                            Err(_) => {
-                                // No position: close the socket now. Refusal is
-                                // not a broken listener and leaves no pending work.
-                                tracing::debug!(
-                                    role = role_label,
-                                    %peer,
-                                    "RPC listener refused a connection without admission positions"
-                                );
-                                drop(stream);
-                                continue;
-                            }
-                        }
+                            })
                     }
                     (Some(_), None) => {
                         return Err("admitted RPC listener lacks incoming admission".to_owned());
@@ -942,6 +915,7 @@ where
 
     // Stop accepting first, then let what is already in flight answer. The
     // listener's own receiver has to go before `closed()` can ever resolve.
+    drop(listener);
     drop(drain_rx);
     let _ = drain_tx.send(());
     let live = live_connections.load(Ordering::Acquire);

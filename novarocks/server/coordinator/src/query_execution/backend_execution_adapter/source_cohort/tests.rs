@@ -19,8 +19,8 @@
 use super::*;
 use novarocks_workload_control::joint_admission::*;
 use novarocks_workload_control::{
-    ControlStorageConfig, PollRoleSourceBacking, ResultCapacityConfig, ResultWindowClass,
-    WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    ControlStorageConfig, PollRoleSourceBacking, ResultWindowClass, WorkClass, WorkRequest,
+    WorkloadConfig, WorkloadControl,
 };
 use std::{task::Waker, time::Duration};
 
@@ -59,9 +59,7 @@ pub(crate) fn fixture_before_ready() -> (
         })
         .unwrap();
     control.configure_control_storage(storage).unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     (control, driver, capacity)
 }
 pub(crate) fn drive(driver: &mut JointProgressDriver) {

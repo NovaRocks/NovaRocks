@@ -676,4 +676,4 @@ impl ConnectorWriteSession {
 }
 
 #[cfg(test)]
-mod outer_byte_budget_tests;
+mod handoff_tests;

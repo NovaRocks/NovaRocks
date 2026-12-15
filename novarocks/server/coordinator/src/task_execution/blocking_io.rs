@@ -478,13 +478,11 @@ pub(crate) mod tests {
         novarocks_workload_control::RootWork,
         novarocks_workload_control::ResultWindowGrant,
     ) {
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
         let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .expect("workload")
             .owner;
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .expect("capacity");
+
         control.mark_ready().expect("ready");
         let (root, window) = control
             .root_admission()

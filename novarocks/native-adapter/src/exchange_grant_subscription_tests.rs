@@ -1069,7 +1069,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -1102,7 +1101,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             ordinary_running: 1,
             ordinary_waiting: 0,
             max_blocking_threads: 1,
-            control_running: 1,
             ..Default::default()
         },
         RpcTransportAdmission::new().unwrap(),
@@ -1312,9 +1310,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 }
 
 #[test]
-fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
+fn all_three_unit_methods_share_one_exchange_connection_identity() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
-    use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
     use novarocks_rpc_codec::rpc::RpcMethod;
     let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
@@ -1326,23 +1323,6 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     let subscribe = identity(RpcMethod::SubscribeExchangeGrants);
     assert_eq!(deliver, register);
     assert_eq!(register, subscribe);
-    let capacity = RpcConnectionKeyCapacity::new().unwrap();
-    let first = capacity.claim(deliver).unwrap();
-    assert_eq!(
-        capacity.claim(register).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    capacity.install(first).unwrap();
-    let second = capacity.claim(subscribe).unwrap();
-    capacity.install(second).unwrap();
-    let third = capacity.claim(register).unwrap();
-    assert_eq!(
-        capacity.install(third).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    capacity.exit(third).unwrap();
-    capacity.exit(second).unwrap();
-    capacity.exit(first).unwrap();
 }
 
 /// The two rendezvous observe custody before the RPC reply and driver decode
@@ -1590,7 +1570,6 @@ pub(crate) fn start_real_unit_receiver_service(
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -1947,7 +1926,6 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();

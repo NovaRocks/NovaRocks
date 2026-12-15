@@ -46,7 +46,7 @@ fn assert_original_compute_held(
 #[test]
 fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reopen_original_compute()
 {
-    let (control, handle, mut driver) = fixture_with_client(true);
+    let (control, handle, mut driver) = fixture();
     let root = root(&control);
     let root_scope = root.owner.scope();
     let facts = [SharedDependency::LocalHost];
@@ -232,11 +232,8 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
     );
     assert!(QueryResultCapacityBinding::try_new(&descendant.scope(), projected).is_err());
     assert_eq!(
-        tail.try_window_alias()
-            .unwrap()
-            .client_all_objects_bytes()
-            .unwrap(),
-        8
+        tail.try_window_alias().unwrap().class(),
+        novarocks_workload_control::ResultWindowClass::Client
     );
     assert!(
         binding
@@ -322,10 +319,7 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
     control
         .configure_control_storage(ControlStorageConfig::new(count, &[]))
         .unwrap();
-    let mut result_config = novarocks_workload_control::ResultCapacityConfig::V1;
-    result_config.positions[2] = 1;
-    result_config.all_objects_bytes[2] = INTERNAL_RESULT_BYTES;
-    let capacity = control.configure_result_capacity(result_config).unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = root(&control);
     let scope = work.owner.scope();
@@ -503,11 +497,17 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
     builder.end_stage().unwrap();
     let mut second = builder.submit().unwrap();
     drive(&mut driver);
-    assert!(
-        Pin::new(&mut second)
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
+    let mut ready = match Pin::new(&mut second).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(ready)) => ready,
+        _ => panic!("the second stage starts independently of the first"),
+    };
+    let mut second_compute = None;
+    ready
+        .install_in(&scope, &payload, &next, &mut second_compute)
+        .unwrap()
+        .notify();
+    drop((ready, second));
+    assert_eq!(capacity.snapshot().held_positions, [0, 0, 2, 0]);
     cut.seal_producer().unwrap();
     assert!(
         binding
@@ -516,27 +516,10 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
     );
     drop(activity);
     drive(&mut driver);
-    assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-    assert!(
-        Pin::new(&mut second)
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-    // Exercise the existing private body fallback author. The separate
-    // supervisor tests exercise the real pump/driver cut with retained cleanup.
+    assert_eq!(capacity.snapshot().held_positions, [0, 0, 2, 0]);
     producer.body_exited().unwrap();
-    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+    assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
     drive(&mut driver);
-    let mut ready = match Pin::new(&mut second).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(Ok(ready)) => ready,
-        _ => panic!("the same pending Internal stage advances after actual producer exit"),
-    };
-    let mut second_compute = None;
-    ready
-        .install_in(&scope, &payload, &next, &mut second_compute)
-        .unwrap()
-        .notify();
-    drop((ready, second));
     assert!(old_manifest.try_begin().is_err());
     assert!(
         authority
@@ -548,7 +531,7 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
             .action_source(JointLane::Settlement, quote)
             .is_err()
     );
-    tail.window_alias().check_backing_total(4).unwrap();
+    drop(tail.window_alias().track_payload_bytes(4).unwrap());
     assert!(
         binding
             .activity

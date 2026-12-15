@@ -1103,9 +1103,7 @@ mod tests {
         use novarocks_workload_control::joint_admission::{
             JointProgress, JointProgressDriver, ResponsibilityConfig,
         };
-        use novarocks_workload_control::{
-            ControlStorageConfig, ResultCapacityConfig, WorkloadConfig, WorkloadControl,
-        };
+        use novarocks_workload_control::{ControlStorageConfig, WorkloadConfig, WorkloadControl};
         fn drive(driver: &mut JointProgressDriver) {
             for _ in 0..10000 {
                 if matches!(driver.step(), JointProgress::Idle(_)) {
@@ -1124,9 +1122,7 @@ mod tests {
         })
         .unwrap()
         .owner;
-        let mut config = ResultCapacityConfig::V1;
-        config.positions[2] = 1;
-        let result_capacity = control.configure_result_capacity(config).unwrap();
+        let result_capacity = control.result_handles();
         let (_, mut driver) = control
             .configure_responsibility(ResponsibilityConfig {
                 work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
