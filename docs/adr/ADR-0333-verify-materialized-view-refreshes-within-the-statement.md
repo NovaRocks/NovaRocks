@@ -1,5 +1,5 @@
 ---
-id: ADR-0330
+id: ADR-0333
 title: "Verify materialized view refreshes within the statement and publish conditionally"
 domain: [frontend-mv]
 status: active

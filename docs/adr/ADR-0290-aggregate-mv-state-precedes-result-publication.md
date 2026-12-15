@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0330
+  - id: ADR-0333
     scope: "Leading-window deltas, prefix verification and explicit rebuild. Private layouts and state-before-result publication remain in force."
-    link: "ADR-0330-verify-materialized-view-refreshes-within-the-statement.md"
+    link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"
 date: 2026-11-30
 ---
 

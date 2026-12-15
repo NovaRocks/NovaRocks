@@ -317,7 +317,7 @@ SQL client
   `novarocks/server/coordinator/src/query/mv_action/step/aggregate.rs` 与
   `novarocks/connector/iceberg/src/document_storage/keyed/aggregate_state.rs` 分别负责聚合刷新决策、
   原语句内私有 T 写入与核实、T 的实际快照和等价证据。已对齐时从实际 T 头计算差量，
-  T 领先或无法证明对齐时从本句确证的 T 完整覆盖 S。见 [ADR-0330](docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)。
+  T 领先或无法证明对齐时从本句确证的 T 完整覆盖 S。见 [ADR-0333](docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)。
 
 - `novarocks/server/coordinator/src/catalog_application/statement.rs`
   Catalog, database and table DDL against the projected catalog.

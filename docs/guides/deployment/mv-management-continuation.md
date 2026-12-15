@@ -35,7 +35,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'analytics' AND name = 'orders
 Iceberg REST 按名执行 DROP。已经发出但首次迟到的 DROP 可能删除之后创建的同名对象。
 需要保留后继对象时，先取得原请求实际收束的证据，再重用公开名字。
 
-- [ADR-0330 刷新核验与条件发布](../../adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
+- [ADR-0333 刷新核验与条件发布](../../adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
 - [湖上对象与条件发布](../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
 - [FE/BE 分布式部署](distributed.md)
 - [可替换 FE 与 drain](disposable-frontend.md)

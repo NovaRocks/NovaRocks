@@ -2336,7 +2336,7 @@ impl std::ops::Deref for IcebergAdmissionStatisticsMetadata {
     }
 }
 
-// Design: ADR-0330 (docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
+// Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
 /// Validate the provider's own original base before classifying a moved main.
 /// A malformed token or a token from another object/ref is not a race.
 fn validate_publication_base(

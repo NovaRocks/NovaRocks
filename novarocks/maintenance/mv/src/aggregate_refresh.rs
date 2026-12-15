@@ -162,7 +162,7 @@ impl AggregateRefreshBaseline {
         Ok(())
     }
 
-    // Design: ADR-0330 (docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
+    // Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
     pub fn effects(
         &self,
         write: AggregateStateWrite,

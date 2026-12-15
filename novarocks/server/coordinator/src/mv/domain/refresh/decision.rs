@@ -52,7 +52,7 @@ impl std::fmt::Display for VerificationIncomplete {
 
 impl std::error::Error for VerificationIncomplete {}
 
-// Design: ADR-0330 (docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
+// Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
 pub(crate) fn verify_refresh(
     requires_delete_verification: bool,
     complete_coverage: bool,
