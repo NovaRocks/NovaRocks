@@ -16,7 +16,6 @@
 // under the License.
 
 //! Original SPLIT computation shared by full-array v1 and selected calls.
-use super::string_substring::StringIntegerArray;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::selected_copy::ByteViewOutputCharge;
@@ -29,11 +28,39 @@ use crate::{
 use arrow_array::ListArray;
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_array::{Int32Array, Int64Array};
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, FieldRef};
 use novarocks_scalar_types::{FunctionIntrinsicRowError, ValueLogicalType};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
+enum StringIntegerArray<'a> {
+    Integer(&'a Int32Array),
+    Bigint(&'a Int64Array),
+}
+
+impl<'a> StringIntegerArray<'a> {
+    fn read(array: &'a dyn Array) -> Result<Self, KernelFailure> {
+        let array = array.as_any();
+        if let Some(values) = array.downcast_ref::<Int64Array>() {
+            Ok(Self::Bigint(values))
+        } else if let Some(values) = array.downcast_ref::<Int32Array>() {
+            Ok(Self::Integer(values))
+        } else {
+            Err(internal(
+                "selected string argument is not an integer carrier",
+            ))
+        }
+    }
+
+    fn value(&self, row: usize) -> i64 {
+        match self {
+            Self::Integer(array) => i64::from(array.value(row)),
+            Self::Bigint(array) => array.value(row),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Observation {
     Step,

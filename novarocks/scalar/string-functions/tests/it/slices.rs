@@ -61,3 +61,59 @@ fn transformed_values() {
         text("axx"),
     );
 }
+
+#[test]
+fn padding_substring_and_split_boundaries() {
+    check(
+        "substring",
+        &[fixed("ab", 5), big(-4), big(3)],
+        varchar("b  ", 5),
+    );
+    check("substr", &[fixed("ab", 5), big(3)], varchar("   ", 5));
+    check("substr", &[binary(b"123"), big(i64::MIN)], binary(b""));
+    check("rpad", &[text("éa"), big(1), text("a")], text("é"));
+    check("lpad", &[text("z"), big(4), text("xy")], text("xyxz"));
+    check("split_part", &[text("éa"), text(""), big(1)], text("é"));
+    check(
+        "split_part",
+        &[text("a"), text(":"), big(2)],
+        column(StringViewArray::from(vec![None::<&str>; 5])),
+    );
+    invalid(
+        "split_part",
+        &[text("a"), text(""), big(0)],
+        text(""),
+        "Index must be greater than zero",
+    );
+    invalid(
+        "lpad",
+        &[text("abcdef"), big(0), text("")],
+        text(""),
+        "Padding must not be empty",
+    );
+    invalid(
+        "rpad",
+        &[binary(b"abc"), big(-1), binary(b"")],
+        binary(b""),
+        "Target length must be in the range [0..2147483647]",
+    );
+    check(
+        "translate",
+        &[text("ééa中"), text("éé中"), text("YZ")],
+        text("YYa"),
+    );
+    check("replace", &[text("aé"), text(""), text("_")], text("_a_é_"));
+}
+
+#[test]
+fn long_slices_and_transforms_observe_cancellation() {
+    let input = " ".repeat(32768);
+    for name in ["trim", "rtrim", "ltrim"] {
+        cancel_long_call(name, &[text(&input)]);
+    }
+    cancel_long_call("rpad", &[text("z"), big(32768), text("ab")]);
+    cancel_long_call("substring", &[text(&input), big(-1)]);
+    cancel_long_call("translate", &[text(&input), text(" "), text("é")]);
+    cancel_long_call("split_part", &[text(&input), text(":"), big(1)]);
+    cancel_long_call("replace", &[text(&input), text(" "), text("x")]);
+}

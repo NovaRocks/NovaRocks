@@ -745,3 +745,78 @@ fn cast_view_dictionary_preserves_original_row_errors_and_try_nulls() {
     }
     assert_eq!(allocation.outstanding(), 0);
 }
+
+#[test]
+fn strpos_third_argument_reports_the_selected_ordinal_and_try_catches_only_that_row() {
+    let columns = [
+        varchar("haystack", 11, 3),
+        varchar("needle", 12, 1),
+        TextColumn {
+            name: "occurrence".into(),
+            value: ValueId::new(13),
+            value_type: FunctionValueType::new(DataType::Int64, true),
+        },
+    ];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec!["abc"; 8])),
+            Arc::new(StringArray::from(vec!["b"; 8])),
+            Arc::new(Int64Array::from(vec![
+                Some(0),
+                Some(1),
+                None,
+                None,
+                Some(0),
+                Some(0),
+                None,
+                None,
+            ])),
+        ],
+    );
+    let selection = Selection::try_sparse(8, &[1, 4, 7]).unwrap();
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, expected, errors) in [
+        ("strpos(haystack,needle)", [Some(2); 3], 0usize),
+        (
+            "strpos(haystack,needle,occurrence)",
+            [Some(2), None, None],
+            1,
+        ),
+        (
+            "try(strpos(haystack,needle,occurrence))",
+            [Some(2), None, None],
+            0,
+        ),
+    ] {
+        let arity = if sql == "strpos(haystack,needle)" {
+            2
+        } else {
+            3
+        };
+        let (program, _) = text_program(sql, &columns[..arity]).unwrap();
+        let selected = batch(&columns[..arity], input.columns()[..arity].to_vec());
+        let mut instance = instance(&program, &allocation);
+        let output = evaluate(&mut instance, &selected, selection, &HarnessControl).unwrap();
+        assert_eq!(
+            output
+                .values()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            expected,
+            "{sql}"
+        );
+        assert_eq!(output.errors().len(), errors);
+        if let [error] = output.errors() {
+            assert_eq!(error.selected_ordinal(), 1);
+            assert_eq!(
+                error.reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+        }
+    }
+    assert_eq!(allocation.outstanding(), 0);
+}

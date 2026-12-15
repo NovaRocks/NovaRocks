@@ -27,3 +27,38 @@ fn hidden_boolean_operators() {
         boolean(true),
     );
 }
+
+#[test]
+fn invalid_escape_is_a_demanded_row_failure() {
+    invalid(
+        "__operator_like",
+        &[text("a"), text("!a"), text("!")],
+        boolean(false),
+        "Escape character must be followed by '%', '_' or the escape character itself",
+    );
+    invalid(
+        "__operator_like",
+        &[text("a"), text("%"), text("!!")],
+        boolean(false),
+        "Escape string must be a single character",
+    );
+    cancel_long_call("__operator_like", &[text(&"a".repeat(32768)), text("%a")]);
+}
+
+#[test]
+fn escape_adds_the_diagnostic_budget_to_boolean_output() {
+    let requests = |input: &[Column]| {
+        prepare("__operator_like", input)
+            .invocation_resource_profile()
+            .unwrap()
+            .requests(9)
+            .unwrap()
+    };
+    let simple = requests(&[text("abc"), text("a%")]);
+    let escape = requests(&[text("abc"), text("a%"), text("!")]);
+    assert_eq!(
+        escape.bytes() - simple.bytes(),
+        9 * (2 * size_of::<novarocks_functions::RowDataError>()
+            + novarocks_functions::MAX_ROW_ERROR_MESSAGE_BYTES)
+    );
+}

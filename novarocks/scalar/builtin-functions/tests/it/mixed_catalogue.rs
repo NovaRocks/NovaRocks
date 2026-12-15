@@ -815,3 +815,139 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         );
     }
 }
+
+#[test]
+fn string_signatures_reject_wrong_domains_and_preserve_selected_assignments() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionBindingError, FunctionBindingRequest, FunctionResultType,
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let control = CompileRecorder::new(None);
+    let value = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let physical = |ty| value(FunctionValueType::new(ty, false));
+    let text = || physical(DataType::Utf8);
+    let bind = |name, args: &[FunctionArgument]| {
+        metadata.resolve_bound_user(
+            name,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: args,
+                logical_argument_count: args.len(),
+                expected_result_type: None,
+            },
+            &control,
+        )
+    };
+    let upper = bind("upper", &[text()]).unwrap();
+    assert_eq!(
+        upper.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
+    );
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    for (name, args) in [
+        ("upper", vec![value(json)]),
+        ("upper", vec![text(), text()]),
+        ("substring", vec![text()]),
+        ("substring", vec![text(), text()]),
+        (
+            "substring",
+            vec![
+                text(),
+                physical(DataType::List(Arc::new(Field::new(
+                    "item",
+                    DataType::Int32,
+                    true,
+                )))),
+            ],
+        ),
+    ] {
+        assert!(
+            matches!(
+                bind(name, &args),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ),
+            "{name}"
+        );
+    }
+    for (offset, nullable) in [(DataType::Int16, false), (DataType::Null, true)] {
+        let source = [text(), value(FunctionValueType::new(offset, nullable))];
+        let bound = bind("substring", &source).unwrap();
+        let target = FunctionValueType::new(DataType::Int64, nullable);
+        assert_eq!(
+            bound.selected.argument_types[1],
+            FunctionArgumentType::Value(target.clone())
+        );
+        let materialized = [text(), value(target)];
+        metadata
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    logical_argument_count: 2,
+                    arguments: &materialized,
+                    expected_result_type: None,
+                },
+                &control,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn hidden_predicates_bind_only_by_operator_identity() {
+    use novarocks_functions::FunctionIntrinsicRowError as Error;
+    use novarocks_scalar_types::OperatorFunction;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    for (operator, ty, count, expected) in [
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            2,
+            Error::NoRowError,
+        ),
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            3,
+            Error::MayRaise,
+        ),
+        (
+            OperatorFunction::BooleanNot,
+            DataType::Boolean,
+            1,
+            Error::NoRowError,
+        ),
+    ] {
+        let args = vec![
+            FunctionArgument::Value {
+                value_type: FunctionValueType::new(ty, false),
+                constant: None
+            };
+            count
+        ];
+        let call = CallCase::scalar(
+            "predicate",
+            &catalogue,
+            CallBinding::Operator(operator),
+            &args,
+        );
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(bound.function_id, operator.function_id());
+        let prepared = call.prepare_fresh(&bound, &control).unwrap();
+        assert_eq!(prepared.call_contract().effects().own_row_error, expected);
+        assert!(
+            !catalogue
+                .public_function_overloads()
+                .any(|row| row.function_id == &bound.function_id)
+        );
+    }
+}

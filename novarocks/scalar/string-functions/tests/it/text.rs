@@ -40,3 +40,64 @@ fn case_and_character_width() {
         check(name, &[fixed("A b", 3)], fixed(out, 3));
     }
 }
+
+#[test]
+fn overlap_boundaries_and_codepoint_failures() {
+    for (n, position) in [(2, 2), (-2, 1), (3, 0)] {
+        check("strpos", &[text("aaa"), text("aa"), big(n)], big(position));
+    }
+    check("strpos", &[text("aa"), text(""), big(-3)], big(1));
+    for n in [0, i64::MIN] {
+        invalid(
+            "strpos",
+            &[text("a"), text("a"), big(n)],
+            big(0),
+            "'instance' must be a positive or negative number.",
+        );
+    }
+    for n in [-1, 0xd800, 0x110000, 1 << 32] {
+        invalid(
+            "chr",
+            &[big(n)],
+            varchar("", 1),
+            "Not a valid Unicode code point",
+        );
+    }
+    invalid(
+        "codepoint",
+        &[varchar("", 1)],
+        int(0),
+        "Input string must be a single character string",
+    );
+}
+
+#[test]
+fn unicode_normalization_and_case_mapping() {
+    for (form, expected) in [
+        ("NFC", "éﬃ"),
+        ("NFD", "éﬃ"),
+        ("NFKC", "éffi"),
+        ("NFKD", "éffi"),
+    ] {
+        check("normalize", &[text("éﬃ"), text(form)], text(expected));
+    }
+    invalid(
+        "normalize",
+        &[text("a"), text("nfc")],
+        text(""),
+        "Normalization form must be one of [NFD, NFC, NFKD, NFKC]",
+    );
+    check("upper", &[text("ßΣ")], text("ßΣ"));
+    check("lower", &[text("ΟΣ")], text("οσ"));
+    check("title_case", &[text("a-B\tcd")], text("A-b\tCd"));
+}
+
+#[test]
+fn long_character_work_can_stop_inside_a_single_selected_row() {
+    let input = "Ab中".repeat(8192);
+    for name in ["length", "lower", "upper", "title_case"] {
+        cancel_long_call(name, &[text(&input)]);
+    }
+    cancel_long_call("strpos", &[text(&input), text("z")]);
+    cancel_long_call("normalize", &[text(&input), text("NFD")]);
+}

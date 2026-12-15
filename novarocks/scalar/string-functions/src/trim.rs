@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Unicode whitespace boundaries shared by the legacy and selected adapters.
+//! Unicode whitespace boundaries for trimming and title case.
 //! The returned span borrows the input; the observer owns refusal and control.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

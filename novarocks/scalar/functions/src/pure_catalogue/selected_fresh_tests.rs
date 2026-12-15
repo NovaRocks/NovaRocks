@@ -150,7 +150,7 @@ impl Fixture {
     }
 
     fn with_frozen_defect(frozen_defect: Option<FrozenDefect>) -> Self {
-        let original = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let original = crate::testkit::catalog_with_text_identity();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut builder = EngineFunctionCatalogBuilder::new();
         let mut definition = crate::testkit::identity_scalar(
@@ -169,7 +169,7 @@ impl Fixture {
         // its exact existing Utf8 binder stays real, while missing effect and
         // CPU attachments are explicit test inputs rather than claimed installs.
         let mut metadata_only = original
-            .definition("title_case", FunctionKind::Scalar)
+            .definition("test_text_identity", FunctionKind::Scalar)
             .unwrap()
             .clone();
         metadata_only.canonical_name = METADATA_ONLY.into();

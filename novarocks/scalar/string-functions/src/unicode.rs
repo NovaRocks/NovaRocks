@@ -34,7 +34,7 @@ static UNICODE_16_AGE: LazyLock<ClassUnicode> = LazyLock::new(|| {
     }
 });
 
-pub(in crate::builtin) fn assigned_in_unicode_16(character: char) -> bool {
+pub(super) fn assigned_in_unicode_16(character: char) -> bool {
     character.is_ascii()
         || UNICODE_16_AGE
             .ranges()
@@ -58,14 +58,14 @@ fn guard(source: char, mapped: char) -> char {
     }
 }
 
-pub(in crate::builtin) fn lowercase(character: char) -> char {
+pub(super) fn lowercase(character: char) -> char {
     guard(character, CaseMapper::new().simple_lowercase(character))
 }
 
-pub(in crate::builtin) fn uppercase(character: char) -> char {
+pub(super) fn uppercase(character: char) -> char {
     guard(character, CaseMapper::new().simple_uppercase(character))
 }
 
-pub(in crate::builtin) fn titlecase(character: char) -> char {
+pub(super) fn titlecase(character: char) -> char {
     guard(character, CaseMapper::new().simple_titlecase(character))
 }

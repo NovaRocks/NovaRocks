@@ -48,7 +48,7 @@ impl PureCompileControl for DeclarationControl {
     }
 }
 fn catalog() -> EngineFunctionCatalog {
-    crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap()
+    crate::testkit::catalog_with_text_identity()
 }
 fn declaration<'a>(
     catalog: &'a EngineFunctionCatalog,
@@ -63,7 +63,7 @@ fn declaration<'a>(
 }
 fn expected(name: &str) -> (FunctionKind, PureKernelAbi, FunctionEffectDeclaration) {
     let (kind, abi, row_error, null, control, state) = match name {
-        "lower" => (
+        "test_text_identity" => (
             FunctionKind::Scalar,
             PureKernelAbi::ScalarV1,
             FunctionIntrinsicRowError::NoRowError,
@@ -185,7 +185,14 @@ fn prefixes(
 #[test]
 fn pure_declaration_actual_installed_kinds_have_independent_abi_and_complete_base_effects() {
     let catalog = catalog();
-    for name in ["lower", "if", "coalesce", "count", "row_number", "unnest"] {
+    for name in [
+        "test_text_identity",
+        "if",
+        "coalesce",
+        "count",
+        "row_number",
+        "unnest",
+    ] {
         let (kind, abi, effects) = expected(name);
         let declaration = declaration(&catalog, name, kind);
         assert!(!declaration.overloads().is_empty());
@@ -210,7 +217,14 @@ fn pure_declaration_actual_installed_kinds_have_independent_abi_and_complete_bas
 #[test]
 fn pure_declaration_borrows_original_frozen_records_stably_without_new_effect_backing() {
     let catalog = catalog();
-    for name in ["lower", "if", "coalesce", "count", "row_number", "unnest"] {
+    for name in [
+        "test_text_identity",
+        "if",
+        "coalesce",
+        "count",
+        "row_number",
+        "unnest",
+    ] {
         let (kind, _, _) = expected(name);
         let definition = catalog.definition(name, kind).unwrap();
         let binding = definition.binding.as_ref().unwrap();
@@ -254,7 +268,7 @@ fn pure_declaration_borrows_original_frozen_records_stably_without_new_effect_ba
 
 fn metadata_only(catalog: &EngineFunctionCatalog) -> EngineFunctionCatalog {
     let mut definition = catalog
-        .definition("lower", FunctionKind::Scalar)
+        .definition("test_text_identity", FunctionKind::Scalar)
         .unwrap()
         .clone();
     // Keep the exact original complete binding/resolver but remove CPU attachment.
@@ -268,8 +282,8 @@ fn metadata_only(catalog: &EngineFunctionCatalog) -> EngineFunctionCatalog {
 #[test]
 fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refuse_exactly() {
     let catalog = catalog();
-    let lower = declaration(&catalog, "lower", FunctionKind::Scalar);
-    let overload = &lower.overloads()[0].identity;
+    let identity = declaration(&catalog, "test_text_identity", FunctionKind::Scalar);
+    let overload = &identity.overloads()[0].identity;
     let unknown_id = FunctionId::try_new("fixture/uninstalled/exact-id").unwrap();
     let unknown_overload =
         FunctionOverloadId::try_new("fixture/uninstalled/exact-overload").unwrap();
@@ -286,7 +300,7 @@ fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refus
     ));
     assert!(matches!(
         catalog.pure_overload_declaration_observed(
-            lower.function_id(),
+            identity.function_id(),
             FunctionKind::Scalar,
             &unknown_overload,
             &DeclarationControl::default()
@@ -302,7 +316,7 @@ fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refus
     ] {
         assert!(matches!(
             catalog.pure_overload_declaration_observed(
-                lower.function_id(),
+                identity.function_id(),
                 wrong_kind,
                 overload,
                 &DeclarationControl::default()
@@ -316,7 +330,7 @@ fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refus
         &declaration(&catalog, "row_number", FunctionKind::Window).overloads()[0].identity;
     assert!(matches!(
         catalog.pure_overload_declaration_observed(
-            lower.function_id(),
+            identity.function_id(),
             FunctionKind::Scalar,
             window_overload,
             &DeclarationControl::default()
@@ -326,17 +340,20 @@ fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refus
         )) if &actual == window_overload
     ));
     let metadata = metadata_only(&catalog);
-    assert_eq!(declaration(&metadata, "lower", FunctionKind::Scalar), lower);
+    assert_eq!(
+        declaration(&metadata, "test_text_identity", FunctionKind::Scalar),
+        identity
+    );
     assert!(matches!(
         metadata.pure_overload_declaration_observed(
-            lower.function_id(),
+            identity.function_id(),
             FunctionKind::Scalar,
             overload,
             &DeclarationControl::default()
         ),
         Err(FunctionSpecializationFailure::MissingPureImplementation(_))
     ));
-    let name_as_id = FunctionId::try_new("lower").unwrap();
+    let name_as_id = FunctionId::try_new("test_text_identity").unwrap();
     assert!(matches!(
         catalog.pure_overload_declaration_observed(
             &name_as_id,
@@ -353,7 +370,14 @@ fn pure_declaration_unknown_identity_overload_wrong_kind_and_metadata_only_refus
 #[test]
 fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_all_three_causes() {
     let catalog = catalog();
-    for name in ["lower", "if", "coalesce", "count", "row_number", "unnest"] {
+    for name in [
+        "test_text_identity",
+        "if",
+        "coalesce",
+        "count",
+        "row_number",
+        "unnest",
+    ] {
         let (kind, _, _) = expected(name);
         let declaration = declaration(&catalog, name, kind);
         for overload in declaration.overloads() {
@@ -372,8 +396,8 @@ fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_al
             );
         }
     }
-    let lower = declaration(&catalog, "lower", FunctionKind::Scalar);
-    let overload = &lower.overloads()[0].identity;
+    let identity = declaration(&catalog, "test_text_identity", FunctionKind::Scalar);
+    let overload = &identity.overloads()[0].identity;
     let unknown_id = FunctionId::try_new("fixture/uninstalled/exact-id").unwrap();
     let unknown_overload =
         FunctionOverloadId::try_new("fixture/uninstalled/exact-overload").unwrap();
@@ -394,7 +418,7 @@ fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_al
         |control| {
             catalog
                 .pure_overload_declaration_observed(
-                    lower.function_id(),
+                    identity.function_id(),
                     FunctionKind::Scalar,
                     &unknown_overload,
                     control,
@@ -407,7 +431,7 @@ fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_al
         |control| {
             catalog
                 .pure_overload_declaration_observed(
-                    lower.function_id(),
+                    identity.function_id(),
                     FunctionKind::Aggregate,
                     overload,
                     control,
@@ -421,7 +445,7 @@ fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_al
         |control| {
             metadata
                 .pure_overload_declaration_observed(
-                    lower.function_id(),
+                    identity.function_id(),
                     FunctionKind::Scalar,
                     overload,
                     control,
@@ -434,7 +458,7 @@ fn pure_declaration_each_actual_small_success_and_ordinary_callback_preserves_al
     assert!(
         catalog
             .pure_overload_declaration_observed(
-                lower.function_id(),
+                identity.function_id(),
                 FunctionKind::Scalar,
                 &unknown_overload,
                 &ordinary

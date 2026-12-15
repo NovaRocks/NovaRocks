@@ -370,42 +370,12 @@ mod tests {
                 novarocks_scalar_types::ValueLogicalType::Json
             );
         }
-        let (_, upper) =
-            resolve_scalar_value_signature_with_overload("upper", &[text], &Control).unwrap();
-        assert_eq!(
-            upper.return_type.logical_type(),
-            novarocks_scalar_types::ValueLogicalType::Physical,
-            "a text producer retains its physical domain"
-        );
     }
 
     #[test]
     fn resolve_unknown_function_returns_unknown_function_error() {
         let r = resolve_scalar_function("definitely_not_a_real_function", &[DataType::Int64]);
         assert_eq!(r, Err(ResolveError::UnknownFunction));
-    }
-
-    #[test]
-    fn resolve_upper_returns_utf8_view() {
-        let source = FunctionValueType::new(DataType::Utf8, false);
-        let (_, resolved) = resolve_scalar_value_signature_with_overload(
-            "upper",
-            std::slice::from_ref(&source),
-            crate::binding_test_control(),
-        )
-        .unwrap();
-        assert_eq!(
-            resolved.return_type,
-            FunctionValueType::new(DataType::Utf8View, true)
-        );
-    }
-
-    #[test]
-    fn resolve_upper_with_wrong_arity_does_not_strict_match() {
-        // `upper()` has only the `(Utf8) -> Utf8` signature; passing two
-        // args should give NoMatchingSignature, not Ok.
-        let r = resolve_scalar_function("upper", &[DataType::Utf8, DataType::Utf8]);
-        assert!(matches!(r, Err(ResolveError::NoMatchingSignature { .. })));
     }
 
     #[test]
@@ -515,40 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_substring_null_offset_targets_bigint() {
-        let text = FunctionValueType::new(DataType::Utf8, false);
-        let null = FunctionValueType::new(DataType::Null, true);
-        let (_, resolved) = resolve_scalar_value_signature_with_overload(
-            "substring",
-            &[text.clone(), null],
-            crate::binding_test_control(),
-        )
-        .unwrap();
-        assert_eq!(
-            resolved.argument_types,
-            [text, FunctionValueType::new(DataType::Int64, true)]
-        );
-    }
-
-    #[test]
-    fn resolve_substring_reports_enforced_no_match() {
-        let text = FunctionValueType::new(DataType::Utf8, false);
-        for invalid_offset in [DataType::Utf8, list_of(DataType::Int32)] {
-            let offset = FunctionValueType::new(invalid_offset, false);
-            let error = resolve_scalar_value_signature_with_overload(
-                "substring",
-                &[text.clone(), offset],
-                crate::binding_test_control(),
-            )
-            .unwrap_err();
-            assert!(matches!(
-                error,
-                ResolveError::NoMatchingSignature { candidates: 4 }
-            ));
-        }
-    }
-
-    #[test]
     fn legacy_resolver_does_not_bind_date_add() {
         for arguments in [
             vec![DataType::Utf8, DataType::Float64],
@@ -563,16 +499,5 @@ mod tests {
                 Err(ResolveError::UnknownFunction)
             ));
         }
-    }
-
-    #[test]
-    fn resolve_substring_wrong_arity_reports_enforced_no_match() {
-        let err = resolve_scalar_function_signature("substring", &[DataType::Utf8])
-            .expect_err("an enforced function with no matching arity must not fall back");
-
-        assert!(matches!(
-            err,
-            ResolveError::NoMatchingSignature { candidates: 4 }
-        ));
     }
 }
