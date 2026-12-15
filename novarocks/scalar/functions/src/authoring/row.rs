@@ -134,7 +134,7 @@ pub use comparison::ComparisonPair;
 mod bytes;
 mod fixed;
 mod nested;
-pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, Row, RowView};
+pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
 mod runtime;
 mod values;
 

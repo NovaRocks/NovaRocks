@@ -48,13 +48,13 @@ use crate::{
 
 type Step<'a> = dyn FnMut() -> Result<(), KernelFailure> + 'a;
 
-fn child(binding: Binding<'_>, index: usize) -> Result<Binding<'_>, KernelFailure> {
+pub(super) fn child(binding: Binding<'_>, index: usize) -> Result<Binding<'_>, KernelFailure> {
     binding
         .child_at(index)
         .ok_or_else(|| invalid("missing nested value declaration"))
 }
 
-fn carrier<T: ArrowArray + 'static>(array: &ArrayRef) -> Result<&T, KernelFailure> {
+pub(super) fn carrier<T: ArrowArray + 'static>(array: &ArrayRef) -> Result<&T, KernelFailure> {
     array
         .as_any()
         .downcast_ref()
@@ -160,6 +160,14 @@ impl<'a> Column<'a> {
             array,
             reader,
         })
+    }
+
+    pub(super) fn byte_source(&self) -> Result<ByteSource<'a>, KernelFailure> {
+        match &self.reader {
+            Reader::Bytes(source) => Ok(*source),
+            Reader::Text(reader) => Ok(reader.source),
+            _ => Err(invalid("expected a byte source")),
+        }
     }
 
     fn bind_child(
@@ -304,6 +312,7 @@ fn bind<'batch>(
 }
 
 pub trait Element: RowInputs {
+    const HOST: bool = false;
     fn validate(binding: Binding<'_>, step: &mut Step<'_>) -> Result<(), KernelFailure>;
     fn read<'row, 'control>(
         value: NestedValue<'row, 'control>,
@@ -372,6 +381,7 @@ impl Element for Nested {
 }
 
 impl<T: Element> Element for Array<T> {
+    const HOST: bool = T::HOST;
     fn validate(binding: Binding<'_>, step: &mut Step<'_>) -> Result<(), KernelFailure> {
         step()?;
         if !matches!(
@@ -398,6 +408,7 @@ impl<T: Element> Element for Array<T> {
 }
 
 impl<K: Element, V: Element> Element for Map<K, V> {
+    const HOST: bool = K::HOST || V::HOST;
     fn validate(binding: Binding<'_>, step: &mut Step<'_>) -> Result<(), KernelFailure> {
         step()?;
         if !matches!(binding.value_type().kind(), ValueKind::Map { .. }) {
@@ -422,6 +433,7 @@ impl<K: Element, V: Element> Element for Map<K, V> {
 }
 
 pub trait Fields: RowInputs {
+    const FIELD_HOST: bool = false;
     const DYNAMIC: bool = false;
     fn validate_fields(
         binding: Binding<'_>,
@@ -453,6 +465,7 @@ impl Fields for () {
 }
 
 impl<T: Element> Fields for T {
+    const FIELD_HOST: bool = T::HOST;
     fn validate_fields(
         binding: Binding<'_>,
         index: &mut usize,
@@ -474,6 +487,7 @@ impl<T: Element> Fields for T {
 }
 
 impl<L: Fields, R: Fields> Fields for (L, R) {
+    const FIELD_HOST: bool = L::FIELD_HOST || R::FIELD_HOST;
     fn validate_fields(
         binding: Binding<'_>,
         index: &mut usize,
@@ -492,6 +506,7 @@ impl<L: Fields, R: Fields> Fields for (L, R) {
 }
 
 impl<F: Fields> Element for Row<F> {
+    const HOST: bool = F::FIELD_HOST;
     fn validate(binding: Binding<'_>, step: &mut Step<'_>) -> Result<(), KernelFailure> {
         step()?;
         if !matches!(binding.value_type().kind(), ValueKind::Struct(_)) {
@@ -654,6 +669,7 @@ impl Element for Bytes {
 macro_rules! borrowed_bytes {
     ($marker:ty, $domain:ident) => {
         impl Element for $marker {
+            const HOST: bool = matches!(Domain::$domain, Domain::Variant);
             fn validate(binding: Binding<'_>, step: &mut Step<'_>) -> Result<(), KernelFailure> {
                 expect(
                     bytes::layout_for_binding(binding, Domain::$domain).is_some(),

@@ -23,3 +23,4 @@ mod numeric_text;
 mod random;
 mod rounding;
 mod support;
+mod vector_distance;

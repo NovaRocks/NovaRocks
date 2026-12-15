@@ -25,8 +25,12 @@ use novarocks_scalar_types::BorrowedTypedValueBinding as Binding;
 use super::{RowInputs, RowWork, private};
 use crate::{KernelFailure, kernel_control::invalid};
 
+mod copy;
+mod fixed;
 mod input;
+mod output;
 use input::{Column, Element, Fields, Node};
+pub use output::NestedWriter;
 
 /// A single ARRAY argument. Its elements may themselves be containers.
 pub struct Array<T>(PhantomData<T>);

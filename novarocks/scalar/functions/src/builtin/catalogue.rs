@@ -1222,19 +1222,7 @@ fn scalar_result_nullable_from_types(
 /// wrong about a name that is *absent* costs only an optimization. The
 /// aggregate side already defaults the same way.
 const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
-    // Sign manipulation answers for every number it accepts; overflow is an
-    // error here, not a null.
-    "euclidean_distance",
-    // Measuring a string cannot fail.
-    "length",
-    "strpos",
-    // Case folding is defined for every string.
-    "lcase",
-    "lower",
-    "ucase",
-    "upper",
-    // A null test is the one thing that is never null.
-    "isnull",
+    "length", "strpos", "lcase", "lower", "ucase", "upper", "isnull",
 ];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {

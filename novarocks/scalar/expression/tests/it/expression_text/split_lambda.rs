@@ -228,10 +228,19 @@ fn required_double_elements_keep_the_selected_vector_overload() {
         let ExprKind::FunctionCall { function, .. } = &root.kind else {
             panic!()
         };
-        assert_eq!(
-            function.overload.as_str(),
-            format!("builtin.scalar/{name}/(list<f64>,list<f64>)->f64;strict;coerce")
-        );
+        use novarocks_functions::{
+            FunctionArgument,
+            testkit::{CallBinding, CallCase},
+        };
+        let arguments = [0, 1].map(|_| FunctionArgument::Value {
+            value_type: columns[0].value_type.clone(),
+            constant: None,
+        });
+        let selected = CallCase::scalar(name, &functions, CallBinding::User(name), &arguments)
+            .bind(&HarnessControl)
+            .unwrap();
+        assert_eq!(function.overload, selected.selected.overload);
+        assert_eq!(function.function_id, selected.function_id);
         assert_eq!(
             root.ty,
             FunctionValueType::new(DataType::Float64, name == "cosine_similarity")

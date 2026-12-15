@@ -158,6 +158,7 @@ impl ScalarValueSignatureDecision<'_> {
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
+            // Design: ADR-0330 (docs/adr/ADR-0330-commit-nested-scalar-output-at-the-parent-row.md)
             // Only direct ARRAY(T) permits retaining a required element.
             // The template still owns the result declaration. A fixed element
             // or any change below the copied root requires the chosen target.

@@ -1972,6 +1972,7 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
     }
 }
 
+mod nested_copy;
 mod split_lambda;
 
 #[test]

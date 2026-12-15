@@ -32,8 +32,9 @@ use novarocks_functions::{
     authoring::{
         FunctionNullBehavior, PureCompileControl, Signature, TypeSpec,
         row::{
-            BorrowedText, Integer, RowFailure, RowFunction, RowResult, RowWork, Text,
-            TextPreflight, TextValue, TextWriter, Variant, VariantWriter,
+            Array as ArrayArg, BorrowedText, Bytes, Integer, RowFailure, RowFunction, RowInputs,
+            RowOutput, RowResult, RowWork, Text, TextPreflight, TextValue, TextWriter, Variant,
+            VariantWriter,
         },
     },
     testkit::CountingAllocator,
@@ -43,6 +44,8 @@ use super::{
     row_adapter::{catalogue, instantiate, text_catalogue},
     scalar_rows::Control,
 };
+
+mod projection;
 
 struct RollBack;
 
@@ -820,4 +823,153 @@ fn variable_diagnostics_and_fixed_output_retain_only_their_own_host_backing() {
         Err(KernelFailure::ResourceExhausted)
     ));
     assert_eq!(refused.outstanding(), 0);
+}
+
+// A measured whole value can still lend several spans. Both writer families
+// must preserve the accessible slice and avoid charging the whole value again.
+macro_rules! borrow_and_split {
+    ($name:ident, $kind:ty, $assemble:ident, $first:expr, $last:expr) => {
+        struct $name;
+        impl RowFunction for $name {
+            type Inputs = $kind;
+            type Output = ArrayArg<$kind>;
+            type State = ();
+
+            fn prepare(
+                &self,
+                _: &ScalarCallContract,
+                _: FunctionBindingRequest<'_>,
+                _: &dyn PureCompileControl,
+            ) -> Result<(), KernelFailure> {
+                Ok(())
+            }
+
+            fn evaluate<'batch, 'row, 'control: 'row>(
+                &self,
+                _: &(),
+                value: <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+                out: &mut <Self::Output as RowOutput>::Writer<'row, 'control>,
+                _: &'row RowWork<'control>,
+            ) -> Result<RowResult<()>, RowFailure> {
+                let value = value.unwrap();
+                let whole = value.borrowed()?;
+                for _ in 0..2 {
+                    out.element(|slot| slot.borrow(value.region(1..whole.len() - 1)?))?;
+                }
+                out.element(|slot| slot.borrow(value.region(1..3)?))?;
+                out.element(|slot| {
+                    slot.$assemble(|writer| {
+                        writer.append($first)?;
+                        writer.append($last)?;
+                        Ok(())
+                    })
+                })?;
+                Ok(RowResult::Value(()))
+            }
+        }
+    };
+}
+
+borrow_and_split!(TextSpans, Text, text, "multiple ", "fragments");
+borrow_and_split!(BinarySpans, Bytes, bytes, b"multiple ", b"fragments");
+
+#[test]
+fn whole_value_metering_and_region_borrowing_share_the_same_sliced_source() {
+    use arrow_array::{
+        BinaryViewArray, ListArray,
+        builder::{BinaryViewBuilder, StringViewBuilder},
+    };
+    use arrow_buffer::Buffer;
+
+    const LENGTH: usize = 4096;
+    for binary in [false, true] {
+        let mut raw = vec![b'x'; LENGTH * 2];
+        raw[2] = if binary { 0xff } else { b'y' };
+        raw[LENGTH + 2] = if binary { 0xfe } else { b'z' };
+        let original = Buffer::from_vec(raw);
+        let mut strings = StringViewBuilder::new();
+        let mut bytes = BinaryViewBuilder::new();
+        for start in [0, LENGTH] {
+            let slice = original.slice_with_length(start, LENGTH);
+            if binary {
+                let id = bytes.append_block(slice);
+                bytes.try_append_view(id, 0, LENGTH as u32).unwrap();
+            } else {
+                let id = strings.append_block(slice);
+                strings.try_append_view(id, 0, LENGTH as u32).unwrap();
+            }
+        }
+        let (input, spec): (ArrayRef, _) = if binary {
+            (Arc::new(bytes.finish()), TypeSpec::Binary)
+        } else {
+            (Arc::new(strings.finish()), TypeSpec::Utf8)
+        };
+        let signature = Signature::new(vec![spec.clone()], TypeSpec::List(Box::new(spec)));
+        let catalog = if binary {
+            catalogue(
+                signature,
+                FunctionNullBehavior::Strict,
+                FunctionIntrinsicRowError::NoRowError,
+                BinarySpans,
+            )
+        } else {
+            catalogue(
+                signature,
+                FunctionNullBehavior::Strict,
+                FunctionIntrinsicRowError::NoRowError,
+                TextSpans,
+            )
+        };
+        let host = Arc::new(CountingAllocator::new(128 * 1024));
+        let mut instance = instantiate(
+            &catalog,
+            &[FunctionValueType::new(input.data_type().clone(), false)],
+            Some(host.clone()),
+        );
+        let control = Budget::new(3 * LENGTH, Arc::new(AtomicBool::new(true)));
+        let args = [EvaluatedArgument::Column(&input)];
+        let rows = instance
+            .evaluate(Selection::all(2), &args, &control)
+            .unwrap();
+        assert!(rows.errors().is_empty());
+        assert!(control.work.load(Ordering::Relaxed) >= 2 * LENGTH);
+        let list = rows.values().as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(list.value_offsets(), [0, 4, 8]);
+        let child = list.values().clone();
+        assert_eq!(child.data_type(), input.data_type());
+        drop(rows);
+        drop(input);
+        let get = |row| -> &[u8] {
+            if binary {
+                child
+                    .as_any()
+                    .downcast_ref::<BinaryViewArray>()
+                    .unwrap()
+                    .value(row)
+            } else {
+                child
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .value(row)
+                    .as_bytes()
+            }
+        };
+        for row in 0..2 {
+            let start = row * LENGTH;
+            let span = &original.as_slice()[start + 1..start + LENGTH - 1];
+            for slot in [4 * row, 4 * row + 1] {
+                assert_eq!(get(slot), span);
+                assert_eq!(get(slot).as_ptr(), span.as_ptr());
+            }
+            assert_eq!(get(4 * row + 2), &span[..2]);
+            assert_eq!(get(4 * row + 3), b"multiple fragments");
+        }
+        // One owned region, two slices of a single allocation, plus views.
+        assert_eq!(child.to_data().buffers().len(), 4);
+        assert!(host.outstanding() > 0);
+        drop(child);
+        assert_eq!(host.outstanding(), 0);
+        assert_eq!(original.strong_count(), 1);
+    }
 }

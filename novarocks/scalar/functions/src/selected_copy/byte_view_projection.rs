@@ -116,6 +116,17 @@ impl ByteViewOutputCharge {
             )
             .map_err(failure)?
             .array;
+        self.finish_array(result, live, work)
+    }
+
+    /// Settle only the backing admitted by this owner. Children published
+    /// with their own receipts retain those receipts independently.
+    pub(crate) fn finish_array(
+        self,
+        result: ArrayRef,
+        live: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
         match self.host.zip(self.retained.into_inner()) {
             Some((host, mut retained)) => {
                 work.flush()?;
@@ -253,8 +264,10 @@ pub fn selected_utf8_offsets_as_view(
     let mut work = |units| observe_byte_view_work(&mut control_work, units);
     let mut output = ValueBuilder::new(ByteLayout::Utf8View);
     let count = rows.len();
+    // All 32-bit offsets address one values buffer, including on a slice.
+    // Repeated bottom coordinates need descriptors but no extra regions.
     output
-        .reserve_planned_observed(count, 0, count, &mut growth, &mut work)
+        .reserve_planned_observed(count, 0, usize::from(count != 0), &mut growth, &mut work)
         .map_err(failure)?;
     for row in rows {
         output

@@ -27,7 +27,7 @@ use novarocks_value_arrays::{
 
 use crate::{
     FunctionValueType, KernelFailure, RowDataError, ScalarCallInput,
-    aggregate_scalar::checked_utf8_output_offset,
+    aggregate_scalar::{checked_binary_output_offset, checked_utf8_output_offset},
     kernel_control::{internal, invalid},
     selected_copy::{ByteViewOutputCharge, byte_view_write_failure},
 };
@@ -113,7 +113,7 @@ impl<'a> TextCarrier<'a> {
 
 pub struct TextReader<'a> {
     values: TextCarrier<'a>,
-    source: ByteSource<'a>,
+    pub(super) source: ByteSource<'a>,
 }
 
 impl<'a> TextReader<'a> {
@@ -356,7 +356,7 @@ fn region_backing(
 }
 
 impl<'batch, 'work, 'control> TextValue<'batch, 'work, 'control> {
-    pub(super) fn borrowed(&self) -> Result<&'batch str, KernelFailure> {
+    pub fn borrowed(&self) -> Result<&'batch str, KernelFailure> {
         self.work.charge(self.text.len())?;
         Ok(self.text)
     }
@@ -397,7 +397,7 @@ impl<'batch, 'work, 'control> ByteValue<'batch, 'work, 'control> {
         }))
     }
 
-    pub(super) fn borrowed(self) -> Result<&'batch [u8], KernelFailure> {
+    pub fn borrowed(&self) -> Result<&'batch [u8], KernelFailure> {
         self.work.charge(self.bytes.len())?;
         Ok(self.bytes)
     }
@@ -518,6 +518,7 @@ struct ValueWriter<'row, 'control> {
     layout: ByteLayout,
     committed_rows: usize,
     offset: i32,
+    base: i32,
     expected: Option<usize>,
     measured: bool,
     written: usize,
@@ -530,6 +531,24 @@ fn observe(work: &RowWork<'_>, units: usize) -> Result<(), KernelFailure> {
         work.checkpoints.borrow_mut().flush()
     } else {
         work.charge(units)
+    }
+}
+
+// An unfinished value is one unit, even when the author sends fragments.
+// Keep the committed prefix separate from the row's preflight cursor.
+pub(super) fn check_append(
+    layout: ByteLayout,
+    base: i32,
+    written: usize,
+    rows: usize,
+) -> Result<i32, KernelFailure> {
+    match layout {
+        ByteLayout::Utf8 => checked_utf8_output_offset(base, written),
+        ByteLayout::Binary => checked_binary_output_offset(base, written),
+        _ => {
+            check_value_extent(layout, 0, written as u64, rows).map_err(byte_view_write_failure)?;
+            Ok(base)
+        }
     }
 }
 
@@ -555,6 +574,8 @@ impl ValueWriter<'_, '_> {
                 .borrow_mut()
                 .refuse(invalid("row writer exceeded its measured payload")));
         }
+        check_append(self.layout, self.base, written, self.committed_rows)
+            .map_err(|error| self.work.checkpoints.borrow_mut().refuse(error))?;
         self.written = written;
         f(
             &mut self.row,
@@ -682,6 +703,7 @@ impl ByteWriter<'_, '_> {
 pub struct ByteBuffer {
     values: ValueBuilder,
     offset: i32,
+    mark: i32,
     charge: ByteViewOutputCharge,
 }
 
@@ -696,7 +718,7 @@ impl ByteBuffer {
         let layout = byte_layout(ty, domain)
             .ok_or_else(|| invalid("byte writer has a foreign result layout"))?;
         let charge = ByteViewOutputCharge::new(work.host)?;
-        let mut values = ValueBuilder::new(layout);
+        let mut values = ValueBuilder::new(layout).single_output();
         if let Some(payload) = payload {
             values
                 .reserve_planned_observed(
@@ -711,11 +733,98 @@ impl ByteBuffer {
         Ok(Self {
             values,
             offset: 0,
+            mark: 0,
             charge,
         })
     }
 
-    fn null(&mut self, work: &RowWork<'_>) -> Result<(), KernelFailure> {
+    pub(super) fn nested(layout: ByteLayout, work: &RowWork<'_>) -> Result<Self, KernelFailure> {
+        Ok(Self {
+            values: ValueBuilder::new(layout).single_output(),
+            charge: ByteViewOutputCharge::new(work.host)?,
+            offset: 0,
+            mark: 0,
+        })
+    }
+
+    pub(super) fn begin(&mut self) -> Result<(), KernelFailure> {
+        self.mark = self.offset;
+        self.values
+            .begin_group()
+            .map_err(KernelFailure::from_domain)
+    }
+
+    pub(super) fn commit(&mut self) -> Result<(), KernelFailure> {
+        self.values
+            .commit_group()
+            .map_err(KernelFailure::from_domain)
+    }
+
+    pub(super) fn rollback(&mut self, work: &RowWork<'_>) -> Result<(), KernelFailure> {
+        self.offset = self.mark;
+        self.values
+            .rollback_group_observed(&mut |n| observe(work, n))
+            .map_err(|error| byte_view_write_failure(WriteFailure::Failure(error)))
+    }
+
+    fn child<'a, 'c>(
+        &'a mut self,
+        work: &'a RowWork<'c>,
+        write: impl FnOnce(ValueWriter<'a, 'c>) -> Result<ValueWriter<'a, 'c>, RowFailure>,
+    ) -> Result<(), RowFailure> {
+        let value = ValueWriter {
+            layout: self.values.layout(),
+            committed_rows: self.values.len(),
+            offset: self.offset,
+            base: self.offset,
+            expected: None,
+            measured: false,
+            written: 0,
+            row: self.values.begin_row(),
+            charge: &self.charge,
+            work,
+        };
+        let writer = write(value)?;
+        work.charge(0)?;
+        self.offset = check_append(
+            writer.layout,
+            writer.base,
+            writer.written,
+            writer.committed_rows,
+        )?;
+        writer
+            .row
+            .commit(&mut |layout| writer.charge.grow(layout), &mut |n| {
+                observe(work, n)
+            })
+            .map_err(byte_view_write_failure)?;
+        Ok(())
+    }
+
+    pub(super) fn copy(
+        &mut self,
+        source: ByteSource<'_>,
+        row: usize,
+        work: &RowWork<'_>,
+    ) -> Result<(), RowFailure> {
+        let missing = || invalid("non-null byte source has no physical value");
+        let position = source
+            .mapped_row(row)
+            .map_err(KernelFailure::from_domain)?
+            .ok_or_else(missing)?;
+        let len = source
+            .value_len(row)
+            .map_err(KernelFailure::from_domain)?
+            .ok_or_else(missing)?;
+        self.child(work, |mut value| {
+            value.write(len, |writer, grow, observe| {
+                writer.write_array_value(source.values().as_ref(), position, grow, observe)
+            })?;
+            Ok(value)
+        })
+    }
+
+    pub(super) fn null(&mut self, work: &RowWork<'_>) -> Result<(), KernelFailure> {
         self.values
             .append_null(&mut |layout| self.charge.grow(layout), &mut |n| {
                 observe(work, n)
@@ -723,12 +832,33 @@ impl ByteBuffer {
             .map_err(byte_view_write_failure)
     }
 
-    fn finish(self, work: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
+    pub(super) fn finish(self, work: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
         work.charge(0)?;
         self.charge
             .finish(self.values, &mut work.checkpoints.borrow_mut())
     }
 }
+
+macro_rules! child_writer {
+    ($name:ident,$writer:ident) => {
+        impl ByteBuffer {
+            pub(super) fn $name(
+                &mut self,
+                work: &RowWork<'_>,
+                write: impl FnOnce(&mut $writer<'_, '_>) -> Result<(), RowFailure>,
+            ) -> Result<(), RowFailure> {
+                self.child(work, |value| {
+                    let mut writer = $writer(value);
+                    write(&mut writer)?;
+                    Ok(writer.0)
+                })
+            }
+        }
+    };
+}
+child_writer!(text, TextWriter);
+child_writer!(bytes, ByteWriter);
+child_writer!(variant, VariantWriter);
 
 fn complete(
     writer: ValueWriter<'_, '_>,
@@ -747,7 +877,12 @@ fn complete(
             if writer.expected.is_some_and(|bytes| writer.written != bytes) {
                 return Err(invalid("text writer did not consume its measured payload"));
             }
-            *committed = writer.offset;
+            *committed = check_append(
+                writer.layout,
+                writer.base,
+                writer.written,
+                writer.committed_rows,
+            )?;
             writer
                 .row
                 .commit(&mut |layout| writer.charge.grow(layout), &mut |n| {
@@ -805,6 +940,7 @@ macro_rules! byte_output {
                         layout: output.values.layout(),
                         committed_rows: output.values.len(),
                         offset: output.offset,
+                        base: output.offset,
                         expected: run
                             .measured()
                             .or_else(|| (run.preflight() == TextPreflight::Row).then_some(0)),

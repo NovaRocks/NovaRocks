@@ -215,7 +215,6 @@ pub mod collection_offset_count;
 mod assert_true_owner;
 mod scalar_rows_owner;
 mod split_to_map;
-mod vector_distance_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

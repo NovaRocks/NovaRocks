@@ -32,7 +32,6 @@ mod row_adapter;
 mod scalar_rows;
 mod temporal_fields;
 mod time_text_cast;
-mod vector_distance;
 
 #[cfg(novarocks_dev_controls)]
 #[cfg(novarocks_dev_controls)]

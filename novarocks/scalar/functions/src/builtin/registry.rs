@@ -508,16 +508,6 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
                 .with_argument_coercion(),
         );
     }
-
-    let vector = TypeSpec::List(Box::new(TypeSpec::Float64));
-    for name in ["cosine_similarity", "euclidean_distance"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
-                .with_argument_coercion(),
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
