@@ -78,13 +78,6 @@ fn check(l: &Ty, r: &Ty, expected: &Ty) {
         let direct = common(a, b);
         let assignment = assignment_common_value_type(a, b, &mut work);
         work.finish().unwrap();
-        eprintln!(
-            "{:?} + {:?} => {:?}, {:?}",
-            a.data_type(),
-            b.data_type(),
-            direct.as_ref().map(Ty::data_type),
-            assignment.as_ref().map(Ty::data_type)
-        );
         assert_eq!(direct.as_ref(), Some(expected));
         assert_eq!(&assignment.unwrap(), expected);
     }

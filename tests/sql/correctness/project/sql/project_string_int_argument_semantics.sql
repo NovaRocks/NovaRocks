@@ -59,3 +59,39 @@ SELECT split('abc', '');
 -- query 9
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT split('a,b', ',', 0);
+
+-- query 10
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.split_inputs (
+    id INTEGER,
+    source_text VARCHAR,
+    separator VARCHAR,
+    n BIGINT
+) WITH (format_version = 3);
+
+-- query 11
+-- @skip_result_check=true
+INSERT INTO ${case_db}.split_inputs VALUES
+    (1, 'abcdefghijklmnop,,x', ',', 2),
+    (2, 'bad', '', 1),
+    (3, 'a,b', ',', 0),
+    (4, '甲雪乙雪', '雪', 3),
+    (5, '', ',', 1),
+    (6, NULL, ',', 2),
+    (7, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,x', ',', 0),
+    (8, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:y', ':', 2);
+
+-- query 12
+SELECT id,
+       TRY(split(source_text, separator)) AS all_parts,
+       TRY(split(source_text, separator, n)) AS limited_parts
+FROM ${case_db}.split_inputs
+ORDER BY id;
+
+-- query 13
+SELECT id,
+       transform(ARRAY[BIGINT '1', n, BIGINT '2'],
+                 k -> TRY(split(source_text, separator, k))) AS pieces
+FROM ${case_db}.split_inputs
+WHERE id IN (7, 8)
+ORDER BY id;

@@ -696,9 +696,49 @@ fn abs_sealing_requires_the_complete_original_installation_in_any_order() {
 
 #[test]
 fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
-    use novarocks_functions::{FunctionArgumentType, PreparedPureKernel};
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionFailureBehavior, FunctionIntrinsicRowError,
+        FunctionVolatility, PreparedPureKernel,
+        authoring::{
+            ArgumentControl, CharacterKind, CharacterWidth, FunctionInstanceState,
+            FunctionNullBehavior, Signature, TypeSpec,
+        },
+    };
     let catalogue = shared_installed_builtin_owner_catalogue();
     let control = CompileRecorder::new(None);
+    // Public signatures expose the candidate set, independently of ranking.
+    for (name, signatures) in [
+        (
+            "split",
+            vec![
+                ("varchar(x), varchar(y)", "array(varchar(x))"),
+                ("varchar(x), varchar(y), bigint", "array(varchar(x))"),
+            ],
+        ),
+        (
+            "euclidean_distance",
+            vec![("array(double), array(double)", "double")],
+        ),
+        (
+            "cosine_similarity",
+            vec![("array(double), array(double)", "double")],
+        ),
+    ] {
+        let candidates = catalogue
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .collect::<Vec<_>>();
+        assert_eq!(candidates.len(), signatures.len());
+        for (arguments, result) in signatures {
+            assert!(
+                candidates.iter().any(|row| row.kind == FunctionKind::Scalar
+                    && row.deterministic
+                    && row.argument_types == arguments
+                    && row.return_type == result),
+                "{name}({arguments})"
+            );
+        }
+    }
     let arg = |ty| FunctionArgument::Value {
         value_type: ty,
         constant: None,
@@ -728,10 +768,42 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             ));
             assert!(raw.is_err());
         }
-        eprintln!(
-            "{name} input={values:?} selected={:?} preparation={:?}",
-            bound.selected,
-            raw.as_ref().err()
+        let list = |ty| TypeSpec::List(Box::new(ty));
+        let (signature, expected_result) = match name {
+            "split" => {
+                let x = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
+                let y = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("y"));
+                let mut inputs = vec![x.clone(), y];
+                if values.len() == 3 {
+                    inputs.push(TypeSpec::Int64);
+                }
+                (
+                    Signature::new(inputs, list(x)),
+                    FunctionValueType::new(
+                        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true))),
+                        true,
+                    ),
+                )
+            }
+            "reverse" => {
+                let ty = list(TypeSpec::Any("T"));
+                (
+                    Signature::new(vec![ty.clone()], ty),
+                    target[0].with_nullable(true).unwrap(),
+                )
+            }
+            "euclidean_distance" | "cosine_similarity" => (
+                Signature::new(vec![list(TypeSpec::Float64); 2], TypeSpec::Float64),
+                FunctionValueType::new(
+                    DataType::Float64,
+                    name == "cosine_similarity" || values.iter().any(FunctionValueType::nullable),
+                ),
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            bound.selected.overload.as_str(),
+            format!("builtin.scalar/{name}/{}", signature.canonical())
         );
         assert_eq!(
             bound.selected.argument_types.as_ref(),
@@ -770,15 +842,36 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
                 panic!("expected scalar")
             };
-            eprintln!(
-                "{name} implementation={:?} support={profile} effects={:?} reuse={} broadcast={:?}",
-                kernel.implementation,
-                k.contract().effects(),
-                k.permits_selected_row_reuse(),
-                (0..args.len())
-                    .map(|i| k.supports_scalar_broadcast(i))
-                    .collect::<Vec<_>>()
+            let migrated = name != "reverse";
+            let suffix = if migrated {
+                "selected-v1"
+            } else {
+                "array-selected-v1"
+            };
+            assert_eq!(
+                kernel.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/{suffix}")
             );
+            assert_eq!(k.contract().result_type(), &expected_result);
+            let effects = k.contract().effects();
+            assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
+            assert_eq!(
+                effects.own_row_error,
+                if migrated {
+                    FunctionIntrinsicRowError::MayRaise
+                } else {
+                    FunctionIntrinsicRowError::NoRowError
+                }
+            );
+            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
+            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            assert_eq!(effects.instance_state, FunctionInstanceState::None);
+            assert!(effects.observable_effects.is_empty() && effects.environment.is_empty());
+            assert_eq!(k.permits_selected_row_reuse(), migrated);
+            for ordinal in 0..args.len() {
+                assert_eq!(k.supports_scalar_broadcast(ordinal), migrated);
+            }
         }
     };
     for nullable in [true, false] {
@@ -812,18 +905,10 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             if limited {
                 values.push(FunctionValueType::new(DataType::Int64, true));
             }
-            let args = values.iter().cloned().map(arg).collect::<Vec<_>>();
-            let call = CallCase::scalar("split", &catalogue, CallBinding::User("split"), &args);
-            let bound = call.bind(&control).unwrap();
-            let target = bound
-                .selected
-                .argument_types
-                .iter()
-                .map(|v| match v {
-                    FunctionArgumentType::Value(t) => t.clone(),
-                    _ => panic!(),
-                })
-                .collect();
+            let mut target = values.clone();
+            if input == DataType::LargeUtf8 {
+                target[0] = FunctionValueType::new(DataType::Utf8View, true);
+            }
             check("split", values, target);
         }
     }

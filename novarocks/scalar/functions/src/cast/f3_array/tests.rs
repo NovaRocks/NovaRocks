@@ -2649,7 +2649,11 @@ fn byte_layout_offset_preflight_counts_repeated_regions_without_expanding_them()
     assert_eq!(details.boundary, RepresentationBoundary::SingleOutput);
     assert_eq!(details.required, Some(1 << 31));
     assert_eq!(details.extent_limit, Some(i32::MAX as u64));
-    let actual = output(&r, &input, Selection::try_sparse(32_768, &[32_767]).unwrap());
+    let actual = output(
+        &r,
+        &input,
+        Selection::try_sparse(32_768, &[32_767]).unwrap(),
+    );
     let values = actual
         .values()
         .as_any()
