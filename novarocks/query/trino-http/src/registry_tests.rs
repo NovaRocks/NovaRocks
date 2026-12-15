@@ -480,6 +480,10 @@ impl Fixture {
 }
 struct Factory(Arc<FixtureState>);
 impl QuerySessionFactory for Factory {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        Ok(())
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,

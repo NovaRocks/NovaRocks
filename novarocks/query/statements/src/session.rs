@@ -226,6 +226,10 @@ pub trait QuerySession: Send + Sync + 'static {
 }
 
 pub trait QuerySessionFactory: Send + Sync + 'static {
+    /// Reject a POST before publishing any query identity or history. Opening
+    /// the session on first demand still performs its own admission.
+    fn check_client_registration(&self) -> Result<(), QueryServiceError>;
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,

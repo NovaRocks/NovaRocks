@@ -132,6 +132,10 @@ async fn body_transport_and_utf8_failures_remain_http_rejections() {
 
 struct RefuseWorkFactory(Arc<AtomicUsize>);
 impl QuerySessionFactory for RefuseWorkFactory {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        Ok(())
+    }
+
     fn open_statement_session(
         &self,
         _: StatementSessionRequest,
@@ -365,6 +369,10 @@ struct ObservePreparedFactory(
 );
 
 impl QuerySessionFactory for ObservePreparedFactory {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        Ok(())
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,

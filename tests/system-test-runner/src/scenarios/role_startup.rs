@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
 use novarocks_dev_controls::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
@@ -40,7 +40,7 @@ use novarocks_observation_markers::{
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort, capture_command_until};
 use serde_json::{Value, json};
 
-use crate::actors::sql::{SqlSession, StatementFailure};
+use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
 
 const STARTUP_SQL_USER: &str = "role-startup-test";
@@ -287,20 +287,30 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
         .json()?)
 }
 
-fn coordinator_starting_refusal(port: u16, deadline: Instant) -> Result<Value> {
-    let mut sql = SqlSession::new(STARTUP_SQL_USER, port, deadline)?;
-    let error = match sql.execute("SELECT 1") {
-        Err(StatementFailure::Trino(error)) => error,
-        Err(error) => return Err(error.into()),
-        Ok(result) => bail!("FE admitted a statement before final startup publication: {result:?}"),
-    };
+fn coordinator_starting_refusal(
+    port: u16,
+    deadline: Instant,
+    root: &std::path::Path,
+) -> Result<Value> {
+    let client = TrinoClient::new(port, STARTUP_SQL_USER, deadline, root)?;
+    let post = client.submit("SELECT 1")?;
     ensure!(
-        error.error_code == 65548
-            && error.error_name == "SERVER_STARTING_UP"
-            && error.error_type == "INTERNAL_ERROR",
+        post.status == 200 && post.next_uri()?.is_none(),
+        "starting FE must refuse the POST before issuing a cursor"
+    );
+    let error = post.json()?["error"].clone();
+    ensure!(
+        error["errorCode"] == 65548
+            && error["errorName"] == "SERVER_STARTING_UP"
+            && error["errorType"] == "INTERNAL_ERROR",
         "unexpected starting FE statement refusal: {error:?}"
     );
-    Ok(serde_json::to_value(error)?)
+    let detail = client.bind_query_details(&post)?;
+    ensure!(
+        detail.read(None)?.status == 410,
+        "starting FE published a query"
+    );
+    Ok(error)
 }
 
 fn exercise_role(
@@ -427,7 +437,7 @@ internal-communication.shared-secret={}
         ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
         ensure!(before["starting"] == true && before["state"] == "ACTIVE");
         let starting_refusal = fe
-            .then(|| coordinator_starting_refusal(port, deadline))
+            .then(|| coordinator_starting_refusal(port, deadline, &root.join("starting")))
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
@@ -451,7 +461,11 @@ internal-communication.shared-secret={}
                 deadline.saturating_duration_since(Instant::now()),
             )?;
             if fe {
-                stopping_refusal = Some(coordinator_starting_refusal(port, deadline)?);
+                stopping_refusal = Some(coordinator_starting_refusal(
+                    port,
+                    deadline,
+                    &root.join("stopping"),
+                )?);
             }
             drop(held);
             None

@@ -118,6 +118,17 @@ impl TrinoQueryRegistry {
                     TrinoErrorSource::CoordinatorDraining,
                 )),
             )
+        } else if let Err(error) = self.sessions.check_client_registration() {
+            (
+                None,
+                Some(query_error_for_query(
+                    id.as_str(),
+                    TrinoErrorSource::Service {
+                        error: &error,
+                        sql: "",
+                    },
+                )),
+            )
         } else if entries.contains_key(id.as_str()) {
             (
                 None,

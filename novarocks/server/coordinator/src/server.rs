@@ -1484,6 +1484,12 @@ mod tests {
 
         struct NoExecution;
         impl QuerySessionFactory for NoExecution {
+            fn check_client_registration(
+                &self,
+            ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+                Ok(())
+            }
+
             fn open_statement_session(
                 &self,
                 _: StatementSessionRequest,

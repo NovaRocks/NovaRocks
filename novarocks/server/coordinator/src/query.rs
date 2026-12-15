@@ -1190,6 +1190,13 @@ impl CoordinatorQueryService {
 }
 
 impl QuerySessionFactory for CoordinatorQueryService {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        match self.serving_admission.admission_error() {
+            Some(error) => Err(query_service_admission_error(error)),
+            None => Ok(()),
+        }
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,

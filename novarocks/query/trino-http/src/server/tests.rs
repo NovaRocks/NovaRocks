@@ -25,6 +25,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct InfoOnlyFactory;
 impl novarocks_query::session::QuerySessionFactory for InfoOnlyFactory {
+    fn check_client_registration(
+        &self,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        Ok(())
+    }
+
     fn open_statement_session(
         &self,
         _: novarocks_query::session::StatementSessionRequest,
