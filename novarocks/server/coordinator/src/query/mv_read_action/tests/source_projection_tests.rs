@@ -1799,7 +1799,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
         ),
         (
             InitialSourceSchema::ReplacedObject,
-            "MV refresh: NeedsRebuild",
+            "MV refresh: FullReplace",
         ),
     ] {
         let mut source = SourceFixture::new(false);

@@ -37,11 +37,15 @@ struct State {
 }
 
 #[derive(Clone, Default)]
-pub struct MvActivityGate(Arc<Mutex<State>>);
+pub struct MvActivityGate {
+    state: Arc<Mutex<State>>,
+    #[cfg(novarocks_dev_controls)]
+    drained: Arc<tokio::sync::Notify>,
+}
 
 impl MvActivityGate {
     pub fn begin(&self) -> Result<MvActivityPermit, MvActivityAdmissionError> {
-        let mut state = self.0.lock().expect("MV activity lock poisoned");
+        let mut state = self.state.lock().expect("MV activity lock poisoned");
         if state.stopping {
             return Err(MvActivityAdmissionError::Stopping);
         }
@@ -53,7 +57,11 @@ impl MvActivityGate {
     }
 
     pub fn has_active_activity(&self) -> bool {
-        self.0.lock().expect("MV activity lock poisoned").actions != 0
+        self.state
+            .lock()
+            .expect("MV activity lock poisoned")
+            .actions
+            != 0
     }
 
     pub fn protects(
@@ -61,15 +69,32 @@ impl MvActivityGate {
         table: &ConnectorTableIdentity,
         object: &ConnectorTableObjectId,
     ) -> bool {
-        self.0
+        self.state
             .lock()
             .expect("MV activity lock poisoned")
             .objects
             .contains_key(&(table.clone(), object.clone()))
     }
 
+    /// Only the development wipe waits. Closing admission first makes idle
+    /// permanent, even when a statement reported success before retirement.
+    #[cfg(novarocks_dev_controls)]
+    pub async fn stop_and_drain_for_wipe(&self) {
+        self.begin_stopping();
+        loop {
+            let drained = self.drained.notified();
+            if !self.has_active_activity() {
+                return;
+            }
+            drained.await;
+        }
+    }
+
     pub fn begin_stopping(&self) {
-        self.0.lock().expect("MV activity lock poisoned").stopping = true;
+        self.state
+            .lock()
+            .expect("MV activity lock poisoned")
+            .stopping = true;
     }
 }
 
@@ -106,7 +131,7 @@ impl MvActivityPermit {
         if objects.contains(&key) {
             return;
         }
-        let mut state = self.0.gate.0.lock().expect("MV activity lock poisoned");
+        let mut state = self.0.gate.state.lock().expect("MV activity lock poisoned");
         *state.objects.entry(key.clone()).or_default() += 1;
         objects.push(key);
     }
@@ -114,7 +139,7 @@ impl MvActivityPermit {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        let mut state = self.gate.0.lock().expect("MV activity lock poisoned");
+        let mut state = self.gate.state.lock().expect("MV activity lock poisoned");
         for key in self
             .objects
             .get_mut()
@@ -128,6 +153,11 @@ impl Drop for Registration {
             }
         }
         state.actions -= 1;
+        #[cfg(novarocks_dev_controls)]
+        if state.stopping && state.actions == 0 {
+            drop(state);
+            self.gate.drained.notify_waiters();
+        }
     }
 }
 

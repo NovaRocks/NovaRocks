@@ -208,6 +208,39 @@ pub struct ConnectorObservedSlot {
     pub value: ConnectorSlotValue,
     pub writer: Option<i64>,
 }
+/// Shared v2 envelope identity for validating existing document properties.
+/// The mutation API grants no authority to set or remove marker keys.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ConnectorMarkerKey {
+    pub owner: String,
+    pub name: String,
+    pub binding: String,
+}
+impl ConnectorMarkerKey {
+    pub fn validate(&self) -> Result<(), ConnectorError> {
+        validate_document_token(&self.owner)?;
+        validate_document_token(&self.name)?;
+        validate_document_token(&self.binding)
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMarkerValue {
+    pub format: ConnectorDocumentFormat,
+    pub content: Bytes,
+}
+impl ConnectorMarkerValue {
+    pub fn validate(&self) -> Result<(), ConnectorError> {
+        validate_format(&self.format)
+    }
+    pub fn digest(&self, key: &ConnectorMarkerKey) -> DocumentIdentity {
+        let mut hash = Sha256::new();
+        hash.update(b"novarocks-document-marker/v2\0");
+        hash_value_header(&mut hash, &key.owner, &key.name, &self.format);
+        hash_lp32(&mut hash, key.binding.as_bytes());
+        hash_content(&mut hash, &self.content);
+        DocumentIdentity(hash.finalize().into())
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorSnapshotRecord {
     pub owner: String,

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{
-    envelope::{decode_slot, decode_version},
+    envelope::{decode_marker, decode_slot, decode_version},
     keys::{DocumentKey, corrupt, is_legacy_key, parse_key, version_key},
     record::decode_record,
 };
@@ -127,6 +127,11 @@ fn parse_properties_scope(
             Some(DocumentKey::Slot(_)) => {
                 let (name, slot) = decode_slot(key, value)?;
                 slots.insert(name, slot);
+            }
+            Some(DocumentKey::Marker(_)) => {
+                // Check the shared envelope without interpreting its owner's payload.
+                // Ordinary document writes leave this property untouched.
+                decode_marker(key, value)?;
             }
             Some(DocumentKey::Root(owner)) => {
                 let identity = DocumentIdentity::parse_hex(value).map_err(|e| corrupt(key, e))?;

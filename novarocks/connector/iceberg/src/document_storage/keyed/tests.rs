@@ -175,6 +175,28 @@ fn manual_golden_slot() {
     );
 }
 #[test]
+fn foreign_marker_validates_as_a_property_without_entering_publication_state() {
+    let key = "novarocks.doc.v2.mark.novarocks.test~late~third-party";
+    let raw = r#"{"v":2,"owner":"novarocks.test","name":"late","binding":"third-party","format":{"owner":"novarocks.test","name":"late","version":1},"content":"bGF0ZSBtYXJrZXI","digest":"a2113c35e04fca95d04f5fb1350915abcadfde6ecca02f350cbb825fa92661b0"}"#;
+    let mut values = properties();
+    let before = parse_properties(&values).unwrap();
+    values.insert(key.into(), raw.into());
+    let after = parse_properties(&values).unwrap();
+    assert_eq!(after.slots, before.slots);
+    assert_eq!(after.roots, before.roots);
+    assert_eq!(after.versions, before.versions);
+    assert!(parse_key(key, true).is_err());
+    assert!(parse_key("novarocks.doc.v2.mark.novarocks.test~late", false).is_err());
+    for bad in [
+        raw.replace("third-party", "other"),
+        raw.replace("a211", "0211"),
+    ] {
+        values.insert(key.into(), bad);
+        assert!(parse_properties(&values).is_err());
+    }
+}
+
+#[test]
 fn manual_golden_record_frame() {
     let record = record(Some(version().identity()));
     let frame = format!("2.{GOLDEN_ID}.YWJj");

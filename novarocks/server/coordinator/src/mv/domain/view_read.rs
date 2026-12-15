@@ -336,7 +336,8 @@ impl MvStorageReadCandidate {
             property(MV_WHEN_STALE_PROPERTY),
             true,
         )
-        .map_err(document_error)
+        // A malformed public read policy does not damage the stored publication.
+        .map_err(|error| SqlCompileError::Compilation(error.to_string()))
     }
 
     pub(crate) fn usable_refresh_dependency(&self) -> bool {

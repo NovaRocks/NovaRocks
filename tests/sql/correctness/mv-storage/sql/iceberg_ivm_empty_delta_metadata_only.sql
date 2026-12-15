@@ -36,10 +36,11 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
   amount BIGINT,
   name VARCHAR
 ) WITH (format_version = 3);
--- Keep the changed file small relative to the full scan.
+-- Keep the complete scan more expensive than the append plan, including
+-- its fixed cost. The unchanged files contribute no materialized rows.
 INSERT INTO ice_rest.ns_${uuid0}.orders
 SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
-FROM TABLE(sequence(1, 4096)) AS cold(id);
+FROM TABLE(sequence(1, 196608)) AS cold(id);
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(200, 200, 'keep'),
   ROW(1, 1, 'delete-miss'),
@@ -61,8 +62,10 @@ SELECT id, amount, name FROM orders_mv ORDER BY id;
 -- Insert a row the filter excludes. The refresh must advance its admitted
 -- base window without changing the visible MV result.
 -- @skip_result_check=true
+-- @result_contains=MV refresh: AppendOnly
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(3, 3, 'insert-miss');
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 5
 -- @skip_result_check=true
@@ -79,10 +82,12 @@ SELECT id, amount, name FROM orders_mv ORDER BY id;
 -- row and UPDATE rewrites another excluded row. Their combined delta has no
 -- materialized output, but must still be committed as a refresh watermark.
 -- @skip_result_check=true
+-- @result_contains=MV refresh: ContentLocate
 DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 1;
 UPDATE ice_rest.ns_${uuid0}.orders
 SET name = 'update-miss-rewritten'
 WHERE id = 2;
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 8
 -- @skip_result_check=true
