@@ -810,7 +810,7 @@ impl ConnectorMetadataMaintenanceExecution {
         std::future::poll_fn(|cx| self.poll_result(cx)).await
     }
     /// Observed publication facts survive even an execution-frame Drop panic.
-    /// This observer does not prove actual exit or permit another dispatch.
+    /// This observer does not prove actual exit or permit another publication request.
     pub fn retained_result(
         &self,
     ) -> Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>> {

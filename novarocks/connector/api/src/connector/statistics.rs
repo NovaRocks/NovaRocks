@@ -549,7 +549,7 @@ pub enum StatisticsPublicationReady {
 }
 
 /// Closing observes the SAME operation. Unknown publication retains its
-/// original evidence and never authorizes deletion or another dispatch.
+/// original evidence and never authorizes deletion or another publication request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsPublicationClose {
     Observed {
@@ -605,7 +605,7 @@ pub trait AsyncStatisticsCollectionSession: Send {
     }
     /// The caller retains both original slots through this borrowed future.
     /// Validation/refusal leaves the artifact slot unchanged. No publication
-    /// is dispatched until finish_publication_async is polled.
+    /// is sent until finish_publication_async is polled.
     fn prepare_publication_async<'a>(
         &'a mut self,
         _artifacts: &'a mut Option<Vec<StatisticsArtifactDraft>>,

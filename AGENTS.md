@@ -135,6 +135,7 @@ SQL client
 8. **执行与句柄词汇**
    进程间调用采用 RPC，逻辑执行与 BE 交互的事实和效果采用 Backend，见
    [ADR-0297](docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。
+   语句分派、操作排队、Provider 调用、可能写入与请求发送分别命名，阶段不能证明调用次数，见 [ADR-0331](docs/adr/ADR-0331-name-sends-by-observed-facts.md)。
    遵循 [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)：
    Participation 指协议参与，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
@@ -314,7 +315,7 @@ SQL client
   表属性标记与 Provider 的初始发布事实解析适用的 P。改写、刷新和 EXPLAIN 读取同一资格。
   `novarocks/server/coordinator/src/mv/domain/refresh/{strategy.rs,decision.rs,recovery.rs}`
   分别拥有策略、完整覆盖与删除核验决定、按 Pending 指向的旧 P/B 和冻结预算进行的严格恢复。
-  Iceberg 的 `commit/mv_dispatch.rs` 及 `commit/retirement.rs` 核对当轮标记键、固定 main 与退役载体。
+  Iceberg 的 `commit/mv_send.rs` 及 `commit/retirement.rs` 核对当轮标记键、固定 main 与退役载体。
   状态观察、外部效果结论和原清理各自取证。见
   [ADR-0278](docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)。
 
@@ -1435,7 +1436,7 @@ the guide differ.
   `commit/model/protocol.rs` 声明按操作的校验与条件，`commit/filter_delete.rs` 为 main TRUNCATE 和元数据 DELETE 准备按过滤删除。
   核对通过后在实际提交基准上定位移除条目。确定的 Catalog 竞争按原 operation 预算重试并沿用新增产物。见
   [ADR-0251](docs/adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
-  单次派发结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_dispatch.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
+  单次发送结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_send.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
   `commit/attempt/observation.rs`。REST CTAS 和普通 CREATE TABLE 由 `catalog/rest.rs` 选择最终位置。
   `catalog_control/staged_create/publication.rs` 在一次 assert-create 中发布 CTAS 初始化与追加。
   零行 CTAS 发布空 append，零行 INSERT 跳过提交。普通 INSERT 的 writer 条件只核对默认分区规范。

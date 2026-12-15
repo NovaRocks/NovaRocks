@@ -28,7 +28,7 @@ provenance:
 code-anchors:
   - "novarocks/connector/iceberg/src/catalog/mod.rs (NovaRocksCatalog)"
   - "novarocks/connector/iceberg/src/catalog/factory.rs (NovaRocksCatalogFactory)"
-  - "novarocks/connector/iceberg/src/catalog/publication_dispatch.rs (PreparedPublication)"
+  - "novarocks/connector/iceberg/src/catalog/publication_send.rs (PreparedPublication)"
 ---
 
 ## 问题

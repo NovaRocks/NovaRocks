@@ -334,6 +334,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         }
     }
 
+    // Design: ADR-0331 (docs/adr/ADR-0331-name-sends-by-observed-facts.md)
     pub(super) fn mark_send_start(&self, entry_ref: JournalEntryRef) {
         let mut state = self
             .state

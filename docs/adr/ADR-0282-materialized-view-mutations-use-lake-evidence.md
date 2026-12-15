@@ -19,7 +19,7 @@ code-anchors:
   - "novarocks/frontend-application/src/mv/domain/lake_rebuild.rs (current_from_named_table)"
   - "novarocks/frontend-application/src/mv/domain/iceberg_refresh/async_preparation.rs (prepare_refresh_binding_candidate_with_replay)"
   - "novarocks/mv-application/src/persistence/keyed_documents.rs (resolve_current_keyed_documents, named_drop_identity)"
-  - "novarocks/connector/iceberg/src/commit/mv_dispatch.rs (require_full_refresh_marker_keys)"
+  - "novarocks/connector/iceberg/src/commit/mv_send.rs (require_full_refresh_marker_keys)"
   - "novarocks/frontend-application/src/query_execution/completion_facts/system_source.rs (LakeMaterializedViews)"
 ---
 

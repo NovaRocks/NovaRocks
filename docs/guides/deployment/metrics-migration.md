@@ -147,3 +147,20 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 `novarocks_memory_work_observation_revision` 已退出。旧批量阈值、余额估算和
 `novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自沿原采样源。
 `novarocks_memory_observation_metadata_bytes` 报告进程仍持有的 Service 观测分片元数据，由 headroom 承担。
+
+## 发送与发布观测
+
+先按版本隔离抓取目标，再同步切换告警、面板和管理客户端。旧查询在新目标上会缺样本。缺样本不能当成零。下面的 PromQL 示例按五分钟窗口展示速率或增量，窗口可按抓取周期调整。
+
+| 原查询或选择条件 | 同版替换 | 读数含义 |
+|---|---|---|
+| `novarocks_exchange_dispatch_events_total` | `sum by (event) (rate(novarocks_exchange_send_events_total[5m]))` | BE 发给传输前累计，七种事件不变，重发单元也计入总单元 |
+| `novarocks_exchange_dispatched_wire_bytes_total` | `sum by (kind) (rate(novarocks_exchange_send_wire_bytes_total[5m]))` | 字节每秒。`all` 已包含 `replay`，不能相加 |
+| `novarocks_dml_publication_terminal_total{phase="pre_dispatch"}` | `increase(novarocks_dml_publication_terminal_total{phase="initial"}[5m])` | FE 结算前尚未登记发布可能性 |
+| 同一终态指标的 `phase="dispatch_possible"` | `increase(novarocks_dml_publication_terminal_total{phase="publication_possible"}[5m])` | FE 结算前已登记发布可能性 |
+
+DML 的 `family`、`disposition`、`finalization` 不变。明确拒绝和调用前中止均可能从 `initial` 结束，阶段不能换算成提交调用次数。Exchange 的发送数也不能换算成对端已确认数。测试专用的 Task 车道深度没有生产替代指标。
+
+`GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。集群资源保留 schema 6。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
+
+整组同版更新或使用隔离的蓝绿环境。四个 `novarocks.runtime.task-dispatch-*-permits` 配置键保持原值。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。

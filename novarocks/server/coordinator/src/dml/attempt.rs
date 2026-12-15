@@ -25,6 +25,7 @@ use novarocks_connector_types::{
     LakePublicationTarget, LakePublicationTerminal,
 };
 
+// Design: ADR-0331 (docs/adr/ADR-0331-name-sends-by-observed-facts.md)
 /// The only publication phases a DML statement may retain locally.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DmlPublicationPhase {
