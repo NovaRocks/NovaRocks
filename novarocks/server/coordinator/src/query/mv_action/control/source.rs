@@ -411,7 +411,6 @@ impl ControlSource {
                         catalog,
                         target,
                         self.operation,
-                        None,
                         context,
                         public,
                     )

@@ -17,7 +17,7 @@
 
 //! Cross-layer Current-source regression tests using retained leases.
 
-use super::{CurrentProjectionCapture, MvConvergence, OriginalManagedTargetCurrentSource};
+use super::{CurrentProjectionCapture, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
@@ -519,19 +519,13 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn observe_request(
-        &self,
-        convergence: MvConvergence,
-        request: MvCurrentProjectionRequest,
-    ) -> CurrentResult {
+    async fn observe_request(&self, request: MvCurrentProjectionRequest) -> CurrentResult {
         let mut cpu = CurrentCpuFixture::new();
         let registration = CurrentProjectionCapture::new();
         let source = OriginalManagedTargetCurrentSource {
             entrance: &self.entrance,
             connector_control: &self.resolver,
             public: Some(&self.public),
-            published: None,
-            convergence,
             metadata_cpu: &cpu.factory,
             registration: &registration,
         };
@@ -569,7 +563,7 @@ async fn named_current_refuses_documents_for_a_different_captured_object() {
     *fixture.caps.captured_object.lock().unwrap() =
         ConnectorTableObjectId::try_new(Bytes::from_static(b"replaced-object")).unwrap();
     let error = fixture
-        .observe_request(MvConvergence::AdmittedCurrent, fixture.request())
+        .observe_request(fixture.request())
         .await
         .err()
         .unwrap();
@@ -597,11 +591,7 @@ async fn admitted_current_rejects_a_foreign_catalog_before_metadata_or_document_
         context(),
     )
     .unwrap();
-    let error = fixture
-        .observe_request(MvConvergence::AdmittedCurrent, request)
-        .await
-        .err()
-        .unwrap();
+    let error = fixture.observe_request(request).await.err().unwrap();
     assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
     assert!(error.to_string().contains("catalog generation changed"));
     assert!(fixture.caps.events.lock().unwrap().is_empty());
@@ -707,8 +697,6 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
         public: Some(&fixture.public),
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
-        published: None,
-        convergence: MvConvergence::AdmittedCurrent,
         metadata_cpu: &cpu.factory,
         registration: &registration,
     };
@@ -777,8 +765,6 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
         public: Some(&fixture.public),
         entrance: &fixture.entrance,
         connector_control: &fixture.resolver,
-        published: None,
-        convergence: MvConvergence::AdmittedCurrent,
         metadata_cpu: &cpu.factory,
         registration: &registration,
     };

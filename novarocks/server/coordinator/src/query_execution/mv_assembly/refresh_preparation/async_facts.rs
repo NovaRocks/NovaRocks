@@ -162,7 +162,6 @@ impl MvRefreshPreparationIo {
         &self,
         source: &IcebergMvCorePorts,
         target: &IcebergMvTarget,
-        explicit_rebuild: bool,
         context: &ConnectorRequestContext,
     ) -> Result<
         (
@@ -172,14 +171,12 @@ impl MvRefreshPreparationIo {
         PreparationError,
     > {
         use crate::catalog_application::query_catalog::relation::{
-            NamedViewStorage, observe_public_view_storage_for_operation,
+            NamedViewStorage, observe_public_view_storage,
         };
         use novarocks_connector_api::connector::ConnectorViewRequest;
         use novarocks_connector_types::ConnectorViewIdentity;
         use novarocks_mv::management::PublicMvMutationKey;
-        use novarocks_mv::persistence::keyed_documents::{
-            resolve_current_view_documents_with_history, resolve_rebuild_view_documents,
-        };
+        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
         let identity = ConnectorViewIdentity {
@@ -217,15 +214,12 @@ impl MvRefreshPreparationIo {
             },
         )
         .await?;
-        let (observation, observed_damage) = observe_public_view_storage_for_operation(
-            &planning,
-            &public,
-            context.clone(),
-            Some(self),
-            explicit_rebuild,
-        )
-        .await
-        .map_err(super::io_gate::document_error)?;
+        let observation =
+            observe_public_view_storage(&planning, &public, context.clone(), Some(self))
+                .await
+                .map_err(|error| {
+                    super::io_gate::document_error(error.with_publication_diagnostic())
+                })?;
         let (original, documents) = match observation {
             NamedViewStorage::Managed {
                 original,
@@ -249,35 +243,14 @@ impl MvRefreshPreparationIo {
         };
         let scoped = crate::connector::context_for_planning_pin_typed(&planning, context.clone())?;
         let storage = planning.derive_document_storage_lease()?;
-        let strict = match observed_damage {
-            Some(error) => Err(error),
-            None => resolve_current_view_documents_with_history(
-                documents,
-                catalog.clone(),
-                &public,
-                |snapshot| {
-                    storage.project_keyed_snapshot(&original, snapshot, true, scoped.clone())
-                },
-            ),
-        };
-        let current = match strict {
-            Ok(current) => current,
-            Err(error) if explicit_rebuild && error.is_publication_damage() => {
-                let independent = match storage
-                    .project_keyed_rebuild_documents_from_observed(&original, scoped.clone())
-                {
-                    Ok(independent) => independent,
-                    Err(_) => return Err(super::io_gate::document_error(error).into()),
-                };
-                let repaired = match resolve_rebuild_view_documents(independent, catalog, &public) {
-                    Ok(repaired) => repaired,
-                    Err(_) => return Err(super::io_gate::document_error(error).into()),
-                };
-                tracing::debug!(%error, "Explicit MV rebuild proved its independent binding root");
-                repaired
-            }
-            Err(error) => return Err(super::io_gate::document_error(error).into()),
-        };
+        let strict = resolve_current_view_documents_with_history(
+            documents,
+            catalog.clone(),
+            &public,
+            |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, scoped.clone()),
+        );
+        let current = strict
+            .map_err(|error| super::io_gate::document_error(error.with_publication_diagnostic()))?;
         let binding = crate::mv::domain::refresh::target_binding::complete_target_binding(
             source.storage_observation(),
             planning,
@@ -396,7 +369,6 @@ impl MvRefreshPreparationIo {
         sql: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
         observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
-        replay: Option<&std::collections::BTreeMap<u32, ConnectorExactSemanticRevision>>,
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         let inventory = self.captured_sources();
@@ -417,17 +389,8 @@ impl MvRefreshPreparationIo {
                 .revisions
                 .get(&relation.occurrence_id().get())
                 .ok_or("MV analyzed occurrence has no exact data revision")?;
-            let selected = match replay {
-                Some(targets) => targets
-                    .get(&relation.occurrence_id().get())
-                    .ok_or("MV strict recovery lost an original To occurrence")?,
-                None => exact,
-            };
-            if selected.object_identity() != exact.object_identity() {
-                return Err("MV strict recovery To belongs to a different source object".into());
-            }
             if let Some(previous) = inventory.by_table(&table) {
-                if &previous.revision != selected {
+                if &previous.revision != exact {
                     return Err(
                         "MV occurrences of one table observed different original revisions".into(),
                     );
@@ -452,30 +415,14 @@ impl MvRefreshPreparationIo {
                     "MV source planning and data observations identify different objects".into(),
                 );
             }
-            let (facts, snapshot) = if selected == exact {
-                let snapshot = facts.current_snapshot_id();
-                (facts, snapshot)
-            } else {
-                let Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot))) =
-                    selected.canonical_read_point()
-                else {
-                    return Err("MV strict recovery To has no canonical snapshot read point".into());
-                };
-                let facts = MvRefreshBaseObservation::try_new(
-                    facts.table().clone(),
-                    facts.object_id().clone(),
-                    Some(snapshot),
-                    context,
-                )?;
-                (facts, Some(snapshot))
-            };
+            let snapshot = facts.current_snapshot_id();
             inventory.install(super::captured_sources::CapturedRefreshSource::new(
                 table,
                 lease,
                 metadata.clone(),
                 facts,
                 snapshot,
-                selected.clone(),
+                exact.clone(),
             ))?;
         }
         inventory.set_direct_output_sources(observed.direct_output_sources.clone())?;

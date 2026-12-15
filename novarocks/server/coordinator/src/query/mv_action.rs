@@ -34,7 +34,7 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
 };
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
 use novarocks_query::{
@@ -43,7 +43,6 @@ use novarocks_query::{
         CommandError, CommandErrorKind, StatementBackendHealthFailure,
         StatementExternalEffectDisposition,
     },
-    cancellation::QueryCancellationView,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -121,7 +120,7 @@ impl From<QueryServiceError> for MvPhaseFailure {
     }
 }
 
-/// Classify original evidence before rendering SQL or feeding the retry owner.
+/// Classify original evidence before rendering SQL.
 pub(crate) fn classify_refresh_execution_failure(
     error: &QueryServiceError,
 ) -> novarocks_mv::refresh_failure::MvRefreshFailureClass {
@@ -179,7 +178,6 @@ pub(crate) enum MvCommandRequest {
         statement: MvRefreshRequest,
         requested: SqlMvTarget,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
-        procedure_presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     },
     Repartition {
         statement: MvRefreshRequest,
@@ -204,7 +202,6 @@ pub(super) enum StepRequest {
         target: SqlMvTarget,
         statement: MvRefreshRequest,
         repartition: Option<MvRepartitionFields>,
-        replay: Option<Arc<crate::mv::domain::refresh::pending_fence::PendingFence>>,
     },
 }
 
@@ -245,8 +242,6 @@ struct MvCommandOriginal {
     store: Option<StateStoreOriginalOwner>,
     steps: std::collections::VecDeque<StepRequest>,
     active: Option<step::MvStepOriginal>,
-    retry: Option<RefreshRetryWait>,
-    retries: u32,
     retired: Vec<step::MvStepOriginal>,
     context_for_next: ConnectorRequestContext,
     progress_refusal: Option<WorkError>,
@@ -259,12 +254,6 @@ struct MvCommandOriginal {
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
     exit_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-}
-
-struct RefreshRetryWait {
-    request: StepRequest,
-    delay: std::pin::Pin<Box<tokio::time::Sleep>>,
-    failure: MvPhaseFailure,
 }
 
 pub(crate) fn prepare(
@@ -368,8 +357,6 @@ pub(crate) fn prepare_in(
             store: None,
             steps: Default::default(),
             active: None,
-            retry: None,
-            retries: 0,
             retired: Vec::new(),
             context_for_next,
             progress_refusal: None,
@@ -416,26 +403,6 @@ impl MvCommandOriginal {
                 .and_then(|()| {
                     use novarocks_query::session_control::StatementCommandCompletion;
                     let completion = match &self.input.request {
-                        MvCommandRequest::Refresh {
-                            procedure_presentation: Some(family),
-                            ..
-                        } => {
-                            use crate::table_maintenance::result::{
-                                MaintenanceReportShape, PreparedMaintenanceReport,
-                            };
-                            let producer =
-                                novarocks_query::api::LocalResultProducer::try_new_with_error(
-                                    &self.root,
-                                    self.origin.clone(),
-                                    *family,
-                                )?;
-                            let local = PreparedMaintenanceReport::prepare(
-                                producer,
-                                MaintenanceReportShape::EmptyProcedure,
-                            )?
-                            .finish_procedure(None)?;
-                            return Ok(StatementActionValue::Local(local));
-                        }
                         MvCommandRequest::Refresh { .. } => match self.refresh_rows {
                             Some(rows) => StatementCommandCompletion::new(rows),
                             None if self.refresh_proved_no_change
@@ -558,7 +525,6 @@ impl MvCommandOriginal {
                 target: requested.clone(),
                 statement: statement.clone(),
                 repartition: None,
-                replay: None,
             },
             MvCommandRequest::Repartition {
                 statement,
@@ -568,7 +534,6 @@ impl MvCommandOriginal {
                 target: target.clone(),
                 statement: statement.clone(),
                 repartition: Some(fields.clone()),
-                replay: None,
             },
         });
         self.initialized = true;
@@ -608,35 +573,6 @@ impl MvCommandOriginal {
             }
             if self.selected.is_some() {
                 break;
-            }
-            if let Some(retry) = self.retry.as_mut() {
-                use std::future::Future;
-                if let Some(reason) = QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                )
-                .reason()
-                {
-                    self.selected = Some(Err(crate::query::cancellation_error(reason).into()));
-                    self.retry.take();
-                    break;
-                }
-                let previous = self.retired.last().expect("retired original retry attempt");
-                if !previous.physical_exit_observed() || retry.delay.as_mut().poll(cx).is_pending()
-                {
-                    return Poll::Pending;
-                }
-                let retry = self.retry.take().unwrap();
-                if self
-                    .context_for_next
-                    .original_operation_control()
-                    .check_active()
-                    .is_err()
-                {
-                    self.selected = Some(Err(retry.failure));
-                    break;
-                }
-                self.steps.push_front(retry.request);
             }
             if self.active.is_none() {
                 let Some(request) = self.steps.pop_front() else {
@@ -685,37 +621,13 @@ impl MvCommandOriginal {
                         }
                         Ok(())
                     });
-                    let request = result.as_ref().err().and_then(|failure| {
-                        use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
-                        (classify_refresh_execution_failure(&failure.service)
-                            == Class::TemporaryShortage)
-                            .then(|| active.strict_retry_request())
-                            .flatten()
-                    });
                     self.retired.push(active);
-                    if let (Some(request), Err(failure)) = (request, &result) {
-                        self.retries = self.retries.saturating_add(1);
-                        let delay = self.input.product.strict_refresh_retry_delay(self.retries);
-                        let now = tokio::time::Instant::now();
-                        if let Some(wake_at) = now.checked_add(delay)
-                            && wake_at
-                                < tokio::time::Instant::from_std(self.context_for_next.deadline())
-                        {
-                            self.retry = Some(RefreshRetryWait {
-                                request,
-                                delay: Box::pin(tokio::time::sleep_until(wake_at)),
-                                failure: failure.clone(),
-                            });
-                            continue;
-                        }
-                    }
                     match result {
                         Err(error) => {
                             self.selected = Some(Err(error));
                             break;
                         }
                         Ok(()) => {
-                            self.retries = 0;
                             self.context_for_next =
                                 self.context_for_next.clone().after_external_effect();
                         }

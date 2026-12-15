@@ -182,11 +182,6 @@ pub trait MvRefreshProviderActivation: Send + Sync {
         request: crate::query_execution::mv_assembly::OriginalMvWritePreparationRequest,
     ) -> crate::query_execution::mv_assembly::MvWritePreparationCustody;
 
-    fn prepare_aggregate_prefix_source(
-        &self,
-        request: crate::query_execution::mv_assembly::OriginalAggregatePrefixPreparationRequest,
-    ) -> crate::query_execution::mv_assembly::AggregatePrefixPreparation;
-
     fn interpret_write_commit(
         &self,
         intent: MvRefreshPublicationIntent,

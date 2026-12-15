@@ -41,7 +41,6 @@ pub(crate) fn frozen_logical_context_from_rewrite(
     Ok(MvFirstRefreshLogicalContext {
         mv_definition: (*rewrite.mv_definition).clone(),
         rebuild_layout: rewrite.rebuild_layout.clone(),
-        recovery_publication: rewrite.recovery_publication.clone(),
         base_refs: rewrite
             .base_refs
             .iter()
@@ -235,7 +234,6 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
         crate::mv::domain::refresh::rewrite_context::build_neutral_refresh_rewrite_context(
             Arc::new(facts.mv_definition.clone()),
             facts.rebuild_layout.clone(),
-            facts.recovery_publication.clone(),
             facts.pin.clone(),
             facts.previous.clone(),
             target_binding,

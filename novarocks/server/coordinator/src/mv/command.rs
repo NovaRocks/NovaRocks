@@ -106,68 +106,6 @@ impl MvCommandExecutor {
         )
     }
 
-    pub(crate) fn prepare_trino_execute(
-        &self,
-        source: &str,
-        execute: &novarocks_sql_parser::ast::TrinoMaterializedViewExecute,
-        context: &RequestContext,
-        command_context: &CommandContext,
-        control: &novarocks_sql::compiler::SqlCompileControl,
-    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
-    {
-        use novarocks_query::sql::table_procedure::{
-            TableProcedureKind, bind_materialized_view_execute,
-        };
-        let (_, target) = trino::resolve_trino_target(
-            &execute.table.name,
-            context.session().current_catalog(),
-            context.session().current_database(),
-        )
-        .map_err(crate::query::procedure_command_error)?;
-        let planning = crate::connector::metadata_binding_typed(
-            self.ports.connector_control(),
-            &target.catalog,
-        )
-        .map_err(|error| {
-            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        })?;
-        let procedure = bind_materialized_view_execute(
-            source,
-            execute,
-            &planning.binding().descriptor().provider_id,
-            &target.catalog,
-            control,
-        )
-        .map_err(crate::query::procedure_command_error)?;
-        assert_eq!(procedure, TableProcedureKind::Rebuild);
-        let presentation = context.session().presentation().copied().ok_or_else(|| {
-            CommandError::new(
-                CommandErrorKind::Rejected,
-                "MV EXECUTE requires an explicit client presentation",
-            )
-        })?;
-        let statement = MvRefreshRequest {
-            name_parts: vec![target.namespace.clone(), target.table.clone()],
-            mode: crate::mv::domain::application::MvRefreshRequestMode::ExplicitRebuild,
-        };
-        self.prepare_command_request(
-            crate::query::mv_action::MvCommandRequest::Refresh {
-                statement,
-                requested: novarocks_sql::planning::mv::SqlMvTarget {
-                    catalog: Some(target.catalog),
-                    database: target.namespace,
-                    name: target.table,
-                },
-                session_properties: Arc::clone(context.session().property_inputs()),
-                procedure_presentation: Some(presentation),
-            },
-            context,
-            command_context,
-        )
-    }
-
     pub(crate) fn prepare_trino_refresh(
         &self,
         refresh: novarocks_sql_parser::ast::TrinoRefreshMaterializedView,
@@ -204,7 +142,6 @@ impl MvCommandExecutor {
                     name: target.table,
                 },
                 session_properties: Arc::clone(context.session().property_inputs()),
-                procedure_presentation: None,
             },
             context,
             command_context,

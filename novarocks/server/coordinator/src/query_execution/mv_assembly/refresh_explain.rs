@@ -83,16 +83,12 @@ async fn explain_original_inner(
         MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog,
     };
     use crate::mv::domain::iceberg_refresh::async_preparation::{
-        RefreshBindingObservation, definition_analysis_failure, prepare_refresh_binding_candidate,
-        refresh_row_visibility_proven, refresh_sources_unchanged, refresh_view_version_changed,
+        RefreshBindingObservation, current_binding, fresh_result,
+        prepare_refresh_binding_candidate, refresh_row_visibility_proven,
+        refresh_view_version_changed,
     };
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
-    use novarocks_mv::persistence::{
-        codec::{Marker, PublicationEvidence},
-        rebuild_classification::{
-            RebuildEvidence, RefreshBindingClassification, classify_refresh_observation,
-        },
-    };
+    use novarocks_mv::persistence::rebuild_classification::CurrentBinding;
     let ports = &input.ports;
     let context = &input.context;
     let target = resolve_refresh_target(
@@ -100,7 +96,7 @@ async fn explain_original_inner(
         &input.current_database,
         &input.statement.name_parts,
     )?;
-    let (binding, current) = io.named_mv_current(ports, &target, false, context).await?;
+    let (binding, current) = io.named_mv_current(ports, &target, context).await?;
     let schema = crate::mv::domain::storage_observation::observe_schema_validation(
         ports.storage_observation(),
         binding.planning_pin(),
@@ -122,40 +118,14 @@ async fn explain_original_inner(
         incarnation: binding.planning_pin().binding().incarnation(),
     };
     let unattributed_full = current.requires_unattributed_full_refresh();
-    let eligibility = current.eligibility();
-    if eligibility.explicit_rebuild_required {
-        return Ok(vec!["MV refresh: ExplicitRebuildRequired".into()]);
-    }
-    if eligibility.strict_recovery_required {
-        use crate::mv::domain::refresh::recovery::prove_strict_recovery;
-        let lines = match prove_strict_recovery(io, ports, &current, &binding, context).await {
-            Ok(recovery) => {
-                let requirement = recovery.fence.requirement();
-                vec![
-                    "MV refresh: StrictRecovery".into(),
-                    format!(
-                        "Frozen ContentLocate estimate: {} bytes; budget: {} bytes",
-                        requirement.estimate_bytes(),
-                        requirement.budget()
-                    ),
-                    format!("Original source windows: {}", recovery.targets.len()),
-                ]
-            }
-            Err(error) => vec![
-                "MV refresh: StrictRecoveryRequired".into(),
-                error.0.to_string(),
-            ],
-        };
-        return Ok(lines);
-    }
     let current_version = binding.require_public_view()?.version.version_id;
     let version_changed = refresh_view_version_changed(&current, current_version);
-    let full = novarocks_mv::session_properties::new_refresh_prefers_full(
+    let force_source = novarocks_mv::session_properties::new_refresh_prefers_full(
         input.session_properties.as_deref(),
         binding.planning_pin().binding(),
         input.statement.is_full(),
-    )? || unattributed_full
-        || version_changed;
+    )?;
+    let full = force_source || unattributed_full || version_changed;
     // The local index may be empty or stale after a restart. Rebuild the
     // Accelerator from the exact Current without opening a mutation.
     let projection = io
@@ -188,10 +158,8 @@ async fn explain_original_inner(
                 observed_current: current,
                 binding: state,
                 result_baseline: baseline,
-                force_full: full,
-                explicit_rebuild: false,
+                force_full: force_source || version_changed,
                 ordinary_refresh: !input.statement.is_full(),
-                publish_definition_marker: false,
             },
             context,
         )
@@ -210,11 +178,15 @@ async fn explain_original_inner(
                 return Err(error);
             }
         };
-        let state = result
-            .aggregate_state
-            .expect("private aggregate refresh plan");
+        let Some(state) = result.aggregate_state else {
+            return Ok(vec![
+                "MV refresh: NoChange".into(),
+                "Aggregate state write: None".into(),
+                "Aggregate result publication: NoChange".into(),
+            ]);
+        };
         let strategy = state.strategy_label();
-        let mut lines = vec![format!("MV refresh: {strategy}")];
+        let mut lines = aggregate_explain_lines(strategy, state.write, state.publication);
         if let Some((delta, complete)) = state.scan_costs {
             lines.extend([
                 format!("Aggregate incremental scan bytes: {delta:?}"),
@@ -250,62 +222,34 @@ async fn explain_original_inner(
         }
         return Ok(lines);
     }
-    let can_incrementally_refresh =
-        eligibility.automatic_refresh && !eligibility.automatic_reuse_blocked;
+    let can_incrementally_refresh = !unattributed_full && !version_changed;
     let analyzed =
         prepare_refresh_binding_candidate(io, ports, &projection, &binding, &schema, context).await;
-    let markers = current
-        .decoded_markers()
-        .map_err(|error| error.to_string())?;
-    let root = current.root_binding_revision();
-    let scope = current.publication_evidence(&root);
-    if matches!(scope, PublicationEvidence::Unattributed) && !unattributed_full {
-        return Err("EXPLAIN REFRESH has no reusable MV generation".into());
-    }
-    match classify_refresh_observation(
-        RebuildEvidence::from(&current.versions),
-        analyzed
-            .as_ref()
-            .map(RefreshBindingObservation::evidence)
-            .map_err(definition_analysis_failure),
-        scope,
-        &markers,
-    )? {
-        RefreshBindingClassification::Unchanged => {}
-        RefreshBindingClassification::NeedsRebuild(_) => {
-            return Ok(vec![
-                "MV refresh: NeedsRebuild".into(),
-                "Data write: full overwrite with the newly analyzed sources".into(),
-            ]);
-        }
-        RefreshBindingClassification::NeedsRebuildWithoutMarker => {
+    match current_binding(&current, &analyzed) {
+        Ok(CurrentBinding::Unchanged) => {}
+        Ok(CurrentBinding::FullRefresh) => {
             return Ok(vec![
                 "MV refresh: FullReplace".into(),
                 "Data write: full overwrite with the newly analyzed sources".into(),
             ]);
         }
-        RefreshBindingClassification::InvalidDefinition {
-            marker: Marker::InvalidDefinition { diagnostic, .. },
-            ..
-        } => return Ok(vec!["MV refresh: InvalidDefinition".into(), diagnostic]),
-        RefreshBindingClassification::IncompatibleStorage { cause, .. } => {
-            return Ok(vec!["MV refresh: NeedsRebuild".into(), cause.to_string()]);
+        Err(error)
+            if error.0.analyze_error().is_some_and(|e| {
+                e.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
+            }) =>
+        {
+            return Ok(vec![
+                "MV refresh: InvalidDefinition".into(),
+                error.to_string(),
+            ]);
         }
-        RefreshBindingClassification::Blocked
-        | RefreshBindingClassification::InvalidDefinition { .. } => {
-            return Err("EXPLAIN REFRESH has no reusable MV generation".into());
-        }
+        Err(error) => return Err(error),
     }
     let RefreshBindingObservation::Complete(candidate) = analyzed? else {
         return Err("EXPLAIN REFRESH has no admitted current binding".into());
     };
     let visibility_proven = refresh_row_visibility_proven(&current, &candidate.observed);
-    if !version_changed
-        && visibility_proven
-        && !input.statement.is_full()
-        && eligibility.active.is_empty()
-        && refresh_sources_unchanged(&current, &candidate.observed)
-    {
+    if fresh_result(&current, &candidate, !input.statement.is_full(), true) {
         return Ok(vec!["MV refresh: NoChange".into()]);
     }
     let full = full || !visibility_proven;
@@ -373,7 +317,6 @@ async fn explain_original_inner(
             io,
             RefreshRewriteInputs {
                 rebuild_layout: None,
-                recovery_publication: None,
                 connector_control: ports.connector_control(),
                 storage_observation: ports.storage_observation(),
                 connector_context: context,
@@ -428,8 +371,7 @@ async fn explain_original_inner(
                 lines.insert(0, "MV refresh: ContentLocate".into());
                 lines.push(format!(
                     "ContentLocate estimate: {} bytes, deployment query memory budget: {} bytes",
-                    requirement.estimate_bytes(),
-                    requirement.budget(),
+                    requirement.estimate_bytes, requirement.budget,
                 ));
             }
             RefreshStrategy::AppendOnly => lines.insert(0, "MV refresh: AppendOnly".into()),
@@ -529,59 +471,17 @@ async fn explain_original_inner(
     Ok(lines)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::empty_refresh_explain_lines;
-    use crate::mv::domain::refresh::planning::{
-        RefreshPlanningInput, decide_requested_refresh_plan,
-    };
-    use crate::mv::domain::refresh::snapshot::{
-        BaseSnapshotPolicy as Policy, BaseSnapshotStatus as Status,
-    };
-
-    #[test]
-    fn empty_explain_preserves_the_original_single_all_and_partial_join_policy() {
-        let single = [Status::new("ice.ns.left", None, None)];
-        let mixed = [
-            Status::new("ice.ns.left", None, Some(17)),
-            Status::new("ice.ns.right", None, None),
-        ];
-        for (policy, statuses, skips) in [
-            (Policy::SingleBase, single.as_slice(), true),
-            (Policy::AllBasesRequired, mixed.as_slice(), false),
-            (Policy::JoinPairPartialInitialSkip, mixed.as_slice(), true),
-        ] {
-            let original = decide_requested_refresh_plan(
-                &RefreshPlanningInput {
-                    snapshot_policy: policy,
-                    base_snapshots: statuses,
-                    label: "EXPLAIN REFRESH",
-                },
-                false,
-            );
-            if skips {
-                let lines = empty_refresh_explain_lines(original.unwrap().refresh).unwrap();
-                assert!(lines.iter().any(|line| line.contains("SkipEmpty")));
-                assert!(lines.iter().any(|line| line.contains("Data read: none")));
-            } else {
-                assert!(original.is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn empty_explain_never_hides_a_lost_predecessor_or_changes_full_policy() {
-        for (previous, full) in [(Some(17), false), (None, true)] {
-            let statuses = [Status::new("ice.ns.source", previous, None)];
-            let refused = decide_requested_refresh_plan(
-                &RefreshPlanningInput {
-                    snapshot_policy: Policy::SingleBase,
-                    base_snapshots: &statuses,
-                    label: "EXPLAIN REFRESH",
-                },
-                full,
-            );
-            assert!(refused.is_err());
-        }
-    }
+fn aggregate_explain_lines(
+    strategy: &str,
+    write: novarocks_mv::aggregate_refresh::AggregateStateWrite,
+    publication: novarocks_mv::aggregate_refresh::AggregateResultPublication,
+) -> Vec<String> {
+    vec![
+        format!("MV refresh: {strategy}"),
+        format!("Aggregate state write: {write:?}"),
+        format!("Aggregate result publication: {publication:?}"),
+    ]
 }
+
+#[cfg(test)]
+mod tests;

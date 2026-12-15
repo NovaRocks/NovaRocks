@@ -180,10 +180,7 @@ fn publication(
     same_endpoints: bool,
     ordinary: bool,
 ) -> AggregateResultPublication {
-    baseline
-        .effects(write, same_endpoints, ordinary)
-        .unwrap()
-        .publication
+    baseline.effects(write, same_endpoints, ordinary).unwrap()
 }
 
 fn assert_requires_complete(baseline: &AggregateRefreshBaseline) {

@@ -32,7 +32,6 @@ fn classification_prioritizes_output_changes_and_preserves_transient_causes() {
         ReplacementEvidence::ChangedOutput(current.binding),
         ReplacementEvidence::IncompatibleStorage {
             binding: current.binding,
-            target_revision: facts(9),
             cause: "physical mapping refusal",
         },
     ] {
@@ -82,7 +81,6 @@ fn storage_refusal_keeps_the_original_cause() {
     let original = evidence();
     let incompatible = ReplacementEvidence::IncompatibleStorage {
         binding: original.binding,
-        target_revision: facts(9),
         cause: "original physical mapping refusal",
     };
     assert_eq!(

@@ -60,7 +60,6 @@ pub struct MvAlterStatement {
 pub enum MvRefreshRequestMode {
     IncrementalAllowed,
     Full,
-    ExplicitRebuild,
 }
 
 /// Coordinator-owned refresh request. The request keeps the admitted target name
@@ -74,10 +73,6 @@ pub struct MvRefreshRequest {
 impl MvRefreshRequest {
     pub const fn is_full(&self) -> bool {
         !matches!(self.mode, MvRefreshRequestMode::IncrementalAllowed)
-    }
-
-    pub const fn is_explicit_rebuild(&self) -> bool {
-        matches!(self.mode, MvRefreshRequestMode::ExplicitRebuild)
     }
 
     pub fn sql_refresh_statement(&self) -> novarocks_sql::planning::mv::MvRefreshStatement {

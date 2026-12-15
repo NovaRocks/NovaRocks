@@ -42,7 +42,7 @@ pub(crate) fn bind_publication_documents(
         declaration,
         documents,
         refresh_state: Some(refresh_state),
-        full_refresh_markers: admitted.full_refresh_markers().cloned(),
+        full_refresh_markers: None,
         partition_replace: admitted.partition_replace().cloned(),
         partition_removal: admitted.partition_removal().cloned(),
     };

@@ -12,7 +12,7 @@ use super::{
     codec::*,
     documents::MvDocumentError,
     exact_revision::restore_exact_query_revision,
-    identity::{DocumentRevision, PublicationIdentity},
+    identity::DocumentRevision,
     publication_facts::MvPublicationInputs,
     resolution::{
         ApplicablePublication, MvNativeCarrier, MvPublicationSearch, MvPublicationUnavailable,
@@ -27,11 +27,10 @@ use novarocks_connector_types::{
     ConnectorCurrentView, ConnectorDocumentFormat, ConnectorError, ConnectorErrorKind,
     ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorInstanceId,
     ConnectorObjectKind, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorViewDialect,
-    ConnectorViewIdentity, LakePublicationDisposition, LakePublicationFamily,
-    LakePublicationTerminal, ProviderBindingEpoch,
+    ConnectorTableObjectBindingFailure, ConnectorViewDialect, ConnectorViewIdentity,
+    ProviderBindingEpoch,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
 pub const CONFIGURATION_SLOT_OWNER: &str = MV_DOCUMENT_OWNER;
@@ -350,35 +349,6 @@ pub fn keyed_publication_document_set(
     })
 }
 
-pub fn keyed_recovery_publication_document_set(
-    versions: &MvKeyedVersions,
-    publication: &KeyedPublicationDocument,
-    recovery: &RecoveryRecord,
-) -> Result<KeyedPublication, MvDocumentError> {
-    validate_recovery_publication(recovery, publication)?;
-    let mut keyed = keyed_publication_document_set(versions, publication)?;
-    keyed.records.push(recovery.encode()?);
-    Ok(keyed)
-}
-
-fn validate_recovery_publication(
-    recovery: &RecoveryRecord,
-    publication: &KeyedPublicationDocument,
-) -> Result<(), MvDocumentError> {
-    if publication.publication_id.as_bytes() != recovery.operation.to_bytes()
-        || recovery.recovered_from.iter().any(|source| match source {
-            RecoverySource::Invalid { publication: prior }
-            | RecoverySource::Pending {
-                publication: prior, ..
-            } => prior == &publication.publication_id,
-            RecoverySource::DamagedPublication { .. } => false,
-        })
-    {
-        return contract("MV recovery record does not bind the new publication");
-    }
-    Ok(())
-}
-
 pub fn configuration_slot_name() -> Result<ConnectorSlotName, MvDocumentError> {
     Ok(ConnectorSlotName::try_new(
         MV_DOCUMENT_OWNER,
@@ -431,15 +401,9 @@ pub struct MvKeyedObservedCurrentDocuments {
     pub publication_snapshot: Option<i64>,
     pub publication_snapshot_path: Vec<i64>,
     pub publication_unavailable: Option<MvPublicationUnavailable>,
-    pub damaged_publication: Option<RecoverySource>,
     applicable_publication: ApplicablePublication,
-    markers: Vec<(ConnectorMarkerKey, Marker)>,
 }
 impl MvKeyedObservedCurrentDocuments {
-    pub fn decoded_markers(&self) -> Result<Vec<(ConnectorMarkerKey, Marker)>, MvDocumentError> {
-        decode_current_mv_markers(&self.view)
-    }
-
     pub fn root_binding_revision(&self) -> DocumentRevision {
         revision(self.public_view.root_binding)
     }
@@ -504,48 +468,20 @@ impl MvKeyedObservedCurrentDocuments {
         &self.applicable_publication
     }
 
-    pub fn markers(&self) -> &[(ConnectorMarkerKey, Marker)] {
-        &self.markers
-    }
-
-    pub fn eligibility(&self) -> MarkerEligibility<'_> {
-        marker_eligibility(self.applicable_publication.evidence(), self.markers())
-    }
-
     pub fn requires_unattributed_full_refresh(&self) -> bool {
-        if self.interpretation.is_aggregate()
-            || !matches!(
+        !self.interpretation.is_aggregate()
+            && matches!(
                 self.applicable_publication(),
                 ApplicablePublication::Unattributed
             )
-        {
-            return false;
-        }
-        let eligibility = self.eligibility();
-        eligibility.automatic_refresh && !eligibility.strict_recovery_required
     }
 
     pub fn servable_publication(&self) -> Option<&KeyedPublicationDocument> {
-        if !self.eligibility().rewrite_serving {
-            return None;
-        }
         let binding = self.versions.binding_document.view.as_ref()?;
         if binding.view_uuid != Some(self.public_view.version.uuid) {
             return None;
         }
         self.publication.as_ref()
-    }
-
-    pub fn publication_evidence<'a>(
-        &'a self,
-        root: &'a DocumentRevision,
-    ) -> PublicationEvidence<'a> {
-        match self.applicable_publication.evidence() {
-            PublicationEvidence::Unpublished(binding) if binding != root => {
-                PublicationEvidence::Unknown
-            }
-            evidence => evidence,
-        }
     }
 
     fn accelerator_source_revision(&self) -> super::definition::MvAcceleratorSourceRevision {
@@ -578,143 +514,6 @@ impl MvKeyedObservedCurrentDocuments {
         )
     }
 }
-/// Form the marker mutation for a proved refusal of this exact original
-/// incremental publication. The caller retains the original write outcome
-/// and uses the existing scoped marker channel. Ancestor observations never
-/// produce a known-uncommitted write completion.
-pub fn pending_release_for_publication(
-    current: &KeyedDocumentView,
-    intent: &crate::publication::MvRefreshPublicationIntent,
-    previous: &crate::persistence::identity::PublicationIdentity,
-    original: &LakePublicationTerminal,
-) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
-    pending_release_under_refusal(current, intent, previous, original, None)
-}
-
-/// Recovery has independently proved that the original Pending baseline is
-/// equivalent to current main. Only a different main can fence the old write.
-pub fn pending_release_after_recovery_refusal(
-    current: &KeyedDocumentView,
-    intent: &crate::publication::MvRefreshPublicationIntent,
-    previous: &crate::persistence::identity::PublicationIdentity,
-    original: &LakePublicationTerminal,
-    pending: &crate::persistence::codec::PendingEvidence,
-) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
-    pending_release_under_refusal(current, intent, previous, original, Some(pending))
-}
-
-fn pending_release_under_refusal(
-    current: &KeyedDocumentView,
-    intent: &crate::publication::MvRefreshPublicationIntent,
-    previous: &crate::persistence::identity::PublicationIdentity,
-    original: &LakePublicationTerminal,
-    recovering: Option<&crate::persistence::codec::PendingEvidence>,
-) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
-    use crate::publication::MvRefreshPublicationTechnique;
-    if original.disposition() != LakePublicationDisposition::KnownUncommitted
-        || original.header().family() != LakePublicationFamily::MaterializedViewRefresh
-        || original.header().publication_id() != intent.publication_id()
-        || original.target().catalog() != current.table.instance_id.as_str()
-        || original.target().namespace() != current.table.namespace.as_ref()
-        || original.target().table() != Some(current.table.table.as_ref())
-        || !matches!(
-            intent.technique(),
-            MvRefreshPublicationTechnique::Incremental
-                | MvRefreshPublicationTechnique::MetadataOnly
-        )
-        || current.object_id != *intent.target_object_id()
-        || &current.table != intent.admission().target()
-        || current.owner != *intent.admission().owner()
-    {
-        return Ok(None);
-    }
-    let Some(base) = intent.expected_target_snapshot_id() else {
-        return Ok(None);
-    };
-    let Some(storage_uuid) = std::str::from_utf8(current.object_id.as_bytes())
-        .ok()
-        .and_then(|name| uuid::Uuid::parse_str(name).ok())
-    else {
-        return Ok(None);
-    };
-    if recovering.is_some_and(|pending| {
-        pending.baseline_snapshot == base || current.current_snapshot != Some(base)
-    }) {
-        return Ok(None);
-    }
-    let attempt = recovering.map_or_else(
-        || intent.publication_id().to_bytes(),
-        |pending| pending.attempt,
-    );
-    let mut exact = false;
-    for (key, value) in current
-        .markers
-        .iter()
-        .filter(|(key, _)| key.owner == MV_DOCUMENT_OWNER && key.name == "pending")
-    {
-        let Marker::Pending {
-            publication,
-            evidence,
-        } = Marker::decode(key, value)?
-        else {
-            unreachable!("the marker codec validates its key and body");
-        };
-        if publication == *previous
-            && evidence.attempt == attempt
-            && evidence.storage_uuid == *storage_uuid.as_bytes()
-            && recovering.map_or(evidence.baseline_snapshot == base, |pending| {
-                pending == &evidence
-            })
-        {
-            exact = true;
-            break;
-        }
-    }
-    if !exact {
-        return Ok(None);
-    }
-    let (key, value) = Marker::PendingReleased {
-        publication: previous.clone(),
-        attempt,
-    }
-    .encode()?;
-    if current.markers.get(&key) == Some(&value) {
-        return Ok(None);
-    }
-    Ok(Some(novarocks_connector_api::connector::KeyedMarkerWrite {
-        markers: BTreeMap::from([(key, value)]),
-    }))
-}
-
-pub fn released_pending_marker_keys(
-    current: &MvKeyedObservedCurrentDocuments,
-) -> Result<BTreeSet<ConnectorMarkerKey>, MvDocumentError> {
-    let decoded = current.decoded_markers()?;
-    let releases: BTreeMap<_, _> = decoded
-        .iter()
-        .filter_map(|(key, marker)| match marker {
-            Marker::PendingReleased {
-                publication,
-                attempt,
-            } => Some(((publication, *attempt), key)),
-            _ => None,
-        })
-        .collect();
-    let mut remove = BTreeSet::new();
-    for (key, marker) in &decoded {
-        if let Marker::Pending {
-            publication,
-            evidence,
-        } = marker
-            && let Some(release) = releases.get(&(publication, evidence.attempt))
-        {
-            remove.insert(key.clone());
-            remove.insert((*release).clone());
-        }
-    }
-    Ok(remove)
-}
-
 pub fn never_published(view: &KeyedDocumentView) -> bool {
     view.before_first_data_publication
         && matches!(view.current_refresh_state, Ok(None))
@@ -792,119 +591,6 @@ pub struct MvHistoricalPublication {
     pub record: novarocks_connector_api::connector::ConnectorSnapshotRecord,
     pub carrier_snapshot: i64,
     pub visited_snapshots: Vec<i64>,
-    snapshot_id: i64,
-    current_table: ConnectorTableIdentity,
-    current_object: ConnectorTableObjectId,
-    current_version: ConnectorCommittedVersion,
-}
-
-/// A historical P authorized as a refresh input by one exact Current and its
-/// original Pending. This value cannot stand in for a Current projection.
-#[derive(Clone, Debug)]
-pub struct MvStrictRecoveryPublication {
-    current_source: super::definition::MvAcceleratorSourceRevision,
-    current_version: ConnectorCommittedVersion,
-    current_binding: DocumentIdentity,
-    current_mapping: DocumentIdentity,
-    current_applicability: ApplicablePublication,
-    baseline_publication: KeyedPublicationDocument,
-}
-
-impl MvStrictRecoveryPublication {
-    pub fn baseline_publication(&self) -> &KeyedPublicationDocument {
-        &self.baseline_publication
-    }
-
-    pub fn validate_current_projection(
-        &self,
-        current: &MvKeyedDocumentProjection,
-    ) -> Result<(), MvDocumentError> {
-        let applicable = match &self.current_applicability {
-            ApplicablePublication::Bound(id) => current
-                .publication()
-                .is_some_and(|publication| &publication.publication_id == id),
-            ApplicablePublication::Unattributed => current.publication().is_none(),
-            _ => false,
-        };
-        if self.current_source != current.source
-            || self.current_version != current.metadata_version
-            || self.current_binding != current.versions.binding.identity()
-            || self.current_mapping != current.versions.mapping.identity()
-            || current.data_eligibility != Some(MvCurrentDataEligibility::StrictRecovery)
-            || !applicable
-        {
-            return contract("MV strict recovery projection differs from its original Current");
-        }
-        Ok(())
-    }
-}
-
-impl MvHistoricalPublication {
-    /// Freeze only the document portion of replay. The caller also proves
-    /// original source windows and target data equivalence before execution.
-    pub fn for_strict_recovery(
-        &self,
-        current: &MvKeyedObservedCurrentDocuments,
-        publication: &PublicationIdentity,
-        evidence: &PendingEvidence,
-    ) -> Result<MvStrictRecoveryPublication, MvDocumentError> {
-        let eligibility = current.eligibility();
-        let mut pending = eligibility.active.iter().filter_map(|marker| match marker {
-            Marker::Pending {
-                publication,
-                evidence,
-            } => Some((publication, evidence)),
-            _ => None,
-        });
-        let current_view = &current.public_view;
-        if current_view.version.uuid != evidence.view_uuid {
-            return contract("MV strict recovery has a foreign public view");
-        }
-        let applicable = match current.applicable_publication() {
-            ApplicablePublication::Bound(id) => id == publication,
-            ApplicablePublication::Unattributed => true,
-            _ => false,
-        };
-        if !eligibility.strict_recovery_required
-            || !applicable
-            || current.scan_snapshot != current.view.current_snapshot
-            || pending.next() != Some((publication, evidence))
-            || pending.next().is_some()
-            || self.current_table != current.view.table
-            || self.current_object != current.view.object_id
-            || self.current_version != current.view.metadata_version
-            || self.snapshot_id != evidence.baseline_snapshot
-            || self.carrier_snapshot != evidence.record_carrier
-            || self.versions.binding.identity() != evidence.binding_ref
-            || self
-                .publication
-                .refresh_state
-                .as_ref()
-                .is_none_or(|state| state.view_version_id != evidence.view_version_id)
-            || self.publication.publication_id != *publication
-            || self.versions != current.versions
-            || revision(self.versions.mapping.identity()) != evidence.mapping_revision
-            || self.interpretation.is_aggregate()
-            || current.interpretation.is_aggregate()
-            || self.versions.binding_document.aggregate_state.is_some()
-            || current.versions.binding_document.aggregate_state.is_some()
-        {
-            return contract("MV strict recovery has a foreign Current, baseline or Pending");
-        }
-        if current_view.version.version_id != evidence.view_version_id {
-            return contract(
-                "MV strict recovery cannot replay the original view version and requires an explicit rebuild",
-            );
-        }
-        Ok(MvStrictRecoveryPublication {
-            current_source: current.accelerator_source_revision(),
-            current_version: current.view.metadata_version.clone(),
-            current_binding: current.versions.binding.identity(),
-            current_mapping: current.versions.mapping.identity(),
-            current_applicability: current.applicable_publication().clone(),
-            baseline_publication: self.publication.clone(),
-        })
-    }
 }
 
 pub fn resolve_historical_keyed_publication(
@@ -941,10 +627,10 @@ pub fn resolve_historical_view_publication(
     })?;
     let carrier_snapshot = carrier.carrier_snapshot;
     let original = carrier.publication.ok_or_else(|| {
-        MvDocumentError::Contract("Pending baseline has no original MV publication record".into())
+        MvDocumentError::Contract("Historical MV has no original MV publication record".into())
     })?;
     let binding = original.binding.ok_or_else(|| {
-        MvDocumentError::Contract("Pending baseline publication has no binding identity".into())
+        MvDocumentError::Contract("Historical MV publication has no binding identity".into())
     })?;
     let (interpretation, versions) = decode_view_keyed_versions(view, binding)?;
     let publication = decode_publication_payload_with_state(
@@ -961,10 +647,6 @@ pub fn resolve_historical_view_publication(
         record: original,
         carrier_snapshot,
         visited_snapshots: search.visited,
-        snapshot_id: snapshot,
-        current_table: view.table.clone(),
-        current_object: view.object_id.clone(),
-        current_version: view.metadata_version.clone(),
     })
 }
 
@@ -981,22 +663,6 @@ pub fn resolve_current_view_documents(
         catalog,
         public_view,
         CurrentPublicationSelection::Head,
-    )
-}
-
-/// Resolve the original table root for an explicitly authorized rebuild after
-/// publication decoding fails. The caller retains the original typed failure
-/// and separately checks the exact storage layout and rebuild obligations.
-pub fn resolve_rebuild_view_documents(
-    view: KeyedDocumentView,
-    catalog: CatalogHandle,
-    public_view: &ConnectorCurrentView,
-) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
-    resolve_current_view_documents_impl(
-        view,
-        catalog,
-        public_view,
-        CurrentPublicationSelection::RebuildRoot,
     )
 }
 
@@ -1040,7 +706,6 @@ pub fn resolve_view_documents_at_snapshot(
 enum CurrentPublicationSelection {
     Head,
     Search(Box<MvPublicationSearch<MvNativeCarrier>>),
-    RebuildRoot,
 }
 
 fn resolve_current_view_documents_impl(
@@ -1112,7 +777,6 @@ fn resolve_current_documents(
             .map_err(|e| MvDocumentError::Contract(e.to_string()))?;
     let configuration = decode_configuration(&c.value.content)?;
     let configuration_revision = DocumentRevision::from_canonical_bytes(&c.value.content);
-    let rebuild_root = matches!(selection, CurrentPublicationSelection::RebuildRoot);
     let mut scan_snapshot = view.current_snapshot;
     let mut publication_unavailable = None;
     let (record_snapshot, record, refresh_state, publication_snapshot_path) = match &selection {
@@ -1150,7 +814,6 @@ fn resolve_current_documents(
                 }
             }
         }
-        CurrentPublicationSelection::RebuildRoot => (None, None, None, Vec::new()),
     };
     let binding_id = match record {
         Some(r) => r.binding.ok_or_else(|| {
@@ -1169,7 +832,7 @@ fn resolve_current_documents(
     verify_view_binding_uuid(
         &versions.binding_document,
         public.version.uuid,
-        rebuild_root || record.is_some(),
+        record.is_some(),
     )?;
     let root = view
         .roots
@@ -1231,19 +894,6 @@ fn resolve_current_documents(
         record.map(|record| snapshot_publication_revision(record, refresh_state));
     let publication_snapshot = record.and(record_snapshot);
     let publication_record = record.cloned();
-    let damaged_publication = rebuild_root
-        .then(|| {
-            Ok::<_, MvDocumentError>(RecoverySource::DamagedPublication {
-                snapshot: view.current_snapshot.ok_or_else(|| {
-                    MvDocumentError::Contract(
-                        "damaged publication has no exact target snapshot".into(),
-                    )
-                })?,
-                root_binding: versions.binding.identity(),
-            })
-        })
-        .transpose()?;
-    let markers = decode_current_mv_markers(&view)?;
     let applicable_publication = if let Some(publication) = &publication {
         ApplicablePublication::Bound(publication.publication_id.clone())
     } else if scan_snapshot == view.current_snapshot
@@ -1276,9 +926,7 @@ fn resolve_current_documents(
         publication_snapshot,
         publication_snapshot_path,
         publication_unavailable,
-        damaged_publication,
         applicable_publication,
-        markers,
     })
 }
 fn verify_view_binding_uuid(
@@ -1299,16 +947,6 @@ fn verify_view_binding_uuid(
         None if !require_uuid && binding.reset_operation_id.is_none() => Ok(()),
         None => contract("published or reset MV storage lacks its public view UUID"),
     }
-}
-
-fn decode_current_mv_markers(
-    view: &KeyedDocumentView,
-) -> Result<Vec<(ConnectorMarkerKey, Marker)>, MvDocumentError> {
-    view.markers
-        .iter()
-        .filter(|(key, _)| key.owner == MV_DOCUMENT_OWNER)
-        .map(|(key, value)| Ok((key.clone(), Marker::decode(key, value)?)))
-        .collect()
 }
 
 /// The cache and management dependencies bind the private frame and standard
@@ -1406,8 +1044,6 @@ fn base64url(bytes: &[u8]) -> String {
 pub enum MvCurrentDataEligibility {
     Servable,
     NeverPublished,
-    StrictRecovery,
-    ExplicitRebuild,
     Unattributed,
     RewriteBlocked,
 }
@@ -1417,8 +1053,6 @@ impl MvCurrentDataEligibility {
         match self {
             Self::Servable => "SERVABLE",
             Self::NeverPublished => "NEVER_PUBLISHED",
-            Self::StrictRecovery => "STRICT_RECOVERY_REQUIRED",
-            Self::ExplicitRebuild => "EXPLICIT_REBUILD_REQUIRED",
             Self::Unattributed => "UNATTRIBUTED",
             Self::RewriteBlocked => "REWRITE_BLOCKED",
         }
@@ -1428,8 +1062,6 @@ impl MvCurrentDataEligibility {
         [
             Self::Servable,
             Self::NeverPublished,
-            Self::StrictRecovery,
-            Self::ExplicitRebuild,
             Self::Unattributed,
             Self::RewriteBlocked,
         ]
@@ -1463,14 +1095,9 @@ impl MvKeyedDocumentProjection {
         }
         let source = observed.accelerator_source_revision();
         let never_published = observed.is_never_published();
-        let eligibility = observed.eligibility();
-        let data_eligibility = if eligibility.explicit_rebuild_required {
-            MvCurrentDataEligibility::ExplicitRebuild
-        } else if eligibility.strict_recovery_required {
-            MvCurrentDataEligibility::StrictRecovery
-        } else if observed.servable_publication().is_some() {
+        let data_eligibility = if observed.servable_publication().is_some() {
             MvCurrentDataEligibility::Servable
-        } else if never_published && !eligibility.automatic_reuse_blocked {
+        } else if never_published {
             MvCurrentDataEligibility::NeverPublished
         } else if matches!(
             observed.applicable_publication(),

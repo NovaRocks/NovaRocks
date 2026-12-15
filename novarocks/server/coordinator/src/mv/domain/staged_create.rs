@@ -71,34 +71,6 @@ pub(crate) fn now_unix_millis() -> Result<u64, String> {
     u64::try_from(now.as_millis()).map_err(|_| "system clock exceeds u64 milliseconds".to_string())
 }
 
-pub(crate) fn metadata_only_current_matches(
-    expected: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
-    observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-) -> bool {
-    let source = expected.source_revision();
-    observed.view.table == source.target
-        && observed.view.object_id == source.target_object_id
-        && observed.view.current_snapshot == expected.metadata_version().snapshot_id()
-        && observed.publication_snapshot == expected.publication_carrier_snapshot()
-        && observed.configuration_revision == source.configuration_revision
-        && observed.publication_revision == source.publication_revision
-        && &observed.definition == expected.definition()
-        && &observed.interpretation == expected.interpretation()
-        && &observed.versions == expected.versions()
-        && &observed.configuration == expected.configuration()
-        && observed.publication.as_ref() == expected.publication()
-}
-
-/// The output one publication committed, as the committing statement knows it.
-///
-/// The observation that installs the projection has to read back this exact
-/// output: a target that has moved on to a later publication is not the one
-/// this statement published.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PublishedOutput {
-    pub(crate) snapshot_id: i64,
-}
-
 /// Borrowed services for one original Current projection; owns no request state.
 pub(crate) struct CurrentProjectionServices<'a> {
     pub(crate) entrance: &'a ManagementEntrance,
@@ -117,8 +89,6 @@ async fn install_current_projection_async_in(
     catalog: CatalogHandle,
     target: novarocks_mv::product::MvTarget,
     operation_id: uuid::Uuid,
-    published: Option<PublishedOutput>,
-    convergence: MvConvergence,
     context: ConnectorRequestContext,
     public: Option<&novarocks_connector_types::ConnectorCurrentView>,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
@@ -133,8 +103,6 @@ async fn install_current_projection_async_in(
     let source = OriginalManagedTargetCurrentSource {
         entrance,
         connector_control,
-        published,
-        convergence,
         metadata_cpu,
         registration,
         public,
@@ -168,8 +136,6 @@ pub(crate) async fn install_created_current_projection_async_in(
         catalog,
         target,
         operation_id,
-        None,
-        MvConvergence::CommittedEffect,
         context,
         public,
     )
@@ -199,8 +165,6 @@ pub(crate) async fn install_admitted_current_projection_async_in(
         catalog,
         target,
         operation_id,
-        None,
-        MvConvergence::AdmittedCurrent,
         context,
         public,
     )
@@ -212,7 +176,6 @@ pub(crate) async fn install_published_current_projection_async_in(
     catalog: CatalogHandle,
     target: novarocks_mv::product::MvTarget,
     operation_id: uuid::Uuid,
-    published: Option<PublishedOutput>,
     context: ConnectorRequestContext,
     public: &novarocks_connector_types::ConnectorCurrentView,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
@@ -221,84 +184,10 @@ pub(crate) async fn install_published_current_projection_async_in(
         catalog,
         target,
         operation_id,
-        published,
-        MvConvergence::CommittedEffect,
         context,
         Some(public),
     )
     .await
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct CommittedMvMarker {
-    pub(crate) operation: uuid::Uuid,
-    pub(crate) key: novarocks_connector_api::connector::ConnectorMarkerKey,
-    pub(crate) value: novarocks_connector_api::connector::ConnectorMarkerValue,
-    pub(crate) original_view: Option<novarocks_connector_api::connector::KeyedDocumentView>,
-    pub(crate) completion_error: Option<super::application::MvApplicationError>,
-}
-
-pub(crate) async fn install_marked_current_projection_async_in(
-    services: CurrentProjectionServices<'_>,
-    catalog: CatalogHandle,
-    expected: Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
-    marker: CommittedMvMarker,
-    context: ConnectorRequestContext,
-    public: &novarocks_connector_types::ConnectorCurrentView,
-) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
-    install_current_projection_async_in(
-        services,
-        catalog,
-        expected.target(),
-        marker.operation,
-        None,
-        MvConvergence::CommittedMarker {
-            expected,
-            marker: Box::new(marker),
-        },
-        context.after_external_effect(),
-        Some(public),
-    )
-    .await
-}
-
-/// Why management is being reopened, which decides how the entrance is asked.
-#[derive(Clone, Debug)]
-enum MvConvergence {
-    /// A manageable target remains admitted after a configuration observation
-    /// or resolved slot change; its live admission is renewed from Current.
-    AdmittedCurrent,
-    /// An effect this process committed must be re-observed before management
-    /// reopens.
-    CommittedEffect,
-    CommittedMarker {
-        expected: Arc<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
-        marker: Box<CommittedMvMarker>,
-    },
-}
-
-impl MvConvergence {
-    fn verify_marker(
-        &self,
-        observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    ) -> Result<(), String> {
-        if let Self::CommittedMarker { expected, marker } = self
-            && (!metadata_only_current_matches(expected, observed)
-                || observed.view.markers.get(&marker.key) != Some(&marker.value)
-                || marker.original_view.as_ref().is_some_and(|original| {
-                    !super::refresh::pending_fence::matches_marked_current(
-                        original,
-                        &marker.key,
-                        &marker.value,
-                        observed,
-                        true,
-                    )
-                }))
-        {
-            return Err("MV marker settlement observed a different binding or marker".into());
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn keyed_request(
@@ -352,20 +241,6 @@ fn current_for_captured_view(
         public,
         context,
     )?))
-}
-
-fn validate_current_publication_carrier(
-    published: Option<PublishedOutput>,
-    observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-) -> Result<(), String> {
-    if let Some(published) = published
-        && observed.publication_snapshot != Some(published.snapshot_id)
-    {
-        return Err(
-            "MV Current observation did not retain the committed publication carrier".into(),
-        );
-    }
-    Ok(())
 }
 
 fn current_projection_conflict(
@@ -429,8 +304,6 @@ struct OriginalManagedTargetCurrentSource<'a> {
     public: Option<&'a novarocks_connector_types::ConnectorCurrentView>,
     entrance: &'a ManagementEntrance,
     connector_control: &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
-    published: Option<PublishedOutput>,
-    convergence: MvConvergence,
     metadata_cpu: &'a CurrentProjectionMetadataCpu,
     registration: &'a CurrentProjectionCapture,
 }
@@ -499,10 +372,6 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
         let observed =
             current_for_captured_view(&lease, &binding, public, request.context().clone())?
                 .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
-        validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
-        self.convergence
-            .verify_marker(&observed)
-            .map_err(conflict)?;
         let admission = self
             .entrance
             .bind_named_current(&observed, lease.control_runtime_id());
@@ -535,16 +404,8 @@ pub(crate) struct AdmittedMvPublication {
     public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     repartitioned: bool,
     replacement: Option<novarocks_mv::persistence::keyed_documents::MvKeyedVersions>,
-    markers_remove:
-        std::collections::BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
-    content_pending: Option<Arc<super::refresh::pending_fence::PendingFence>>,
-    full_refresh_markers: Option<novarocks_connector_api::connector::KeyedFullRefreshMarkers>,
     partition_replace:
         Option<novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection>,
-    explicit_recovery: Option<novarocks_mv::persistence::codec::RecoveryRecord>,
-    released_pending: std::sync::OnceLock<
-        std::collections::BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
-    >,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
 }
 
@@ -554,22 +415,6 @@ impl AdmittedMvPublication {
         intent: novarocks_mv::publication::MvRefreshPublicationIntent,
     ) -> Result<novarocks_mv::publication::MvRefreshPublicationIntent, String> {
         intent.with_public_target(&self.public_view)
-    }
-
-    pub(crate) fn bind_content_pending(
-        &mut self,
-        fence: Arc<super::refresh::pending_fence::PendingFence>,
-    ) -> Result<(), String> {
-        if self.interpretation.is_aggregate()
-            || self.content_pending.is_some()
-            || self.replacement.is_some()
-        {
-            return Err("MV publication cannot bind this Pending fence".into());
-        }
-        self.previous_logical_rows = fence.baseline_rows();
-        self.markers_remove.insert(fence.key().clone());
-        self.content_pending = Some(fence);
-        Ok(())
     }
 
     pub(crate) const fn admission(&self) -> &ConnectorDocumentManagementAdmission {
@@ -592,6 +437,7 @@ impl AdmittedMvPublication {
     /// its original future; no Current/StateStore authority is manufactured.
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
+        intent: &novarocks_mv::publication::MvRefreshPublicationIntent,
         planning_pin: &ConnectorControlPlanningPin,
         public: &novarocks_connector_types::ConnectorCurrentView,
         context: &ConnectorRequestContext,
@@ -603,9 +449,6 @@ impl AdmittedMvPublication {
             ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
         };
         use novarocks_connector_types::ConnectorTableObjectSelector;
-        use novarocks_mv::persistence::{
-            codec::RecoverySource, keyed_documents::resolve_rebuild_view_documents,
-        };
         let connector =
             |error| MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error);
         let domain =
@@ -640,30 +483,7 @@ impl AdmittedMvPublication {
                 None => failure,
             }
         };
-        let damage = self.explicit_recovery.as_ref().and_then(|recovery| {
-            recovery
-                .recovered_from
-                .iter()
-                .find(|source| matches!(source, RecoverySource::DamagedPublication { .. }))
-        });
-        let documents = if let Some(damage) = damage {
-            // Recheck the original damaged snapshot and its independently proven root.
-            let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)
-                .map_err(connector)?;
-            let independent = document_lease
-                .project_keyed_rebuild_documents_from_observed(&binding.metadata, context)
-                .map_err(|error| document_error(error.into()))?;
-            let documents = resolve_rebuild_view_documents(
-                independent,
-                document_lease.catalog_handle().clone(),
-                public,
-            )
-            .map_err(document_error)?;
-            if documents.damaged_publication.as_ref() != Some(damage) {
-                return Err(domain("MV rebuild target changed after computation".into()));
-            }
-            documents
-        } else {
+        let documents = {
             let request = keyed_request(
                 &document_lease,
                 self.source_revision.target.clone(),
@@ -676,12 +496,27 @@ impl AdmittedMvPublication {
         };
         self.validate_current_dependency_documents(&documents)
             .map_err(domain)?;
-        let released =
-            novarocks_mv::persistence::keyed_documents::released_pending_marker_keys(&documents)
-                .map_err(|error| domain(error.to_string()))?;
-        self.released_pending.set(released).map_err(|_| {
-            domain("MV publication rechecked its released Pending markers twice".into())
-        })
+        if intent.target_object_id() != &self.source_revision.target_object_id {
+            return Err(domain(
+                "MV publication intent belongs to a different result table".into(),
+            ));
+        }
+        let fixed = self.repartitioned
+            || self.partition_replace.is_some()
+            || intent.technique() != novarocks_mv::publication::MvRefreshPublicationTechnique::Full;
+        check_publication_base(
+            fixed,
+            intent.expected_target_snapshot_id(),
+            documents.view.current_snapshot,
+        )?;
+        if documents.view.current_snapshot == intent.expected_target_snapshot_id()
+            && documents.publication_revision != self.source_revision.publication_revision
+        {
+            return Err(domain(
+                "MV publication changed without advancing main".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn validate_current_dependency_binding(
@@ -707,11 +542,12 @@ impl AdmittedMvPublication {
             || documents.versions.interpretation_revision()
                 != self.source_revision.interpretation_revision
             || documents.versions.binding.identity() != self.versions.binding.identity()
-            || (self.full_refresh_markers.is_none()
-                && documents.publication_revision != self.source_revision.publication_revision)
+            || documents.public_view != self.public_view
+            || documents.configuration_revision != self.source_revision.configuration_revision
         {
             return Err(
-                "MV definition, interpretation or publication changed after computation".into(),
+                "MV definition, interpretation, binding or configuration changed after computation"
+                    .into(),
             );
         }
         if let Some(update) = &self.configuration_slot_update {
@@ -721,9 +557,6 @@ impl AdmittedMvPublication {
             if current.value.digest(update.name(), current.writer) != update.expected_old() {
                 return Err("MV configuration slot changed after computation".into());
             }
-        }
-        if let Some(fence) = &self.content_pending {
-            fence.verify(documents)?;
         }
         Ok(())
     }
@@ -787,9 +620,6 @@ impl AdmittedMvPublication {
         public_view: &novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
         replacement: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
         interpretation: InterpretationDocument,
-        markers_remove: std::collections::BTreeSet<
-            novarocks_connector_api::connector::ConnectorMarkerKey,
-        >,
     ) -> Result<(), String> {
         let admitted_binding = &self.versions.binding_document;
         let replacement_binding = &replacement.binding_document;
@@ -815,7 +645,6 @@ impl AdmittedMvPublication {
         }
         self.replacement = Some(replacement);
         self.interpretation = interpretation;
-        self.markers_remove = markers_remove;
         Ok(())
     }
 
@@ -879,22 +708,11 @@ impl AdmittedMvPublication {
             logical_result_rows,
             state_snapshot: aggregate_state.map(|state| state.snapshot_id),
         };
-        use novarocks_mv::persistence::keyed_documents::{
-            keyed_publication_document_set, keyed_recovery_publication_document_set,
-        };
-        let mut documents = match &self.explicit_recovery {
-            Some(record) => {
-                keyed_recovery_publication_document_set(&versions, &publication, record)
-            }
-            None => keyed_publication_document_set(&versions, &publication),
-        }
+        let documents = novarocks_mv::persistence::keyed_documents::keyed_publication_document_set(
+            &versions,
+            &publication,
+        )
         .map_err(|e| format!("encode MV publication record: {e}"))?;
-        documents
-            .markers_remove
-            .extend(self.markers_remove.iter().cloned());
-        if let Some(released) = self.released_pending.get() {
-            documents.markers_remove.extend(released.iter().cloned());
-        }
         Ok((documents, refresh_state))
     }
 
@@ -945,7 +763,6 @@ impl AdmittedMvDataPublication {
         removal: novarocks_connector_api::connector::ConnectorMvPartitionRemoval,
     ) -> Result<(), String> {
         if self.publication.interpretation.is_aggregate()
-            || self.publication.content_pending.is_some()
             || self.publication.partition_replace.is_some()
         {
             return Err("MV publication cannot bind this partition replacement scope".into());
@@ -966,35 +783,6 @@ impl AdmittedMvDataPublication {
         &self,
     ) -> Option<&novarocks_connector_api::connector::ConnectorMvPartitionRemoval> {
         self.partition_removal.as_ref()
-    }
-
-    pub(crate) fn bind_full_refresh_markers(
-        &mut self,
-        frozen: novarocks_connector_api::connector::KeyedFullRefreshMarkers,
-        recovery: Option<novarocks_mv::persistence::codec::RecoveryRecord>,
-    ) -> Result<(), String> {
-        if self.publication.interpretation.is_aggregate()
-            || self.publication.content_pending.is_some()
-            || self.publication.full_refresh_markers.is_some()
-            || (self.publication.partition_replace.is_some() && recovery.is_some())
-        {
-            return Err("MV full refresh cannot bind those marker requirements".into());
-        }
-        self.publication.full_refresh_markers = Some(frozen);
-        self.publication.explicit_recovery = recovery;
-        Ok(())
-    }
-
-    pub(crate) fn full_refresh_markers(
-        &self,
-    ) -> Option<&novarocks_connector_api::connector::KeyedFullRefreshMarkers> {
-        self.publication.full_refresh_markers.as_ref()
-    }
-
-    pub(crate) fn content_pending(
-        &self,
-    ) -> Option<&Arc<super::refresh::pending_fence::PendingFence>> {
-        self.publication.content_pending.as_ref()
     }
 
     pub(crate) const fn previous_logical_rows(&self) -> Option<u64> {
@@ -1061,6 +849,7 @@ impl AdmittedMvDataPublication {
 
     pub(crate) async fn recheck_current_dependencies_async(
         &self,
+        intent: &novarocks_mv::publication::MvRefreshPublicationIntent,
         planning_pin: &ConnectorControlPlanningPin,
         public: &novarocks_connector_types::ConnectorCurrentView,
         context: &ConnectorRequestContext,
@@ -1069,6 +858,7 @@ impl AdmittedMvDataPublication {
     ) -> Result<(), super::application::MvApplicationError> {
         self.publication
             .recheck_current_dependencies_async(
+                intent,
                 planning_pin,
                 public,
                 context,
@@ -1191,12 +981,7 @@ impl MvPublicationAdmissionParts {
             public_view: self.public_view,
             repartitioned: false,
             replacement: None,
-            markers_remove: Default::default(),
-            content_pending: None,
-            full_refresh_markers: None,
             partition_replace: None,
-            explicit_recovery: None,
-            released_pending: std::sync::OnceLock::new(),
             configuration_slot_update: self.configuration_slot_update,
         }
     }
@@ -1434,6 +1219,50 @@ pub(crate) async fn admit_mv_publication_async_in(
 #[path = "staged_create/admitted_current_tests.rs"]
 pub(crate) mod admitted_current_tests;
 
+#[derive(Debug)]
+struct PublicationBaseConflict {
+    expected: Option<i64>,
+    current: Option<i64>,
+}
+
+impl std::fmt::Display for PublicationBaseConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Failed to commit the transaction during refresh materialized view: table main moved from {:?} to {:?}",
+            self.expected, self.current
+        )
+    }
+}
+
+impl std::error::Error for PublicationBaseConflict {}
+
+impl novarocks_failure_types::FailureProjection for PublicationBaseConflict {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{
+            FailureClass, FailureFact, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
+        };
+        FailureFact::new(FailureClass::Dependency, ICEBERG_COMMIT_VALIDATION_CONFLICT)
+    }
+}
+
+pub(crate) fn check_publication_base(
+    fixed: bool,
+    expected: Option<i64>,
+    current: Option<i64>,
+) -> Result<(), super::application::MvApplicationError> {
+    use super::application::{MvApplicationError, MvApplicationErrorKind};
+    if fixed && expected != current {
+        let conflict = PublicationBaseConflict { expected, current };
+        return Err(MvApplicationError::new(
+            MvApplicationErrorKind::BindingInvalidated,
+            conflict.to_string(),
+        )
+        .with_original_failure(novarocks_failure_types::SharedFailureCause::new(conflict)));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1603,5 +1432,21 @@ mod tests {
             .await
             .expect("lease exits only with its receiving owner");
         drop(actual_next);
+    }
+
+    #[test]
+    fn a_fixed_publication_refuses_main_movement_before_dispatch() {
+        use novarocks_failure_types::{
+            FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
+        };
+        assert!(check_publication_base(false, Some(11), Some(12)).is_ok());
+        assert!(check_publication_base(true, Some(11), Some(11)).is_ok());
+        for expected in [None, Some(11)] {
+            let error = check_publication_base(true, expected, Some(12)).unwrap_err();
+            assert_eq!(
+                error.original_failure().unwrap().failure_fact().reason(),
+                ICEBERG_COMMIT_VALIDATION_CONFLICT
+            );
+        }
     }
 }

@@ -277,9 +277,9 @@ pub(crate) async fn observed_drop_storage(
     context: ConnectorRequestContext,
 ) -> Result<Option<PublicDropStorage>, novarocks_mv::persistence::documents::MvDocumentError> {
     use crate::catalog_application::query_catalog::relation::{
-        NamedViewStorage, observe_public_view_storage,
+        NamedViewStorage, observe_drop_storage,
     };
-    let storage = observe_public_view_storage(planning, public, context.clone(), None).await?;
+    let storage = observe_drop_storage(planning, public, context.clone()).await?;
     match storage {
         NamedViewStorage::Foreign(table) => {
             let observed = planning

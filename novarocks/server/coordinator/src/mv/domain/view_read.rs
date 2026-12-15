@@ -38,7 +38,7 @@ use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTabl
 use crate::catalog_application::query_catalog::{
     CatalogResolutionError,
     relation::{
-        ConnectorQueryViewMaterialization, NamedViewStorage,
+        ConnectorQueryViewMaterialization, NamedViewStorage, StorageRead,
         observe_public_view_storage_for_operation,
     },
 };
@@ -128,7 +128,7 @@ pub(crate) fn provider_error(error: ConnectorError) -> SqlCompileError {
 }
 
 fn document_error(error: MvDocumentError) -> SqlCompileError {
-    match error {
+    match error.with_publication_diagnostic() {
         MvDocumentError::Connector(error)
         | MvDocumentError::KeyedStorage(
             novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
@@ -219,10 +219,15 @@ async fn observe_original_storage(
         return Ok(None);
     };
     let planning = &view.planning_pin;
-    let (observation, current_error) =
-        observe_public_view_storage_for_operation(planning, public, context.clone(), io, true)
-            .await
-            .map_err(document_error)?;
+    let (observation, current_error) = observe_public_view_storage_for_operation(
+        planning,
+        public,
+        context.clone(),
+        io,
+        StorageRead::AllowHistorical,
+    )
+    .await
+    .map_err(document_error)?;
     let NamedViewStorage::Managed {
         original,
         documents,

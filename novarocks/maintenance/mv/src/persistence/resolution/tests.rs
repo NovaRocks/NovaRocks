@@ -10,6 +10,7 @@ use crate::persistence::keyed_documents::{
     resolve_current_view_documents_with_history, resolve_view_documents_at_snapshot,
 };
 use bytes::Bytes;
+use novarocks_connector_api::connector::KeyedDocumentView;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 fn snapshot(

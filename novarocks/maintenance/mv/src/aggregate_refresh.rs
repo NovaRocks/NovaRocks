@@ -40,16 +40,9 @@ pub enum AggregateRefreshTarget<'a> {
     Replace,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AggregateStateWindow {
-    pub from: i64,
-    pub to: i64,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum PublishedState {
     Unchanged,
-    Incremental(AggregateStateWindow),
     Replace,
 }
 
@@ -68,7 +61,6 @@ pub enum AggregateStateWrite {
     None,
     Incremental,
     Complete,
-    ExplicitRebuild,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,22 +71,7 @@ pub enum AggregateResultPublication {
     Replace,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AggregateRefreshEffects {
-    pub verify_before_state_write: Option<AggregateStateWindow>,
-    pub publication: AggregateResultPublication,
-}
-
 impl AggregateRefreshBaseline {
-    pub const fn for_replacement() -> Self {
-        Self {
-            head: None,
-            latest: None,
-            from: None,
-            published: PublishedState::Replace,
-        }
-    }
-
     pub fn observe(
         target: AggregateRefreshTarget<'_>,
         observation: &ConnectorAggregateStateObservation,
@@ -116,10 +93,10 @@ impl AggregateRefreshBaseline {
                 PublishedState::Replace,
             ),
             AggregateRefreshTarget::Published(publication) => {
-                let start = publication
+                publication
                     .state_snapshot
                     .ok_or_else(|| invalid("private aggregate publication lacks state snapshot"))?;
-                let published = published_state(observation, start)?;
+                let published = published_state(observation)?;
                 let from = match published {
                     // S can advance its endpoints without changing the T record.
                     PublishedState::Unchanged => Some(publication.inputs.clone()),
@@ -190,12 +167,12 @@ impl AggregateRefreshBaseline {
         write: AggregateStateWrite,
         same_source_endpoints: bool,
         ordinary_refresh: bool,
-    ) -> Result<AggregateRefreshEffects, MvDocumentError> {
+    ) -> Result<AggregateResultPublication, MvDocumentError> {
         use AggregateResultPublication as Publication;
         use AggregateStateWrite as Write;
 
         let publication = match write {
-            Write::Complete | Write::ExplicitRebuild => Publication::Replace,
+            Write::Complete => Publication::Replace,
             Write::None | Write::Incremental => {
                 let (Some(head), Some(_)) = (self.head, &self.from) else {
                     return Err(invalid(
@@ -219,16 +196,12 @@ impl AggregateRefreshBaseline {
                 }
             }
         };
-        Ok(AggregateRefreshEffects {
-            verify_before_state_write: None,
-            publication,
-        })
+        Ok(publication)
     }
 }
 
 fn published_state(
     observation: &ConnectorAggregateStateObservation,
-    start: i64,
 ) -> Result<PublishedState, MvDocumentError> {
     match &observation.history {
         ConnectorAggregateStateHistory::Unchanged => {
@@ -243,11 +216,9 @@ fn published_state(
             "aggregate state observation lacks the requested publication window",
         )),
         ConnectorAggregateStateHistory::Changes(changes) => {
-            let mut complete = false;
             for change in changes {
                 let record = decode_aggregate_state_record(&change.record)?;
                 resolve_aggregate_state_layout(&observation.current, record.layout)?;
-                complete |= record.update == AggregateStateUpdate::Complete;
             }
             let ConnectorAggregateStateHead::Proven(proven) = &observation.head else {
                 return Ok(PublishedState::Replace);
@@ -257,16 +228,7 @@ fn published_state(
                     "aggregate state history does not reach the latest state",
                 ));
             }
-            if complete {
-                return Ok(PublishedState::Replace);
-            }
-            Ok(PublishedState::Incremental(AggregateStateWindow {
-                from: start,
-                to: observation
-                    .current
-                    .current_snapshot
-                    .expect("proved state has main"),
-            }))
+            Ok(PublishedState::Replace)
         }
     }
 }

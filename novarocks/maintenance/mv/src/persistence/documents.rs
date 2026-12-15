@@ -31,6 +31,28 @@ pub enum MvDocumentError {
 }
 
 impl MvDocumentError {
+    pub fn with_publication_diagnostic(self) -> Self {
+        if !self.is_publication_damage() {
+            return self;
+        }
+        let diagnostic = |message| {
+            format!(
+                "Damaged materialized view publication: {message}. DROP MATERIALIZED VIEW and recreate it"
+            )
+        };
+        match self {
+            Self::Connector(error) => Self::Connector(error.map_message(diagnostic)),
+            Self::KeyedStorage(
+                novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
+            ) => Self::KeyedStorage(
+                novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(
+                    error.map_message(diagnostic),
+                ),
+            ),
+            other => Self::Contract(diagnostic(other.to_string())),
+        }
+    }
+
     pub fn is_publication_damage(&self) -> bool {
         use novarocks_connector_api::connector::KeyedDocumentReadError;
         use novarocks_connector_types::ConnectorErrorKind;

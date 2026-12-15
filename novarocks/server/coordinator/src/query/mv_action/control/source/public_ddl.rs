@@ -489,7 +489,7 @@ impl ControlSource {
             },
         )
         .map_err(invalid)?;
-        if !current.eligibility().rewrite_serving
+        if current.servable_publication().is_none()
             || current
                 .versions
                 .binding_document

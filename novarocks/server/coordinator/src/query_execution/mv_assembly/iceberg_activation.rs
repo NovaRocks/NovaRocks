@@ -60,29 +60,6 @@ impl IcebergMvRefreshProviderActivation {
 }
 
 impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
-    fn prepare_aggregate_prefix_source(
-        &self,
-        request: super::OriginalAggregatePrefixPreparationRequest,
-    ) -> super::aggregate_prefix::AggregatePrefixPreparation {
-        use super::aggregate_prefix::{
-            AggregatePrefixPreparation, AggregatePrefixPreparationInput,
-        };
-        AggregatePrefixPreparation::new(
-            AggregatePrefixPreparationInput {
-                private: request.private,
-                basis: request.basis,
-                ports: self.ports.clone(),
-                kernel: self.query_kernel.clone(),
-                execution: request.execution,
-                context: request.context,
-            },
-            request.io,
-            request.turn,
-            request.owners,
-            request.capacity,
-            request.requests,
-        )
-    }
     fn prepare_write_source(
         &self,
         request: super::activation_request::OriginalMvWritePreparationRequest,
@@ -892,7 +869,6 @@ mod tests {
         MvFirstRefreshLogicalContext {
             mv_definition: StoredKeyedMvProjection { mv_id: 1, facts },
             rebuild_layout: None,
-            recovery_publication: None,
             base_refs: vec![TableIdentity::new("ice", "db", "base")],
             pin: vec![MvRewriteSourceSnapshot {
                 occurrence_id: SqlMvRelationOccurrenceId::new(7),

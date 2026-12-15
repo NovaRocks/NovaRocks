@@ -289,19 +289,33 @@ pub(crate) async fn observe_public_view_storage(
     context: ConnectorRequestContext,
     io: Option<&MvRefreshPreparationIo>,
 ) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
-    observe_public_view_storage_for_operation(planning, view, context, io, false)
+    observe_public_view_storage_for_operation(planning, view, context, io, StorageRead::Current)
         .await
         .map(|(storage, _)| storage)
 }
 
-/// An explicit rebuild may retain an independently proven root after
-/// publication damage on the same original table observation.
+pub(crate) async fn observe_drop_storage(
+    planning: &ConnectorControlPlanningPin,
+    view: &ConnectorCurrentView,
+    context: ConnectorRequestContext,
+) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
+    observe_public_view_storage_for_operation(planning, view, context, None, StorageRead::Ownership)
+        .await
+        .map(|(storage, _)| storage)
+}
+
+pub(crate) enum StorageRead {
+    Current,
+    AllowHistorical,
+    Ownership,
+}
+
 pub(crate) async fn observe_public_view_storage_for_operation(
     planning: &ConnectorControlPlanningPin,
     view: &ConnectorCurrentView,
     context: ConnectorRequestContext,
     io: Option<&MvRefreshPreparationIo>,
-    explicit_rebuild: bool,
+    read: StorageRead,
 ) -> Result<
     (
         NamedViewStorage,
@@ -372,37 +386,52 @@ pub(crate) async fn observe_public_view_storage_for_operation(
         }
         Err(error) => return Err(error.into()),
     };
-    match named_document_view(planning, &original, context.clone()) {
-        Ok(Some(documents)) => {
-            let original =
-                complete_mv_storage_ancestry(planning, original, &documents, &context, io).await?;
-            Ok((
-                NamedViewStorage::Managed {
-                    original: Box::new(original),
-                    documents: Box::new(documents),
-                },
-                None,
-            ))
+    if matches!(read, StorageRead::Ownership) {
+        let lease = planning.derive_document_storage_lease()?;
+        let root = lease.project_keyed_rebuild_documents_from_observed(&original, context)?;
+        if !root.roots.contains_key(MV_RESULT_DOCUMENT_OWNER) {
+            return Ok((NamedViewStorage::Foreign(Box::new(original)), None));
         }
-        Ok(None) => Ok((NamedViewStorage::Foreign(Box::new(original)), None)),
-        Err(error) if explicit_rebuild && error.is_publication_damage() => {
-            use novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER;
-            let lease = planning.derive_document_storage_lease()?;
-            let documents =
-                match lease.project_keyed_rebuild_documents_from_observed(&original, context) {
-                    Ok(documents) if documents.roots.contains_key(MV_DOCUMENT_OWNER) => documents,
-                    _ => return Err(error),
-                };
-            Ok((
-                NamedViewStorage::Managed {
-                    original: Box::new(original),
-                    documents: Box::new(documents),
-                },
-                Some(error),
-            ))
-        }
-        Err(error) => Err(error),
+        return Ok((
+            NamedViewStorage::Managed {
+                original: Box::new(original),
+                documents: Box::new(root),
+            },
+            None,
+        ));
     }
+    // A historical read still needs the root when the head pair is damaged.
+    let (documents, damage) = match named_document_view(planning, &original, context.clone()) {
+        Ok(Some(view)) => (view, None),
+        Ok(None) => return Ok((NamedViewStorage::Foreign(Box::new(original)), None)),
+        Err(error)
+            if matches!(read, StorageRead::AllowHistorical) && error.is_publication_damage() =>
+        {
+            let lease = planning.derive_document_storage_lease()?;
+            let Ok(root) =
+                lease.project_keyed_rebuild_documents_from_observed(&original, context.clone())
+            else {
+                return Err(error);
+            };
+            if !root.roots.contains_key(MV_RESULT_DOCUMENT_OWNER) {
+                return Err(error);
+            }
+            (root, Some(error))
+        }
+        Err(error) => return Err(error),
+    };
+    let original = if damage.is_some() {
+        original
+    } else {
+        complete_mv_storage_ancestry(planning, original, &documents, &context, io).await?
+    };
+    Ok((
+        NamedViewStorage::Managed {
+            original: Box::new(original),
+            documents: Box::new(documents),
+        },
+        damage,
+    ))
 }
 
 /// A refs-only load can describe main without retaining the parents needed

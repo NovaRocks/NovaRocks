@@ -148,17 +148,6 @@ impl MvProductOperations {
         self.continuation.clone()
     }
 
-    /// Preserve the bounded retry cadence of a strict replay within one statement.
-    pub fn strict_refresh_retry_delay(&self, attempt: u32) -> std::time::Duration {
-        const INITIAL: std::time::Duration = std::time::Duration::from_secs(60);
-        const MAXIMUM: std::time::Duration = std::time::Duration::from_secs(1800);
-        let shift = attempt.saturating_sub(1);
-        let delay = 1_u32
-            .checked_shl(shift)
-            .and_then(|scale| INITIAL.checked_mul(scale));
-        delay.unwrap_or(MAXIMUM).min(MAXIMUM)
-    }
-
     /// Reserve the one immutable identity for a product refresh publication.
     /// Query and provider adapters may derive their wire values from it but
     /// cannot mint a second identity for the same product transition.

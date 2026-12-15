@@ -18,7 +18,6 @@
 //! One original MV step retains each concrete phase and the product transition.
 
 mod aggregate;
-pub(super) mod aggregate_prefix;
 mod source;
 
 use super::{
@@ -95,13 +94,6 @@ impl MvStepOriginal {
                 .map(Self::Refresh),
         }
     }
-    pub(super) fn strict_retry_request(&self) -> Option<StepRequest> {
-        let Self::Refresh(step) = self else {
-            return None;
-        };
-        step.strict_retry_request()
-    }
-
     pub(super) fn physical_exit_observed(&self) -> bool {
         match self {
             Self::Refresh(step) => step.execution.closed,
@@ -164,10 +156,6 @@ impl MvStepOriginal {
 pub(super) struct MvRefreshStepOriginal {
     input: Arc<CommandInput>,
     request: Option<StepRequest>,
-    retry_request: Option<(
-        novarocks_sql::planning::mv::SqlMvTarget,
-        crate::mv::domain::application::MvRefreshRequest,
-    )>,
     attempt: MvRefreshAttemptIdentity,
     io: Arc<MetadataIoAdmission>,
     requests: Arc<dyn StateStoreExecutionRequests>,
@@ -186,7 +174,6 @@ enum Phase {
     Activate,
     Distributed,
     Decide,
-    Retire,
     PreCommit,
     Publish,
     Received,
@@ -242,17 +229,6 @@ impl MvRefreshStepOriginal {
             .map_err(super::original_error)?
             .root_scope()
             .clone();
-        let retry_request = match &request {
-            StepRequest::Iceberg {
-                target,
-                statement,
-                repartition: None,
-                ..
-            } if !statement.is_full() && !statement.is_explicit_rebuild() => {
-                Some((target.clone(), statement.clone()))
-            }
-            _ => None,
-        };
         // The statement journal binds one logical execution. Upstream steps
         // must leave it available for the MV named by the original command.
         #[cfg(novarocks_dev_controls)]
@@ -276,7 +252,6 @@ impl MvRefreshStepOriginal {
         Ok(Self {
             input,
             request: Some(request),
-            retry_request,
             attempt,
             io,
             requests,
@@ -313,37 +288,6 @@ impl MvRefreshStepOriginal {
                 terminal_record_failure: None,
                 closed: false,
             },
-        })
-    }
-    fn strict_retry_request(&self) -> Option<StepRequest> {
-        let (target, statement) = self.retry_request.as_ref()?;
-        if self.execution.phase == Phase::Retire
-            || self
-                .execution
-                .publication
-                .as_ref()
-                .and_then(StatementPublication::disposition)
-                .is_some_and(|disposition| {
-                    disposition != LakePublicationDisposition::KnownUncommitted
-                })
-        {
-            return None;
-        }
-        let fence = self.execution.source.as_ref()?.pending_fence()?;
-        if !fence.is_recovery()
-            && !self
-                .execution
-                .distributed_phase
-                .as_ref()
-                .is_some_and(MvPhase::assembly_installed)
-        {
-            return None;
-        }
-        Some(StepRequest::Iceberg {
-            target: target.clone(),
-            statement: statement.clone(),
-            repartition: None,
-            replay: Some(fence),
         })
     }
     pub(super) fn performed_publication(&self) -> bool {
@@ -728,12 +672,7 @@ impl StepExecution {
             && self.future.is_none()
             && let Some(source) = &self.source
         {
-            let settle_local_uncommitted = self.failure.is_some()
-                && !self
-                    .distributed_phase
-                    .as_ref()
-                    .is_some_and(|distributed_phase| distributed_phase.assembly_installed());
-            self.future = Some(source.close(settle_local_uncommitted));
+            self.future = Some(source.close());
             self.closing_started = true;
             if self.poll_phase(cx).is_pending() {
                 pending = true;
@@ -906,9 +845,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                     }
                 }
                 Phase::Decide => {
-                    use crate::mv::domain::refresh::decision::{
-                        VerificationDecision, verify_refresh,
-                    };
+                    use crate::mv::domain::refresh::decision::verify_refresh;
                     let distributed_phase = self.execution.distributed_phase.as_ref().unwrap();
                     let required = match source.requires_delete_verification() {
                         Ok(required) => required,
@@ -927,23 +864,14 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             "MV Distributed reported its independent deletion verification"
                         );
                     }
-                    use crate::query_execution::mv_assembly::refresh_handoff::AggregateResultVerification;
-                    match source.aggregate_result_verification() {
-                        Ok(None) => {}
-                        Ok(Some(verification)) => {
+                    match source.requires_result_withdrawals() {
+                        Ok(false) => {}
+                        Ok(true) => {
                             let result = if distributed_phase.verified_coverage() {
-                                let counts = distributed_phase.delete_verification();
-                                match verification {
-                                    AggregateResultVerification::ResultTable => {
-                                        aggregate::verify_aggregate_withdrawals(
-                                            "the result table",
-                                            counts,
-                                        )
-                                    }
-                                    AggregateResultVerification::LeadingPrefix(basis) => {
-                                        aggregate::verify_aggregate_prefix(&basis, counts)
-                                    }
-                                }
+                                aggregate::verify_aggregate_withdrawals(
+                                    "the result table",
+                                    distributed_phase.delete_verification(),
+                                )
                             } else {
                                 Err(service(
                                     "Aggregate MV result computation has incomplete split coverage",
@@ -966,13 +894,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         distributed_phase.verified_coverage(),
                         distributed_phase.delete_verification(),
                     ) {
-                        Ok(VerificationDecision::Publish) => {
-                            self.execution.phase = Phase::PreCommit
-                        }
-                        Ok(VerificationDecision::Retire(counts)) => {
-                            self.execution.future = Some(source.retire(counts));
-                            self.execution.phase = Phase::Retire;
-                        }
+                        Ok(()) => self.execution.phase = Phase::PreCommit,
                         Err(error) => {
                             self.execution.reject_execution(QueryServiceError::new(
                                 novarocks_query::session_error::QueryServiceErrorKind::Internal,
@@ -982,22 +904,6 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         }
                     }
                 }
-                Phase::Retire => match self.execution.poll_phase(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Err(error)) => {
-                        self.execution.reject_execution(error);
-                        return Poll::Ready(());
-                    }
-                    Poll::Ready(Ok(())) => {
-                        self.execution.reject_execution(source::domain_error(
-                            crate::mv::domain::application::MvApplicationError::new(
-                                crate::mv::domain::application::MvApplicationErrorKind::InvalidRequest,
-                                "MV delete verification failed and the target requires an explicit rebuild",
-                            ),
-                        ));
-                        return Poll::Ready(());
-                    }
-                },
                 Phase::PreCommit => {
                     if self.execution.future.is_none() {
                         if let Some(error) = self.execution.distributed_phase.as_mut().and_then(

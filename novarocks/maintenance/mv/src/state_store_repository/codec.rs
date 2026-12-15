@@ -622,8 +622,7 @@ where
 }
 
 #[cfg(test)]
-#[path = "codec_tests.rs"]
-mod codec_tests;
+mod tests;
 
 /// Keyed projections share the Accelerator root, schema catalog and indexes.
 /// The registered schema retains nullable historical fields; only keyed roots are admitted.
@@ -845,6 +844,13 @@ pub fn decode_keyed_projection(
         data_eligibility: d
             .data_eligibility
             .as_deref()
+            // These two obsolete values existed only in the v4 accelerator.
+            .filter(|value| {
+                !matches!(
+                    *value,
+                    "STRICT_RECOVERY_REQUIRED" | "EXPLICIT_REBUILD_REQUIRED"
+                )
+            })
             .map(crate::persistence::keyed_documents::MvCurrentDataEligibility::parse)
             .transpose()?,
     };

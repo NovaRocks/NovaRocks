@@ -5,14 +5,12 @@
 
 //! Publication lookup across content-preserving snapshot replacements.
 
-use super::codec::{PublicationEvidence, RetirementRecord};
 use super::documents::MvDocumentError;
 use super::identity::{DocumentRevision, PublicationIdentity};
 use super::keyed_documents::MV_DOCUMENT_OWNER;
 use novarocks_connector_api::connector::{
-    ConnectorMarkerKey, ConnectorMvRefreshState, ConnectorSnapshotOperation,
-    ConnectorSnapshotRecord, DocumentIdentity, KeyedDocumentReadError, KeyedDocumentView,
-    KeyedFullRefreshMarkers, KeyedSnapshotObservation, MV_STORAGE_RESET_RECORD_NAME,
+    ConnectorMvRefreshState, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity,
+    KeyedDocumentReadError, KeyedSnapshotObservation, MV_STORAGE_RESET_RECORD_NAME,
 };
 use std::collections::BTreeSet;
 
@@ -136,66 +134,8 @@ fn check_publication_pair(standard: bool, private: bool) -> Result<(), MvDocumen
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplicablePublication {
     Bound(PublicationIdentity),
-    RetiredPublication(RetirementRecord),
     NeverPublished(DocumentRevision),
     Unattributed,
-}
-
-impl ApplicablePublication {
-    pub fn evidence(&self) -> PublicationEvidence<'_> {
-        match self {
-            Self::Bound(publication) => PublicationEvidence::Current(publication),
-            Self::RetiredPublication(retirement) => {
-                PublicationEvidence::Retired(&retirement.retired_publication)
-            }
-            Self::NeverPublished(binding) => PublicationEvidence::Unpublished(binding),
-            Self::Unattributed => PublicationEvidence::Unattributed,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FrozenMvMarkerKeys(BTreeSet<ConnectorMarkerKey>);
-
-impl FrozenMvMarkerKeys {
-    pub fn capture(view: &KeyedDocumentView) -> Self {
-        Self(current_mv_marker_keys(view).cloned().collect())
-    }
-
-    pub fn matches(&self, view: &KeyedDocumentView) -> bool {
-        self.0.iter().eq(current_mv_marker_keys(view))
-    }
-
-    pub fn keys(&self) -> &BTreeSet<ConnectorMarkerKey> {
-        &self.0
-    }
-
-    pub fn into_keys(self) -> BTreeSet<ConnectorMarkerKey> {
-        self.0
-    }
-
-    pub fn into_full_refresh_policy(self) -> KeyedFullRefreshMarkers {
-        KeyedFullRefreshMarkers::Fenced {
-            owner: MV_DOCUMENT_OWNER.into(),
-            keys: self.0,
-        }
-    }
-}
-
-pub fn rebuild_mv_marker_policy() -> KeyedFullRefreshMarkers {
-    KeyedFullRefreshMarkers::ClearObserved {
-        owner: MV_DOCUMENT_OWNER.into(),
-        names: ["invalid", "pending", "pending-released"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-    }
-}
-
-fn current_mv_marker_keys(view: &KeyedDocumentView) -> impl Iterator<Item = &ConnectorMarkerKey> {
-    view.markers
-        .keys()
-        .filter(|key| key.owner == MV_DOCUMENT_OWNER)
 }
 
 pub(super) struct CurrentPublicationRecords<'a> {
