@@ -304,16 +304,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Utf8,
         ),
         (
-            "split",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
             "split_part",
             vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
             varchar.clone(),

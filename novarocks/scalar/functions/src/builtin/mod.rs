@@ -136,8 +136,6 @@ mod string_pad;
 mod string_pad_owner;
 mod string_replace;
 mod string_replace_owner;
-pub mod string_split;
-mod string_split_owner;
 mod string_split_part;
 mod string_split_part_owner;
 mod string_substring;

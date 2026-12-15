@@ -217,7 +217,40 @@ fn type_parsed<'a>(
 ) -> Result<TypedText<'a>, TextError> {
     let mut input = typing::TextTyping::new(columns, context, work)?;
     let root = input.lower(expression, work, 1)?;
-    let used_ordinals = input.used_ordinals();
+    emit_text(root, input.used_ordinals(), columns, context, work)
+}
+
+// Supply the post-folding BIGINT directly. Text typing alone leaves a cast
+// for both small integer literals and typed strings.
+#[cfg(test)]
+pub(crate) fn type_with_bigint<'a>(
+    text: &str,
+    bigint: (&'static str, i64),
+    columns: &[TextColumn],
+    context: &TextContext<'a>,
+    control: &dyn PureCompileControl,
+) -> Result<TypedText<'a>, TextError> {
+    let expression = parse_expression(text).map_err(TextError::Parse)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+    let mut input = typing::TextTyping::new(columns, context, &mut work)?;
+    assert!(
+        !columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case(bigint.0))
+    );
+    input.bigint = Some(bigint);
+    let root = input.lower(&expression, &mut work, 1)?;
+    let result = emit_text(root, input.used_ordinals(), columns, context, &mut work);
+    work.finish_result(result, TextError::Control)
+}
+
+fn emit_text<'a>(
+    root: typing::TextNode,
+    used_ordinals: Vec<usize>,
+    columns: &[TextColumn],
+    context: &TextContext<'a>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<TypedText<'a>, TextError> {
     let mut layout_columns = Vec::with_capacity(used_ordinals.len());
     let mut fields = Vec::with_capacity(used_ordinals.len());
     for (position, &ordinal) in used_ordinals.iter().enumerate() {

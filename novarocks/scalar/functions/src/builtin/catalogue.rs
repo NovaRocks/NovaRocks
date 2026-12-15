@@ -3273,7 +3273,6 @@ fn scalar_overload_effects(
         name if super::string_concat_ws_owner::operation(name).is_some() => {
             Some(super::string_concat_ws_owner::trino_effects(signature))
         }
-        "split" => Some(super::string_split_owner::trino_effects()),
         "slice" => Some(super::array_slice_owner::effects()),
         "repeat" => Some(super::array_generation_owner::effects(name)),
         name if let Some(op) = super::array_relation_owner::operation(name) => {
@@ -3772,7 +3771,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::string_concat_ws_owner::operation(name).is_some() => {
                 super::string_concat_ws_owner::definition(name, declaration, resolver)?
             }
-            "split" => super::string_split_owner::definition(&name, declaration, resolver)?,
             "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,
             "repeat" => {
                 super::array_generation_owner::repeat_definition(&name, declaration, resolver)?

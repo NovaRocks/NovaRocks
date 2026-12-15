@@ -1457,7 +1457,7 @@ mod tests {
 
         use crate::testkit::{
             constant_policy,
-            expression_text::{TextColumn, TextContext, type_expression_text},
+            expression_text::{TextColumn, TextContext, type_with_bigint},
         };
         use crate::{
             CompiledExpressionInstance, EvaluatedProjection, EvaluationBatch, EvaluationInput,
@@ -1479,21 +1479,23 @@ mod tests {
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
             parameters: &parameters,
         };
-        for limited in [false, true] {
+        // Keep both non-identity casts as negative controls.
+        for (inner, reusable) in [
+            ("cardinality(split('a,b',city))", true),
+            ("cardinality(split('a,b',city,max_parts))", true),
+            ("cardinality(split('a,b',city,2))", false),
+            ("cardinality(split('a,b',city,BIGINT '2'))", false),
+        ] {
             for caught in [false, true] {
                 for dictionary in [false, true] {
-                    let inner = if limited {
-                        "cardinality(split('a,b',city,BIGINT '2'))"
-                    } else {
-                        "cardinality(split('a,b',city))"
-                    };
                     let sql = if caught {
                         format!("TRY({inner})")
                     } else {
                         inner.to_owned()
                     };
-                    let text = type_expression_text(
+                    let text = type_with_bigint(
                         &sql,
+                        ("max_parts", 2),
                         &[TextColumn {
                             name: "city".to_owned(),
                             value: ValueId::new(1),
@@ -1575,11 +1577,12 @@ mod tests {
                             _ => None,
                         })
                         .collect::<Vec<_>>();
-                    eprintln!(
-                        "{sql} dictionary={dictionary} calls={rows:?} errors={:?}",
-                        result.errors()
-                    );
-                    assert_eq!(rows[0], vec![0, 1, 2, 3, 4]);
+                    let expected = if dictionary && reusable {
+                        vec![0, 1, 4]
+                    } else {
+                        vec![0, 1, 2, 3, 4]
+                    };
+                    assert_eq!(rows[0], expected, "{sql}, dictionary={dictionary}");
                     assert_eq!(
                         result
                             .values()

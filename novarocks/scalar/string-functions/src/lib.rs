@@ -22,6 +22,7 @@ use novarocks_functions::{
 };
 
 mod reverse;
+mod split;
 
 pub struct StringFunctions;
 
@@ -30,6 +31,7 @@ impl FunctionBundleContributor for StringFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
-        builder.register_partial_scalar("string-functions", reverse::definition()?)
+        builder.register_partial_scalar("string-functions", reverse::definition()?)?;
+        builder.register_partial_scalar("string-functions", split::definition()?)
     }
 }

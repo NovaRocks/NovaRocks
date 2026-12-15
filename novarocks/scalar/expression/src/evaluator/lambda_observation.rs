@@ -766,9 +766,9 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
         let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
             panic!()
         };
-        assert!(!kernel.permits_selected_row_reuse());
+        assert!(kernel.permits_selected_row_reuse());
         for i in 0..types.len() {
-            assert!(!kernel.supports_scalar_broadcast(i));
+            assert!(kernel.supports_scalar_broadcast(i));
         }
         let run = |mapped_input: bool, grouped: bool| {
             let mut children = Vec::new();
@@ -870,8 +870,15 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
             let (actual, groups, replayed, repeated) = run(true, grouped);
             assert_eq!(replayed, expected);
             assert_eq!(repeated, errors);
-            assert_eq!(actual, all);
-            assert!(groups.is_empty());
+            if grouped {
+                assert_eq!(actual, [vec![0, 4], vec![2, 8], vec![11]]);
+                // Both mapped View columns repeat within a parent. The
+                // fixed-width limit stays in the selected column.
+                assert_eq!(groups, [(2, vec![0, 1]), (2, vec![0, 1]), (1, vec![0, 1])]);
+            } else {
+                assert_eq!(actual, [vec![0, 2, 11]]);
+                assert!(groups.is_empty());
+            }
         }
     }
 }

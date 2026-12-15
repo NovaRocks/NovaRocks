@@ -34,7 +34,7 @@ use novarocks_scalar_types::{
 };
 use novarocks_string_functions::StringFunctions;
 
-fn catalogue() -> PureEngineFunctionCatalog {
+pub(super) fn catalogue() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
     StringFunctions.contribute(&mut builder).unwrap();
     let metadata = builder.seal_bound().unwrap();
@@ -199,7 +199,7 @@ fn non_null_varchar_input_still_binds_the_original_nullable_result() {
     check_reverse(&catalogue, source, &result, &input, &expected);
 }
 
-fn character_type(
+pub(super) fn character_type(
     kind: CharacterKind,
     width: u32,
     layout: &DataType,

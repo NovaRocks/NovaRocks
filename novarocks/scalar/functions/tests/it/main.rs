@@ -40,5 +40,3 @@ mod time_text_cast;
 mod operator_functions;
 
 mod temporal_zone_rules;
-
-mod split;
