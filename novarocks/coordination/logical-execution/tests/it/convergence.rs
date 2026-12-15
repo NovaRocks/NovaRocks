@@ -55,7 +55,6 @@ fn resolved(f: &mut Fixture, action: LogicalActionId) {
         action,
         ActionResult::Governance(GovernanceFact::ObligationResolved {
             activation: activation(1),
-            kind: ObligationKind::RunningWork,
         }),
     );
 }
@@ -123,7 +122,6 @@ fn original_early_retirement(terminal: OriginalTerminal) {
             register.action,
             ActionResult::Governance(GovernanceFact::ObligationRegistered {
                 activation: activation(1),
-                kind: ObligationKind::RunningWork,
             }),
         );
         let activate = f.take(|body| {
@@ -158,7 +156,6 @@ fn original_early_retirement(terminal: OriginalTerminal) {
                         failure: FailureReport {
                             error: error.clone(),
                             original_attempt_failure: None,
-                            pre_ready_replacement: None,
                         },
                     }
                 } else {
@@ -197,7 +194,7 @@ fn original_early_retirement(terminal: OriginalTerminal) {
         preparation.action,
         ActionResult::Backend(BackendFact::Applied),
     );
-    assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(!f.core.facts().attempt().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
@@ -210,9 +207,9 @@ fn original_early_retirement(terminal: OriginalTerminal) {
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
     )));
     if activation_refused {
-        assert!(!f.core.facts().attempts().next().unwrap().activated);
+        assert!(!f.core.facts().attempt().activated);
         // Initial dormant cleanup uses FinishResources after the original
-        // obligation resolves; ConvergeDormant belongs to unused successors.
+        // obligation resolves.
         assert!(!f.effects.iter().any(|effect| matches!(
             effect.body,
             LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
@@ -275,9 +272,9 @@ fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
         ))),
         lifecycle_runtime_filters: None,
     });
-    assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(!f.core.facts().attempt().cleanup_complete);
     f.exit(resources.action);
-    assert!(f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(f.core.facts().attempt().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     let run = f.run.take().unwrap();
     f.ack(
@@ -388,7 +385,6 @@ fn failed_resource_settlement_after_success_is_supervision_failure_without_false
             failure: FailureReport {
                 error: error.clone(),
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );
@@ -397,7 +393,7 @@ fn failed_resource_settlement_after_success_is_supervision_failure_without_false
         Some(LogicalConclusion::Succeeded)
     );
     assert_eq!(f.core.facts().supervision_failure(), Some(&error));
-    assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(!f.core.facts().attempt().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     assert!(
         f.effects
@@ -452,7 +448,8 @@ fn cancellation_discards_a_queued_relay_before_any_relay_work_was_issued() {
                 },
             )),
         })),
-        1,
+        // No remaining effect credit after observing the root.
+        0,
     );
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
@@ -461,7 +458,7 @@ fn cancellation_discards_a_queued_relay_before_any_relay_work_was_issued() {
         e.body,
         LogicalEffectBody::Relay(RelayEffect::Start { .. } | RelayEffect::Stop { .. })
     )));
-    assert!(!f.core.facts().attempts().next().unwrap().relay_started);
+    assert!(!f.core.facts().attempt().relay_started);
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
@@ -503,3 +500,5 @@ fn failed_original_output_handoff_reports_supervision_instead_of_waiting_forever
 
 #[path = "convergence/part3.rs"]
 mod part3;
+
+pub(crate) mod supervision;

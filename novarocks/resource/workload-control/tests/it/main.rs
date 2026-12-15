@@ -15,26 +15,5 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoveryMode {
-    NoRecovery,
-    RestartAttemptBeforeVisibility,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionEffect {
-    None,
-    External,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptFailureClass {
-    RecoverableInfrastructure,
-    ExecutionFailure,
-    Unsupported,
-    ResourceGovernance,
-    ContractViolation,
-    Cancelled,
-    DeadlineExceeded,
-    CommitUnknown,
-}
+mod fixtures;
+mod governance;

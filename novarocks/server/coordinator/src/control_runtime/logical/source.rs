@@ -202,7 +202,6 @@ impl LogicalEffectSource {
         let tails = LogicalTailSource::reserve(
             executor.backend_executor(),
             &funding,
-            geometry.attempts,
             runtime.clone(),
             registration.clone(),
             data_runtime.clone(),
@@ -231,8 +230,8 @@ impl LogicalEffectSource {
             inputs,
             state,
             links,
-            bootstrap_purpose: geometry.attempts * ATTEMPT_PURPOSES + 14,
-            client_purpose: geometry.attempts * ATTEMPT_PURPOSES + 16,
+            bootstrap_purpose: ATTEMPT_PURPOSES + 14,
+            client_purpose: ATTEMPT_PURPOSES + 16,
             retain_diagnostics: start.policy.retain_diagnostics,
             observe_client: start.policy.output
                 == novarocks_logical_execution::start::LogicalOutputMode::ResultStream,

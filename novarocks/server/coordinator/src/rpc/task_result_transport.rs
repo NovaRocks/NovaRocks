@@ -758,10 +758,6 @@ mod tests {
             );
             assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
             assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
-            );
-            assert_eq!(
                 failure.input().site(),
                 ExecutionFailureSite::RootRead { root }
             );
@@ -775,22 +771,23 @@ mod tests {
         assert!(!capacity.error().message().contains("private"));
     }
     #[test]
-    fn original_typed_connection_loss_excludes_only_its_exact_backend() {
+    fn original_typed_connection_loss_preserves_its_exact_backend() {
         let root = root();
         let status = tonic::Status::from_error(Box::new(std::io::Error::new(
             std::io::ErrorKind::ConnectionReset,
             "private socket detail",
         )));
         let failure = classify_fetch_root_result_rpc_status(status, root);
+        assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(
-            failure.class(),
-            AttemptFailureClass::RecoverableInfrastructure
+            failure.input().site(),
+            ExecutionFailureSite::Backend {
+                process: root.worker_process_id()
+            }
         );
         assert_eq!(
-            failure.topology_requirement(),
-            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(
-                root.worker_process_id()
-            )
+            failure.input().fact(),
+            QueryFailureReason::BackendLost.failure_fact()
         );
         assert!(!failure.error().message().contains("private"));
     }
@@ -829,10 +826,6 @@ mod tests {
             assert_eq!(
                 failure.input().site(),
                 ExecutionFailureSite::RootRead { root }
-            );
-            assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
             );
         }
     }

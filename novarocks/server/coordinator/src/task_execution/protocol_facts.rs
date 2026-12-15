@@ -596,6 +596,12 @@ impl AttemptProtocolFactsPublisher {
 }
 impl AttemptProtocolFactsReceiver {
     #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn for_handoff_fixture(plan: PlanSeal, root: TaskIdentity) -> Self {
+        AttemptProtocolFactsPublisher::for_diagnostic_metadata(plan, root, &[root])
+            .unwrap()
+            .1
+    }
+    #[cfg(all(test, novarocks_dev_controls))]
     pub(crate) fn observation_for_fixture(&self) -> AttemptProtocolObservation {
         AttemptProtocolObservation {
             shared: Arc::downgrade(&self.shared),

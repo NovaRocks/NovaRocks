@@ -52,8 +52,7 @@ impl BoundedRootReadPort for Probe {
                 .try_lock()
                 .expect("callback runs outside backend lock");
             let read = storage
-                .active
-                .get(&activation_key(backend.initial_activation))
+                .active(backend.initial_activation)
                 .unwrap()
                 .read
                 .as_ref()
@@ -160,7 +159,6 @@ impl Fixture {
 
         let installed = Arc::new(Installed(AtomicUsize::new(0)));
         let backend = Arc::new(BackendExecutor::new(
-            None,
             installed.clone(),
             Arc::new(AsyncMutex::new(OriginalBackendPreparation::default())),
             Weak::new(),
@@ -168,7 +166,6 @@ impl Fixture {
             registration.clone(),
             activation,
             schedule.clone(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
             Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
             work.owner.scope().cancellation().unwrap(),
         ));
@@ -215,30 +212,23 @@ impl Fixture {
         let read = OriginalRootRead::from_rows(&rows);
         {
             let mut storage = backend.lock();
-            storage
-                .prepared
-                .get_mut(&execution(1))
-                .unwrap()
-                .activation_started = Some(activation);
-            storage.active.insert(
-                activation_key(activation),
-                ActiveOriginal {
-                    owner: Arc::new(AsyncMutex::new(owner)),
-                    rows: Some(rows),
-                    read: Some(read),
-                    terminal_cut: Some((
-                        MonotonicInstant::ORIGIN,
-                        MonotonicInstant::from_origin(Duration::from_secs(1)),
-                    )),
-                    streamed_success: false,
-                    computation_ready: None,
-                    run_started: false,
-                    resources_exited: false,
-                    cleanup_adopted: false,
-                    dormant_retired_for_cleanup: false,
-                    cleanup_failure: Arc::new(CleanupFailure::default()),
-                },
-            );
+            storage.prepared.activation_started = Some(activation);
+            storage.active = Some(ActiveOriginal {
+                owner: Arc::new(AsyncMutex::new(owner)),
+                rows: Some(rows),
+                read: Some(read),
+                terminal_cut: Some((
+                    MonotonicInstant::ORIGIN,
+                    MonotonicInstant::from_origin(Duration::from_secs(1)),
+                )),
+                streamed_success: false,
+                computation_ready: None,
+                run_started: false,
+                resources_exited: false,
+                cleanup_adopted: false,
+                dormant_retired_for_cleanup: false,
+                cleanup_failure: Arc::new(CleanupFailure::default()),
+            });
         }
         drop(window);
         Self {
@@ -386,7 +376,7 @@ async fn successful_read_close_uses_original_port_once_after_rows_move_and_outsi
         BackendFact::Applied
     ));
     assert_eq!(f.probe.calls.load(Ordering::SeqCst), 1);
-    let row = f.backend.cleanup_inventory().unwrap().active[0];
+    let row = f.backend.cleanup_inventory().unwrap().active.unwrap();
     assert!(row.read_sealed && !row.read_closing && !row.resources_exited);
     drop(rows);
     f.close(true).await;
@@ -399,7 +389,14 @@ async fn original_read_close_refusal_is_retained_and_never_retried_or_upgraded_t
     f.probe.mode.store(0, Ordering::SeqCst);
     assert_eq!(failure(f.backend.execute(f.effect()).await), original);
     assert_eq!(f.probe.calls.load(Ordering::SeqCst), 1);
-    assert!(!f.backend.cleanup_inventory().unwrap().active[0].read_sealed);
+    assert!(
+        !f.backend
+            .cleanup_inventory()
+            .unwrap()
+            .active
+            .unwrap()
+            .read_sealed
+    );
     f.close(false).await;
 }
 #[tokio::test]
@@ -422,7 +419,14 @@ async fn original_read_close_panic_keeps_raw_action_cause_without_repolling_call
     f.probe.mode.store(0, Ordering::SeqCst);
     let _ = failure(f.backend.execute(f.effect()).await);
     assert_eq!(f.probe.calls.load(Ordering::SeqCst), 1);
-    assert!(!f.backend.cleanup_inventory().unwrap().active[0].read_closing);
+    assert!(
+        !f.backend
+            .cleanup_inventory()
+            .unwrap()
+            .active
+            .unwrap()
+            .read_closing
+    );
     drop(causes);
     f.close(false).await;
 }
@@ -448,7 +452,7 @@ async fn concurrent_read_close_waits_for_original_callback_and_does_not_turn_inf
     )]
     let worker = std::thread::spawn(move || futures::executor::block_on(backend.execute(effect)));
     f.probe.entered.wait();
-    let row = f.backend.cleanup_inventory().unwrap().active[0];
+    let row = f.backend.cleanup_inventory().unwrap().active.unwrap();
     assert!(row.read_closing && !row.read_sealed);
     let effect = f.effect();
     let mut observer = f.backend.execute(effect);

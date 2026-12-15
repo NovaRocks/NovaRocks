@@ -31,11 +31,11 @@ use std::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptAuthorizationDecision, AttemptAuthorizationRef,
     AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-    MonotonicInstant, PreReadyProcessReplacementWitness, logical_port::AttemptAuthorization,
+    MonotonicInstant, logical_port::AttemptAuthorization,
 };
 use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    EstablishSemanticIdentity, LeaseValidFor, OperationKind, OperationOutcome,
+    EstablishSemanticIdentity, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -135,6 +135,7 @@ pub(crate) enum EstablishIssueState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct EstablishIssueSnapshot {
     pub(crate) ticket: ParticipationAdmissionTicketReceipt,
     pub(crate) conservative_expiry: MonotonicInstant,
@@ -336,6 +337,7 @@ impl EstablishIssueRecord {
         }
     }
 
+    #[cfg(test)]
     fn snapshot(self) -> EstablishIssueSnapshot {
         EstablishIssueSnapshot {
             ticket: self.ticket,
@@ -415,49 +417,23 @@ pub(crate) struct EstablishIssueLedger {
     establish_rejections: BTreeSet<ParticipationRef>,
 }
 
-/// Constructed one charged row at a time for a successor whose topology was
-/// unknown at installation. The two indexes move into the ledger without N-copy.
-pub(crate) struct EstablishLedgerBuilder {
-    execution: novarocks_execution_types::QueryExecutionId,
-    required: BTreeSet<ParticipationRef>,
-    pending: BTreeSet<ParticipationRef>,
-}
-impl EstablishLedgerBuilder {
-    pub(crate) fn new(execution: novarocks_execution_types::QueryExecutionId) -> Self {
-        Self {
-            execution,
-            required: BTreeSet::new(),
-            pending: BTreeSet::new(),
-        }
-    }
-    pub(crate) fn push(
-        &mut self,
-        participation: ParticipationRef,
-    ) -> Result<(), EstablishIssueError> {
-        if participation.query_execution_id() != self.execution {
-            return Err(EstablishIssueError::ActivationExecutionMismatch);
-        }
-        if !self.required.insert(participation) {
-            return Err(EstablishIssueError::IdentityMismatch);
-        }
-        self.pending.insert(participation);
-        Ok(())
-    }
-    pub(crate) fn finish(
-        self,
+impl EstablishIssueLedger {
+    pub(crate) fn new(
         activation: AttemptActivationIdentity,
+        required: BTreeSet<ParticipationRef>,
         admission_limit: NonZeroUsize,
         establish_limit: NonZeroUsize,
-    ) -> EstablishIssueLedger {
-        assert_eq!(
-            self.execution,
-            activation.execution(),
-            "validated roster belongs to the exact successor activation"
-        );
-        EstablishIssueLedger {
+    ) -> Result<Self, EstablishIssueError> {
+        if required
+            .iter()
+            .any(|p| p.query_execution_id() != activation.execution())
+        {
+            return Err(EstablishIssueError::ActivationExecutionMismatch);
+        }
+        Ok(Self {
             activation,
-            pending: self.pending,
-            required: Arc::new(self.required),
+            pending: required.clone(),
+            required: Arc::new(required),
             withdrawn: BTreeSet::new(),
             authority_open: true,
             local_admission_failed: false,
@@ -472,22 +448,7 @@ impl EstablishLedgerBuilder {
             remote_admissions: BTreeMap::new(),
             refusals: BTreeMap::new(),
             establish_rejections: BTreeSet::new(),
-        }
-    }
-}
-
-impl EstablishIssueLedger {
-    pub(crate) fn new(
-        activation: AttemptActivationIdentity,
-        required: BTreeSet<ParticipationRef>,
-        admission_limit: NonZeroUsize,
-        establish_limit: NonZeroUsize,
-    ) -> Result<Self, EstablishIssueError> {
-        let mut builder = EstablishLedgerBuilder::new(activation.execution());
-        for participation in required {
-            builder.push(participation)?;
-        }
-        Ok(builder.finish(activation, admission_limit, establish_limit))
+        })
     }
 
     pub(crate) fn shared_required(&self) -> Arc<BTreeSet<ParticipationRef>> {
@@ -847,25 +808,6 @@ impl EstablishIssueLedger {
         result
     }
 
-    pub(crate) fn import_admission(
-        &mut self,
-        request: AcquireParticipationAdmissionTicket,
-        ticket: ParticipationAdmissionTicketReceipt,
-        first_sent_at: MonotonicInstant,
-        now: MonotonicInstant,
-    ) -> Result<AdmissionIssueDisposition, EstablishIssueError> {
-        let authorization = self.begin_admission(request, first_sent_at)?;
-        self.settle_admission(
-            authorization,
-            request.participation(),
-            request.envelope().operation_id(),
-            Some(OperationOutcome::Accepted),
-            Some(ticket),
-            false,
-            now,
-        )
-    }
-
     fn authorize_establish(
         &mut self,
         identity: EstablishIssueIdentity,
@@ -1045,6 +987,7 @@ impl EstablishIssueLedger {
         Ok(changed)
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(
         &self,
         participation: ParticipationRef,
@@ -1113,40 +1056,6 @@ impl EstablishIssueLedger {
         } else {
             Ok(())
         }
-    }
-
-    /// Correlation is independent of policy. Create refusal cannot borrow an
-    /// untransported parent, even though authorization already needs stand-down.
-    pub(crate) fn correlates(&self, refusal: &ExecutionFailureInput) -> bool {
-        let Some((participation, operation_id, kind)) =
-            PreReadyProcessReplacementWitness::refusal_operation(refusal)
-        else {
-            return false;
-        };
-        if participation.query_execution_id() != self.activation.execution() {
-            return false;
-        }
-        self.snapshot(participation).is_some_and(|snapshot| {
-            snapshot.identity.is_some_and(|identity| {
-                identity.activation == self.activation
-                    && identity.participation == participation
-                    && match kind {
-                        OperationKind::UpdateParticipation => identity.operation_id == operation_id,
-                        OperationKind::CreateTask => matches!(
-                            snapshot.state,
-                            EstablishIssueState::TransportOwned
-                                | EstablishIssueState::TransportUnknown
-                                | EstablishIssueState::WorkerSettled(
-                                    EstablishWorkerSettlement::Applied
-                                        | EstablishWorkerSettlement::Rejected(
-                                            OperationOutcome::IdentityMismatch
-                                        )
-                                )
-                        ),
-                        _ => false,
-                    }
-            })
-        })
     }
 
     fn add_remote_admission(&mut self, participation: ParticipationRef) {

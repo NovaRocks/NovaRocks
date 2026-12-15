@@ -148,127 +148,25 @@ fn pending_release_requires_the_original_refusal_and_exact_attempt_and_scope() {
 
 #[test]
 fn strict_recovery_uses_exact_historical_publication_for_unattributed_current() {
-    use crate::persistence::exact_revision::{
-        persist_exact_connector_revision, restore_persisted_object,
-    };
-    use crate::persistence::test_support::{
-        observed_current_keyed, union_all_keyed_projection_fixture,
-    };
-
-    let storage_uuid = uuid::Uuid::now_v7();
-    let mut fixture = union_all_keyed_projection_fixture(
-        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
-        Some(17),
-        2,
-        2,
-        0,
-    );
-    fixture.object_id =
-        ConnectorTableObjectId::try_new(Bytes::from(storage_uuid.to_string())).unwrap();
-    fixture.interpretation.apply_key = None;
-    fixture.interpretation.branches.clear();
-    fixture.interpretation.target.fields.retain(|field| {
-        matches!(
-            field.logical_identity,
-            PhysicalFieldLogicalIdentity::Output(_)
-        )
-    });
-    let published = fixture.build().unwrap();
-    let publication = published.publication().unwrap();
-    let catalog = CatalogHandle::new(
-        published.source_revision().target.instance_id.clone(),
-        CatalogVersion::from_bytes([1; 32]),
-    );
-    let mut current = observed_current_keyed(&published, catalog.clone()).view;
+    let crate::persistence::test_support::PendingWindowFixture {
+        original,
+        advanced: observed,
+        full,
+        evidence,
+        catalog,
+        ..
+    } = crate::persistence::test_support::pending_window_fixture();
     let public = crate::persistence::test_support::fixture_public_view(
-        &current.table,
-        published.definition(),
-        &published.versions().binding_document,
-        published.interpretation(),
+        &original.view.table,
+        &original.definition,
+        &original.versions.binding_document,
+        &original.interpretation,
     );
-    let records = std::mem::take(&mut current.current_records);
-    current.current_refresh_state = Ok(None);
-    current.current_snapshot = Some(18);
-    current.metadata_version =
-        ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-18"), Some(18)).unwrap();
-    let evidence = PendingEvidence {
-        attempt: novarocks_connector_types::testkit::lake_publication_id().to_bytes(),
-        refresh_identity: uuid::Uuid::now_v7(),
-        source_windows: publication
-            .inputs
-            .iter()
-            .map(|input| {
-                let object = restore_persisted_object(&input.object_id).unwrap();
-                let to = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                    ConnectorProviderId::parse("iceberg").unwrap(),
-                    &object,
-                    Some(19),
-                )
-                .unwrap();
-                SourceVersionWindow {
-                    occurrence: input.relation_occurrence_id,
-                    from: input.native_data_version.clone(),
-                    to: persist_exact_connector_revision(&to).unwrap().1,
-                }
-            })
-            .collect(),
-        storage_uuid: *storage_uuid.as_bytes(),
-        baseline_snapshot: 17,
-        record_carrier: 17,
-        binding_ref: published.versions().binding.identity(),
-        view_uuid: public.version.uuid,
-        view_version_id: public.version.version_id,
-        refresh_start_ms: 20,
-        mapping_revision: revision(published.versions().mapping.identity()),
-        verification_requirement: PendingVerificationRequirement::content_locate(10, 20).unwrap(),
-    };
-    current.markers.extend([Marker::Pending {
-        publication: publication.publication_id.clone(),
-        evidence: evidence.clone(),
-    }
-    .encode()
-    .unwrap()]);
-    let observed =
-        resolve_current_view_documents(current.clone(), catalog.clone(), &public).unwrap();
+    let publication = original.publication.as_ref().unwrap();
     assert_eq!(
         observed.applicable_publication(),
         &ApplicablePublication::Unattributed
     );
-    let full = FullKeyedDocumentView {
-        token: FullObservationToken::try_new(
-            current.owner.clone(),
-            current.table.clone(),
-            current.object_id.clone(),
-            current.metadata_version.clone(),
-            Bytes::from_static(b"full-observation"),
-        )
-        .unwrap(),
-        snapshots: [16, 17, 18]
-            .into_iter()
-            .map(|snapshot_id| KeyedSnapshotObservation {
-                snapshot_id,
-                parent: Some(snapshot_id - 1),
-                operation: ConnectorSnapshotOperation::Append,
-                refresh_state: Ok(if snapshot_id == 18 {
-                    None
-                } else {
-                    publication.refresh_state.clone()
-                }),
-                refresh_state_digest: None,
-                records: if snapshot_id == 18 {
-                    Vec::new()
-                } else {
-                    records.clone()
-                },
-                slot_storage_effect_digest: None,
-                full_refresh_stage_witness: None,
-                managed_repartition_effect: None,
-            })
-            .collect(),
-        refs: BTreeMap::from([("main".into(), 18)]),
-        diagnostics: Vec::new(),
-        current,
-    };
     let baseline = resolve_historical_keyed_publication(&full, 17).unwrap();
     let recovery = baseline
         .for_strict_recovery(&observed, &publication.publication_id, &evidence)

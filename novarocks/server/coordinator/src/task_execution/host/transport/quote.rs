@@ -79,7 +79,7 @@ pub(crate) fn original_run(
     original_run_with_reports(operations, budget, source, reports)
 }
 
-pub(super) fn original_run_with_reports(
+fn original_run_with_reports(
     operations: &[OperationIntent],
     budget: TransportBudget,
     source: SourceLayouts<'_>,
@@ -282,16 +282,6 @@ pub(crate) fn queued_input(
     )
 }
 
-/// The same queue invoice for a Source with a different actual outer carrier.
-/// Its real additional body/capture/Source pointees still belong in `source`;
-/// no default issuer or synthetic request is constructed to observe geometry.
-pub(crate) fn queued_input_for_factory(
-    new_payload_backing: usize,
-    factory: Layout,
-    source: SourceLayouts<'_>,
-) -> Result<novarocks_workload_control::joint_admission::RpcQueuedInputQuote, WorkError> {
-    queued_input_inventory(new_payload_backing, factory, source, 0)
-}
 fn queued_input_inventory(
     new_payload_backing: usize,
     factory: Layout,

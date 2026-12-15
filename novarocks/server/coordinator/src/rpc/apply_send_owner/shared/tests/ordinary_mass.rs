@@ -425,7 +425,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 std::array::from_fn(|_| None),
                 None,
                 transport::AttemptSendSource {
-                    closed: crate::task_execution::host::port::abort::ClosedParticipations::new(),
                     requests: transport::FrozenSendRequests::default(),
                     contexts: Arc::new(BTreeMap::from([(backend, context)])),
                     report_author,

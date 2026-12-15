@@ -33,7 +33,8 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{
     mailbox::InputClass, owned_storage::OwnedSlotNeed, scope::WorkKind,
 };
-use novarocks_coordination_types::{AttemptActivationIdentity, LogicalExecutionActorId};
+use novarocks_coordination_types::AttemptActivationIdentity;
+#[cfg(test)]
 use novarocks_execution_types::QueryId;
 use novarocks_logical_execution::{
     LogicalSourceId,
@@ -433,21 +434,20 @@ fn retire_author(
     Ok(false)
 }
 
-/// Fixed original inventory. AP author Work is prepaid here, but its three
+/// Fixed original inventory. AP author Work is prepaid here, but its two
 /// standing roles are bound only by P10 using the real AP actor address.
 #[must_use = "Retire every original input and source header before logical Scope removal"]
 pub(crate) struct LogicalInputs {
     registration: ActorRegistration,
-    actor: LogicalExecutionActorId,
-    query: QueryId,
+    activation: AttemptActivationIdentity,
     installed: Arc<LogicalInstalledState>,
     failure: Arc<LogicalInfrastructureFailure>,
     wake: Waker,
-    data: Vec<InputSlot>,
+    data: [InputSlot; 1],
     globals: Vec<InputSlot>,
     bootstrap: BootstrapInput,
     close_input: CloseInput,
-    ap: Vec<ApInventory>,
+    ap: [ApInventory; 1],
     closing: bool,
     admission_closed: Arc<AtomicBool>,
     cursor: usize,
@@ -500,9 +500,7 @@ impl LogicalInputs {
                 activation: None,
             }
         };
-        let data = (0..geometry.attempts)
-            .map(|_| make_slot(InputClass::Ordinary))
-            .collect();
+        let data = [make_slot(InputClass::Ordinary)];
         let mut globals = Vec::with_capacity(4);
         for (kind, class) in [
             (LogicalSourceKind::Cancellation, InputClass::Control),
@@ -534,17 +532,17 @@ impl LogicalInputs {
             original: Arc::downgrade(&original),
         });
         let (close_author, close_position, _) = reserve_position(InputClass::Control);
-        let ap = (0..geometry.attempts)
-            .map(|_| ApInventory {
-                funding: Some(reserve_author(funding, 3)),
-                issued: false,
-                actual_inputs_closed: false,
-            })
-            .collect();
+        let ap = [ApInventory {
+            funding: Some(reserve_author(
+                funding,
+                crate::task_execution::host::port::facts::FactRole::ALL.len(),
+            )),
+            issued: false,
+            actual_inputs_closed: false,
+        }];
         let mut inputs = Self {
             registration,
-            actor: start.actor_instance,
-            query: start.identity,
+            activation: start.first_attempt.activation,
             installed,
             failure: Arc::clone(&failure),
             wake,
@@ -567,7 +565,7 @@ impl LogicalInputs {
             admission_closed,
             cursor: 0,
             scan_remaining: 0,
-            live_authors: geometry.attempts * 2 + 6,
+            live_authors: 8,
             retired: false,
         };
         inputs
@@ -590,27 +588,13 @@ impl LogicalInputs {
         if self.closing {
             return Err(LogicalSourceRefusal::Closed);
         }
-        if activation.actor() != self.actor || activation.execution().query_id() != self.query {
+        if activation != self.activation {
             return Err(LogicalSourceRefusal::ForeignActivation);
         }
-        if let Some(slot) = self
-            .data
-            .iter()
-            .find(|slot| slot.activation == Some(activation))
-        {
+        let slot = &mut self.data[0];
+        if slot.activation.is_some() {
             return slot.sender.clone().ok_or(LogicalSourceRefusal::Closed);
         }
-        if self.data.iter().any(|slot| {
-            slot.activation
-                .is_some_and(|prior| prior.execution() == activation.execution())
-        }) {
-            return Err(LogicalSourceRefusal::ForeignActivation);
-        }
-        let slot = self
-            .data
-            .iter_mut()
-            .find(|slot| slot.activation.is_none())
-            .ok_or(LogicalSourceRefusal::ForeignActivation)?;
         slot.activation = Some(activation);
         Ok(slot.bind(
             LogicalSourceKind::AttemptData(activation),
@@ -624,7 +608,7 @@ impl LogicalInputs {
     pub(crate) fn ap_count(&self) -> usize {
         self.ap.len()
     }
-    /// Borrowing records that the same author was exposed to P10. The three
+    /// Borrowing records that the same author was exposed to P10. The two
     /// roles and original producer must then explicitly close before retirement.
     #[cfg(test)]
     pub(crate) fn ap_author(&mut self, index: usize) -> Option<&WorkObligation> {
@@ -815,19 +799,14 @@ mod tests {
         identity::{ActorId, Tick},
         mailbox::InputEnvelope,
     };
-    use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode};
+    use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant};
     use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use novarocks_logical_execution::start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
         ObservationBudgets,
     };
     use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact};
-    use std::{
-        num::{NonZeroU32, NonZeroUsize},
-        sync::atomic::AtomicUsize,
-        task::Wake,
-        time::Duration,
-    };
+    use std::{num::NonZeroUsize, sync::atomic::AtomicUsize, task::Wake, time::Duration};
 
     #[derive(Default)]
     struct Probe(AtomicUsize);
@@ -868,7 +847,6 @@ mod tests {
             identity: first.execution().query_id(),
             actor_instance: first.actor(),
             policy: LogicalPolicy {
-                recovery: RecoveryMode::NoRecovery,
                 effect: ExecutionEffect::None,
                 output: LogicalOutputMode::CompletionOnly,
                 finish: LogicalFinishBoundary::TaskCompletion,
@@ -877,8 +855,6 @@ mod tests {
                 internal_plan: None,
             },
             budgets: LogicalBudgets {
-                max_attempts: NonZeroU32::new(3).unwrap(),
-                replacement_reservation_valid_for: None,
                 remote_cleanup_timeout: Duration::from_millis(100),
                 admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
                 establish_per_participation: NonZeroUsize::new(2).unwrap(),
@@ -1096,8 +1072,10 @@ mod tests {
             f.inputs.bind_data_activation(activation(1, 13)),
             Err(LogicalSourceRefusal::ForeignActivation)
         ));
-        let second = f.inputs.bind_data_activation(activation(2, 14)).unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(matches!(
+            f.inputs.bind_data_activation(activation(2, 14)),
+            Err(LogicalSourceRefusal::ForeignActivation)
+        ));
         let mut weak = f.installed.source(LogicalSourceKind::Cancellation).unwrap();
         f.inputs.close();
         assert!(
@@ -1118,21 +1096,16 @@ mod tests {
             weak.send(LogicalHostFact::ConsumerClosed).await,
             Err(LogicalSourceClosed)
         );
-        drop((first, repeated, second));
+        drop((first, repeated));
     }
     #[test]
-    fn budgeted_scan_retires_unused_inventory_but_keeps_exposed_ap_work_until_original_roles_close()
-    {
+    fn budgeted_scan_retires_other_inputs_but_keeps_exposed_ap_work_until_original_roles_close() {
         let mut f = Fixture::new();
-        assert_eq!(f.inputs.ap_count(), 3);
+        assert_eq!(f.inputs.ap_count(), 1);
         let registration = f.inputs.registration.clone();
         let author = f.inputs.ap_author(0).unwrap();
         let mut roles = Vec::new();
-        for class in [
-            InputClass::Lifecycle,
-            InputClass::Ordinary,
-            InputClass::Ordinary,
-        ] {
+        for class in [InputClass::Lifecycle, InputClass::Ordinary] {
             roles.push(
                 f.runtime
                     .reserve_admitted_input_for(
@@ -1158,11 +1131,7 @@ mod tests {
             f.inputs.live_authors, 1,
             "only the exposed original AP header remains"
         );
-        assert!(
-            f.inputs.ap[1..]
-                .iter()
-                .all(|unused| unused.funding.is_none())
-        );
+        assert!(f.inputs.ap[0].funding.is_some());
         for role in &mut roles {
             role.close_after_exit().unwrap();
         }

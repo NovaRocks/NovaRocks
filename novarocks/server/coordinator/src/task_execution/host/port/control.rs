@@ -32,7 +32,7 @@ use novarocks_control_runtime::{
         ActorFailureProof, ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket,
         StandingInputObligation,
     },
-    coalescing_input::{CoalescedReceipt, CoalescingInput, Merge},
+    coalescing_input::{CoalescingInput, Merge},
     completion::ReportSlot,
     exit_custody::{ExitCustody, ExitCustodyError, ExitObligation},
     header_readiness::{HeaderReadyError, HeaderReadyRegistration},
@@ -46,14 +46,10 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, InputId},
 };
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceMode, AttemptRequestToken,
-    MonotonicInstant,
+    AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceMode, MonotonicInstant,
     logical_port::{LogicalToAttempt, LogicalToAttemptBody},
 };
-use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[derive(Debug)]
 pub(crate) enum PortControlError {
@@ -68,7 +64,6 @@ pub(crate) enum PortControlError {
     Closed,
     IdentityExhausted,
     ConflictingRootToken,
-    ConflictingChangedToken,
     ConflictingCut,
     ComputationCut(novarocks_coordination_types::QueryExecutionError),
     UnsettledRoot,
@@ -146,14 +141,12 @@ struct Packet {
     activation: AttemptActivationIdentity,
     revision: u64,
     convergence: Option<Versioned<ConvergenceCommand>>,
-    changed: Option<Versioned<AttemptRequestToken>>,
     seal: Option<Versioned<RootControlCommand>>,
     terminal: Option<Versioned<RootControlCommand>>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Command {
     Convergence(ConvergenceCommand),
-    Changed(AttemptRequestToken),
     Root(RootControlCommand),
 }
 fn parse(
@@ -172,7 +165,6 @@ fn parse(
             computation_ready: *computation_ready,
             retain_diagnostics: *retain_diagnostics,
         }),
-        LogicalToAttemptBody::PreReadyReplacementChanged { token } => Command::Changed(*token),
         LogicalToAttemptBody::SealRequest { token } => Command::Root(RootControlCommand {
             token: *token,
             kind: RootControlKind::Seal,
@@ -242,7 +234,6 @@ fn notify_original_cut(shared: &Shared) {
 pub(crate) struct ControlPositions {
     pub(crate) stop: StandingInputObligation<CoordinatorActor>,
     pub(crate) convergence: StandingInputObligation<CoordinatorActor>,
-    pub(crate) changed: StandingInputObligation<CoordinatorActor>,
 }
 pub(crate) struct ControlBinding {
     pub(crate) lp: ActorRegistration,
@@ -271,7 +262,6 @@ struct Shared {
     publication: Mutex<Publication>,
     stop: Mutex<Option<StandingInputObligation<CoordinatorActor>>>,
     roots: Arc<RootControlRequests>,
-    changed_retired: AtomicU64,
     retained: Mutex<Option<Arc<Shared>>>,
     observation:
         OnceLock<Weak<crate::query_execution::logical_binding::OriginalAttemptObservation>>,
@@ -354,7 +344,7 @@ impl SourcePublishedSlot {
                 || !lp.matches_scope(storage.work().scope())
                 || !roots.binding().registration().same_registration(&ap)
                 || roots.binding().activation() != activation
-                || [&positions.stop, &positions.convergence, &positions.changed]
+                || [&positions.stop, &positions.convergence]
                     .into_iter()
                     .any(|p| !p.matches_registration(&ap))
             {
@@ -403,7 +393,6 @@ impl SourcePublishedSlot {
             activation,
             revision: 0,
             convergence: None,
-            changed: None,
             seal: None,
             terminal: None,
         };
@@ -419,7 +408,6 @@ impl SourcePublishedSlot {
             }),
             stop: Mutex::new(Some(positions.stop)),
             roots,
-            changed_retired: AtomicU64::new(0),
             retained: Mutex::new(None),
             observation: OnceLock::new(),
         });
@@ -433,17 +421,14 @@ impl SourcePublishedSlot {
                 positions.convergence,
                 convergence_input,
             )),
-            changed: Some(CoalescingInput::new(positions.changed, changed_input)),
             convergence_seen: 0,
-            changed_seen: 0,
             seal_seen: 0,
             terminal_seen: 0,
-            changed_receipt: None,
             cursor: 0,
-            remaining: 5,
+            remaining: 4,
             rescan_requested: false,
             observed_revision: 0,
-            indexed: [None; 3],
+            indexed: [None; 2],
             custody,
             exit: Some(exit),
             report,
@@ -476,12 +461,11 @@ impl SourcePublishedSlot {
                 .expect("bound original Stop role")
                 .id();
             eprintln!(
-                "original control reader binding: lp={:?}, ap={:?}, activation={:?}, stop={stop:?}, convergence={:?}, changed={:?}",
+                "original control reader binding: lp={:?}, ap={:?}, activation={:?}, stop={stop:?}, convergence={:?}",
                 shared.lp.actor(),
                 shared.ap.actor(),
                 shared.activation,
                 reader.convergence.as_ref().unwrap().id(),
-                reader.changed.as_ref().unwrap().id(),
             );
         }
         Ok((Self(Arc::downgrade(&shared)), reader))
@@ -734,15 +718,6 @@ impl SourcePublishedSlot {
                     }
                     next.convergence = Some(Versioned { revision, value });
                 }
-                Command::Changed(value) => {
-                    if next.changed.is_some_and(|prior| {
-                        prior.value != value
-                            && shared.changed_retired.load(Ordering::Acquire) < prior.revision
-                    }) {
-                        return Err(PortControlError::ConflictingChangedToken);
-                    }
-                    next.changed = Some(Versioned { revision, value });
-                }
                 Command::Root(value) => {
                     if [next.seal, next.terminal]
                         .into_iter()
@@ -814,26 +789,6 @@ fn convergence_input(n: &ConvergenceNotice) -> CoordinatorInput {
         },
     })))
 }
-#[derive(Clone, Copy)]
-struct ChangedNotice {
-    activation: AttemptActivationIdentity,
-    token: AttemptRequestToken,
-}
-impl Merge for ChangedNotice {
-    fn merge(&mut self, new: Self) {
-        assert_eq!(self.activation, new.activation);
-        assert_eq!(self.token, new.token);
-    }
-    fn unit() -> Self {
-        panic!("permission hints are never Waker-authored")
-    }
-}
-fn changed_input(n: &ChangedNotice) -> CoordinatorInput {
-    CoordinatorInput::Attempt(Box::new(AttemptInput::Port(LogicalToAttempt {
-        activation: n.activation,
-        body: LogicalToAttemptBody::PreReadyReplacementChanged { token: n.token },
-    })))
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ControlProgress {
     pub(crate) units: usize,
@@ -846,17 +801,14 @@ pub(crate) struct ControlProgress {
 pub(crate) struct ControlReaderObligation {
     shared: Arc<Shared>,
     convergence: Option<CoalescingInput<CoordinatorActor, ConvergenceNotice>>,
-    changed: Option<CoalescingInput<CoordinatorActor, ChangedNotice>>,
     convergence_seen: u64,
-    changed_seen: u64,
     seal_seen: u64,
     terminal_seen: u64,
-    changed_receipt: Option<(u64, CoalescedReceipt<CoordinatorActor, ChangedNotice>)>,
     cursor: usize,
     remaining: usize,
     rescan_requested: bool,
     observed_revision: u64,
-    indexed: [Option<InputId>; 3],
+    indexed: [Option<InputId>; 2],
     custody: ExitCustody,
     exit: Option<ExitObligation>,
     report: ReportSlot,
@@ -886,7 +838,7 @@ impl ControlReaderObligation {
             return;
         }
         if self.remaining == 0 {
-            self.remaining = 5;
+            self.remaining = 4;
         } else {
             self.rescan_requested = true;
         }
@@ -898,11 +850,6 @@ impl ControlReaderObligation {
     ) -> Result<(), PortControlError> {
         for (row, current) in [
             self.convergence
-                .as_ref()
-                .map(|p| p.in_flight())
-                .transpose()?
-                .flatten(),
-            self.changed
                 .as_ref()
                 .map(|p| p.in_flight())
                 .transpose()?
@@ -980,8 +927,8 @@ impl ControlReaderObligation {
         if packet.revision > self.observed_revision {
             self.observed_revision = packet.revision;
             if self.remaining == 0 {
-                self.remaining = 5;
-            } else if self.remaining < 5 {
+                self.remaining = 4;
+            } else if self.remaining < 4 {
                 self.rescan_requested = true;
             }
         }
@@ -989,7 +936,7 @@ impl ControlReaderObligation {
         let mut progressed = false;
         for _ in 0..units {
             let row = self.cursor;
-            self.cursor = (self.cursor + 1) % 5;
+            self.cursor = (self.cursor + 1) % 4;
             self.remaining -= 1;
             match row {
                 0 => {
@@ -1020,53 +967,9 @@ impl ControlReaderObligation {
                         progressed = true;
                     }
                 }
-                1 => {
-                    let input = self.changed.as_ref().expect("original permission role");
-                    if let Some(indexed) = self.indexed[1] {
-                        let retired = if input.in_flight()?.is_none() {
-                            input.after_retire()?;
-                            true
-                        } else {
-                            input.retire_indexed_after_exit(indexed)?
-                        };
-                        if retired {
-                            self.indexed[1] = None;
-                            progressed = true;
-                        }
-                    }
-                    if self
-                        .changed_receipt
-                        .as_ref()
-                        .is_some_and(|(_, receipt)| receipt.retired())
-                    {
-                        let (version, _) = self
-                            .changed_receipt
-                            .take()
-                            .expect("original changed receipt");
-                        self.shared
-                            .changed_retired
-                            .fetch_max(version, Ordering::Release);
-                    }
-                    if let Some(v) = packet.changed
-                        && v.revision > self.changed_seen
-                    {
-                        let receipt = input.notify_tracked(ChangedNotice {
-                            activation: packet.activation,
-                            token: v.value,
-                        })?;
-                        if let Some((version, prior)) = &mut self.changed_receipt {
-                            *version = v.revision;
-                            prior.retain_later(receipt);
-                        } else {
-                            self.changed_receipt = Some((v.revision, receipt));
-                        }
-                        self.changed_seen = v.revision;
-                        progressed = true;
-                    }
-                }
                 // Terminal priority is recipient-local; both original commands
                 // remain independently correlated in the same ordered writer.
-                2 => {
+                1 => {
                     if let Some(v) = packet.terminal
                         && v.revision > self.terminal_seen
                     {
@@ -1079,7 +982,7 @@ impl ControlReaderObligation {
                         }
                     }
                 }
-                3 => {
+                2 => {
                     if let Some(v) = packet.seal
                         && v.revision > self.seal_seen
                     {
@@ -1101,8 +1004,8 @@ impl ControlReaderObligation {
                         .as_ref()
                     {
                         // An empty role is idle, not a new progress notification.
-                        if self.indexed[2].is_some() && stop.retire_ready_after_exit()? {
-                            self.indexed[2] = None;
+                        if self.indexed[1].is_some() && stop.retire_ready_after_exit()? {
+                            self.indexed[1] = None;
                             progressed = true;
                         }
                     }
@@ -1110,7 +1013,7 @@ impl ControlReaderObligation {
             }
         }
         if self.remaining == 0 && std::mem::take(&mut self.rescan_requested) {
-            self.remaining = 5;
+            self.remaining = 4;
         }
         Ok(ControlProgress {
             units,
@@ -1144,9 +1047,6 @@ impl ControlReaderObligation {
             if packet
                 .convergence
                 .is_some_and(|v| v.revision > self.convergence_seen)
-                || packet
-                    .changed
-                    .is_some_and(|v| v.revision > self.changed_seen)
                 || packet.seal.is_some_and(|v| v.revision > self.seal_seen)
                 || packet
                     .terminal
@@ -1164,20 +1064,6 @@ impl ControlReaderObligation {
             {
                 return Ok(false);
             }
-            if !self
-                .changed
-                .as_ref()
-                .expect("original permission role")
-                .retire_ready_after_exit()?
-                && self.changed.as_ref().unwrap().in_flight()?.is_some()
-            {
-                return Ok(false);
-            }
-            if self.convergence.as_ref().unwrap().in_flight()?.is_some()
-                || self.changed.as_ref().unwrap().in_flight()?.is_some()
-            {
-                return Ok(false);
-            }
             {
                 let mut stop = self.shared.stop.lock().expect("original Stop role");
                 if !stop
@@ -1191,10 +1077,7 @@ impl ControlReaderObligation {
                 stop.take();
             }
             self.convergence.as_ref().unwrap().close_after_exit()?;
-            self.changed.as_ref().unwrap().close_after_exit()?;
             self.convergence = None;
-            self.changed = None;
-            self.changed_receipt = None;
             self.shared
                 .publication
                 .lock()
@@ -1253,17 +1136,11 @@ impl ControlReaderObligation {
         // These roles share the logical Source FIFO with other port owners.
         // Only the owner of the actual head can dispose its payload.
         let convergence = self.convergence.as_ref().unwrap();
-        let changed = self.changed.as_ref().unwrap();
         convergence.abandon_pending_after_failure();
-        changed.abandon_pending_after_failure();
         if let Some(payload) = super::failed_role_head(convergence.take_failed_role_payload())? {
             payload.dispose()?;
         }
         convergence.retire_failed_after_exit()?;
-        if let Some(payload) = super::failed_role_head(changed.take_failed_role_payload())? {
-            payload.dispose()?;
-        }
-        changed.retire_failed_after_exit()?;
         let payload = {
             let stop = self.shared.stop.lock().expect("original Stop role");
             super::failed_role_head(stop.as_ref().unwrap().take_failed_role_payload())?
@@ -1274,7 +1151,6 @@ impl ControlReaderObligation {
         // Published pending commands are abandoned only under the original AP
         // failure fence; local roles still prove their own actual retirement.
         self.convergence_seen = u64::MAX;
-        self.changed_seen = u64::MAX;
         self.seal_seen = u64::MAX;
         self.terminal_seen = u64::MAX;
         self.close_after_exit(runtime)

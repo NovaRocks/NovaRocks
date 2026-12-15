@@ -635,7 +635,7 @@ impl Rig {
                     budget.byte_window().unwrap(),
                     OwnedSlotNeed {
                         work_headers: 1,
-                        inputs: budget.total_positions + 3 + 2 + 2,
+                        inputs: budget.total_positions + 2 + 2 + 2,
                         captures: 1,
                         ..Default::default()
                     },
@@ -653,7 +653,7 @@ impl Rig {
                     Default::default(),
                     OwnedSlotNeed {
                         work_headers: 1,
-                        inputs: 5,
+                        inputs: 4,
                         ..Default::default()
                     },
                 ),
@@ -848,7 +848,6 @@ impl Rig {
                 positions: ControlPositions {
                     stop: controls(InputClass::Control),
                     convergence: controls(InputClass::Control),
-                    changed: controls(InputClass::Ordinary),
                 },
                 storage: ReportedWork::try_new(storage, storage_payer, report).unwrap(),
                 observer,

@@ -24,10 +24,8 @@ use crate::query_execution::artifact::FragmentId;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorReadAttemptAccess};
 use novarocks_connector_types::CatalogProperties;
 
-/// The single owner of everything that may open the immutable scans across
-/// replacement attempts of one logical execution. It contains no attempt
-/// identity, request-scoped credentials, or open split source; those are
-/// acquired separately for each attempt.
+/// Owns access to the immutable scans of one logical execution. Request
+/// credentials, identity and open split sources are acquired during preparation.
 pub(crate) struct LogicalExecutionAccessScope {
     entries: BTreeMap<(FragmentId, i32), Arc<ConnectorAttemptAccessEntry>>,
 }

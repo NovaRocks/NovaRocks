@@ -209,11 +209,10 @@ impl PreparedLogicalRead {
     }
 
     pub(crate) fn validate_read_start(&self) -> Result<(), &'static str> {
-        use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+        use novarocks_coordination_types::ExecutionEffect;
         use novarocks_query::preparation::ExecutionFinishBoundary;
         if self.description.finish_boundary() != ExecutionFinishBoundary::ClientEof
             || self.description.effect() != ExecutionEffect::None
-            || self.description.recovery() != RecoveryMode::RestartAttemptBeforeVisibility
             || !self
                 .description
                 .matches_plan_seal(self.attempt_template.manifest_template().plan())

@@ -1530,10 +1530,6 @@ Runtime query memory attribution and retention
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
 - `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/replacement-memory-60-60-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-60-60-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-70-50-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-70-50-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
 - `system-scenario:task-execution/cte-retained-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 **System secondary**
@@ -1557,9 +1553,9 @@ Query recovery or explicit failure after execution participants exit
 - `system-scenario:execution-failure/representation-recovery-policy` · [definition](../system-test-runner/src/scenarios/execution_failure_representation.rs)
 - `system-scenario:execution-failure/resource-recovery-policy` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
 - `system-scenario:membership/pre-ready-dml-no-recovery` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
-- `system-scenario:membership/pre-ready-replan` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:membership/pre-ready-read-worker-replaced` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:query-recovery/no-effect-read-after-worker-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
-- `system-scenario:task-creation/fixed-plan-recovery` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:query-recovery/write-after-worker-exit` · [definition](../system-test-runner/src/scenarios/write_after_worker_exit.rs)
 
 ### `query.result`
 
@@ -2041,10 +2037,6 @@ Native Task creation, progress, retry, and closure
 
 **System secondary**
 
-- `system-scenario:task-creation/replacement-memory-60-60-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-60-60-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-70-50-released` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
-- `system-scenario:task-creation/replacement-memory-70-50-retained` · [definition](../system-test-runner/src/scenarios/task_creation/replacement_memory.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `task.preparation`

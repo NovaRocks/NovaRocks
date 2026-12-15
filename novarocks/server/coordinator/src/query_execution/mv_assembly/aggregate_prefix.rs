@@ -273,7 +273,7 @@ impl AggregatePrefixPlanParts {
         control: &novarocks_sql::compiler::SqlCompileControl,
         capacity: &QueryResultCapacityBinding,
     ) -> Result<Self, MvApplicationError> {
-        use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+        use novarocks_coordination_types::ExecutionEffect;
         use novarocks_query::preparation::FinalPlanCompletionError as Completion;
         use novarocks_result_types::{FrozenRootOutput, InternalResultDomain};
         use novarocks_sql::compiler::SqlCompileError;
@@ -313,7 +313,6 @@ impl AggregatePrefixPlanParts {
                 .collect(),
             output,
             ExecutionEffect::None,
-            RecoveryMode::NoRecovery,
             Vec::new(),
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),

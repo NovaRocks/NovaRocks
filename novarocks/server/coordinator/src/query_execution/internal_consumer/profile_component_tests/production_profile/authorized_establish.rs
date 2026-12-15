@@ -24,7 +24,7 @@ use novarocks_control_runtime::exit_work::HandoffState;
 use novarocks_control_runtime_core::history::HistoryFact;
 
 pub(super) async fn cancel_original_authorized_handoff(
-    original: &mut OriginalRecoveryRun,
+    original: &mut OriginalProfileRun,
     probe: &Arc<OriginalInstallProbe>,
     metadata: &Arc<MetadataIoAdmission>,
     first: &Arc<crate::query_execution::backend_execution_adapter::original_install_fixture::OriginalInstallRow>,
@@ -215,5 +215,5 @@ pub(super) async fn cancel_original_authorized_handoff(
 
 #[tokio::test]
 async fn original_authorized_establish_remains_in_its_actual_handoff_custody_across_cancel() {
-    super::run_original(1, true).await;
+    super::run_original(Scenario::Cancel).await;
 }

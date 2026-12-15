@@ -89,7 +89,6 @@ pub(crate) struct AttemptSendSource {
     pub(crate) contexts: Arc<BTreeMap<WorkerProcessId, SendContext>>,
     pub(crate) report_author: ReportedWork,
     pub(crate) idle: [VecDeque<Position>; 2],
-    pub(crate) closed: super::super::port::abort::ClosedParticipations,
 }
 
 #[expect(
@@ -149,7 +148,6 @@ pub(crate) struct AttemptTransportSource {
     local_pumps_closing: bool,
     requests: FrozenSendRequests,
     contexts: Arc<BTreeMap<WorkerProcessId, SendContext>>,
-    closed: super::super::port::abort::ClosedParticipations,
     report_author: Option<ReportedWork>,
     send_idle: [VecDeque<Position>; 2],
     send_live: BTreeMap<AttemptActionId, SendInFlight>,
@@ -222,7 +220,6 @@ impl AttemptTransportSource {
             local_pumps_closing: false,
             requests: send.requests,
             contexts: send.contexts,
-            closed: send.closed,
             report_author: Some(send.report_author),
             send_idle: send.idle,
             send_live: BTreeMap::new(),
@@ -313,7 +310,6 @@ impl AttemptTransportSource {
     ) -> Self {
         assert!(endpoints.attempt().same_registration(&self.registration));
         assert!(logical.runtime.same_runtime(&self.runtime));
-        assert!(self.closed.same_original(&logical.closed));
         assert!(self.ports.is_none());
         assert!(
             self.residual.as_ref().is_some_and(
@@ -576,7 +572,7 @@ impl AttemptTransportSource {
                     first_poll,
                 );
                 if let OperationIntent::AbortParticipation(request) = operation {
-                    member.retain_abort_receipt(request.participation(), self.closed.clone());
+                    member.retain_abort_receipt(request.participation());
                 }
                 if let Some(report) = diagnostic {
                     member.bind_release_diagnostic(report);
@@ -744,7 +740,6 @@ impl EffectSource for AttemptTransportSource {
                     let request = matches!(&original.protocol.body,
                         EffectBody::EstablishAuthorization { .. } | EffectBody::Port(novarocks_attempt::port_output::AttemptToLogical {
                             body: novarocks_attempt::port_output::AttemptToLogicalBody::AuthorizationRequest { .. }
-                                | novarocks_attempt::port_output::AttemptToLogicalBody::PreReadyReplacementQuery { .. }
                                 | novarocks_attempt::port_output::AttemptToLogicalBody::EstablishSettlement { .. }, .. }));
                     Some(ports.prepay(&self.runtime, role, request))
                 });

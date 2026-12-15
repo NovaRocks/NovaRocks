@@ -34,7 +34,7 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
 };
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
 use novarocks_query::{
@@ -43,7 +43,6 @@ use novarocks_query::{
         CommandError, CommandErrorKind, StatementBackendHealthFailure,
         StatementExternalEffectDisposition,
     },
-    cancellation::QueryCancellationView,
     session_control::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
@@ -121,7 +120,7 @@ impl From<QueryServiceError> for MvPhaseFailure {
     }
 }
 
-/// Classify original evidence before rendering SQL or feeding the retry owner.
+/// Classify the original evidence before rendering the SQL failure.
 pub(crate) fn classify_refresh_execution_failure(
     error: &QueryServiceError,
 ) -> novarocks_mv::refresh_failure::MvRefreshFailureClass {
@@ -204,7 +203,6 @@ pub(super) enum StepRequest {
         target: SqlMvTarget,
         statement: MvRefreshRequest,
         repartition: Option<MvRepartitionFields>,
-        replay: Option<Arc<crate::mv::domain::refresh::pending_fence::PendingFence>>,
     },
 }
 
@@ -233,6 +231,64 @@ struct MvResidual {
     original: MvCommandOriginal,
 }
 
+// Design: ADR-0329 (docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)
+/// A command advances only after success. A failed step stays in the
+/// original Root for physical cleanup and cannot return to the request queue.
+struct CommandSteps<S> {
+    steps: std::collections::VecDeque<StepRequest>,
+    active: Option<S>,
+    retired: Vec<S>,
+    context_for_next: ConnectorRequestContext,
+    selected: Option<Result<(), MvPhaseFailure>>,
+}
+
+impl<S> CommandSteps<S> {
+    fn new(context_for_next: ConnectorRequestContext) -> Self {
+        Self {
+            steps: Default::default(),
+            active: None,
+            retired: Vec::new(),
+            context_for_next,
+            selected: None,
+        }
+    }
+
+    fn poll_step(
+        &mut self,
+        create: impl FnOnce(StepRequest, ConnectorRequestContext) -> Result<S, QueryServiceError>,
+        poll: impl FnOnce(&mut S) -> Poll<Result<(), MvPhaseFailure>>,
+    ) -> Poll<()> {
+        if self.selected.is_some() {
+            return Poll::Ready(());
+        }
+        if self.active.is_none() {
+            let Some(request) = self.steps.pop_front() else {
+                self.selected = Some(Ok(()));
+                return Poll::Ready(());
+            };
+            match create(request, self.context_for_next.clone()) {
+                Ok(step) => self.active = Some(step),
+                Err(error) => {
+                    self.selected = Some(Err(error.into()));
+                    return Poll::Ready(());
+                }
+            }
+        }
+        let Poll::Ready(result) = poll(self.active.as_mut().unwrap()) else {
+            return Poll::Pending;
+        };
+        self.retired.push(self.active.take().unwrap());
+        match result {
+            Err(error) => self.selected = Some(Err(error)),
+            Ok(()) => self.context_for_next = self.context_for_next.clone().after_external_effect(),
+        }
+        Poll::Ready(())
+    }
+}
+
+#[cfg(all(test, novarocks_dev_controls))]
+mod tests;
+
 /// The old dependency tail remains in this SAME Root while the next serial
 /// step advances. The vector records actual prior Sources, not extra permits.
 struct MvCommandOriginal {
@@ -243,15 +299,9 @@ struct MvCommandOriginal {
     wake: Arc<MvWake>,
     io: Option<Arc<MetadataIoAdmission>>,
     store: Option<StateStoreOriginalOwner>,
-    steps: std::collections::VecDeque<StepRequest>,
-    active: Option<step::MvStepOriginal>,
-    retry: Option<RefreshRetryWait>,
-    retries: u32,
-    retired: Vec<step::MvStepOriginal>,
-    context_for_next: ConnectorRequestContext,
+    sequence: CommandSteps<step::MvStepOriginal>,
     progress_refusal: Option<WorkError>,
     initialized: bool,
-    selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
@@ -259,12 +309,6 @@ struct MvCommandOriginal {
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
     exit_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-}
-
-struct RefreshRetryWait {
-    request: StepRequest,
-    delay: std::pin::Pin<Box<tokio::time::Sleep>>,
-    failure: MvPhaseFailure,
 }
 
 pub(crate) fn prepare(
@@ -366,15 +410,9 @@ pub(crate) fn prepare_in(
             wake: Arc::new(MvWake::default()),
             io: None,
             store: None,
-            steps: Default::default(),
-            active: None,
-            retry: None,
-            retries: 0,
-            retired: Vec::new(),
-            context_for_next,
+            sequence: CommandSteps::new(context_for_next),
             progress_refusal: None,
             initialized: false,
-            selected: None,
             health: None,
             completion,
             performed_publication: false,
@@ -395,7 +433,7 @@ fn original_error(
 }
 impl MvCommandOriginal {
     fn selected_value(&self) -> Option<Result<StatementActionValue, QueryServiceError>> {
-        let result = self.selected.as_ref()?;
+        let result = self.sequence.selected.as_ref()?;
         if result.is_ok() {
             let observed = self
                 .completion
@@ -466,10 +504,11 @@ impl MvCommandOriginal {
         // Retired originals remain retained, including after physical close,
         // so prior steps still contribute their own actual effects.
         let mut observed = self
+            .sequence
             .active
             .as_ref()
             .and_then(step::MvStepOriginal::external_effect_disposition);
-        for original in &self.retired {
+        for original in &self.sequence.retired {
             observed = fold_effect(observed, original.external_effect_disposition());
         }
         observed
@@ -479,12 +518,14 @@ impl MvCommandOriginal {
             .clone()
             .or_else(|| self.io.as_ref().and_then(|io| io.health_failure()))
             .or_else(|| {
-                self.active
+                self.sequence
+                    .active
                     .as_ref()
                     .and_then(step::MvStepOriginal::local_health_failure)
             })
             .or_else(|| {
-                self.retired
+                self.sequence
+                    .retired
                     .iter()
                     .find_map(step::MvStepOriginal::local_health_failure)
             })
@@ -547,7 +588,7 @@ impl MvCommandOriginal {
             Err(error) => return Poll::Ready(Err(original_error(error))),
             Ok(true) => {}
         }
-        self.steps.push_back(match &self.input.request {
+        self.sequence.steps.push_back(match &self.input.request {
             MvCommandRequest::Create(request) => StepRequest::Create(request.clone()),
             MvCommandRequest::Control(request) => StepRequest::Control(request.clone()),
             MvCommandRequest::Refresh {
@@ -558,7 +599,6 @@ impl MvCommandOriginal {
                 target: requested.clone(),
                 statement: statement.clone(),
                 repartition: None,
-                replay: None,
             },
             MvCommandRequest::Repartition {
                 statement,
@@ -568,7 +608,6 @@ impl MvCommandOriginal {
                 target: target.clone(),
                 statement: statement.clone(),
                 repartition: Some(fields.clone()),
-                replay: None,
             },
         });
         self.initialized = true;
@@ -584,7 +623,7 @@ impl MvCommandOriginal {
             return Poll::Ready(result);
         }
         if let Poll::Ready(Err(error)) = self.poll_initialize(owner, cx) {
-            self.selected = Some(Err(error.into()));
+            self.sequence.selected = Some(Err(error.into()));
         }
         if !self.initialized {
             return match self.selected_value() {
@@ -606,121 +645,49 @@ impl MvCommandOriginal {
             if self.local_health_failure().is_some() {
                 return Poll::Pending;
             }
-            if self.selected.is_some() {
-                break;
-            }
-            if let Some(retry) = self.retry.as_mut() {
-                use std::future::Future;
-                if let Some(reason) = QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
+            let store = self.store.as_ref().unwrap();
+            if self
+                .sequence
+                .poll_step(
+                    |request, context| {
+                        step::MvStepOriginal::new(
+                            self.input.clone(),
+                            self.io.as_ref().unwrap().clone(),
+                            store,
+                            request,
+                            context,
+                            self.wake.clone(),
+                        )
+                    },
+                    |active| {
+                        active.poll_business(store, owner, cx).map(|result| {
+                            result.and_then(|()| {
+                                self.performed_publication |= active.performed_publication();
+                                self.refresh_proved_no_change = active.refresh_proved_no_change();
+                                if let Some(rows) = active.refresh_rows() {
+                                    let total = self
+                                        .refresh_rows
+                                        .unwrap_or(0)
+                                        .checked_add(rows)
+                                        .filter(|total| i64::try_from(*total).is_ok())
+                                        .ok_or_else(|| {
+                                            MvPhaseFailure::from(service(
+                                                "MV command count exceeds signed bigint",
+                                            ))
+                                        })?;
+                                    self.refresh_rows = Some(total);
+                                }
+                                Ok(())
+                            })
+                        })
+                    },
                 )
-                .reason()
-                {
-                    self.selected = Some(Err(crate::query::cancellation_error(reason).into()));
-                    self.retry.take();
-                    break;
-                }
-                let previous = self.retired.last().expect("retired original retry attempt");
-                if !previous.physical_exit_observed() || retry.delay.as_mut().poll(cx).is_pending()
-                {
-                    return Poll::Pending;
-                }
-                let retry = self.retry.take().unwrap();
-                if self
-                    .context_for_next
-                    .original_operation_control()
-                    .check_active()
-                    .is_err()
-                {
-                    self.selected = Some(Err(retry.failure));
-                    break;
-                }
-                self.steps.push_front(retry.request);
+                .is_pending()
+            {
+                return Poll::Pending;
             }
-            if self.active.is_none() {
-                let Some(request) = self.steps.pop_front() else {
-                    self.selected = Some(Ok(()));
-                    break;
-                };
-                match step::MvStepOriginal::new(
-                    self.input.clone(),
-                    self.io.as_ref().unwrap().clone(),
-                    self.store.as_ref().unwrap(),
-                    request,
-                    self.context_for_next.clone(),
-                    self.wake.clone(),
-                ) {
-                    Ok(step) => self.active = Some(step),
-                    Err(error) => {
-                        self.selected = Some(Err(error.into()));
-                        break;
-                    }
-                }
-            }
-            let polled = self.active.as_mut().unwrap().poll_business(
-                self.store.as_ref().unwrap(),
-                owner,
-                cx,
-            );
-            match polled {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(result) => {
-                    let active = self.active.take().unwrap();
-                    let result = result.and_then(|()| {
-                        self.performed_publication |= active.performed_publication();
-                        self.refresh_proved_no_change = active.refresh_proved_no_change();
-                        if let Some(rows) = active.refresh_rows() {
-                            let total = self
-                                .refresh_rows
-                                .unwrap_or(0)
-                                .checked_add(rows)
-                                .filter(|total| i64::try_from(*total).is_ok())
-                                .ok_or_else(|| {
-                                    MvPhaseFailure::from(service(
-                                        "MV command count exceeds signed bigint",
-                                    ))
-                                })?;
-                            self.refresh_rows = Some(total);
-                        }
-                        Ok(())
-                    });
-                    let request = result.as_ref().err().and_then(|failure| {
-                        use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
-                        (classify_refresh_execution_failure(&failure.service)
-                            == Class::TemporaryShortage)
-                            .then(|| active.strict_retry_request())
-                            .flatten()
-                    });
-                    self.retired.push(active);
-                    if let (Some(request), Err(failure)) = (request, &result) {
-                        self.retries = self.retries.saturating_add(1);
-                        let delay = self.input.product.strict_refresh_retry_delay(self.retries);
-                        let now = tokio::time::Instant::now();
-                        if let Some(wake_at) = now.checked_add(delay)
-                            && wake_at
-                                < tokio::time::Instant::from_std(self.context_for_next.deadline())
-                        {
-                            self.retry = Some(RefreshRetryWait {
-                                request,
-                                delay: Box::pin(tokio::time::sleep_until(wake_at)),
-                                failure: failure.clone(),
-                            });
-                            continue;
-                        }
-                    }
-                    match result {
-                        Err(error) => {
-                            self.selected = Some(Err(error));
-                            break;
-                        }
-                        Ok(()) => {
-                            self.retries = 0;
-                            self.context_for_next =
-                                self.context_for_next.clone().after_external_effect();
-                        }
-                    }
-                }
+            if self.sequence.selected.is_some() {
+                break;
             }
             // Earlier actual cleanup remains in retired; it is never used as
             // an admission condition for the next independent business step.
@@ -728,7 +695,7 @@ impl MvCommandOriginal {
         Poll::Ready(self.selected_value().expect("selected original MV result"))
     }
     fn poll_retired_progress(&mut self, cx: &mut Context<'_>) {
-        for original in &mut self.retired {
+        for original in &mut self.sequence.retired {
             if let Poll::Ready(Err(error)) = original.poll_closed(cx) {
                 self.health.get_or_insert(error);
             }
@@ -771,10 +738,10 @@ impl MvCommandOriginal {
             }
             Poll::Ready(Ok(())) => {}
         };
-        if let Some(active) = self.active.as_mut() {
+        if let Some(active) = self.sequence.active.as_mut() {
             receive(active.poll_closed(cx));
         }
-        for original in &mut self.retired {
+        for original in &mut self.sequence.retired {
             receive(original.poll_closed(cx));
         }
         if let Some(error) = failed {
@@ -785,10 +752,12 @@ impl MvCommandOriginal {
         // last possible domain request. Release the StateStore and MIO physical
         // resources independently, while retaining the original lease/custody.
         let physical_closed = self
+            .sequence
             .active
             .as_ref()
             .is_none_or(step::MvStepOriginal::physical_exit_observed)
             && self
+                .sequence
                 .retired
                 .iter()
                 .all(step::MvStepOriginal::physical_exit_observed);

@@ -16,26 +16,17 @@
 // under the License.
 
 use super::*;
-use crate::recovery::contract::{
-    RecoveryFixture, admission, at, backend_failure, roster as recovery_roster,
-};
+use crate::fixtures::attempt::backend_failure;
 use novarocks_coordination_types::{
     AttemptIssueSettlement, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
     QueryFailureReason,
 };
-use novarocks_execution_types::{
-    ParticipationRef, SafeDetail,
-    failure::{FailureClass, FailureProjection, FailureReason, domain},
-};
+use novarocks_execution_types::{ParticipationRef, SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::facts::AttemptFacts;
-use std::num::{NonZeroU16, NonZeroU64};
-
+use std::num::NonZeroU64;
 fn attempt(f: &Fixture, activation: AttemptActivationIdentity) -> AttemptFacts<'_> {
-    f.core
-        .facts()
-        .attempts()
-        .find(|a| a.activation == activation)
-        .unwrap()
+    assert_eq!(f.core.facts().attempt().activation, activation);
+    f.core.facts().attempt()
 }
 fn port(f: &mut Fixture, activation: AttemptActivationIdentity, body: AttemptToLogicalBody) {
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
@@ -163,13 +154,10 @@ fn finish_positive(
         attempt(f, activation).cleanup_path,
         Some(CleanupPath::ResolveThenFinish)
     );
-    let resolve = f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a, kind: ObligationKind::RunningWork }) if *a == activation));
+    let resolve = f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a,  }) if *a == activation));
     f.result(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
-            activation,
-            kind: ObligationKind::RunningWork,
-        }),
+        ActionResult::Governance(GovernanceFact::ObligationResolved { activation }),
     );
     assert!(!f.effects.iter().any(|e| matches!(e.body, LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(resolve.action);
@@ -217,43 +205,6 @@ fn established_completion() -> (Fixture, Vec<ParticipationRef>) {
     }
     (f, participants)
 }
-fn running_successor() -> (
-    RecoveryFixture,
-    AttemptActivationIdentity,
-    novarocks_coordination_types::ExecutionFailure,
-) {
-    let mut r = RecoveryFixture::new(LogicalOutputMode::CompletionOnly);
-    r.establish_initial(AttemptIssueSettlement::TransportOwned);
-    let original = backend_failure(
-        1,
-        "original predecessor failure retained during independent cleanup",
-    );
-    r.fail(activation(1), original.clone());
-    let (dispatch, _) = r.prepare(recovery_roster(2));
-    r.f.now = at(10);
-    let grants: Vec<_> = dispatch
-        .replacement
-        .iter()
-        .enumerate()
-        .map(|(i, p)| admission(*p, 30 + i as u8, 1000))
-        .collect();
-    r.qualify(&dispatch, grants.clone(), at(5));
-    let (b, _) = r.activate(&dispatch);
-    for (i, grant) in grants.iter().copied().enumerate() {
-        let issued = r.issue(b, grant.request.participation(), grant, 30 + i as u8);
-        r.settle(issued, AttemptIssueSettlement::TransportOwned)
-            .unwrap();
-        r.settle(
-            issued,
-            AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-        )
-        .unwrap();
-    }
-    assert_eq!(r.f.core.facts().current_activation(), Some(b));
-    assert_eq!(r.f.core.facts().conclusion(), None);
-    (r, b, original)
-}
-
 #[test]
 fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original_local_exit() {
     let (mut f, participants) = established_completion();
@@ -291,44 +242,6 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
     );
     assert!(f.core.facts().failure().is_none());
     assert!(f.core.facts().supervision_failure().is_none());
-}
-
-#[test]
-fn successful_successor_keeps_predecessor_abort_ack_residual_until_positive_and_local_exit() {
-    let (mut r, b, original) = running_successor();
-    let a = activation(1);
-    let held = take_aborts(&mut r.f, a);
-    assert_eq!(held.len(), 2);
-    worker_ack(&mut r.f, a, &held, AbortWorkerClosure::Aborting);
-    r.send_port(
-        b,
-        AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Completed),
-    );
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    assert!(r.f.core.facts().failure().is_none());
-    assert_eq!(attempt(&r.f, a).accepted_failure, Some(original.input()));
-    assert!(!attempt(&r.f, a).all_participations_closed);
-    assert!(!attempt(&r.f, a).cleanup_complete);
-    no_resolve_or_finish(&r.f, a);
-    no_stop_or_abort(&r.f, b);
-    // B can finish while A has only a Worker admission-closure receipt.
-    positive(&mut r.f, b, &recovery_roster(2));
-    finish_positive(&mut r.f, b, false);
-    assert!(!attempt(&r.f, a).all_participations_closed);
-    assert!(!attempt(&r.f, a).cleanup_complete);
-    no_resolve_or_finish(&r.f, a);
-    positive(&mut r.f, a, &recovery_roster(1));
-    finish_positive(&mut r.f, a, false);
-    assert_eq!(attempt(&r.f, a).accepted_failure, Some(original.input()));
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    assert!(r.f.core.facts().failure().is_none());
-    no_stop_or_abort(&r.f, b);
 }
 
 fn initial_worker_closure_still_requires_residual_proofs(
@@ -390,122 +303,42 @@ fn initial_gone_worker_receipt_preserves_residual_until_positive_and_actual_exit
 }
 
 #[test]
-fn g9b3_1089_predecessor_typed_abort_error_does_not_swallow_successor_cleanup() {
-    let (mut r, b, original) = running_successor();
+fn required_governance_failure_is_scope_fatal_and_cannot_fake_exit() {
+    let (mut f, participants) = established_completion();
     let a = activation(1);
-    let held = take_aborts(&mut r.f, a);
-    assert_eq!(held.len(), 2);
-    let (action, request) = held[0];
-    // The same issued action first settled Unknown. A conflicting Unsent
-    // verdict returns the original WrongState error, not a Worker-stop proof.
-    r.send_port(
-        a,
-        AttemptToLogicalBody::AbortSettlement {
-            abort_action: action,
-            participation: request.participation(),
-            operation_id: request.envelope().operation_id(),
-            settlement: AbortIssueSettlement::TransportUnknown,
-        },
-    );
-    assert_eq!(r.f.core.facts().conclusion(), None);
-    r.send_port(
-        a,
-        AttemptToLogicalBody::AbortSettlement {
-            abort_action: action,
-            participation: request.participation(),
-            operation_id: request.envelope().operation_id(),
-            settlement: AbortIssueSettlement::DefinitelyUnsent,
-        },
-    );
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Failed)
-    );
-    let error = r.f.core.facts().failure().unwrap().clone();
-    let input = error.execution_failure().unwrap();
-    assert_eq!(input.fact().class(), FailureClass::Control);
-    assert_eq!(
-        input.fact().reason(),
-        FailureReason::new(domain::QUERY, NonZeroU16::new(85).unwrap())
-    );
-    assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
-    assert_eq!(
-        input.detail().as_str(),
-        "logical execution cleanup protocol failed"
-    );
-    assert!(r.f.core.facts().supervision_failure().is_none());
-    assert_eq!(
-        r.f.core
-            .facts()
-            .participation(a, request.participation())
-            .unwrap()
-            .abort_issue_state,
-        Some(AbortParticipationIssueState::TransportUnknown)
-    );
-    assert_eq!(attempt(&r.f, a).accepted_failure, Some(original.input()));
-    assert!(!attempt(&r.f, a).all_participations_closed);
-    no_resolve_or_finish(&r.f, a);
-    let b_aborts = take_aborts(&mut r.f, b);
-    assert_eq!(
-        b_aborts.len(),
-        2,
-        "the earlier predecessor error cannot swallow B's cleanup turn"
-    );
-    worker_ack(&mut r.f, b, &b_aborts, AbortWorkerClosure::TerminalRetained);
-    assert!(!attempt(&r.f, b).all_participations_closed);
-    no_resolve_or_finish(&r.f, b);
-    positive(&mut r.f, b, &recovery_roster(2));
-    finish_positive(&mut r.f, b, false);
-    assert!(!attempt(&r.f, a).cleanup_complete);
-    assert!(!attempt(&r.f, a).all_participations_closed);
-    no_resolve_or_finish(&r.f, a);
-    assert_eq!(r.f.core.facts().failure(), Some(&error));
-    assert_eq!(attempt(&r.f, a).accepted_failure, Some(original.input()));
-    assert!(r.f.core.facts().supervision_failure().is_none());
-}
-
-#[test]
-fn original_required_governance_failure_is_scope_fatal_and_cannot_fake_either_attempt_exit() {
-    let (mut r, b, original) = running_successor();
-    let a = activation(1);
-    r.send_port(
-        b,
-        AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Completed),
-    );
-    positive(&mut r.f, a, &recovery_roster(1));
-    let resolve = r.f.take(|body| matches!(body, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation, .. }) if *activation == a));
+    f.port(AttemptToLogicalBody::AttemptTerminal(
+        AttemptTerminal::Completed,
+    ));
+    positive(&mut f, a, &participants);
+    let resolve = f.take(|body| matches!(body, LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation, .. }) if *activation == a));
     let raw = QueryExecutionError::from_execution(ExecutionFailureInput::new(
         QueryFailureReason::PreparationProtocol.failure_fact(),
         SafeDetail::truncating("original required obligation settlement failed"),
         ExecutionFailureSite::Coordinator,
     ));
-    r.f.result(
+    f.result(
         resolve.action,
         ActionResult::Governance(GovernanceFact::Failed(raw.clone())),
     );
-    r.f.exit(resolve.action);
-    assert_eq!(r.f.core.facts().supervision_failure(), Some(&raw));
-    assert_eq!(attempt(&r.f, a).cleanup_failure, Some(&raw));
+    f.exit(resolve.action);
+    assert_eq!(f.core.facts().supervision_failure(), Some(&raw));
+    assert_eq!(attempt(&f, a).cleanup_failure, Some(&raw));
     assert!(
-        r.f.effects.iter().any(
+        f.effects.iter().any(
             |e| matches!(&e.body, LogicalEffectBody::SupervisionFailed(error) if error == &raw)
         )
     );
-    positive(&mut r.f, b, &recovery_roster(2));
-    local_exit(&mut r.f, a);
-    local_exit(&mut r.f, b);
-    r.f.send(LogicalInput::Timer);
+    local_exit(&mut f, a);
+    f.send(LogicalInput::Timer);
     // Inputs may retain positive observations, but the broken obligation does
     // not authorize any new cleanup/retirement or manufacture an action exit.
-    assert!(!attempt(&r.f, a).cleanup_complete);
-    assert!(!attempt(&r.f, b).cleanup_complete);
-    no_resolve_or_finish(&r.f, b);
-    assert!(!r.f.core.facts().protocol_join_ready());
-    assert_eq!(attempt(&r.f, a).accepted_failure, Some(original.input()));
+    assert!(!attempt(&f, a).cleanup_complete);
+    no_resolve_or_finish(&f, a);
+    assert!(!f.core.facts().protocol_join_ready());
     assert_eq!(
-        r.f.core.facts().conclusion(),
+        f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(r.f.core.facts().failure().is_none());
-    assert_eq!(r.f.core.facts().supervision_failure(), Some(&raw));
+    assert!(f.core.facts().failure().is_none());
+    assert_eq!(f.core.facts().supervision_failure(), Some(&raw));
 }

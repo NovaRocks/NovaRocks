@@ -316,7 +316,7 @@ struct PendingPacket {
 
 /// Consumes actual Core permission effects. Queue-slot ownership precedes the
 /// first visibility request, while later packets reuse that activation grant.
-/// No receipt or external statement latch decides LP recovery or logical success.
+/// No receipt or external statement latch decides logical success.
 pub(crate) struct ResultPort {
     seed: Seed,
     tick: u64,
@@ -454,7 +454,6 @@ impl ResultPort {
             let token = f.relay(RelayRequest::DeliveryFailed(FailureReport {
                 error,
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             }));
             self.reply(f, token, |r| matches!(r, RelayResponse::Applied));
         }
@@ -642,7 +641,6 @@ impl ResultPort {
                 failure: FailureReport {
                     error,
                     original_attempt_failure: None,
-                    pre_ready_replacement: None,
                 },
                 all_deliveries_settled: true,
             },

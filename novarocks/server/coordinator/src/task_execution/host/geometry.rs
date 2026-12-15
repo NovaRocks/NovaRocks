@@ -144,9 +144,8 @@ impl AttemptHostGeometry {
         // Control is one Abort per participant plus root, Stop and BeginConvergence.
         let control = participants.get().checked_add(3).ok_or(OVERFLOW)?;
         // Ordinary is one read-progress role per participant plus membership,
-        // capacity and the original LP permission-change notification. Split
-        // also owns its independent delivery and profile.
-        let ordinary = sum([participants.get(), 3, split_ordinary]).ok_or(OVERFLOW)?;
+        // capacity, and the independent split delivery and profile when enabled.
+        let ordinary = sum([participants.get(), 2, split_ordinary]).ok_or(OVERFLOW)?;
         // CR owns one Timer occurrence. Its builtin IsolateScope failure
         // input and batch are funded independently by supervised registration.
         let mut mailbox = [0; InputClass::ALL.len()];
@@ -324,11 +323,11 @@ mod tests {
 
         assert_eq!(geometry.admission_results, [96, 60]);
         assert_eq!(geometry.send_results, [96, 60]);
-        assert_eq!(geometry.transport_joins, 331);
-        // 662 causal positions, 3612 send reports, 7 standing, 3 split callbacks.
-        assert_eq!(geometry.sources.mailbox, [4284, 6, 8, 1]);
+        assert_eq!(geometry.transport_joins, 330);
+        // 660 causal positions, 3612 send reports, 7 standing, 3 split callbacks.
+        assert_eq!(geometry.sources.mailbox, [4282, 6, 7, 1]);
         let config = geometry.config_with_core_floor(1).unwrap();
-        assert_eq!(config.max_batches, 4299);
+        assert_eq!(config.max_batches, 4296);
         assert_eq!(config.max_step_work, 261);
         assert_eq!(config.turn_budget, 1048);
         assert_eq!(config.max_effects_per_step, OUTPUT_UNITS);
@@ -365,8 +364,8 @@ mod tests {
         let second = geometry(2).unwrap();
         assert_eq!(first.admission_results, [6, 40]);
         assert_eq!(first.send_results, [6, 40]);
-        assert_eq!(first.transport_joins, 102);
-        assert_eq!(first.sources.mailbox, [354, 5, 5, 1]);
+        assert_eq!(first.transport_joins, 101);
+        assert_eq!(first.sources.mailbox, [352, 5, 4, 1]);
         assert!(first.sources.membership.0 < second.sources.actor.0);
         assert!(geometry(u64::MAX).is_err());
     }

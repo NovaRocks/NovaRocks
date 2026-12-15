@@ -30,30 +30,12 @@ impl LogicalExecutionCore {
                     BackendAction::Activate(*activation)
                 }
                 BackendEffect::RunAttempt { activation } => BackendAction::Run(*activation),
-                BackendEffect::PrepareSuccessor { replacement, .. } => {
-                    BackendAction::Prepare(*replacement)
-                }
-                BackendEffect::DispatchQualification { identity, .. } => {
-                    BackendAction::Qualify(*identity)
-                }
-                BackendEffect::ActivateReservation { identity, .. } => {
-                    BackendAction::ActivateReservation(*identity)
-                }
-                BackendEffect::CancelQualification { identity, .. } => {
-                    BackendAction::CancelQualification(*identity)
-                }
-                BackendEffect::AbandonReservation { identity } => {
-                    BackendAction::AbandonReservation(*identity)
-                }
                 BackendEffect::SealRootRead { activation, .. } => {
                     BackendAction::SealRead(*activation)
                 }
                 BackendEffect::FinishResources { activation }
                 | BackendEffect::AbandonResources { activation } => {
                     BackendAction::Resources(*activation)
-                }
-                BackendEffect::ConvergeDormant { execution, .. } => {
-                    BackendAction::Dormant(*execution)
                 }
                 BackendEffect::RecordTerminalCut { .. } => BackendAction::RecordCut,
                 BackendEffect::RecordStreamingSuccess { .. } => BackendAction::RecordSuccess,
@@ -83,14 +65,14 @@ impl LogicalExecutionCore {
                 | RelayEffect::Reply { activation, .. } => *activation,
             }),
             LogicalEffectBody::Governance(effect) => ActionTag::Governance(match effect {
-                GovernanceEffect::RegisterObligation { activation, kind } => {
-                    GovernanceAction::Register(*activation, *kind)
+                GovernanceEffect::RegisterObligation { activation } => {
+                    GovernanceAction::Register(*activation)
                 }
-                GovernanceEffect::ResolveObligation { activation, kind } => {
-                    GovernanceAction::Resolve(*activation, *kind)
+                GovernanceEffect::ResolveObligation { activation } => {
+                    GovernanceAction::Resolve(*activation)
                 }
-                GovernanceEffect::EndRemoteTracking { activation, kind } => {
-                    GovernanceAction::EndTracking(*activation, *kind)
+                GovernanceEffect::EndRemoteTracking { activation } => {
+                    GovernanceAction::EndTracking(*activation)
                 }
                 GovernanceEffect::ReleaseExecutionStage => GovernanceAction::ReleaseStage,
                 GovernanceEffect::RequestShutdownCancellation
@@ -202,7 +184,7 @@ impl LogicalExecutionCore {
         let activation = match tag {
             ActionTag::Backend(BackendAction::Resources(a)) => Some(a),
             ActionTag::Governance(
-                GovernanceAction::Resolve(a, _) | GovernanceAction::EndTracking(a, _),
+                GovernanceAction::Resolve(a) | GovernanceAction::EndTracking(a),
             ) => Some(a),
             _ => None,
         };
@@ -223,17 +205,8 @@ impl LogicalExecutionCore {
             .actions
             .get(&action)
             .is_some_and(|a| a.exited && a.result_received)
-            && let Some(Action {
-                tag: ActionTag::Backend(BackendAction::AbandonReservation(identity)),
-                ..
-            }) = self.actions.remove(&action)
-            && let Some(q) = self
-                .recovery
-                .as_mut()
-                .filter(|r| r.identity == Some(identity))
-                .and_then(|r| r.qualification.as_mut())
         {
-            q.close();
+            self.actions.remove(&action);
         }
     }
 
@@ -245,31 +218,31 @@ impl LogicalExecutionCore {
     ) -> Result<(), CoreFault> {
         match (kind, fact) {
             (
-                GovernanceAction::Register(expected, expected_kind),
-                GovernanceFact::ObligationRegistered { activation, kind },
+                GovernanceAction::Register(expected),
+                GovernanceFact::ObligationRegistered { activation },
             ) => {
-                if expected != activation || expected_kind != kind {
+                if expected != activation {
                     return Err(CoreFault::ForeignActivation);
                 }
                 self.attempt_mut(activation)?
                     .convergence
-                    .observe_obligation_registered(kind)
+                    .observe_obligation_registered()
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             (
-                GovernanceAction::Resolve(expected, expected_kind),
-                GovernanceFact::ObligationResolved { activation, kind },
+                GovernanceAction::Resolve(expected),
+                GovernanceFact::ObligationResolved { activation },
             )
             | (
-                GovernanceAction::EndTracking(expected, expected_kind),
-                GovernanceFact::RemoteTrackingEnded { activation, kind },
+                GovernanceAction::EndTracking(expected),
+                GovernanceFact::RemoteTrackingEnded { activation },
             ) => {
-                if expected != activation || expected_kind != kind {
+                if expected != activation {
                     return Err(CoreFault::ForeignActivation);
                 }
                 self.attempt_mut(activation)?
                     .convergence
-                    .observe_governance_result(action, kind, Ok(()))
+                    .observe_governance_result(action, Ok(()))
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             (GovernanceAction::ReleaseStage, GovernanceFact::StageReleased) => {
@@ -281,17 +254,16 @@ impl LogicalExecutionCore {
             (GovernanceAction::Cancel, GovernanceFact::CancellationRequested) => {}
             (kind, GovernanceFact::Failed(error)) => {
                 match kind {
-                    GovernanceAction::Resolve(a, k) | GovernanceAction::EndTracking(a, k) => {
-                        let _retained = self.attempt_mut(a)?.convergence.observe_governance_result(
-                            action,
-                            k,
-                            Err(error.clone()),
-                        );
+                    GovernanceAction::Resolve(a) | GovernanceAction::EndTracking(a) => {
+                        let _retained = self
+                            .attempt_mut(a)?
+                            .convergence
+                            .observe_governance_result(action, Err(error.clone()));
                     }
-                    GovernanceAction::Register(a, k) => self
+                    GovernanceAction::Register(a) => self
                         .attempt_mut(a)?
                         .convergence
-                        .observe_obligation_not_created(k)
+                        .observe_obligation_not_created()
                         .map_err(|_| CoreFault::UnexpectedInput)?,
                     _ => {}
                 }

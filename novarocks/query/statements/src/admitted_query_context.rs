@@ -1459,14 +1459,10 @@ mod tests {
         drop(window);
     }
 
-    /// Load-bearing for the sealed-description rebind: a replacement round
-    /// reuses the first round's plan, so the count that shaped that plan must
-    /// not be re-derived from the new topology. `effective_backend_count` is
-    /// not a mere cost hint -- it gates BroadcastJoin feasibility, so a
-    /// re-derived value can flip a join to shuffle and invalidate the very
-    /// description the retry is rebinding.
+    /// Topology changes after admission cannot alter broadcast feasibility
+    /// or the session properties that shaped the statement.
     #[test]
-    fn statement_admission_freezes_first_topology_count_across_later_rounds() {
+    fn statement_admission_freezes_backend_count_across_topology_changes() {
         let first = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),

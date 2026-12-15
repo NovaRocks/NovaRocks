@@ -482,7 +482,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     target: MvTarget,
     full_sources: bool,
     session_properties: Option<&SessionPropertyInputs>,
-    expected_replay: Option<&crate::mv::domain::refresh::pending_fence::PendingFence>,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     let iceberg_target =
@@ -534,7 +533,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             ));
         }
 
-        if expected_replay.is_some() || (!stmt.is_explicit_rebuild() && has_active_obligation) {
+        if !stmt.is_explicit_rebuild() && has_active_obligation {
             return Err(RefreshError::user(
                 "Materialized view definition or storage layout changed with an active publication obligation; explicitly rebuild the materialized view",
             ));
@@ -555,13 +554,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     )?;
     let strict_recovery =
         aggregate_state.is_none() && observed_current.eligibility().strict_recovery_required;
-    if let Some(expected) = expected_replay
-        && (!strict_recovery || !expected.is_present(&observed_current.view))
-    {
-        return Err(RefreshError::user(
-            "MV strict retry no longer has its original Pending",
-        ));
-    }
     let unattributed_full = observed_current.requires_unattributed_full_refresh()
         && !(aggregate_state.is_some() && observed_current.is_before_first_view_publication());
     let explicit_rebuild = stmt.is_explicit_rebuild();
@@ -668,14 +660,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             connector_context,
         )
         .await?;
-        if expected_replay.is_some_and(|expected| {
-            expected.publication() != proof.fence.publication()
-                || expected.evidence() != proof.fence.evidence()
-        }) {
-            return Err(RefreshError::user(
-                "MV strict retry selected a different verification obligation",
-            ));
-        }
         let RefreshBindingObservation::Complete(candidate) =
             prepare_refresh_binding_candidate_with_replay(
                 io,

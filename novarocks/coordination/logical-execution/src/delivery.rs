@@ -19,7 +19,6 @@
 //! with the original consumer and visibility owners.
 
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_types::QueryId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeliveryPhase {
@@ -32,18 +31,13 @@ pub(crate) enum DeliveryPhase {
 pub(crate) enum DeliveryGateError {
     ForeignAttempt,
     NoEligibleAttempt,
-    StaleEligibility,
     AlreadyVisible,
     AlreadyEnded,
-    EligibilityExhausted,
 }
 
 /// Ordinary state, not a movable grant. Only the logical core mutates it.
 #[derive(Debug)]
 pub(crate) struct DeliveryGate {
-    query: QueryId,
-    actor_instance: u64,
-    generation: u64,
     current: Option<AttemptActivationIdentity>,
     visible_to: Option<AttemptActivationIdentity>,
     phase: DeliveryPhase,
@@ -52,9 +46,6 @@ pub(crate) struct DeliveryGate {
 impl DeliveryGate {
     pub(crate) const fn new(initial: AttemptActivationIdentity) -> Self {
         Self {
-            query: initial.execution().query_id(),
-            actor_instance: initial.actor().get(),
-            generation: initial.generation(),
             current: Some(initial),
             visible_to: None,
             phase: DeliveryPhase::BeforeVisibility,
@@ -64,11 +55,6 @@ impl DeliveryGate {
     #[cfg(test)]
     pub(crate) const fn phase(&self) -> DeliveryPhase {
         self.phase
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn generation(&self) -> u64 {
-        self.generation
     }
 
     pub(crate) const fn current(&self) -> Option<AttemptActivationIdentity> {
@@ -99,44 +85,6 @@ impl DeliveryGate {
         }
         self.visible_to = Some(activation);
         self.phase = DeliveryPhase::Visible;
-        Ok(())
-    }
-
-    pub(crate) fn revoke_for_replacement(
-        &mut self,
-        activation: AttemptActivationIdentity,
-    ) -> Result<u64, DeliveryGateError> {
-        self.require_current(activation)?;
-        if self.output_visible() {
-            return Err(DeliveryGateError::AlreadyVisible);
-        }
-        if self.phase == DeliveryPhase::Ended {
-            return Err(DeliveryGateError::AlreadyEnded);
-        }
-        let next = self
-            .generation
-            .checked_add(1)
-            .ok_or(DeliveryGateError::EligibilityExhausted)?;
-        self.generation = next;
-        self.current = None;
-        Ok(next)
-    }
-
-    pub(crate) fn activate(
-        &mut self,
-        activation: AttemptActivationIdentity,
-    ) -> Result<(), DeliveryGateError> {
-        if self.phase == DeliveryPhase::Ended || self.output_visible() {
-            return Err(DeliveryGateError::AlreadyEnded);
-        }
-        if self.current.is_some()
-            || activation.actor().get() != self.actor_instance
-            || activation.execution().query_id() != self.query
-            || activation.generation() != self.generation
-        {
-            return Err(DeliveryGateError::StaleEligibility);
-        }
-        self.current = Some(activation);
         Ok(())
     }
 

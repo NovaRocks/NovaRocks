@@ -335,10 +335,6 @@ fn backend_contract_wrappers_keep_original_fact_and_safe_detail() {
             assert_eq!(input.detail(), &source.safe_detail());
             assert_eq!(input.site(), ExecutionFailureSite::Coordinator);
             assert_eq!(
-                input.topology_requirement(),
-                crate::api::AttemptTopologyRequirement::LiveSnapshot
-            );
-            assert_eq!(
                 input.user_error().phase(),
                 novarocks_user_error::ErrorPhase::Execution
             );

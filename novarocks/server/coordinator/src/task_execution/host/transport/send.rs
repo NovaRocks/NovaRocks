@@ -68,7 +68,6 @@ pub(crate) struct BoundSend {
     pub(super) reports: SendReports,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) lifecycle: Option<LifecycleStarts>,
-    pub(super) deadline: Option<tokio::time::Instant>,
     pub(crate) original_captures: Box<dyn Any + Send>,
 }
 pub(crate) struct SendJob {
@@ -289,7 +288,6 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         reports,
         clock,
         lifecycle,
-        deadline,
         original_captures,
     } = *bound;
 
@@ -298,8 +296,7 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         .first()
         .expect("Source binds a nonempty exact original batch");
     let method = first.method();
-    let request_end = tokio::time::Instant::now() + first.backend_run_key().1;
-    let deadline = Some(deadline.map_or(request_end, |limit| limit.min(request_end)));
+    let deadline = Some(tokio::time::Instant::now() + first.backend_run_key().1);
     assert_eq!(resolved.operations.len(), resolved.queued_inputs.len());
     assert_eq!(resolved.operations.len(), resolved.keys.len());
     let parent = queue.parent_reservation();

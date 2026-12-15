@@ -67,16 +67,11 @@ fn pending() -> RemoteProgress {
         ..positive()
     }
 }
-fn record(relay: bool, resources: bool, kinds: ObligationPresence) -> ConvergenceRecord {
-    let mut r = ConvergenceRecord::new(activation(), relay, resources, kinds);
+fn record(relay: bool, resources: bool, running_work: bool) -> ConvergenceRecord {
+    let mut r = ConvergenceRecord::new(activation(), relay, resources, running_work);
     r.begin(AttemptConvergenceMode::Normal, time(100));
-    if kinds.running_work {
-        r.observe_obligation_registered(ObligationKind::RunningWork)
-            .unwrap();
-    }
-    if kinds.retired_attempt {
-        r.observe_obligation_registered(ObligationKind::RetiredAttempt)
-            .unwrap();
+    if running_work {
+        r.observe_obligation_registered().unwrap();
     }
     r
 }
@@ -91,28 +86,19 @@ fn issued(r: &mut ConvergenceRecord, now: u64, remote: RemoteProgress, id: u64) 
     assert_eq!(d.action, action(id));
     d.intent
 }
-fn gov(r: &mut ConvergenceRecord, id: u64, kind: ObligationKind) {
-    r.observe_governance_result(action(id), kind, Ok(()))
-        .unwrap();
+fn gov(r: &mut ConvergenceRecord, id: u64) {
+    r.observe_governance_result(action(id), Ok(())).unwrap();
     r.observe_action_exit(action(id)).unwrap();
 }
 
 #[test]
 fn positive_resource_closure_resolves_before_finish_and_waits_for_real_exit() {
-    let mut r = record(
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = record(false, true, true);
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
-        CleanupIntent::ResolveObligation(ObligationKind::RunningWork)
+        CleanupIntent::ResolveObligation
     );
-    r.observe_governance_result(action(1), ObligationKind::RunningWork, Ok(()))
-        .unwrap();
+    r.observe_governance_result(action(1), Ok(())).unwrap();
     assert_eq!(poll(&mut r, 0, positive(), 2), CleanupPoll::Idle);
     assert!(!r.cleanup_complete(positive()));
     r.observe_action_exit(action(1)).unwrap();
@@ -129,21 +115,14 @@ fn positive_resource_closure_resolves_before_finish_and_waits_for_real_exit() {
 
 #[test]
 fn tracking_end_waits_for_original_deadline_and_abandons_instead_of_finishing() {
-    let mut r = record(
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = record(false, true, true);
     assert_eq!(poll(&mut r, 99, unknown(), 1), CleanupPoll::Idle);
     assert_eq!(r.selected_path(), None);
     assert_eq!(
         issued(&mut r, 100, unknown(), 1),
-        CleanupIntent::EndRemoteTracking(ObligationKind::RunningWork)
+        CleanupIntent::EndRemoteTracking
     );
-    gov(&mut r, 1, ObligationKind::RunningWork);
+    gov(&mut r, 1);
     assert_eq!(
         issued(&mut r, 100, unknown(), 2),
         CleanupIntent::AbandonResources
@@ -157,14 +136,7 @@ fn tracking_end_waits_for_original_deadline_and_abandons_instead_of_finishing() 
 
 #[test]
 fn worker_closure_alone_never_authorizes_resolution_or_retirement() {
-    let mut r = record(
-        false,
-        false,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = record(false, false, true);
     r.observe_attempt_local_exit();
     assert_eq!(poll(&mut r, 1000, pending(), 1), CleanupPoll::Idle);
     assert!(!r.cleanup_complete(pending()));
@@ -173,7 +145,7 @@ fn worker_closure_alone_never_authorizes_resolution_or_retirement() {
 
 #[test]
 fn relay_stopped_unsettled_and_actual_local_exit_are_independent() {
-    let mut r = record(true, false, ObligationPresence::default());
+    let mut r = record(true, false, false);
     assert_eq!(poll(&mut r, 0, positive(), 1), CleanupPoll::Idle);
     r.observe_relay_stopped(false);
     assert!(!r.cleanup_complete(positive()));
@@ -186,83 +158,28 @@ fn relay_stopped_unsettled_and_actual_local_exit_are_independent() {
 }
 
 #[test]
-fn original_two_obligation_kinds_settle_independently_before_resources() {
-    let mut r = record(
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: true,
-        },
-    );
-    assert_eq!(
-        issued(&mut r, 0, positive(), 1),
-        CleanupIntent::ResolveObligation(ObligationKind::RunningWork)
-    );
-    assert_eq!(
-        issued(&mut r, 0, positive(), 2),
-        CleanupIntent::ResolveObligation(ObligationKind::RetiredAttempt)
-    );
-    gov(&mut r, 2, ObligationKind::RetiredAttempt);
-    assert_eq!(poll(&mut r, 0, positive(), 3), CleanupPoll::Idle);
-    assert_eq!(
-        r.observe_governance_result(action(1), ObligationKind::RetiredAttempt, Ok(())),
-        Err(ConvergenceError::UnknownAction)
-    );
-    gov(&mut r, 1, ObligationKind::RunningWork);
-    assert_eq!(
-        issued(&mut r, 0, positive(), 3),
-        CleanupIntent::FinishResources
-    );
-}
-
-#[test]
 fn awaiting_registration_is_not_an_absent_original_obligation() {
-    let mut r = ConvergenceRecord::new(
-        activation(),
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = ConvergenceRecord::new(activation(), false, true, true);
     r.begin(AttemptConvergenceMode::Cleanup, time(100));
     assert_eq!(poll(&mut r, 0, positive(), 1), CleanupPoll::Idle);
     assert!(!r.cleanup_complete(positive()));
-    assert_eq!(
-        r.observe_obligation_registered(ObligationKind::RetiredAttempt),
-        Err(ConvergenceError::UnexpectedObligation)
-    );
-    r.observe_obligation_registered(ObligationKind::RunningWork)
-        .unwrap();
+    r.observe_obligation_registered().unwrap();
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
-        CleanupIntent::ResolveObligation(ObligationKind::RunningWork)
+        CleanupIntent::ResolveObligation
     );
 }
 
 #[test]
 fn settlement_failure_preserves_original_typed_error_and_prevents_finish_or_retirement() {
-    let mut r = record(
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = record(false, true, true);
     issued(&mut r, 0, positive(), 1);
     let original = QueryExecutionError::new(
         QueryExecutionErrorKind::Failed,
         "original responsibility refusal",
     );
     assert_eq!(
-        r.observe_governance_result(
-            action(1),
-            ObligationKind::RunningWork,
-            Err(original.clone())
-        ),
+        r.observe_governance_result(action(1), Err(original.clone())),
         Err(ConvergenceError::ResponsibilitySettlementFailed)
     );
     r.observe_action_exit(action(1)).unwrap();
@@ -277,7 +194,7 @@ fn settlement_failure_preserves_original_typed_error_and_prevents_finish_or_reti
 
 #[test]
 fn actual_exit_before_result_does_not_fabricate_success_or_replay_cleanup() {
-    let mut r = record(false, true, ObligationPresence::default());
+    let mut r = record(false, true, false);
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
         CleanupIntent::FinishResources
@@ -305,16 +222,9 @@ fn actual_exit_before_result_does_not_fabricate_success_or_replay_cleanup() {
 
 #[test]
 fn late_positive_remote_facts_do_not_rewrite_an_already_selected_unknown_path() {
-    let mut r = record(
-        false,
-        true,
-        ObligationPresence {
-            running_work: true,
-            retired_attempt: false,
-        },
-    );
+    let mut r = record(false, true, true);
     issued(&mut r, 100, unknown(), 1);
-    gov(&mut r, 1, ObligationKind::RunningWork);
+    gov(&mut r, 1);
     assert_eq!(
         issued(&mut r, 101, positive(), 2),
         CleanupIntent::AbandonResources
@@ -324,7 +234,7 @@ fn late_positive_remote_facts_do_not_rewrite_an_already_selected_unknown_path() 
 
 #[test]
 fn deadline_only_shortens_and_cleanup_mode_never_reopens_normal() {
-    let mut r = record(false, false, ObligationPresence::default());
+    let mut r = record(false, false, false);
     r.begin(AttemptConvergenceMode::Cleanup, time(50));
     r.begin(AttemptConvergenceMode::Normal, time(500));
     assert_eq!(r.remote_deadline(), Some(time(50)));
@@ -336,7 +246,7 @@ fn deadline_only_shortens_and_cleanup_mode_never_reopens_normal() {
 
 #[test]
 fn exhausted_step_budget_retains_the_real_cleanup_continuation() {
-    let mut r = record(false, true, ObligationPresence::default());
+    let mut r = record(false, true, false);
     assert_eq!(
         r.poll_cleanup(time(0), positive(), action(1), &mut Budget(0))
             .unwrap(),
@@ -355,7 +265,7 @@ fn exhausted_step_budget_retains_the_real_cleanup_continuation() {
 
 #[test]
 fn no_declared_relay_does_not_excuse_original_attempt_host_exit() {
-    let mut r = record(false, false, ObligationPresence::default());
+    let mut r = record(false, false, false);
     assert_eq!(poll(&mut r, 0, positive(), 1), CleanupPoll::Idle);
     assert!(!r.cleanup_complete(positive()));
     r.observe_attempt_local_exit();

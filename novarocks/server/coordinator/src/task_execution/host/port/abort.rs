@@ -27,10 +27,7 @@ use crate::{
         intent::{AckPayload, OperationAcknowledgement},
     },
 };
-use novarocks_attempt::{
-    input::AttemptInput,
-    port_projection::{AbortReceiptFact, abort_worker_closure},
-};
+use novarocks_attempt::{input::AttemptInput, port_projection::AbortReceiptFact};
 use novarocks_control_runtime::actor_turn::{
     ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket, StandingInputObligation,
 };
@@ -41,7 +38,7 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::{OperationKind, ParticipationRef, TaskOperationId};
 use novarocks_logical_execution::effect::LogicalEffectBody;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     ops::Bound::{Excluded, Unbounded},
     sync::{
@@ -49,49 +46,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::sync::watch;
-
-/// Same original table and epoch read by failed-participation isolation.
-/// Membership loss and RPC delivery never write this positive Worker fact.
-#[derive(Clone)]
-pub(crate) struct ClosedParticipations {
-    rows: Arc<Mutex<BTreeSet<ParticipationRef>>>,
-    epoch: watch::Sender<u64>,
-}
-impl ClosedParticipations {
-    pub(crate) fn new() -> Self {
-        let (epoch, _) = watch::channel(0);
-        Self::from_original(Arc::new(Mutex::new(BTreeSet::new())), epoch)
-    }
-    pub(crate) fn from_original(
-        rows: Arc<Mutex<BTreeSet<ParticipationRef>>>,
-        epoch: watch::Sender<u64>,
-    ) -> Self {
-        Self { rows, epoch }
-    }
-    pub(crate) fn same_original(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.rows, &other.rows) && self.epoch.same_channel(&other.epoch)
-    }
-    pub(crate) fn rows(&self) -> Arc<Mutex<BTreeSet<ParticipationRef>>> {
-        self.rows.clone()
-    }
-    pub(crate) fn epoch(&self) -> watch::Sender<u64> {
-        self.epoch.clone()
-    }
-    #[cfg(test)]
-    pub(crate) fn contains(&self, participation: ParticipationRef) -> bool {
-        self.rows.lock().unwrap().contains(&participation)
-    }
-    fn record_worker_closed(&self, participation: ParticipationRef) {
-        if self.rows.lock().unwrap().insert(participation) {
-            self.epoch.send_modify(|epoch| {
-                *epoch = epoch
-                    .checked_add(1)
-                    .expect("original closed-participation epoch exhausted")
-            });
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AbortPortError {
     Closed,
@@ -398,19 +352,13 @@ pub(crate) struct AbortReceiptSlot {
     key: SendKey,
     participation: ParticipationRef,
     original: OnceLock<OperationAcknowledgement>,
-    closed: ClosedParticipations,
 }
 impl AbortReceiptSlot {
-    pub(crate) fn new(
-        key: SendKey,
-        participation: ParticipationRef,
-        closed: ClosedParticipations,
-    ) -> Self {
+    pub(crate) fn new(key: SendKey, participation: ParticipationRef) -> Self {
         Self {
             key,
             participation,
             original: OnceLock::new(),
-            closed,
         }
     }
     #[cfg(test)]
@@ -427,15 +375,10 @@ impl AbortReceiptSlot {
         if original.kind() != OperationKind::AbortParticipation {
             return Err(AbortReceiptError::WrongKind);
         }
-        if let Some(outcome) = original.worker_outcome() {
+        if original.worker_outcome().is_some() {
             self.original
                 .set(original.clone())
                 .map_err(|_| AbortReceiptError::DuplicateReceipt)?;
-            if let AckPayload::Participation(receipt) = original.payload()
-                && abort_worker_closure(self.participation, outcome, receipt).is_ok()
-            {
-                self.closed.record_worker_closed(self.participation);
-            }
         }
         Ok(())
     }

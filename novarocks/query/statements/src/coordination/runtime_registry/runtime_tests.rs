@@ -23,13 +23,13 @@ use crate::api::logical_runtime::{
     LogicalFactSource, LogicalFuture, LogicalSourceClosed, LogicalSourceRefusal,
 };
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
+    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant,
 };
 use novarocks_execution_types::AttemptId;
 use novarocks_logical_execution::{LogicalSourceId, cancel::LogicalCancellationReason, start::*};
 use std::{
     future::Future,
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     task::{Context, Poll},
     time::Duration,
 };
@@ -175,7 +175,6 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
         identity: execution().query_id(),
         actor_instance: actor,
         policy: LogicalPolicy {
-            recovery: RecoveryMode::NoRecovery,
             effect: ExecutionEffect::None,
             output: LogicalOutputMode::CompletionOnly,
             finish: LogicalFinishBoundary::TaskCompletion,
@@ -184,8 +183,6 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
             internal_plan: None,
         },
         budgets: LogicalBudgets {
-            max_attempts: NonZeroU32::new(1).unwrap(),
-            replacement_reservation_valid_for: None,
             remote_cleanup_timeout: Duration::from_secs(1),
             admission_issues_per_participation: NonZeroUsize::new(1).unwrap(),
             establish_per_participation: NonZeroUsize::new(1).unwrap(),

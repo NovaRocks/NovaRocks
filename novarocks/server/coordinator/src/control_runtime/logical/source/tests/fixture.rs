@@ -43,7 +43,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, ExecutionEffect, IdSeed,
-    MonotonicInstant, OperationIds, QueryExecutionError, RecoveryMode,
+    MonotonicInstant, OperationIds, QueryExecutionError,
     logical_port::{AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt},
 };
 use novarocks_execution_types::ParticipationRef;
@@ -60,7 +60,7 @@ use novarocks_logical_execution::{
 use novarocks_query::api::LogicalFuture;
 use std::{
     future::Future,
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -99,7 +99,6 @@ pub(super) fn start() -> LogicalStart {
         identity: activation().execution().query_id(),
         actor_instance: activation().actor(),
         policy: LogicalPolicy {
-            recovery: RecoveryMode::NoRecovery,
             effect: ExecutionEffect::None,
             output: LogicalOutputMode::CompletionOnly,
             finish: LogicalFinishBoundary::TaskCompletion,
@@ -108,8 +107,6 @@ pub(super) fn start() -> LogicalStart {
             internal_plan: None,
         },
         budgets: LogicalBudgets {
-            max_attempts: NonZeroU32::new(1).unwrap(),
-            replacement_reservation_valid_for: None,
             remote_cleanup_timeout: Duration::from_millis(100),
             admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
             establish_per_participation: NonZeroUsize::new(2).unwrap(),
@@ -246,14 +243,14 @@ impl LogicalJobExecutor for ScriptExecutor {
                     ConsumerEffect::PublishCompletion | ConsumerEffect::PublishFailure(_),
                 ) => Some(ActionResult::Consumer(ConsumerFact::Applied)),
                 LogicalEffectBody::Governance(body) => Some(ActionResult::Governance(match body {
-                    GovernanceEffect::RegisterObligation { activation, kind } => {
-                        GovernanceFact::ObligationRegistered { activation, kind }
+                    GovernanceEffect::RegisterObligation { activation } => {
+                        GovernanceFact::ObligationRegistered { activation }
                     }
-                    GovernanceEffect::ResolveObligation { activation, kind } => {
-                        GovernanceFact::ObligationResolved { activation, kind }
+                    GovernanceEffect::ResolveObligation { activation } => {
+                        GovernanceFact::ObligationResolved { activation }
                     }
-                    GovernanceEffect::EndRemoteTracking { activation, kind } => {
-                        GovernanceFact::RemoteTrackingEnded { activation, kind }
+                    GovernanceEffect::EndRemoteTracking { activation } => {
+                        GovernanceFact::RemoteTrackingEnded { activation }
                     }
                     GovernanceEffect::ReleaseExecutionStage => GovernanceFact::StageReleased,
                     GovernanceEffect::CompleteWorkOwner => GovernanceFact::WorkOwnerCompleted,
@@ -368,9 +365,7 @@ pub(in crate::control_runtime::logical) fn assemble_logical(
     let marker = runtime
         .reserve_admitted_input_for(
             &registration,
-            geometry
-                .source(geometry.purposes + geometry.attempts + 6)
-                .unwrap(),
+            geometry.source(geometry.purposes + 7).unwrap(),
             InputClass::Lifecycle,
             marker_author.work(),
         )
@@ -391,7 +386,7 @@ pub(in crate::control_runtime::logical) fn assemble_logical(
     );
     let bootstrap = inputs.bootstrap();
     let inputs = LogicalInputBank::new(inputs, wake.clone());
-    let links = LogicalAttemptLinks::new(geometry.attempts, wake.clone(), failure.reporter());
+    let links = LogicalAttemptLinks::new(wake.clone(), failure.reporter());
     links.bind_observations(observations);
     let parts = LogicalParts {
         registration: registration.clone(),
@@ -512,11 +507,7 @@ impl Fixture {
             |parts| {
                 let mut bank = parts.inputs.try_loan().unwrap();
                 let author = bank.ap_author(0).expect("same prepaid AP source Work");
-                for class in [
-                    InputClass::Lifecycle,
-                    InputClass::Ordinary,
-                    InputClass::Ordinary,
-                ] {
+                for class in [InputClass::Lifecycle, InputClass::Ordinary] {
                     ap.push(
                         runtime
                             .reserve_admitted_input_for(

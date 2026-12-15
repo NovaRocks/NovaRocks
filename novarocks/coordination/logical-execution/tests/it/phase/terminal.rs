@@ -114,3 +114,221 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
         assert_eq!(f.core.facts().failure(), Some(&original));
     }
 }
+
+use crate::fixtures::attempt::*;
+use novarocks_coordination_types::{
+    AttemptFailureClass, AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput,
+    ExecutionFailureSite, QueryFailureReason,
+};
+use novarocks_execution_types::{
+    OperationOutcome, SafeDetail, TaskFailurePhase, failure::FailureProjection,
+};
+
+fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
+    let facts = r.f.core.facts();
+    assert_eq!(facts.conclusion(), Some(LogicalConclusion::Failed));
+    assert_eq!(facts.failure(), Some(original.error()));
+    assert!(facts.supervision_failure().is_none());
+    assert_eq!(facts.current_activation(), None);
+    assert!(!facts.output_visible());
+    assert!(facts.ready_cut().is_none());
+    let first = facts.attempt();
+    assert_eq!(first.activation, activation(1));
+    assert!(!first.authority_open);
+    assert_eq!(first.accepted_failure, Some(original.input()));
+    assert_eq!(first.participations, roster(1));
+    assert!(!first.all_participations_closed);
+    assert!(!first.cleanup_complete);
+    assert!(!r.f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Backend(
+            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
+        ) | LogicalEffectBody::Consumer(
+            ConsumerEffect::EnqueueEnd { .. } | ConsumerEffect::PublishReady { .. }
+        )
+    )));
+}
+#[test]
+fn protocol_closed_startup_and_original_ap_failure_conclude_in_both_arrival_orders() {
+    for startup_first in [true, false] {
+        let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+        let issued =
+            r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        assert_eq!(issued.len(), roster(1).len());
+        let original = backend_failure(1, "original admitted backend lost before any visible row");
+        let run = r.f.run.take().unwrap();
+        let completed = BackendFact::RunCompleted {
+            activation: activation(1),
+        };
+        r.f.now = at(1);
+        if startup_first {
+            let outstanding = r.f.core.facts().outstanding_actions();
+            r.f.result(run, ActionResult::Backend(completed.clone()));
+            assert_eq!(
+                r.f.core.facts().outstanding_actions(),
+                outstanding,
+                "the same run result without ActionExited does not retire its original action"
+            );
+            assert_eq!(r.f.core.facts().conclusion(), None);
+            assert!(r.f.core.facts().failure().is_none());
+            r.f.now = at(2);
+            r.fail(activation(1), original.clone());
+        } else {
+            r.fail(activation(1), original.clone());
+            assert_original_failure(&r, &original);
+            r.f.now = at(2);
+            let outstanding = r.f.core.facts().outstanding_actions();
+            r.f.result(run, ActionResult::Backend(completed));
+            assert_eq!(
+                r.f.core.facts().outstanding_actions(),
+                outstanding,
+                "late normal startup observation is not an actual action exit"
+            );
+        }
+
+        assert_original_failure(&r, &original);
+        r.f.exit(run);
+        assert_original_failure(&r, &original);
+    }
+}
+#[test]
+fn independent_drop_failure_is_retained_with_the_same_original_backend_report() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+    r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    let original = backend_failure(
+        1,
+        "original AP error retained across an independent Drop failure",
+    );
+    r.fail(activation(1), original.clone());
+    let report = FailureReport::from_attempt(&original);
+    let run = r.f.run.take().unwrap();
+    r.f.result(
+        run,
+        ActionResult::Backend(BackendFact::RunFailed {
+            activation: activation(1),
+            failure: report.clone(),
+        }),
+    );
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Failed)
+    );
+    assert_eq!(r.f.core.facts().failure(), Some(original.error()));
+    assert_eq!(r.f.core.facts().attempt().activation, activation(1));
+    assert!(!r.f.core.facts().output_visible());
+    assert!(r.f.core.facts().ready_cut().is_none());
+    let attempt = r.f.core.facts().attempt();
+    assert_eq!(attempt.accepted_failure, Some(original.input()));
+    assert_eq!(attempt.backend_run_failure, Some(&report));
+    assert!(!attempt.all_participations_closed);
+    assert!(!attempt.cleanup_complete);
+    assert!(!r.f.core.facts().protocol_join_ready());
+    assert!(!r.f.effects.iter().any(|effect| matches!(
+        effect.body,
+        LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+            | LogicalEffectBody::Consumer(
+                ConsumerEffect::PublishCompletion
+                    | ConsumerEffect::PublishReady { .. }
+                    | ConsumerEffect::EnqueueEnd { .. }
+            )
+    )));
+}
+#[test]
+fn ordinary_backend_loss_retains_the_exact_reported_process_across_all_three_failure_ingresses() {
+    for ingress in 0..3 {
+        let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        let process = participant(1, 2).worker_process_id();
+        assert_ne!(process, root(1).worker_process_id());
+        let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
+            QueryFailureReason::BackendLost.failure_fact(),
+            SafeDetail::truncating("original non-root backend connection disappeared"),
+            ExecutionFailureSite::Backend { process },
+        ));
+        assert_eq!(original.class(), AttemptFailureClass::ExecutionFailure);
+        r.f.now = at(7);
+        match ingress {
+            0 => r.fail(activation(1), original.clone()),
+            1 => {
+                r.f.relay(RelayRequest::DeliveryFailed(FailureReport::from_attempt(
+                    &original,
+                )));
+            }
+            2 => {
+                let run = r.f.run.take().unwrap();
+                r.f.result(
+                    run,
+                    ActionResult::Backend(BackendFact::Failed {
+                        execution: activation(1).execution(),
+                        failure: FailureReport::from_attempt(&original),
+                    }),
+                );
+            }
+            _ => unreachable!(),
+        }
+        assert_original_failure(&r, &original);
+        r.f.now = at(9);
+        r.fail(activation(1), original.clone());
+        assert_original_failure(&r, &original);
+    }
+}
+
+#[test]
+fn coordinator_root_read_and_task_reports_cannot_guess_a_worker_process() {
+    for site in [
+        ExecutionFailureSite::Coordinator,
+        ExecutionFailureSite::RootRead { root: root(1) },
+        ExecutionFailureSite::Task {
+            identity: root(1),
+            phase: TaskFailurePhase::Execution,
+        },
+    ] {
+        let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
+            QueryFailureReason::BackendLost.failure_fact(),
+            SafeDetail::truncating("original dependency report without a backend-process author"),
+            site,
+        ));
+        // The original classifier requires an explicit Backend author. A Task
+        // identity is not permission to infer its process.
+        assert_eq!(original.class(), AttemptFailureClass::ExecutionFailure);
+        r.f.now = at(7);
+        r.fail(activation(1), original.clone());
+        let facts = r.f.core.facts();
+        assert_eq!(facts.conclusion(), Some(LogicalConclusion::Failed));
+        assert_eq!(facts.failure(), Some(original.error()));
+        assert_eq!(facts.attempt().activation, activation(1));
+        assert!(!facts.output_visible());
+        assert_eq!(facts.attempt().accepted_failure, Some(original.input()));
+    }
+}
+
+#[test]
+fn backend_transport_and_lease_failures_retain_their_own_causes() {
+    for reason in [
+        QueryFailureReason::TransportDeadline,
+        QueryFailureReason::TransportRefused,
+        QueryFailureReason::ObservationLost,
+        QueryFailureReason::TaskLeaseExpired,
+    ] {
+        let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
+            reason.failure_fact(),
+            SafeDetail::truncating("original bounded transport or lease failure"),
+            ExecutionFailureSite::Backend {
+                process: participant(1, 2).worker_process_id(),
+            },
+        ));
+        assert_eq!(original.class(), AttemptFailureClass::ExecutionFailure);
+        r.f.now = at(7);
+        r.fail(activation(1), original.clone());
+        let facts = r.f.core.facts();
+        assert_eq!(facts.conclusion(), Some(LogicalConclusion::Failed));
+        assert_eq!(facts.failure(), Some(original.error()));
+        assert_eq!(facts.attempt().activation, activation(1));
+        assert!(!facts.output_visible());
+        assert_eq!(facts.attempt().accepted_failure, Some(original.input()));
+    }
+}

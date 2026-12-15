@@ -16,7 +16,6 @@
 // under the License.
 
 //! Only this adapter knows Actor routing and its original paid causal result.
-//! Replacement qualification supplies its QA leg directly to the same kernel.
 use super::{
     ActorSendReports,
     call_source::{AttemptCallReply, BoundAttemptCall},

@@ -735,10 +735,6 @@ fn execution_facts_retain_their_class_before_dependency_refinement() {
         ),
         (QueryFailureReason::TransportRefused, "PAGE_TRANSPORT_ERROR"),
         (
-            QueryFailureReason::RecoveryPreparationBudgetExceeded,
-            "REMOTE_TASK_ERROR",
-        ),
-        (
             QueryFailureReason::TransportCapacity,
             "GENERIC_INSUFFICIENT_RESOURCES",
         ),

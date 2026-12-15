@@ -79,12 +79,14 @@ mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
 mod worker_membership;
+mod write_after_worker_exit;
 mod writer_statement_actor;
 
 pub fn all() -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
     scenarios.extend(worker_membership::scenarios());
     scenarios.extend(query_lifecycle::scenarios());
+    scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
     scenarios.extend(query_output::scenarios());

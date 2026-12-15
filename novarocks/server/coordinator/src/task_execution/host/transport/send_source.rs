@@ -348,7 +348,6 @@ impl PreparedActorSend {
                     reports: super::send_reports::SendReports::Actor(self.reports),
                     clock: context.clock,
                     lifecycle: self.lifecycle,
-                    deadline: None,
                     original_captures: Box::new(()),
                 }))
             },

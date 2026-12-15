@@ -15,26 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Credentialed single-operation Backend sends and failure Abort supervision.
+//! Send and supervise the original failure Abort on the control path.
 
 use super::{
-    QueueCustody, QueueWindow, SendContext, SendKey,
-    queue_input::AdmitQueuedInput,
-    quote::{SourceLayouts, original_run_with_reports, queued_input_for_factory},
-    send::{self, BoundSend, SendJob},
-    send_binding::ResolvedBatch,
+    SendContext, SendKey, send,
     send_reports::{SendReports, SingleSendReply},
-    send_source::{
-        APPLY_DISPOSAL_ROLES, cleanup_role, control_work_resources, shared_source_layouts,
-    },
+    send_source::control_work_resources,
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
 };
 use crate::{
-    rpc::{
-        apply_send_owner::{ApplySendPort, RegistrationFailure},
-        transport::Client,
-        transport_capacity::RpcTransportCapacity,
-    },
+    rpc::apply_send_owner::RegistrationFailure,
     task_execution::{
         host::custody::{
             CustodyRefusal, OriginalTransportJoinObligation, TransportRetirement,
@@ -50,25 +40,16 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
     exit_work::{HandoffCell, PanicPayload, PanicSink},
-    obligation::StepRegistration,
     reported_work::ReportedWork,
-    transaction::{RuntimeError, RuntimeLedger, ScopeHandle},
+    transaction::{RuntimeError, ScopeHandle},
 };
-use novarocks_control_runtime_core::{
-    identity::{ConsumerId, Generation, ReservationId},
-    scope::WorkKind,
-};
-use novarocks_coordination_types::{AttemptActionId, MonotonicClock};
+use novarocks_control_runtime_core::{identity::ReservationId, scope::WorkKind};
+use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{
     AbortParticipation, ParticipationState, TaskOperationId, operation::OperationResult,
 };
-use novarocks_scalar_types::owned_resources::layout::arc_layout;
-use novarocks_workload_control::{
-    WorkError,
-    joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},
-};
+use novarocks_workload_control::WorkError;
 use std::{
-    alloc::Layout,
     collections::{BTreeMap, VecDeque},
     convert::Infallible,
     future::{Future, poll_fn},
@@ -106,8 +87,8 @@ impl AbortReceipt {
     }
 }
 
-pub(crate) struct SingleSendResult<R> {
-    pub(crate) receipt: Option<R>,
+pub(crate) struct SingleSendResult {
+    pub(crate) receipt: Option<AbortReceipt>,
     pub(crate) body: Option<BodyOutcome>,
     pub(crate) rejected_attachment: Option<RegistrationFailure>,
     pub(crate) handoff_failure: Option<PanicPayload>,
@@ -116,59 +97,41 @@ pub(crate) struct SingleSendResult<R> {
     pub(crate) cleanup_panic: Option<PanicPayload>,
 }
 
-impl<R> SingleSendResult<R> {
-    pub(crate) fn preparation_failure(&self) -> Option<&super::PreparationFailure> {
-        match self.body.as_ref()? {
-            BodyOutcome::RawFailure(original) => original.downcast_ref(),
-            _ => None,
-        }
-    }
-}
-
 #[must_use = "retain the original refusal or unresolved transport ownership"]
 #[allow(
     dead_code,
     reason = "Unproven sends retain original results, cleanup work and panic custody."
 )]
-pub(crate) enum SingleSendError<R> {
+pub(crate) enum SingleSendError {
     WrongOwner,
-    Governance(WorkError),
     Runtime(RuntimeError),
     ControlPrepare(CustodyRefusal),
-    Prepare(CustodyRefusal, QueueWindow, super::OriginalQueuedInput),
     Retire(
         TransportRetirementError,
         Box<TransportRetirement>,
-        SingleSendResult<R>,
+        SingleSendResult,
     ),
     Header(
         Option<RuntimeError>,
         Box<TransportRetirement>,
-        SingleSendResult<R>,
+        SingleSendResult,
     ),
-    DrivePanic(PanicPayload, Box<TransportRetirement>, SingleSendResult<R>),
+    DrivePanic(PanicPayload, Box<TransportRetirement>, SingleSendResult),
 }
-impl<R> SingleSendError<R> {
+impl SingleSendError {
     pub(crate) fn exit_unproven(&self) -> bool {
         matches!(
             self,
-            Self::ControlPrepare(..)
-                | Self::Prepare(..)
-                | Self::Retire(..)
-                | Self::Header(..)
-                | Self::DrivePanic(..)
+            Self::ControlPrepare(..) | Self::Retire(..) | Self::Header(..) | Self::DrivePanic(..)
         )
     }
 }
-impl<R> std::fmt::Debug for SingleSendError<R> {
+impl std::fmt::Debug for SingleSendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WrongOwner => f.write_str("WrongOwner"),
-            Self::Governance(error) => f.debug_tuple("Governance").field(error).finish(),
             Self::Runtime(error) => f.debug_tuple("Runtime").field(error).finish(),
-            Self::ControlPrepare(error) | Self::Prepare(error, ..) => {
-                f.debug_tuple("Prepare").field(&error.error).finish()
-            }
+            Self::ControlPrepare(error) => f.debug_tuple("Prepare").field(&error.error).finish(),
             Self::Header(error, ..) => f.debug_tuple("Header").field(error).finish(),
             Self::DrivePanic(..) => f.write_str("DrivePanic"),
             Self::Retire(error, ..) => {
@@ -193,12 +156,9 @@ impl<R> std::fmt::Debug for SingleSendError<R> {
     }
 }
 
-type AbortSendResult = SingleSendResult<AbortReceipt>;
-type AbortSendError = SingleSendError<AbortReceipt>;
-
 pub(crate) struct FailureAbortAttempt {
     pub(crate) request: AbortParticipation,
-    pub(crate) result: Result<AbortSendResult, AbortSendError>,
+    pub(crate) result: Result<SingleSendResult, SingleSendError>,
 }
 
 /// The original logical owner takes raw local failures and exact Backend
@@ -255,7 +215,7 @@ impl FailureCleanupPort for BackendFailureCleanup {
                 .send(request)
                 .await
             } else {
-                Err(AbortSendError::WrongOwner)
+                Err(SingleSendError::WrongOwner)
             };
             self.attempts.push(FailureAbortAttempt { request, result });
         })
@@ -286,11 +246,11 @@ struct BackendAbortSender<'a> {
     executor: &'a Handle,
 }
 impl BackendAbortSender<'_> {
-    async fn send(&self, request: AbortParticipation) -> Result<AbortSendResult, AbortSendError> {
+    async fn send(&self, request: AbortParticipation) -> Result<SingleSendResult, SingleSendError> {
         let ctx = self.context;
-        let gates = ctx.scope.gates().map_err(AbortSendError::Runtime)?;
+        let gates = ctx.scope.gates().map_err(SingleSendError::Runtime)?;
         if !ctx.registration.matches_scope(&ctx.scope) || !gates.failed {
-            return Err(AbortSendError::WrongOwner);
+            return Err(SingleSendError::WrongOwner);
         }
         let deadline = Instant::now() + request.envelope().max_wait().get();
         let operation = OperationIntent::AbortParticipation(request);
@@ -306,7 +266,7 @@ impl BackendAbortSender<'_> {
                 control_work_resources(),
                 WorkKind::Settlement,
             )
-            .map_err(AbortSendError::Runtime)?;
+            .map_err(SingleSendError::Runtime)?;
         let (work, mut capacity) = guard.bind(WorkKind::Settlement).expect("abort work");
         let header = work.retirement_observer();
         let report = ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, ctx.observer)
@@ -315,7 +275,7 @@ impl BackendAbortSender<'_> {
         let panic = PanicSink::new();
         let (owner, exit, launch) =
             OriginalTransportJoinObligation::prepare(original, ctx.observer, panic.clone())
-                .map_err(AbortSendError::ControlPrepare)?;
+                .map_err(SingleSendError::ControlPrepare)?;
         let reply = Arc::new(SingleSendReply {
             key,
             kind: operation.kind(),
@@ -338,214 +298,26 @@ impl BackendAbortSender<'_> {
             VecDeque::new(),
             ctx.observer,
         ));
-        let handoff = Arc::new(HandoffCell::new());
         let _ = launch.spawn(self.executor, exit, |exit, _| {
             control.run(TransportLeg {
                 exit,
-                handoff: handoff.clone(),
+                handoff: Arc::new(HandoffCell::new()),
                 panic: panic.clone(),
                 result: Box::new(SingleSendBodyReport(reply.clone())),
             })
         });
-        finish_single(
-            self.executor,
-            &ctx.scope,
-            header,
-            panic,
-            retirement,
-            handoff,
-            reply,
-            std::future::pending(),
-            AbortReceipt::observe,
-        )
-        .await
+        finish_abort(self.executor, &ctx.scope, header, panic, retirement, reply).await
     }
 }
 
-/// The same transport capabilities are borrowed by a non-actor qualification
-/// or by the failure supervisor. Neither needs a Core mailbox registration.
-pub(crate) struct SingleSendContext<'a> {
-    pub(crate) ledger: &'a RuntimeLedger,
-    pub(crate) scope: &'a ScopeHandle,
-    pub(crate) layout: &'a RpcTransportCapacity,
-    pub(crate) transport: novarocks_rpc_codec::TransportBudget,
-    pub(crate) authority: &'a RpcAsyncActionAuthority,
-    pub(crate) client: &'a Client,
-    pub(crate) apply: &'a ApplySendPort,
-    pub(crate) clock: &'a Arc<dyn MonotonicClock>,
-    pub(crate) observer: ConsumerId,
-    pub(crate) executor: &'a Handle,
-}
-
-pub(crate) struct PreparedSingleSend<'a> {
-    context: SingleSendContext<'a>,
-    operation: OperationIntent,
-    key: SendKey,
-    quote: RpcAsyncActionQuote,
-    encoding: novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
-}
-
-impl<'a> PreparedSingleSend<'a> {
-    pub(crate) fn new<R>(
-        context: SingleSendContext<'a>,
-        operation: OperationIntent,
-        key: SendKey,
-    ) -> Result<Self, SingleSendError<R>> {
-        if !matches!(
-            &operation,
-            OperationIntent::AcquireParticipationAdmissionTicket(_)
-        ) || operation.operation_id() != key.operation
-            || operation.worker_process_id() != context.client.worker_process_id()
-            || !context.scope.belongs_to_ledger(context.ledger)
-            || !context.layout.accepts_transport_budget(context.transport)
-        {
-            return Err(SingleSendError::WrongOwner);
-        }
-        let (quote, encoding) =
-            quote(&operation, context.transport).map_err(SingleSendError::Governance)?;
-        Ok(Self {
-            context,
-            operation,
-            key,
-            quote,
-            encoding,
-        })
-    }
-
-    pub(crate) fn admit(&self) -> Result<AdmitQueuedInput, WorkError> {
-        let queued_quote = queued_input_for_factory(
-            0,
-            Layout::new::<AdmitQueuedInput>(),
-            SourceLayouts {
-                original: &[super::proposal_wait::ProposalWait::owned_future_layout()],
-            },
-        )?;
-        AdmitQueuedInput::new(self.key, self.context.authority, queued_quote)
-    }
-
-    /// The caller owns this one driver until its actual Join and original
-    /// physical and financial retirement. The stop future can withdraw the
-    /// same pending handoff. Once the gate starts, that work and its result
-    /// still leave through the original Apply row.
-    pub(crate) async fn run<R>(
-        self,
-        guard: StepRegistration,
-        input: super::OriginalQueuedInput,
-        generation: Generation,
-        deadline: Instant,
-        stop: impl Future<Output = ()>,
-        observe: fn(&OperationAcknowledgement) -> R,
-    ) -> Result<SingleSendResult<R>, SingleSendError<R>> {
-        let ctx = self.context;
-        if !guard.scope().same_scope(ctx.scope) || input.key() != self.key {
-            drop(guard);
-            drop(input);
-            return Err(SingleSendError::WrongOwner);
-        }
-        let backend = self.operation.worker_process_id();
-
-        let kind = WorkKind::Business;
-        let (work, mut capacity) = guard.bind(kind).expect("original single send guard");
-        let window = QueueWindow::split(
-            &mut capacity,
-            ctx.layout.clone(),
-            backend,
-            1,
-            self.operation.queued_bytes(),
-        )
-        .expect("original single send queue geometry");
-        let report = ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, ctx.observer)
-            .expect("paid single send exit report");
-        let original =
-            ReportedWork::try_new(work, capacity, report).expect("original single send Work");
-        let header = original.work().retirement_observer();
-        let panic = PanicSink::new();
-        let (owner, exit, launch) =
-            match OriginalTransportJoinObligation::prepare(original, ctx.observer, panic.clone()) {
-                Ok(original) => original,
-                Err(error) => return Err(SingleSendError::Prepare(error, window, input)),
-            };
-        let mut cleanup = VecDeque::with_capacity(APPLY_DISPOSAL_ROLES);
-        for _ in 0..APPLY_DISPOSAL_ROLES {
-            cleanup.push_back(cleanup_role(
-                ctx.scope,
-                window.parent_reservation(),
-                ctx.observer,
-            ));
-        }
-        let keys: Arc<[SendKey]> = Arc::new([self.key]);
-        let registration = owner.registration();
-        let queue = QueueCustody::try_new(window, registration.clone(), keys.clone())
-            .unwrap_or_else(|_| panic!("original single send queue"));
-        let loan = input
-            .bind_send(registration.clone(), 0)
-            .unwrap_or_else(|_| panic!("original single send loan"));
-        let reply = Arc::new(SingleSendReply {
-            key: self.key,
-            kind: self.operation.kind(),
-            value: Mutex::new(None),
-            outcome: Mutex::new(None),
-        });
-        let bound = Box::new(BoundSend {
-            backend,
-            scope_generation: generation,
-            ledger: ctx.ledger.clone(),
-            scope: ctx.scope.clone(),
-            layout: ctx.layout.clone(),
-            transport: ctx.transport,
-            queue,
-            resolved: ResolvedBatch::single(self.operation, loan, keys),
-            authority: ctx.authority.clone(),
-            original_quote: self.quote,
-            encoding: self.encoding,
-            client: ctx.client.clone(),
-            apply: ctx.apply.clone(),
-            reports: SendReports::Single(reply.clone()),
-            clock: ctx.clock.clone(),
-            lifecycle: None,
-            deadline: Some(deadline),
-            original_captures: Box::new(()),
-        });
-        let retirement = Box::new(TransportRetirement::new(owner, cleanup, ctx.observer));
-        let handoff = Arc::new(HandoffCell::new());
-        let _ = launch.spawn(ctx.executor, exit, |exit, registration| {
-            send::run(SendJob {
-                leg: TransportLeg {
-                    exit,
-                    handoff: handoff.clone(),
-                    panic: panic.clone(),
-                    result: Box::new(SingleSendBodyReport(reply.clone())),
-                },
-                registration,
-                bound,
-            })
-        });
-        finish_single(
-            ctx.executor,
-            ctx.scope,
-            header,
-            panic,
-            retirement,
-            handoff,
-            reply,
-            stop,
-            observe,
-        )
-        .await
-    }
-}
-
-async fn finish_single<R>(
+async fn finish_abort(
     executor: &Handle,
     scope: &ScopeHandle,
     header: novarocks_control_runtime::obligation::WorkRetirementObserver,
     panic: PanicSink,
     mut retirement: Box<TransportRetirement>,
-    handoff: Arc<HandoffCell>,
     reply: Arc<SingleSendReply>,
-    stop: impl Future<Output = ()>,
-    observe: fn(&OperationAcknowledgement) -> R,
-) -> Result<SingleSendResult<R>, SingleSendError<R>> {
+) -> Result<SingleSendResult, SingleSendError> {
     let mut result = SingleSendResult {
         receipt: None,
         body: None,
@@ -558,18 +330,8 @@ async fn finish_single<R>(
     // The driver borrows the original retirement row. A panic while
     // advancing it returns that same owner with the raw cause.
     let drive = async {
-        let mut stop = std::pin::pin!(stop);
-        let mut stopped = false;
         loop {
-            let step = tokio::select! {
-                biased;
-                () = &mut stop, if !stopped && result.receipt.is_none() => {
-                    stopped = true;
-                    handoff.withdraw();
-                    continue;
-                }
-                step = poll_fn(|cx| retirement.poll_step(executor, cx)) => step,
-            };
+            let step = poll_fn(|cx| retirement.poll_step(executor, cx)).await;
             result.rejected_attachment = result
                 .rejected_attachment
                 .take()
@@ -588,7 +350,12 @@ async fn finish_single<R>(
                 .or_else(|| retirement.original().take_work_panic());
             result.cleanup_panic = result.cleanup_panic.take().or_else(|| panic.take_cleanup());
             if let Some(ack) = reply.value.lock().unwrap().take() {
-                assert!(result.receipt.replace(observe(&ack)).is_none());
+                assert!(
+                    result
+                        .receipt
+                        .replace(AbortReceipt::observe(&ack))
+                        .is_none()
+                );
             }
             if let Some(body) = reply.outcome.lock().unwrap().take() {
                 assert!(result.body.replace(body).is_none());
@@ -614,30 +381,4 @@ async fn finish_single<R>(
         Ok(Err(error)) => Err(SingleSendError::Retire(error, retirement, result)),
         Err(panic) => Err(SingleSendError::DrivePanic(panic, retirement, result)),
     }
-}
-
-fn quote(
-    operation: &OperationIntent,
-    budget: novarocks_rpc_codec::TransportBudget,
-) -> Result<
-    (
-        RpcAsyncActionQuote,
-        novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
-    ),
-    WorkError,
-> {
-    let arc = |layout| arc_layout(layout).map_err(|_| WorkError::ArithmeticOverflow);
-    let mut layouts = Vec::from([
-        arc(Layout::new::<HandoffCell>())?,
-        Layout::new::<SingleSendBodyReport>(),
-        Layout::new::<TransportRetirement>(),
-        Layout::new::<BoundSend>(),
-    ]);
-    layouts.extend(shared_source_layouts()?);
-    original_run_with_reports(
-        std::slice::from_ref(operation),
-        budget,
-        SourceLayouts { original: &layouts },
-        arc(Layout::new::<SingleSendReply>())?.size(),
-    )
 }

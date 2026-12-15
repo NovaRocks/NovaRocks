@@ -316,21 +316,24 @@ fn cancellation_or_registry_close_reduced_before_cut_prevents_ready() {
     assert!(state.accepted().is_none());
 }
 #[test]
-fn old_source_cannot_mutate_or_release_successor_consumer() {
+fn foreign_source_cannot_mutate_or_release_original_consumer() {
     let mut state = registered(true);
-    state
-        .register(source(2), activation(2), root(2), PLAN, true, true, false)
-        .unwrap();
     assert_eq!(
-        state.source_closed(source(1), activation(1)),
+        state.source_closed(source(2), activation(1)),
         Err(ReadyRefusal::ForeignSource)
     );
     assert_eq!(
-        state.exit_observed(source(1), activation(1), None),
+        state.exit_observed(source(2), activation(1), None),
         Err(ReadyRefusal::ForeignSource)
     );
     assert_eq!(
-        state.propose(proposal(), false),
+        state.propose(
+            ReadyProposal {
+                source: source(2),
+                ..proposal()
+            },
+            false
+        ),
         Err(ReadyRefusal::ForeignSource)
     );
     assert!(!state.original_consumer_exited());
@@ -375,20 +378,15 @@ fn complete_convergence_can_publish_before_diagnostics_without_waiting_its_deadl
 }
 
 #[test]
-fn successor_registration_returns_old_pending_request_for_exact_rejection() {
+fn duplicate_registration_preserves_the_pending_request() {
     let mut state = pending(true);
     assert_eq!(
-        state
-            .register(source(2), activation(2), root(2), PLAN, true, true, false)
-            .unwrap(),
-        Some(proposal())
+        state.register(source(2), activation(2), root(2), PLAN, true, true, false),
+        Err(ReadyRefusal::DuplicateSource)
     );
+    assert!(state.source_matches(source(1), activation(1), root(1)));
+    assert_eq!(state.take_pending_proposal(), Some(proposal()));
     assert_eq!(state.take_pending_proposal(), None);
-    assert!(state.source_matches(source(2), activation(2), root(2)));
-    assert_eq!(
-        state.retire_source(activation(1)),
-        Err(ReadyRefusal::ForeignActivation)
-    );
 }
 
 #[test]
@@ -396,5 +394,4 @@ fn terminal_cleanup_consumes_the_pending_reply_exactly_once() {
     let mut state = pending(false);
     assert_eq!(state.take_pending_proposal(), Some(proposal()));
     assert_eq!(state.take_pending_proposal(), None);
-    assert_eq!(state.retire_source(activation(1)).unwrap(), None);
 }

@@ -61,7 +61,11 @@ fn bank(f: &Fixture) -> (Arc<AttemptFactBank>, Arc<Probe>) {
 fn finish(f: Fixture, bank: &Arc<AttemptFactBank>) {
     f.consume();
     bank.close_admission();
-    assert!(bank.progress(3, true, false).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, false)
+            .unwrap()
+            .complete
+    );
     assert!(bank.is_closed());
     f.finish();
 }
@@ -103,7 +107,7 @@ fn full_fact_position_keeps_original_ticket_and_resumes_in_order_after_actual_re
         .collect::<Vec<_>>();
     assert_eq!(actions, [action(17), action(18)]);
     drop(seen);
-    bank.progress(3, false, false).unwrap();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
     finish(f, &bank);
 }
 #[test]
@@ -296,7 +300,12 @@ fn original_producer_exit_after_intake_close_wakes_lp_then_actual_bank_close_wak
     )
     .unwrap();
     bank.close_admission();
-    assert!(!bank.progress(3, false, false).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), false, false)
+            .unwrap()
+            .complete
+    );
     let before_lp = lp_wake.0.load(Ordering::SeqCst);
     let before_ap = ap_wake.0.load(Ordering::SeqCst);
     bank.original_producer_exited();
@@ -309,10 +318,14 @@ fn original_producer_exit_after_intake_close_wakes_lp_then_actual_bank_close_wak
     let duplicate_kept_lp = lp_wake.0.load(Ordering::SeqCst) == before_lp + 1;
     assert!(!bank.progress(0, true, false).unwrap().complete);
     let before_close_ap = ap_wake.0.load(Ordering::SeqCst);
-    assert!(bank.progress(3, true, false).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, false)
+            .unwrap()
+            .complete
+    );
     let close_woke_ap = ap_wake.0.load(Ordering::SeqCst) == before_close_ap + 1;
     assert!(bank.is_closed());
-    bank.progress(3, true, false).unwrap();
+    bank.progress(FactRole::ALL.len(), true, false).unwrap();
     let duplicate_kept_ap = ap_wake.0.load(Ordering::SeqCst) == before_close_ap + 1;
     f.finish();
     assert!(producer_woke_lp && duplicate_kept_lp);
@@ -403,7 +416,11 @@ fn failed_receiver_full_resumes_original_ap_only_after_actual_healthy_fact_retir
         // The earlier one-role visit left this original finite pass at role1.
         // Continue the same bounded cursor, including passive-cell retirement.
         for _ in 0..3 {
-            if bank.progress(3, true, true).unwrap().complete {
+            if bank
+                .progress(FactRole::ALL.len(), true, true)
+                .unwrap()
+                .complete
+            {
                 complete = true;
                 break;
             }
@@ -433,11 +450,16 @@ fn source_fence_returns_original_fact_and_does_not_publish_or_fake_retire() {
     f.runtime.effect_completed(ticket).unwrap();
     assert!(f.logical.seen.lock().unwrap().is_empty());
     bank.close_admission();
-    assert!(!bank.progress(3, false, false).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), false, false)
+            .unwrap()
+            .complete
+    );
     finish(f, &bank);
 }
 #[test]
-fn independent_pre_ready_role_can_handoff_while_lifecycle_position_is_still_occupied() {
+fn independent_authorization_role_can_handoff_while_lifecycle_position_is_still_occupied() {
     let mut f = Fixture::new();
     let (bank, _) = bank(&f);
     let first = f.emit(false, terminal_effect(17));
@@ -447,15 +469,15 @@ fn independent_pre_ready_role_can_handoff_while_lifecycle_position_is_still_occu
     f.runtime.effect_completed(first).unwrap();
     let ticket = f.emit(false, ap_effect(18));
     assert!(bank.try_loan(FactRole::Lifecycle).is_none());
-    let mut pre_ready = bank.try_loan(FactRole::PreReady).unwrap();
-    pre_ready
+    let mut authorization = bank.try_loan(FactRole::Authorization).unwrap();
+    authorization
         .publish_now(&f.runtime, &ticket, request(18))
         .unwrap();
-    drop(pre_ready);
+    drop(authorization);
     f.runtime.effect_completed(ticket).unwrap();
     f.consume();
     assert_eq!(f.logical.seen.lock().unwrap().len(), 2);
-    bank.progress(3, false, false).unwrap();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
     finish(f, &bank);
 }
 #[test]
@@ -466,7 +488,12 @@ fn loan_unwind_returns_same_position_and_close_waits_for_that_original_loan() {
     let original = loan.position.as_ref().unwrap().id();
     assert!(bank.try_loan(FactRole::Lifecycle).is_none());
     bank.close_admission();
-    assert!(!bank.progress(3, true, false).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), true, false)
+            .unwrap()
+            .complete
+    );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _same = loan;
         panic!("original handoff unwind");
@@ -476,7 +503,11 @@ fn loan_unwind_returns_same_position_and_close_waits_for_that_original_loan() {
         bank.lock().slots[0].position.as_ref().unwrap().id(),
         original
     );
-    assert!(bank.progress(3, true, false).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, false)
+            .unwrap()
+            .complete
+    );
     f.finish();
 }
 
@@ -589,13 +620,21 @@ fn original_completion_receipt_survives_failed_input_disposal_and_actual_bank_cl
         .failure_proof_for(&f.logical.registration)
         .unwrap();
     assert!(f.logical.seen.lock().unwrap().is_empty());
-    assert!(bank.progress(3, false, true).unwrap().progressed);
+    assert!(
+        bank.progress(FactRole::ALL.len(), false, true)
+            .unwrap()
+            .progressed
+    );
     let accepted = bank.completion_receipt().unwrap();
     assert_eq!(accepted.activation(), activation());
     assert_eq!(accepted.action(), action(31));
     assert!(Arc::ptr_eq(accepted.closure(), &closure));
     settle_actual_logical_failure(&f, failure);
-    assert!(bank.progress(3, true, true).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete
+    );
     assert!(Arc::ptr_eq(
         bank.completion_receipt().unwrap().closure(),
         &closure
@@ -651,14 +690,22 @@ fn actual_fill_before_caller_unwind_recovers_prepared_receipt_before_failed_payl
     f.runtime
         .failure_proof_for(&f.logical.registration)
         .unwrap();
-    assert!(bank.progress(3, false, true).unwrap().progressed);
+    assert!(
+        bank.progress(FactRole::ALL.len(), false, true)
+            .unwrap()
+            .progressed
+    );
     assert!(bank.lock().slots[0].prepared.is_none());
     let accepted = bank.completion_receipt().unwrap();
     assert_eq!(accepted.action(), action(32));
     assert!(Arc::ptr_eq(accepted.closure(), &closure));
     assert!(f.logical.seen.lock().unwrap().is_empty());
     settle_actual_logical_failure(&f, failure);
-    assert!(bank.progress(3, true, true).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete
+    );
     f.finish();
 }
 #[test]
@@ -673,7 +720,7 @@ fn completed_receipt_persists_across_closure_none_role_reuse_and_rejects_conflic
     drop(loan);
     f.runtime.effect_completed(first).unwrap();
     f.consume();
-    bank.progress(3, false, false).unwrap();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
     let next = f.emit(false, convergence_effect(34, None));
     let mut loan = bank.try_loan(FactRole::Lifecycle).unwrap();
     loan.publish_now(&f.runtime, &next, convergence(34, None))
@@ -681,7 +728,7 @@ fn completed_receipt_persists_across_closure_none_role_reuse_and_rejects_conflic
     drop(loan);
     f.runtime.effect_completed(next).unwrap();
     f.consume();
-    bank.progress(3, false, false).unwrap();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
     assert_eq!(bank.completion_receipt().unwrap().action(), action(33));
     let conflicting = original_evidence();
     let ticket = f.emit(false, convergence_effect(35, Some(conflicting.clone())));
@@ -799,7 +846,7 @@ fn passive_change_notification_is_persistent_and_idle_role_scans_do_not_signal_c
     let mut cx = Context::from_waker(&waker);
     let mut pending = Box::pin(bank.changed());
     assert!(matches!(pending.as_mut().poll(&mut cx), Poll::Pending));
-    bank.progress(3, false, false).unwrap();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
     assert_eq!(wake.0.load(Ordering::SeqCst), 0);
     let closure = original_evidence();
     let ticket = f.emit(false, convergence_effect(39, Some(closure.clone())));
@@ -899,18 +946,14 @@ fn observer_waker_panic_after_actual_acceptance_keeps_same_receipt_and_original_
 
 #[test]
 fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positions() {
-    for original_positions in 0..=3 {
+    for original_positions in 0..=FactRole::ALL.len() {
         let mut f = std::mem::ManuallyDrop::new(Fixture::new());
         let closure = original_evidence();
         let ticket = f.emit(false, convergence_effect(51, Some(closure.clone())));
         let mut positions = Vec::new();
-        for class in [
-            InputClass::Lifecycle,
-            InputClass::Ordinary,
-            InputClass::Ordinary,
-        ]
-        .into_iter()
-        .take(original_positions)
+        for class in [InputClass::Lifecycle, InputClass::Ordinary]
+            .into_iter()
+            .take(original_positions)
         {
             positions.push(
                 f.runtime
@@ -974,7 +1017,7 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
             &closure
         ));
         assert!(
-            bank.try_failed_receiver_loan(&f.runtime, &proof, FactRole::PreReady)
+            bank.try_failed_receiver_loan(&f.runtime, &proof, FactRole::Authorization)
                 .unwrap()
                 .is_none()
         );
@@ -988,7 +1031,12 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
         );
         drop(loan);
         f.runtime.effect_completed(ticket).unwrap();
-        assert!(!bank.progress(3, false, true).unwrap().complete);
+        assert!(
+            !bank
+                .progress(FactRole::ALL.len(), false, true)
+                .unwrap()
+                .complete
+        );
         assert_eq!(
             header.header_holders().unwrap().0,
             pins.0 + 1,
@@ -1011,7 +1059,10 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
         let before_close = closure_wake.0.load(Ordering::SeqCst);
         let mut complete = false;
         for _ in 0..4 {
-            complete = bank.progress(3, true, true).unwrap().complete;
+            complete = bank
+                .progress(FactRole::ALL.len(), true, true)
+                .unwrap()
+                .complete;
             if complete {
                 break;
             }
@@ -1022,7 +1073,7 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
             &closure
         ));
         let actual_close_wakes = closure_wake.0.load(Ordering::SeqCst) - before_close;
-        bank.progress(3, true, true).unwrap();
+        bank.progress(FactRole::ALL.len(), true, true).unwrap();
         let repeated_close_wakes = closure_wake.0.load(Ordering::SeqCst) - before_close;
         std::mem::ManuallyDrop::into_inner(f).finish();
         assert_eq!(actual_close_wakes, 1, "paid positions={original_positions}");
@@ -1065,9 +1116,18 @@ fn reserve_after_original_receiver_failure_uses_prepaid_work_without_allocating_
         bank.completion_receipt().is_none(),
         "Terminal is not positive remote closure"
     );
-    assert!(!bank.progress(3, false, true).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), false, true)
+            .unwrap()
+            .complete
+    );
     settle_actual_logical_failure(&f, failure_position);
-    assert!(bank.progress(3, true, true).unwrap().complete);
+    assert!(
+        bank.progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete
+    );
     std::mem::ManuallyDrop::into_inner(f).finish();
 }
 
@@ -1085,7 +1145,12 @@ fn already_bound_bank_can_handoff_actual_late_proof_without_a_failed_core_input(
         .runtime
         .failure_proof_for(&f.logical.registration)
         .unwrap();
-    assert!(!bank.progress(3, false, true).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), false, true)
+            .unwrap()
+            .complete
+    );
     let before = f.runtime.snapshot(f.logical.registration.actor()).unwrap();
     let mut loan = bank
         .try_failed_receiver_loan(&f.runtime, &proof, FactRole::Lifecycle)
@@ -1118,7 +1183,10 @@ fn already_bound_bank_can_handoff_actual_late_proof_without_a_failed_core_input(
         .header_holders()
         .unwrap();
     assert!(
-        !bank.progress(3, true, true).unwrap().complete,
+        !bank
+            .progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete,
         "a producer-exit observation cannot retire a still-held original loan"
     );
     assert_eq!(
@@ -1141,7 +1209,10 @@ fn already_bound_bank_can_handoff_actual_late_proof_without_a_failed_core_input(
     settle_actual_logical_failure(&f, failure_position);
     let mut complete = false;
     for _ in 0..3 {
-        complete = bank.progress(3, true, true).unwrap().complete;
+        complete = bank
+            .progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete;
         if complete {
             break;
         }
@@ -1156,7 +1227,7 @@ fn failed_receiver_waits_for_original_lifecycle_loan_and_is_notified_when_it_ret
         future::Future,
         task::{Context, Poll},
     };
-    for target in [FactRole::Lifecycle, FactRole::PreReady] {
+    for target in [FactRole::Lifecycle, FactRole::Authorization] {
         let f = std::mem::ManuallyDrop::new(Fixture::new());
         let (bank, attempt_wake) = bank(&f);
         let original = bank.try_loan(FactRole::Lifecycle).unwrap();
@@ -1187,7 +1258,12 @@ fn failed_receiver_waits_for_original_lifecycle_loan_and_is_notified_when_it_ret
         let mut changed = Box::pin(bank.changed());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(changed.as_mut().poll(&mut cx), Poll::Pending));
-        assert!(!bank.progress(3, false, true).unwrap().complete);
+        assert!(
+            !bank
+                .progress(FactRole::ALL.len(), false, true)
+                .unwrap()
+                .complete
+        );
         assert!(
             matches!(changed.as_mut().poll(&mut cx), Poll::Pending),
             "scanning unrelated original roles cannot consume this loan's waiter"
@@ -1203,13 +1279,16 @@ fn failed_receiver_waits_for_original_lifecycle_loan_and_is_notified_when_it_ret
             .unwrap();
         drop(loan);
         let before_idle = attempt_wake.0.load(Ordering::SeqCst);
-        bank.progress(3, false, true).unwrap();
+        bank.progress(FactRole::ALL.len(), false, true).unwrap();
         let idle_stayed_quiet = attempt_wake.0.load(Ordering::SeqCst) == before_idle;
         settle_actual_logical_failure(&f, failure_position);
         bank.close_admission();
         let mut complete = false;
         for _ in 0..3 {
-            complete = bank.progress(3, true, true).unwrap().complete;
+            complete = bank
+                .progress(FactRole::ALL.len(), true, true)
+                .unwrap()
+                .complete;
             if complete {
                 break;
             }
@@ -1244,7 +1323,12 @@ fn bank_closure_waits_for_actual_prepaid_header_release_after_retirement_is_clai
     // its original pin. Concurrent readers must still observe this duty live.
     assert!(!bank.is_closed());
     assert_eq!(observer.header_holders().unwrap().0, before.0 + 1);
-    assert!(!bank.progress(3, true, true).unwrap().complete);
+    assert!(
+        !bank
+            .progress(FactRole::ALL.len(), true, true)
+            .unwrap()
+            .complete
+    );
     original.retire().unwrap();
     assert_eq!(observer.header_holders().unwrap(), before);
     assert!(bank.is_closed());
@@ -1329,7 +1413,10 @@ fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_sta
             settle_actual_logical_failure(&f, failure_position);
             let mut complete = false;
             for _ in 0..4 {
-                complete = bank.progress(3, true, true).unwrap().complete;
+                complete = bank
+                    .progress(FactRole::ALL.len(), true, true)
+                    .unwrap()
+                    .complete;
                 if complete {
                     break;
                 }
@@ -1370,7 +1457,7 @@ fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_sta
                     LogicalInput::AttemptPort(message) if matches!(&message.body,
                         AttemptToLogicalBody::RootStatus(value) if value == &original))))
             );
-            bank.progress(3, false, false).unwrap();
+            bank.progress(FactRole::ALL.len(), false, false).unwrap();
             finish(std::mem::ManuallyDrop::into_inner(f), &bank);
         }
     }
@@ -1383,7 +1470,7 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
         let (bank, _) = bank(&f);
         let lifecycle = bank.try_loan(FactRole::Lifecycle).unwrap();
         let ticket = f.emit(false, ap_effect(62));
-        let mut original = bank.try_loan(FactRole::PreReady).unwrap();
+        let mut original = bank.try_loan(FactRole::Authorization).unwrap();
         let id = original.position.as_ref().unwrap().id();
         let failure_position = stage_actual_logical_failure(&f);
         f.runtime
@@ -1416,7 +1503,7 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
             .unwrap();
         drop(failed);
         assert_eq!(
-            bank.lock().slots[FactRole::PreReady.index()]
+            bank.lock().slots[FactRole::Authorization.index()]
                 .position
                 .as_ref()
                 .unwrap()
@@ -1433,7 +1520,10 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
         bank.close_admission();
         let mut complete = false;
         for _ in 0..4 {
-            complete = bank.progress(3, true, true).unwrap().complete;
+            complete = bank
+                .progress(FactRole::ALL.len(), true, true)
+                .unwrap()
+                .complete;
             if complete {
                 break;
             }
@@ -1533,7 +1623,8 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
         );
         let mut completed = false;
         for _ in 0..8 {
-            bank.progress(3, false, receiver_failed).unwrap();
+            bank.progress(FactRole::ALL.len(), false, receiver_failed)
+                .unwrap();
             match publisher.as_mut().poll(cx) {
                 Poll::Ready(result) => {
                     result.unwrap();
@@ -1575,7 +1666,10 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
         bank.close_admission();
         let mut complete = false;
         for _ in 0..4 {
-            complete = bank.progress(3, true, receiver_failed).unwrap().complete;
+            complete = bank
+                .progress(FactRole::ALL.len(), true, receiver_failed)
+                .unwrap()
+                .complete;
             if complete {
                 break;
             }

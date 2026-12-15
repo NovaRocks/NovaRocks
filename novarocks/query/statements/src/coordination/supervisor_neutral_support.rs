@@ -63,11 +63,7 @@ fn supervisor_config() -> LogicalExecutionSupervisorConfig {
     LogicalExecutionSupervisorConfig::new(
         NonZeroUsize::new(2).unwrap(),
         NonZeroUsize::new(2).unwrap(),
-        LogicalExecutionRowsConfig::new(
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroU32::new(2).unwrap(),
-            Duration::from_secs(30),
-        ),
+        LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
     )
 }
 
@@ -87,13 +83,12 @@ fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRe
         Vec::new(),
         OutputContract::CompletionOnly,
         novarocks_coordination_types::ExecutionEffect::None,
-        RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
     )
     .unwrap();
-    QueryExecutionRequest::bind(description, None, attempts)
+    QueryExecutionRequest::bind(description, attempts)
 }
 
 fn acknowledge_all_control(control: &WorkloadControl) {
@@ -151,8 +146,7 @@ fn drop_tracked_request(drops: &Arc<AtomicU64>) -> QueryExecutionRequest {
 }
 
 struct CaptureAdmittedCapacityPort {
-    captured:
-        Option<oneshot::Sender<crate::admitted_query_context::QueryResultCapacityBinding>>,
+    captured: Option<oneshot::Sender<crate::admitted_query_context::QueryResultCapacityBinding>>,
 }
 impl fmt::Debug for CaptureAdmittedCapacityPort {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -181,30 +175,30 @@ impl AttemptPreparationPort for CaptureAdmittedCapacityPort {
 }
 
 #[derive(Debug)]
-    struct BindingBackendPort;
+struct BindingBackendPort;
 
-    impl LogicalExecutionBackendPort for BindingBackendPort {
-        fn bind_in(
-            &self,
-            source: &mut Option<LogicalBackendOpenRequest>,
-            target: &mut Option<LogicalBackendSession>,
-        ) -> Result<(), LogicalBackendOpenError> {
-            LogicalBackendOpenRequest::bind_in(source, target).map_err(Into::into)
-        }
+impl LogicalExecutionBackendPort for BindingBackendPort {
+    fn bind_in(
+        &self,
+        source: &mut Option<LogicalBackendOpenRequest>,
+        target: &mut Option<LogicalBackendSession>,
+    ) -> Result<(), LogicalBackendOpenError> {
+        LogicalBackendOpenRequest::bind_in(source, target).map_err(Into::into)
     }
+}
 
 #[derive(Debug)]
-    struct PanickingOpenBackendPort;
+struct PanickingOpenBackendPort;
 
-    impl LogicalExecutionBackendPort for PanickingOpenBackendPort {
-        fn bind_in(
-            &self,
-            _source: &mut Option<LogicalBackendOpenRequest>,
-            _target: &mut Option<LogicalBackendSession>,
-        ) -> Result<(), LogicalBackendOpenError> {
-            panic!("injected backend bind panic")
-        }
+impl LogicalExecutionBackendPort for PanickingOpenBackendPort {
+    fn bind_in(
+        &self,
+        _source: &mut Option<LogicalBackendOpenRequest>,
+        _target: &mut Option<LogicalBackendSession>,
+    ) -> Result<(), LogicalBackendOpenError> {
+        panic!("injected backend bind panic")
     }
+}
 
 #[derive(Debug)]
 struct RecordingRejectedOpen {
@@ -239,10 +233,7 @@ struct OriginalPreparationGate {
     gate: OriginalPreparationGateKind,
 }
 impl OriginalPreparationGate {
-    fn pending(
-        inner: impl AttemptPreparationPort,
-        entered: Arc<tokio::sync::Notify>,
-    ) -> Self {
+    fn pending(inner: impl AttemptPreparationPort, entered: Arc<tokio::sync::Notify>) -> Self {
         Self {
             inner: Box::new(inner),
             gate: OriginalPreparationGateKind::Pending(entered),
@@ -297,17 +288,7 @@ impl AttemptPreparationPort for HeldBeforeActorPreparation {
     }
 }
 
-fn internal_count_request(
-    attempts: impl AttemptPreparationPort,
-) -> QueryExecutionRequest {
-    internal_count_request_with_recovery(attempts, RecoveryMode::NoRecovery, None)
-}
-
-fn internal_count_request_with_recovery(
-    attempts: impl AttemptPreparationPort,
-    recovery: RecoveryMode,
-    replacements: Option<Arc<dyn crate::coordination::ReplacementQualificationEffectPort>>,
-) -> QueryExecutionRequest {
+fn internal_count_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRequest {
     let plan = crate::completed_plan_fixture::completed_values_plan_blocking(fixture_version());
     let candidate = crate::preparation::CompletedPhysicalPlanCandidate::for_program(
         plan.candidate()
@@ -322,18 +303,15 @@ fn internal_count_request_with_recovery(
         &novarocks_sql::compiler::SqlCompileControl::unbounded(),
     )
     .unwrap();
-    let output = OutputContract::from_completed_candidate(
-        crate::api::QueryExecutionKind::Read,
-        &candidate,
-    )
-    .unwrap();
+    let output =
+        OutputContract::from_completed_candidate(crate::api::QueryExecutionKind::Read, &candidate)
+            .unwrap();
     let description = FrozenExecutionDescription::for_completed_plan(
         crate::api::QueryExecutionKind::Read,
         candidate,
         Vec::new(),
         output,
         novarocks_coordination_types::ExecutionEffect::None,
-        recovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -341,11 +319,7 @@ fn internal_count_request_with_recovery(
     .unwrap()
     .into_internal_computation()
     .unwrap();
-    QueryExecutionRequest::bind(
-        description,
-        replacements,
-        attempts,
-    )
+    QueryExecutionRequest::bind(description, attempts)
 }
 
 // Preinstall-only observation. No consumer future, decoder, Root read or Ready

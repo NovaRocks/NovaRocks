@@ -191,10 +191,7 @@ impl HandoffCase {
             source_exited: false,
         })))
     }
-    async fn staged_then_original_bind(
-        &mut self,
-        old: Option<ClaimKey>,
-    ) -> (OriginalHandoffStage, Arc<Cell>) {
+    async fn staged_then_original_bind(&mut self) -> (OriginalHandoffStage, Arc<Cell>) {
         let gate = self.gate.clone();
         let weak = self.mailbox.clone();
         let probe = self.logical.as_ref().unwrap().probe.clone();
@@ -222,7 +219,7 @@ impl HandoffCase {
         let mailbox = weak
             .upgrade()
             .expect("the fixed consumer still owns the original directory");
-        let cell = mailbox.offer.lock().unwrap().as_ref().unwrap().clone();
+        let cell = mailbox.offer.get().unwrap().clone();
         {
             let state = cell.state.lock().unwrap();
             let State::Staged(frozen) = &*state else {
@@ -236,16 +233,6 @@ impl HandoffCase {
                 expected.as_ptr()
             ));
             assert!(frozen.resources.profile.is_some());
-        }
-        if let Some(old) = old {
-            assert!(
-                claim_exact(mailbox.clone(), old).await.is_err(),
-                "an old actual source cannot take the new staged original offer"
-            );
-            assert!(Arc::ptr_eq(
-                mailbox.offer.lock().unwrap().as_ref().unwrap(),
-                &cell
-            ));
         }
         {
             let pending = claim_exact(
@@ -619,7 +606,7 @@ pub(super) async fn staged_original_bundle() {
         view.mailbox.upgrade().is_some(),
         "same reference directory remains after original offers moves"
     );
-    let (stage, cell) = original.staged_then_original_bind(None).await;
+    let (stage, cell) = original.staged_then_original_bind().await;
     original.configure_original_root(false);
     let ready = original.wait_ready().await;
     assert_eq!(ready.activation(), stage.activation);
@@ -668,52 +655,24 @@ pub(super) async fn staged_original_bundle() {
     drop(case.0.take());
 }
 
-pub(super) async fn claimed_original_bundle_across_new_source() {
+pub(super) async fn claimed_original_bundle() {
     let (offers, claims) = attempt_handoff_mailbox();
-    // The original test owner retains this ONE reference directory across two
-    // actual Sources. It grants no QA identity, Source or additional position.
     let directory = claims.mailbox.clone();
-    let mut old = HandoffCase::install_retained((offers, claims)).await;
-    let old_case = old.0.as_mut().unwrap();
-    let (old_stage, old_cell) = old_case.staged_then_original_bind(None).await;
-    old_case.configure_original_root(true);
-    old_case.wait_claimed_and_actual_read(&old_cell).await;
-    let old_key = ClaimKey {
-        activation: old_stage.activation,
-        root: old_stage.root,
-        plan: old_stage.plan,
+    let mut retained = HandoffCase::install_retained((offers, claims)).await;
+    let original = retained.0.as_mut().unwrap();
+    let (stage, cell) = original.staged_then_original_bind().await;
+    original.configure_original_root(true);
+    original.wait_claimed_and_actual_read(&cell).await;
+    let key = ClaimKey {
+        activation: stage.activation,
+        root: stage.root,
+        plan: stage.plan,
     };
-    let pair = (
-        AttemptHandoffOfferPort {
-            mailbox: directory.clone(),
-        },
-        AttemptHandoffClaimPort {
-            mailbox: directory.clone(),
-        },
-    );
-    let mut next = HandoffCase::install_retained(pair).await;
-    let next_case = next.0.as_mut().unwrap();
-    let (next_stage, next_cell) = next_case.staged_then_original_bind(Some(old_key)).await;
-    assert!(matches!(*old_cell.state.lock().unwrap(), State::Claimed(_)));
-    next_case.configure_original_root(false);
-    let ready = next_case.wait_ready().await;
-    assert_eq!(ready.activation(), next_stage.activation);
-    let old_observer = old_case
-        .logical
-        .as_ref()
-        .unwrap()
-        .probe
-        .profile_observer
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .clone_for_fixture();
-    assert!(
-        old_observer.current(ready).unwrap().is_none(),
-        "old held Source cannot see the new snapshot"
-    );
-    let old_protocol = old_case
+    assert!(claim_exact(directory.clone(), key).await.is_err());
+    assert!(directory.reserve(key.activation.execution()).is_err());
+    cell.close(Closed::OwnerConverging);
+    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    let protocol = original
         .logical
         .as_ref()
         .unwrap()
@@ -723,14 +682,8 @@ pub(super) async fn claimed_original_bundle_across_new_source() {
         .unwrap()
         .clone()
         .unwrap();
-    assert!(
-        old_protocol
-            .snapshot(next_stage.activation, next_stage.root, next_stage.plan)
-            .is_err(),
-        "old protocol receiver remains bound to its original source tuple"
-    );
-    let prior = old_protocol
-        .snapshot(old_stage.activation, old_stage.root, old_stage.plan)
+    let prior = protocol
+        .snapshot(stage.activation, stage.root, stage.plan)
         .unwrap()
         .unwrap();
     assert_eq!(prior.tasks.len(), 3);
@@ -738,9 +691,9 @@ pub(super) async fn claimed_original_bundle_across_new_source() {
         prior
             .tasks
             .iter()
-            .all(|(task, _)| task.query_execution_id() == old_stage.activation.execution())
+            .all(|(task, _)| task.query_execution_id() == stage.activation.execution())
     );
-    let old_storage = old_case
+    let storage = original
         .logical
         .as_ref()
         .unwrap()
@@ -751,34 +704,18 @@ pub(super) async fn claimed_original_bundle_across_new_source() {
         .clone()
         .unwrap();
     assert!(
-        old_storage.upgrade().is_some(),
-        "the actual old consumer retains its claimed resources while Root I/O waits"
+        storage.upgrade().is_some(),
+        "the actual consumer retains its claimed resources while Root I/O waits"
     );
-    assert!(!std::ptr::eq(
-        Arc::as_ptr(
-            next_case
-                .ready
-                .as_ref()
-                .unwrap()
-                .original_credentials()
-                .unwrap()
-        ),
-        old_storage.as_ptr()
-    ));
-    next_case.finish_source_keep_ready().await;
-    assert!(matches!(
-        *next_cell.state.lock().unwrap(),
-        State::Claimed(_)
-    ));
     assert!(
-        old_case
+        original
             .peer
             .as_ref()
             .unwrap()
             .single_root_first_result_waiting()
     );
     assert!(
-        !*old_case
+        !*original
             .installed
             .as_ref()
             .unwrap()
@@ -786,27 +723,27 @@ pub(super) async fn claimed_original_bundle_across_new_source() {
             .observe_actual_exit()
             .borrow()
     );
-    old_case
+    original
         .peer
         .as_ref()
         .unwrap()
         .release_single_root_first_result();
-    let prior_ready = old_case.wait_ready().await;
-    assert_eq!(prior_ready.activation(), old_stage.activation);
+    let prior_ready = original.wait_ready().await;
+    assert_eq!(prior_ready.activation(), stage.activation);
     assert!(std::ptr::eq(
         Arc::as_ptr(
-            old_case
+            original
                 .ready
                 .as_ref()
                 .unwrap()
                 .original_credentials()
                 .unwrap()
         ),
-        old_storage.as_ptr()
+        storage.as_ptr()
     ));
-    old_case.finish_source_keep_ready().await;
-    assert!(matches!(*old_cell.state.lock().unwrap(), State::Claimed(_)));
-    old_case.finish_all().await;
-    next_case.finish_all().await;
-    drop((old.0.take(), next.0.take()));
+    original.finish_source_keep_ready().await;
+    assert!(matches!(*cell.state.lock().unwrap(), State::Claimed(_)));
+    original.finish_all().await;
+    drop(retained.0.take());
+    assert!(storage.upgrade().is_none());
 }

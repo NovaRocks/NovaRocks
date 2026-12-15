@@ -17,10 +17,7 @@
 
 //! The split-assignment resource one execution round owns.
 //!
-//! It exists for exactly one round: aborting the round closes every split
-//! source and sender, and a replacement round builds a new one under a new
-//! attempt id rather than resuming this. Nothing here survives a round, which
-//! is what keeps a replaced attempt from inheriting a sequence space.
+//! Aborting the original execution closes every split source and sender.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

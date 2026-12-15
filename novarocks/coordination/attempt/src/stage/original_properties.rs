@@ -218,7 +218,6 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
             ),
             MonotonicInstant::ORIGIN,
             true,
-            None,
         )
         .unwrap();
         assert_eq!(task.state(), RemoteTaskState::Created);

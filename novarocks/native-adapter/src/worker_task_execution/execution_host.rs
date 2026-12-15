@@ -161,15 +161,6 @@ pub trait TaskParticipationFacts: Send + Sync {
         HostRejection,
     >;
 
-    #[cfg(novarocks_dev_controls)]
-    fn prepare_replacement_memory(
-        &self,
-        _identity: TaskIdentity,
-        _memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    ) -> Result<(), HostRejection> {
-        Ok(())
-    }
-
     /// The immutable execution options installed by this participation.
     fn query_options(
         &self,
@@ -1848,11 +1839,6 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         binding
             .validate_task_runtime(identity, &self.execution_runtime)
             .map_err(host_failure)?;
-        // The targeted fixture uses the winning Create's original preparation
-        // before compiler or pipeline allocations change the requested budget.
-        #[cfg(novarocks_dev_controls)]
-        self.participation_facts
-            .prepare_replacement_memory(identity, &binding)?;
         let observation = binding.observation();
         let mut prepared = binding
             .run_attributed(|| {

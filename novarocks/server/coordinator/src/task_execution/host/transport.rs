@@ -38,6 +38,8 @@ mod establish_material;
 mod execute;
 mod failure_abort;
 mod granted_inputs;
+#[cfg(test)]
+mod original_refusal_tests;
 mod port_jobs;
 mod prepare;
 mod process_observation;
@@ -48,8 +50,6 @@ mod quote;
 mod receipt_input;
 mod release_wake;
 mod releases;
-#[cfg(test)]
-mod replacement_permission_tests;
 mod send;
 mod send_binding;
 mod send_reports;
@@ -80,11 +80,11 @@ pub(crate) use establish_handoff_fixture::{
     OriginalSendHandoff, OriginalSendHandoffFixture, OriginalSendRelease, OriginalSendTarget,
 };
 pub(crate) use establish_material::{AttemptEstablishMaterial, EstablishMaterialPreparation};
-pub(crate) use failure_abort::{
-    BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort, PreparedSingleSend,
-    SingleSendContext, SingleSendError, SingleSendResult,
-};
+#[cfg(test)]
+pub(crate) use failure_abort::SingleSendError;
+pub(crate) use failure_abort::{BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort};
 pub(crate) use granted_inputs::GrantedInputs;
+#[cfg(test)]
 pub(crate) use prepare::PreparationFailure;
 pub(crate) use process_observation::AttemptProcessObserver;
 #[cfg(test)]

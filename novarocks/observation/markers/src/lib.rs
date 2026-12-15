@@ -124,7 +124,6 @@ marker_registry! {
     MEM_1_M07_HELD_LIVE_FENCE => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_FENCE", Fixture, Unconditional, ["phase", "sequence", "sizes"]),
     MEM_1_M07_HELD_LIVE_LOG_OWNER => ("NOVAROCKS_MEM_1_M07_HELD_LIVE_LOG_OWNER", Fixture, Unconditional, ["role", "dev", "ino"]),
     QUERY_MEMORY_RELEASED => ("NOVAROCKS_QUERY_MEMORY_RELEASED", Participation, Unconditional, ["accounted_bytes", "attempt", "backend", "limit_bytes", "peak_bytes", "query", "query_generation"]),
-    REPLACEMENT_QUERY_BACKING => ("NOVAROCKS_REPLACEMENT_QUERY_BACKING", Participation, FaultInjection, ["attempt", "backend", "bytes", "event", "ownership", "query_high", "query_low", "scope", "token"]),
     CATALOG_INSTALL_FAILED => ("NOVAROCKS_CATALOG_INSTALL_FAILED", Catalog, Observation(CatalogLifecycle), ["execution_id"]),
     CATALOG_INSTALL_STARTED => ("NOVAROCKS_CATALOG_INSTALL_STARTED", Catalog, Observation(CatalogLifecycle), ["catalog_count", "execution_id"]),
     CATALOG_RUNTIME_MATERIALIZED => ("NOVAROCKS_CATALOG_RUNTIME_MATERIALIZED", Catalog, Observation(CatalogMaterialization), ["catalog"]),

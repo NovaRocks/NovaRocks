@@ -27,52 +27,26 @@ fn activation(attempt: u64, generation: u64) -> AttemptActivationIdentity {
 }
 
 #[test]
-fn delivery_winning_the_race_irreversibly_closes_replacement() {
+fn visibility_is_granted_only_once() {
     let first = activation(1, 9);
     let mut gate = DeliveryGate::new(first);
     gate.mark_visible(first).unwrap();
     assert_eq!(gate.visible_to(), Some(first));
     assert_eq!(
-        gate.revoke_for_replacement(first),
-        Err(DeliveryGateError::AlreadyVisible)
-    );
-    assert_eq!(
         gate.mark_visible(first),
         Err(DeliveryGateError::AlreadyVisible)
     );
-}
-
-#[test]
-fn replacement_winning_the_race_rejects_the_old_activation() {
-    let first = activation(1, 9);
-    let mut gate = DeliveryGate::new(first);
-    assert_eq!(gate.revoke_for_replacement(first).unwrap(), 10);
-    let second = activation(2, 10);
-    gate.activate(second).unwrap();
-    assert_eq!(
-        gate.mark_visible(first),
-        Err(DeliveryGateError::ForeignAttempt)
-    );
-    assert!(!gate.output_visible());
-    gate.mark_visible(second).unwrap();
-    assert_eq!(gate.visible_to(), Some(second));
 }
 
 #[test]
 fn initial_generation_is_consumed_exactly_and_foreign_generation_is_refused() {
     let first = activation(1, 42);
     let mut gate = DeliveryGate::new(first);
-    assert_eq!(gate.generation(), 42);
     assert_eq!(
         gate.mark_visible(activation(1, 1)),
         Err(DeliveryGateError::ForeignAttempt)
     );
-    assert_eq!(gate.revoke_for_replacement(first).unwrap(), 43);
-    assert_eq!(
-        gate.activate(activation(2, 42)),
-        Err(DeliveryGateError::StaleEligibility)
-    );
-    gate.activate(activation(2, 43)).unwrap();
+    gate.mark_visible(first).unwrap();
 }
 
 #[test]
@@ -84,22 +58,11 @@ fn closing_preserves_visibility_and_never_reopens_eligibility() {
     assert!(visible.output_visible());
     assert_eq!(visible.current(), None);
     assert_eq!(
-        visible.activate(activation(2, 2)),
-        Err(DeliveryGateError::AlreadyEnded)
+        visible.mark_visible(first),
+        Err(DeliveryGateError::NoEligibleAttempt)
     );
     let mut empty = DeliveryGate::new(first);
     empty.close();
     assert!(!empty.output_visible());
     assert_eq!(empty.phase(), DeliveryPhase::Ended);
-}
-
-#[test]
-fn exhausted_eligibility_does_not_partially_revoke_current() {
-    let first = activation(1, u64::MAX);
-    let mut gate = DeliveryGate::new(first);
-    assert_eq!(
-        gate.revoke_for_replacement(first),
-        Err(DeliveryGateError::EligibilityExhausted)
-    );
-    assert_eq!(gate.current(), Some(first));
 }

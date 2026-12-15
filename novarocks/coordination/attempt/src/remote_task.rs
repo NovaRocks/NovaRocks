@@ -51,7 +51,6 @@ use novarocks_execution_types::{
 };
 
 use super::error::{CapacityBound, TaskExecutionError};
-use super::participation_owner::CreateRefusalObservationHorizon;
 use crate::effect::{OperationIntent, TaskDomainIntent as TaskDomainUpdate};
 use crate::ids::OperationIds;
 use crate::input::{
@@ -236,9 +235,6 @@ pub struct RemoteTask {
     state: RemoteTaskState,
     create_in_flight: Option<TaskOperationId>,
     create_remote_unknown: bool,
-    // The exact rejected Create and the already-effective participation lease cut.
-    // This is immutable observation evidence, never authority for new work.
-    rejected_create_observation: Option<(TaskOperationId, MonotonicInstant)>,
     create_ownership_proven: bool,
     normal_stand_down: bool,
     fenced_out: bool,
@@ -342,7 +338,6 @@ impl RemoteTask {
             state: RemoteTaskState::Creating,
             create_in_flight: None,
             create_remote_unknown: false,
-            rejected_create_observation: None,
             create_ownership_proven: false,
             normal_stand_down: false,
             fenced_out: false,
@@ -398,15 +393,6 @@ impl RemoteTask {
                 || (self.is_terminal()
                     && self.create_in_flight.is_none()
                     && !self.create_remote_unknown))
-    }
-
-    pub(crate) fn rejected_create_observation_remaining(
-        &self,
-        operation_id: TaskOperationId,
-        now: MonotonicInstant,
-    ) -> Option<Duration> {
-        let (original, expiry) = self.rejected_create_observation?;
-        (original == operation_id).then(|| expiry.saturating_duration_since(now))
     }
 
     /// A deployment position survives the Accepted RPC and unknown outcomes.
@@ -1201,14 +1187,13 @@ impl RemoteTask {
         ack: &OperationAcknowledgement,
         now: MonotonicInstant,
         participation_established: bool,
-        observation_horizon: Option<CreateRefusalObservationHorizon>,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
             || self.create_in_flight != Some(ack.operation_id())
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, now, participation_established, observation_horizon)
+        self.apply_create_ack(ack, now, participation_established)
     }
 
     /// Fold a Source-correlated definitive reply while the newer replay is
@@ -1219,7 +1204,6 @@ impl RemoteTask {
         ack: &OperationAcknowledgement,
         now: MonotonicInstant,
         participation_established: bool,
-        observation_horizon: Option<CreateRefusalObservationHorizon>,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
             || ack.operation_id() != self.create_envelope.operation_id()
@@ -1229,7 +1213,7 @@ impl RemoteTask {
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, now, participation_established, observation_horizon)
+        self.apply_create_ack(ack, now, participation_established)
     }
 
     fn apply_create_ack(
@@ -1237,7 +1221,6 @@ impl RemoteTask {
         ack: &OperationAcknowledgement,
         now: MonotonicInstant,
         participation_established: bool,
-        observation_horizon: Option<CreateRefusalObservationHorizon>,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         self.create_in_flight = None;
         if ack.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
@@ -1352,27 +1335,6 @@ impl RemoteTask {
                         OperationKind::CreateTask,
                     ));
                 };
-                if !self.create_ownership_proven
-                    && outcome == OperationOutcome::IdentityMismatch
-                    && matches!(
-                        ack.worker_header(),
-                        Some(
-                            novarocks_execution_types::operation::OperationResult::Verdict {
-                                outcome: OperationOutcome::IdentityMismatch,
-                                ..
-                            }
-                        )
-                    )
-                    && let Some(horizon) = observation_horizon
-                    && horizon.matches_parent_acknowledgement(participation_established)
-                    && !now.has_reached(horizon.expiry())
-                {
-                    // on_create_ack has matched the original in-flight Task.
-                    // Preserve the issued Establish ticket or Applied lease;
-                    // a later ACK/renewal never replaces this original cut.
-                    self.rejected_create_observation
-                        .get_or_insert((ack.operation_id(), horizon.expiry()));
-                }
                 if outcome != OperationOutcome::ReplyCapacityExceeded
                     || (!self.create_remote_unknown && !self.create_ownership_proven)
                 {

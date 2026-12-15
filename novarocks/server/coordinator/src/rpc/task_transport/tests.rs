@@ -2588,21 +2588,6 @@ impl Loopback {
             .expect_apply(ApplyAnswer::Reject(tonic::Code::Unavailable));
     }
 
-    pub(crate) fn expect_admission_ticket(
-        &self,
-        outcome: OperationOutcome,
-        receipt: novarocks_execution_types::ParticipationAdmissionTicketReceipt,
-    ) {
-        self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
-            outcome,
-            Some(
-                proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(
-                    codec::encode_participation_admission_ticket_ack(receipt),
-                ),
-            ),
-        )]));
-    }
-
     pub(crate) fn control_requests(&self) -> usize {
         self.peer.control_requests()
     }
@@ -4652,10 +4637,7 @@ fn covered_generation_violations_are_protocol_rejections() {
 
 #[tokio::test]
 async fn constructor_refusals_keep_their_actual_producer_facts() {
-    use novarocks_coordination_types::AttemptFailureClass;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    use novarocks_query::coordination::ReplacementQualificationFailure;
-    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     let fixture = RpcRoleFixture::new();
     let acks = TaskAckIntake::new(Arc::new(CountingWake::default()));
     let descriptor = test_descriptor(
@@ -4711,23 +4693,7 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
     .unwrap_err();
     assert_eq!(error, RpcTaskTransportCreationError::BudgetMismatch);
     assert_eq!(error.failure_fact().reason().code(), 101);
-    let original = error.failure_fact();
-    let refusal = ReplacementQualificationFailure::DomainRefused(original);
-    let input = ExecutionFailureInput::new(
-        refusal.failure_fact(),
-        refusal.safe_detail(),
-        ExecutionFailureSite::Coordinator,
-    );
-    assert_eq!(input.fact(), original);
-    assert_eq!(input.fact().class(), FailureClass::Invariant);
-    assert_eq!(
-        input.detail().as_str(),
-        "owning service refused replacement qualification"
-    );
-    assert_eq!(
-        input.attempt_class(),
-        AttemptFailureClass::ContractViolation
-    );
+    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     // Real original Apply/outgoing owners settle before this test returns.
     fixture.settle().await;
 }

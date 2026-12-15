@@ -31,8 +31,7 @@ use novarocks_execution_types::{
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::FailureProjection,
 };
-use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
 }
@@ -53,9 +52,14 @@ pub(crate) fn participant(attempt: u64, backend: u128) -> ParticipationRef {
 pub(crate) fn roster(attempt: u64) -> Vec<ParticipationRef> {
     vec![participant(attempt, 1), participant(attempt, 2)]
 }
-pub(crate) fn admission(p: ParticipationRef, tag: u8, valid_ms: u64) -> QualifiedAdmission {
+
+pub(crate) struct Admission {
+    pub request: AcquireParticipationAdmissionTicket,
+    pub receipt: ParticipationAdmissionTicketReceipt,
+}
+pub(crate) fn admission(p: ParticipationRef, tag: u8, valid_ms: u64) -> Admission {
     let valid_for = LeaseValidFor::new(Duration::from_millis(valid_ms)).unwrap();
-    QualifiedAdmission {
+    Admission {
         request: AcquireParticipationAdmissionTicket::new(
             operation(2000 + u128::from(tag)),
             p,
@@ -134,37 +138,13 @@ pub(crate) struct Issued {
     pub authorization: AttemptAuthorizationRef,
     pub operation: TaskOperationId,
 }
-#[derive(Clone)]
-pub(crate) struct Dispatch {
-    pub action: LogicalActionId,
-    pub identity: QualificationIdentity,
-    pub operation: TaskOperationId,
-    pub expires_at: MonotonicInstant,
-    pub failed: Arc<[ParticipationRef]>,
-    pub replacement: Arc<[ParticipationRef]>,
-}
-pub(crate) struct RecoveryFixture {
+pub(crate) struct AttemptFixture {
     pub f: Fixture,
     next: u64,
-    roots: BTreeMap<QueryExecutionId, TaskIdentity>,
 }
-impl RecoveryFixture {
+impl AttemptFixture {
     pub(crate) fn new(output: LogicalOutputMode) -> Self {
-        Self::with_policy(
-            output,
-            RecoveryMode::RestartAttemptBeforeVisibility,
-            ExecutionEffect::None,
-        )
-    }
-    pub(crate) fn with_policy(
-        output: LogicalOutputMode,
-        recovery: RecoveryMode,
-        effect: ExecutionEffect,
-    ) -> Self {
         let mut original = start(output);
-        original.policy.recovery = recovery;
-        original.policy.effect = effect;
-        original.budgets.replacement_reservation_valid_for = Some(Duration::from_millis(50));
         original.first_attempt.participations = roster(1).into_boxed_slice();
         let mut result = Self::unstarted(original);
         result.f.begin();
@@ -174,7 +154,6 @@ impl RecoveryFixture {
         Self {
             f: Fixture::with_start(original),
             next: 1000,
-            roots: BTreeMap::from([(activation(1).execution(), root(1))]),
         }
     }
     pub(crate) fn send_port(&mut self, a: AttemptActivationIdentity, body: AttemptToLogicalBody) {
@@ -211,7 +190,7 @@ impl RecoveryFixture {
         a: AttemptActivationIdentity,
         p: ParticipationRef,
         tag: u8,
-    ) -> QualifiedAdmission {
+    ) -> Admission {
         let original = admission(p, tag, 1000);
         let AttemptAuthorizationDecision::AdmissionStarted(issue) = self
             .authorize(a, AttemptAuthorization::BeginAdmission(original.request))
@@ -239,7 +218,7 @@ impl RecoveryFixture {
         &mut self,
         a: AttemptActivationIdentity,
         p: ParticipationRef,
-        grant: QualifiedAdmission,
+        grant: Admission,
         tag: u8,
     ) -> Issued {
         let request = establish_request(p, grant.receipt, tag);
@@ -310,140 +289,6 @@ impl RecoveryFixture {
             AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)),
         );
     }
-    pub(crate) fn prepare(
-        &mut self,
-        replacement: Vec<ParticipationRef>,
-    ) -> (Dispatch, SuccessorTopology) {
-        let effect = self.f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
-            )
-        });
-        let LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
-            replacement: execution,
-            topology,
-            deadline,
-            ..
-        }) = effect.body
-        else {
-            unreachable!()
-        };
-        assert!(
-            replacement
-                .iter()
-                .all(|p| p.query_execution_id() == execution)
-        );
-        self.f.ack(
-            effect.action,
-            ActionResult::Backend(BackendFact::SuccessorPrepared {
-                execution,
-                participations: Arc::from(replacement),
-            }),
-        );
-        let effect = self.f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::DispatchQualification { .. })
-            )
-        });
-        let LogicalEffectBody::Backend(BackendEffect::DispatchQualification {
-            identity,
-            operation_id,
-            failed_participations,
-            replacement_participations,
-            expires_at,
-            ..
-        }) = effect.body
-        else {
-            unreachable!()
-        };
-        assert_eq!(expires_at, deadline);
-        (
-            Dispatch {
-                action: effect.action,
-                identity,
-                operation: operation_id,
-                expires_at,
-                failed: failed_participations,
-                replacement: replacement_participations,
-            },
-            topology,
-        )
-    }
-    pub(crate) fn qualify(
-        &mut self,
-        d: &Dispatch,
-        admissions: Vec<QualifiedAdmission>,
-        dispatched_at: MonotonicInstant,
-    ) {
-        self.f.ack(
-            d.action,
-            ActionResult::Backend(BackendFact::QualificationSettled {
-                identity: d.identity,
-                operation_id: d.operation,
-                dispatched_at: Some(dispatched_at),
-                settlement: QualificationSettlement::Qualified(QualifiedReplacementFacts {
-                    identity: d.identity,
-                    operation_id: d.operation,
-                    topology_revision: 7,
-                    admissions: admissions.into_boxed_slice(),
-                }),
-            }),
-        );
-    }
-    pub(crate) fn activate(
-        &mut self,
-        d: &Dispatch,
-    ) -> (
-        AttemptActivationIdentity,
-        Vec<novarocks_coordination_types::AttemptInheritedAdmission>,
-    ) {
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::ActivateReservation { identity, .. }) if *identity == d.identity));
-        self.f.ack(
-            effect.action,
-            ActionResult::Backend(BackendFact::ReservationActivated {
-                identity: d.identity,
-                operation_id: d.operation,
-            }),
-        );
-        let a = AttemptActivationIdentity::from_parts(
-            d.identity.actor.get(),
-            d.identity.replacement,
-            d.identity.generation,
-        );
-        let register = self.f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { activation, .. }) if *activation == a));
-        self.f.ack(
-            register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
-                activation: a,
-                kind: ObligationKind::RunningWork,
-            }),
-        );
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. }) if *activation == a));
-        let LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
-            inherited_admissions,
-            ..
-        }) = effect.body
-        else {
-            unreachable!()
-        };
-        let original_root = TaskIdentity::new(
-            a.execution(),
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            d.replacement[0].worker_process_id(),
-        );
-        self.roots.insert(a.execution(), original_root);
-        self.f.ack(
-            effect.action,
-            ActionResult::Backend(BackendFact::AttemptActivated {
-                activation: a,
-                root: self.f.declared_read_root(original_root),
-            }),
-        );
-        (a, inherited_admissions)
-    }
     pub(crate) fn relay(&mut self, a: AttemptActivationIdentity, request: RelayRequest) {
         self.next += 1;
         self.f.send(LogicalInput::Relay {
@@ -452,78 +297,5 @@ impl RecoveryFixture {
             activation: a,
             request,
         });
-    }
-    pub(crate) fn succeed_empty_stream(&mut self, a: AttemptActivationIdentity) {
-        let root = *self.roots.get(&a.execution()).unwrap();
-        let status = TaskStatus::try_new(
-            root,
-            TaskStatusVersion::new(6).unwrap(),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
-        )
-        .unwrap();
-        self.send_port(
-            a,
-            AttemptToLogicalBody::RootStatus(Box::new(
-                novarocks_coordination_types::AttemptRootProjection {
-                    status,
-                    failure: novarocks_coordination_types::AttemptRootFailure::None,
-                },
-            )),
-        );
-        self.relay(
-            a,
-            RelayRequest::OpenDelivery {
-                root,
-                carrier: carrier(false),
-            },
-        );
-        if let Some(index) = self.f.effects.iter().position(|e| {
-            matches!(
-                e.body,
-                LogicalEffectBody::Consumer(ConsumerEffect::WriteSchema { .. })
-            )
-        }) {
-            let schema = self.f.effects.remove(index);
-            self.f.ack(
-                schema.action,
-                ActionResult::Consumer(ConsumerFact::SchemaWritten),
-            );
-        }
-        self.relay(
-            a,
-            RelayRequest::EndConsumed {
-                root,
-                end: end(0, 0),
-                accepted_packets: 0,
-                delivered_through: None,
-            },
-        );
-        let seal=self.f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p)if p.activation==a&&matches!(p.body,LogicalToAttemptBody::SealRequest{..})));
-        let LogicalEffectBody::AttemptPort(p) = seal.body else {
-            unreachable!()
-        };
-        let LogicalToAttemptBody::SealRequest { token } = p.body else {
-            unreachable!()
-        };
-        self.send_port(
-            a,
-            AttemptToLogicalBody::SealResult {
-                token,
-                result: Ok(Arc::from([])),
-            },
-        );
-        let slot=self.f.take(|b|matches!(b,LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot{activation})if *activation==a));
-        assert_eq!(self.f.core.facts().conclusion(), None);
-        self.f.ack(
-            slot.action,
-            ActionResult::Consumer(ConsumerFact::EndSlotReady),
-        );
-        assert_eq!(
-            self.f.core.facts().conclusion(),
-            Some(LogicalConclusion::Succeeded)
-        );
-        assert!(self.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd{activation})if activation==a)));
     }
 }

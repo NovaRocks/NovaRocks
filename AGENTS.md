@@ -171,12 +171,12 @@ SQL client
 
 - `novarocks/server/coordinator/src/**`
   FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
-  `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：授权、恢复、可见性、
+  `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：单次启动授权、失败裁决、可见性、
   计算就绪与结论；`novarocks/coordination/attempt/src/**` 拥有纯 attempt 协议决定。
   `novarocks/query/statements/src/coordination/executor/**` 执行已决定的动作并回报原事实，
   `runtime_registry.rs` 保原注册、health 与实际退出；supervisor 只在原准备后安装，不保留安装后驱动循环。
   FA 的 `control_runtime/logical/**` 与 `task_execution/host/**` 保同原预付端口、I/O、回执、
-  工作报告与受控析构，不能代做恢复或领域完整性决定。两个核心按显式时间、种子和被动输入运行，
+  工作报告与受控析构，不能代做失败裁决或领域完整性决定。两个核心按显式时间、种子和被动输入运行，
   不持 Session 或资源 owner。见 [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
@@ -201,7 +201,7 @@ SQL client
 
 - `novarocks/coordination/types/src/**`
   仅共享 FE owner 之间的准确身份、时间、最终端口消息与被动失败事实；无 Tokio、领域载荷、
-  Session、closure、资源 owner 或恢复算法。唯一逻辑恢复政策在 `logical-execution`，
+  Session、closure、资源 owner 或恢复算法。单次启动与原轮失败裁决在 `logical-execution`，
   Query Application 负责原身份/准备与监督执行器，FA 的宿主持原载体和真实退出；writer/统计
   完成证明仍属 Frontend 领域。共用 `control-runtime` 只核来源、原 Work/票据、失败保管与退休，
   不识别 FE 负面业务内容；失败清理时刻由宿主一次冻结，已有远端期限只缩短。
@@ -761,8 +761,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 5.3 Distributed Task Execution Path
 
+每段逻辑执行最多启动原轮。原身份的协议重放、订阅重连和结果页重取继续有效。
+即使结果还不可见，也不得替换失败轮次或在同一语句内用新身份重算失败步骤。
+多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
+见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
+
 1. Query Application 的 `coordination/supervisor.rs` 保留原 query 身份来源与安装前准备；
-   `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与恢复，FA installer
+   `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与原轮结论，FA installer
    从同一 reservation 续接原凭据。`query_execution/backend_execution_adapter.rs` 从准确 backend
    snapshot 冻结 Task graph；`novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, BackendProcessId}) per placement and a
@@ -774,7 +779,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    独立决定 source、各 writer route 和 finish 的实例集合；driver DOP 使用同一 query options
    冻结的域。manifest 从同一准确 placement 分别冻结 writer 与按种类的 summary-source Task 集合；
    各集合均属于原 Task graph，同一 Task 可承担多个种类，完成义务不能互相替代或跨 attempt 拼接。
-2. 纯逻辑核心决定恢复、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
+2. 纯逻辑核心决定原轮失败、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
    Query Application 的监督执行器和注册表保同原 Backend/Relay/Consumer/Governance 与退出。
    Frontend Action 仍编排 prepare、领域 publication 和必要 finalize，FA 宿主只绑定原端口、
    工作、回执与实际析构。稳定 Source 在启动前接过同 Root 责任和访问能力，借用取消不丢原件；
@@ -1467,7 +1472,7 @@ the guide differ.
   cumulative effect, necessary finalization and physical retirement retain separate facts.
   MV query rewrite is an optimizer concern under `novarocks/sql/planner/src/optimizer/**`.
 - **Distributed task execution**: 先读
-  `novarocks/coordination/logical-execution/src/**` 的逻辑授权/恢复政策、
+  `novarocks/coordination/logical-execution/src/**` 的单次授权和失败裁决、
   `novarocks/coordination/attempt/src/**` 的单次协议与 `novarocks/coordination/types/src/**` 的被动消息；
   QA 的 `novarocks/query/statements/src/coordination/{supervisor,runtime_registry}.rs` 与
   `coordination/executor/**` 只准备、安装、监督执行并保原注册/退出。FA 的

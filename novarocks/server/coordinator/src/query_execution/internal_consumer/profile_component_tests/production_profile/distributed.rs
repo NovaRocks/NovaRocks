@@ -150,7 +150,6 @@ pub(super) fn description(
         Vec::new(),
         output,
         novarocks_coordination_types::ExecutionEffect::None,
-        novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -174,8 +173,195 @@ pub(super) fn description(
     assert!(description.matches_plan_seal(seal));
     (description, seal, encoded)
 }
+use super::*;
+
+pub(super) async fn complete(
+    original: &mut OriginalProfileRun,
+    probe: &Arc<OriginalInstallProbe>,
+    metadata: &Arc<MetadataIoAdmission>,
+    first: &Arc<crate::query_execution::backend_execution_adapter::original_install_fixture::OriginalInstallRow>,
+    descriptors: &[WorkerProcessDescriptor],
+) {
+    assert_eq!(first.participations.len(), descriptors.len());
+    let root_peer = descriptors
+        .iter()
+        .position(|descriptor| descriptor.process_id() == first.root.worker_process_id())
+        .unwrap();
+    for (index, peer) in original.peers.iter().enumerate() {
+        let descriptor = &descriptors[index];
+        let local_tasks = first
+            .tasks
+            .iter()
+            .copied()
+            .filter(|task| task.worker_process_id() == descriptor.process_id())
+            .collect::<Vec<_>>();
+        assert!(!local_tasks.is_empty());
+        if index == root_peer {
+            configure_original_peer(peer, first.root, &local_tasks);
+            peer.defer_single_root_terminal().unwrap();
+        } else {
+            let participation = first
+                .participations
+                .iter()
+                .copied()
+                .find(|part| part.worker_process_id() == descriptor.process_id())
+                .unwrap();
+            peer.enable_original_participation_lifecycle(descriptor, participation, &local_tasks)
+                .unwrap();
+            for task in local_tasks {
+                peer.enable_original_final_task_info(task, Vec::new(), false)
+                    .unwrap();
+            }
+        }
+    }
+    let credentials = first.credentials.upgrade().unwrap();
+    first.release();
+    let peers = &original.peers;
+    let original_statuses = drive(
+        "original Creates and leaf Finished before Root terminal",
+        Some(probe),
+        None,
+        &mut original.bootstrap,
+        metadata,
+        false,
+        async {
+            loop {
+                let statuses = peers
+                    .iter()
+                    .flat_map(Loopback::original_created_task_statuses)
+                    .collect::<Vec<_>>();
+                if statuses.len() == first.tasks.len()
+                    && statuses.iter().all(|status| {
+                        first.tasks.contains(&status.identity())
+                            && status.state()
+                                == if status.identity() == first.root {
+                                    novarocks_execution_types::TaskState::Running
+                                } else {
+                                    novarocks_execution_types::TaskState::Finished
+                                }
+                    })
+                {
+                    break statuses;
+                }
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await;
+    assert_eq!(original_statuses.len(), first.tasks.len());
+    original.peers[root_peer]
+        .publish_single_root_terminal(None)
+        .unwrap();
+    let ready_future = original.start.ready.take().unwrap();
+    original.receiving = Some(
+        drive(
+            "original computation Ready",
+            Some(probe),
+            None,
+            &mut original.bootstrap,
+            metadata,
+            false,
+            ready_future,
+        )
+        .await
+        .unwrap(),
+    );
+    let receiving = original.receiving.as_mut().unwrap();
+    let token = *receiving
+        .ready_token()
+        .expect("SAME production Relay/Internal consumer accepted the original result");
+    original.ready = Some(original.output.as_mut().unwrap().take_ready(token).unwrap());
+    assert!(original.output.as_mut().unwrap().take_ready(token).is_err());
+    let received = original.ready.as_mut().unwrap();
+    assert_eq!(token.activation(), first.activation);
+    assert_eq!(token.root(), first.root);
+    assert_eq!(
+        token.diagnostic_deadline(),
+        token.cut().saturating_add(Duration::from_secs(1))
+    );
+    assert_eq!(
+        token.convergence_deadline(),
+        token.cut().saturating_add(Duration::from_secs(5))
+    );
+    assert_eq!(received.output_rows(), 0);
+    assert_eq!(received.expected_tasks(), first.tasks.as_slice());
+    assert!(Arc::ptr_eq(
+        received.original_credentials().unwrap(),
+        &credentials
+    ));
+    let snapshot = drive(
+        "original immutable diagnostics",
+        Some(probe),
+        None,
+        &mut original.bootstrap,
+        metadata,
+        false,
+        received.wait_diagnostics(),
+    )
+    .await
+    .unwrap();
+    assert!(snapshot.complete());
+    assert_eq!(snapshot.ready, token);
+    assert_eq!(snapshot.tasks.len(), first.tasks.len());
+    assert!(
+        snapshot
+            .tasks
+            .iter()
+            .all(|(task, info)| first.tasks.contains(task)
+                && matches!(info, ProfileTaskDiagnostic::Available(_)))
+    );
+    let actual_reads = original
+        .peers
+        .iter()
+        .flat_map(Loopback::original_final_task_info_reads)
+        .collect::<Vec<_>>();
+    assert_eq!(actual_reads.len(), first.tasks.len());
+    assert_eq!(
+        actual_reads
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        first.tasks.iter().copied().collect()
+    );
+    let mut exit = receiving
+        .take_exit_observer()
+        .or_else(|| original.start.exit.take())
+        .unwrap();
+    drop(original.ready.take());
+    drop(original.receiving.take());
+    drop(original.output.take());
+    drop(credentials);
+    let receipt = drive(
+        "same logical actual exit receipt",
+        Some(probe),
+        None,
+        &mut original.bootstrap,
+        metadata,
+        true,
+        std::future::poll_fn(|cx| exit.poll_exit(cx)),
+    )
+    .await
+    .unwrap();
+    assert!(first.actual_exit_observed());
+    assert!(
+        original.peers[root_peer].single_root_release_observed()
+            && first.participations.iter().all(|part| {
+                let index = descriptors
+                    .iter()
+                    .position(|descriptor| descriptor.process_id() == part.worker_process_id())
+                    .unwrap();
+                index == root_peer
+                    || original.peers[index].original_participation_release_observed(*part)
+            })
+    );
+    assert!(probe.candidate(1).is_none() && probe.row(1).is_none());
+    assert!(!receipt.view().role_failed());
+    assert!(matches!(
+        receipt.view().runtime_actor_result(),
+        Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
+    ));
+}
 
 #[tokio::test]
-async fn actual_successor_participations_grow_while_the_original_predecessor_disposal_is_held() {
-    super::run_with_successor_participations(2).await;
+async fn two_participants_publish_original_diagnostics_once_and_release_both_peers() {
+    run_original(Scenario::Distributed).await;
 }

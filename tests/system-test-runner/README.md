@@ -253,10 +253,17 @@ identity; every task must be priced, frozen and applied exactly once. A
 cancelled statement must release everything it froze. BE preparation input and
 its P/count/bytes charge remain owned until the actual preparation job exits;
 these FE gauges do not prove BE budget release.
-`fixed-plan-recovery` runs one delayed read cleanly and once with its admitted
-BE killed before any row is read. The recovered run must complete on attempt
-2 and freeze exactly as many static plans as the clean run, so the recovery
-attempt encoded none of its own. A full per-target transport window cannot be
+A worker exit after admission ends the original computation. The
+`query-recovery/no-effect-read-after-worker-exit` and
+`query-recovery/write-after-worker-exit` scenarios check the participating
+process, the original failure, cleanup and a separate submission on surviving
+workers before restarting the lost worker. The write case also checks that no
+commit was invoked, the table stayed empty and the new insert produced each
+row once. The startup controls are `membership/pre-ready-read-worker-replaced`
+and `membership/pre-ready-dml-no-recovery`. A new worker at the same address
+has a new process identity and can serve future placements.
+
+A full per-target transport window cannot be
 produced at the default task transport budget without a capacity probe. That
 cross-target admission is therefore checked by the frontend's real admission
 pass and transport supervisor composition tests, not by these scenarios.

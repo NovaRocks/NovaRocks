@@ -76,8 +76,6 @@ use super::catalog_authority::{
     self, CatalogAuthority, CatalogAuthorityFailure, CatalogInstallation,
 };
 use super::execution_host::EstablishedQueryOptions;
-#[cfg(novarocks_dev_controls)]
-mod replacement_memory;
 use crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority;
 use crate::{
     WorkerDataRuntime,
@@ -282,8 +280,6 @@ pub struct RpcParticipationHost {
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
-    replacement_memory: replacement_memory::ReplacementMemory,
-    #[cfg(novarocks_dev_controls)]
     observations: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
 }
 
@@ -391,8 +387,6 @@ impl RpcParticipationHost {
             catalog_metrics_publish: Mutex::new(()),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
-            #[cfg(novarocks_dev_controls)]
-            replacement_memory: replacement_memory::ReplacementMemory::default(),
             #[cfg(novarocks_dev_controls)]
             observations: None,
         }
@@ -797,11 +791,6 @@ impl RpcParticipationHost {
             .map_err(|error| {
                 HostRejection::from_domain(super::execution_host::failure_category(&error), error)
             })?;
-        #[cfg(novarocks_dev_controls)]
-        if let Some(controls) = self.test_controls.as_deref() {
-            self.replacement_memory
-                .establish(controls, participation, context.memory_binding())?;
-        }
         {
             let facts = installed
                 .facts
@@ -1981,17 +1970,6 @@ impl TaskParticipationFacts for RpcParticipationHost {
             .clone();
         context.ok_or_else(|| {
             participation_facts_rejection(ParticipationFactsFailure::QueryOptionsMissing)
-        })
-    }
-
-    #[cfg(novarocks_dev_controls)]
-    fn prepare_replacement_memory(
-        &self,
-        identity: TaskIdentity,
-        memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    ) -> Result<(), HostRejection> {
-        self.replacement_memory.prepare_task(identity, memory, || {
-            self.participation_for_execution(identity.query_execution_id())
         })
     }
 

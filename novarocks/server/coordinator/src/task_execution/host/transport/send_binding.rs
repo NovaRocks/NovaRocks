@@ -606,7 +606,7 @@ impl PreparedSendBatch {
         Ok((
             queue,
             ResolvedBatch {
-                effect: Some(self.effect),
+                effect: self.effect,
                 operations: self.operations,
                 queued_inputs,
                 keys: self.keys,
@@ -644,31 +644,14 @@ pub(crate) struct SendBindingRefusal {
 
 /// The same committed batch after all original grants have become loans.
 pub(crate) struct ResolvedBatch {
-    effect: Option<Arc<AttemptEffectEnvelope>>,
+    effect: Arc<AttemptEffectEnvelope>,
     pub(super) operations: Vec<OperationIntent>,
     pub(super) queued_inputs: Vec<SendInputLoan>,
     pub(super) keys: Arc<[SendKey]>,
 }
 impl ResolvedBatch {
-    pub(super) fn single(
-        operation: OperationIntent,
-        input: SendInputLoan,
-        keys: Arc<[SendKey]>,
-    ) -> Self {
-        assert_eq!(&*keys, &[input.key()]);
-        assert_eq!(input.key().operation, operation.operation_id());
-        Self {
-            effect: None,
-            operations: vec![operation],
-            queued_inputs: vec![input],
-            keys,
-        }
-    }
-
     pub(super) fn matches_effect(&self, effect: &Arc<AttemptEffectEnvelope>) -> bool {
-        self.effect
-            .as_ref()
-            .is_some_and(|original| Arc::ptr_eq(original, effect))
+        Arc::ptr_eq(&self.effect, effect)
     }
 
     #[cfg(test)]

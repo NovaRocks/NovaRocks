@@ -84,16 +84,12 @@ pub enum TaskExecutionError {
         waited: Duration,
     },
     /// Establish for this frozen backend process exhausted its bounded exact
-    /// replay authorization while every Worker outcome remained unknown. The
-    /// whole-attempt recovery owner must observe whether this exact process
-    /// was replaced before deciding a successor schedule.
+    /// replay authorization while every Worker outcome remained unknown.
     PreReadyEstablishTransportUnknown {
         backend: WorkerProcessId,
     },
-    /// The Worker definitively rejected the initial Establish. The immutable
-    /// attempt is unusable, but only the whole-attempt recovery owner may
-    /// decide whether independently observed process replacement permits a
-    /// successor schedule.
+    /// The Worker definitively rejected the original Establish. Preserve
+    /// the exact operation and rejection through terminal projection.
     PreReadyEstablishRejected {
         participation: ParticipationRef,
         operation_id: TaskOperationId,

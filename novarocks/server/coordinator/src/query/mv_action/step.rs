@@ -95,13 +95,6 @@ impl MvStepOriginal {
                 .map(Self::Refresh),
         }
     }
-    pub(super) fn strict_retry_request(&self) -> Option<StepRequest> {
-        let Self::Refresh(step) = self else {
-            return None;
-        };
-        step.strict_retry_request()
-    }
-
     pub(super) fn physical_exit_observed(&self) -> bool {
         match self {
             Self::Refresh(step) => step.execution.closed,
@@ -164,10 +157,6 @@ impl MvStepOriginal {
 pub(super) struct MvRefreshStepOriginal {
     input: Arc<CommandInput>,
     request: Option<StepRequest>,
-    retry_request: Option<(
-        novarocks_sql::planning::mv::SqlMvTarget,
-        crate::mv::domain::application::MvRefreshRequest,
-    )>,
     attempt: MvRefreshAttemptIdentity,
     io: Arc<MetadataIoAdmission>,
     requests: Arc<dyn StateStoreExecutionRequests>,
@@ -242,17 +231,6 @@ impl MvRefreshStepOriginal {
             .map_err(super::original_error)?
             .root_scope()
             .clone();
-        let retry_request = match &request {
-            StepRequest::Iceberg {
-                target,
-                statement,
-                repartition: None,
-                ..
-            } if !statement.is_full() && !statement.is_explicit_rebuild() => {
-                Some((target.clone(), statement.clone()))
-            }
-            _ => None,
-        };
         // The statement journal binds one logical execution. Upstream steps
         // must leave it available for the MV named by the original command.
         #[cfg(novarocks_dev_controls)]
@@ -276,7 +254,6 @@ impl MvRefreshStepOriginal {
         Ok(Self {
             input,
             request: Some(request),
-            retry_request,
             attempt,
             io,
             requests,
@@ -313,37 +290,6 @@ impl MvRefreshStepOriginal {
                 terminal_record_failure: None,
                 closed: false,
             },
-        })
-    }
-    fn strict_retry_request(&self) -> Option<StepRequest> {
-        let (target, statement) = self.retry_request.as_ref()?;
-        if self.execution.phase == Phase::Retire
-            || self
-                .execution
-                .publication
-                .as_ref()
-                .and_then(StatementPublication::disposition)
-                .is_some_and(|disposition| {
-                    disposition != LakePublicationDisposition::KnownUncommitted
-                })
-        {
-            return None;
-        }
-        let fence = self.execution.source.as_ref()?.pending_fence()?;
-        if !fence.is_recovery()
-            && !self
-                .execution
-                .distributed_phase
-                .as_ref()
-                .is_some_and(MvPhase::assembly_installed)
-        {
-            return None;
-        }
-        Some(StepRequest::Iceberg {
-            target: target.clone(),
-            statement: statement.clone(),
-            repartition: None,
-            replay: Some(fence),
         })
     }
     pub(super) fn performed_publication(&self) -> bool {
@@ -1303,6 +1249,37 @@ mod product_failure_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_mv::product::MvProductErrorKind;
+
+    #[test]
+    fn capacity_wait_and_query_limit_keep_different_refresh_classes() {
+        use super::super::{classify_refresh_execution_failure as classify, original_error};
+        use novarocks_failure_types::{ResourceDimension, ResourceFacts, ResourceScope};
+        use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+        use novarocks_workload_control::WorkError;
+        let timeout = original_error(WorkError::CapacityWaitTimeout);
+        assert_eq!(classify(&timeout), Class::TemporaryShortage);
+        let limit = WorkError::Capacity("query result")
+            .failure_fact()
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Query),
+                constraint_scope: Some(ResourceScope::Query),
+                dimension: ResourceDimension::Bytes,
+                requested: Some(99),
+                required_growth: Some(9),
+                limit: Some(90),
+                live: Some(81),
+                committed: Some(3),
+            });
+        let query = novarocks_query::session_error::QueryServiceError::from_execution_failure(
+            ExecutionFailureInput::new(
+                limit,
+                novarocks_execution_types::SafeDetail::truncating("query limit"),
+                ExecutionFailureSite::Coordinator,
+            ),
+        );
+        assert_eq!(classify(&query), Class::RecoveryUnavailable);
+    }
 
     #[test]
     fn retryable_name_admission_retains_its_cause_and_service_class() {

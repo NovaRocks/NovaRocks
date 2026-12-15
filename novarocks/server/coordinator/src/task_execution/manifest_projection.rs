@@ -36,12 +36,11 @@ use novarocks_attempt::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
-    AttemptInheritedAdmission, AttemptLifecyclePolicy, MonotonicInstant,
+    AttemptLifecyclePolicy, MonotonicInstant,
 };
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_execution_types::{AdmissionEpochCapability, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AdmissionEpochCapability, TaskIdentity};
 use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
-use novarocks_query::coordination::ReplacementWorkerAdmissionEvidence;
 use novarocks_result_types::PerKind;
 use novarocks_rpc_codec::TransportBudget;
 use std::{
@@ -255,10 +254,9 @@ pub(crate) struct AttemptPlanPolicy {
     pub(crate) steady_lease: Duration,
 }
 
-pub(crate) struct AttemptActivationInputs<'a> {
+pub(crate) struct AttemptActivationInputs {
     pub(crate) identity: AttemptActivationIdentity,
     pub(crate) authorization_limits: AttemptAuthorizationLimits,
-    pub(crate) replacement_admissions: Option<&'a [ReplacementWorkerAdmissionEvidence]>,
     pub(crate) ids: IdSeed,
     pub(crate) initial_now: MonotonicInstant,
     pub(crate) lifecycle: AttemptLifecyclePolicy,
@@ -342,7 +340,7 @@ impl AttemptManifestProjection {
     pub(crate) fn from_prepared_manifest(
         prepared: PreparedManifestAttempt,
         establish: &mut EstablishMaterialPreparation,
-        activation: AttemptActivationInputs<'_>,
+        activation: AttemptActivationInputs,
         policy: AttemptPlanPolicy,
         pumps: Box<[(PayloadRef, PumpKind)]>,
         next_payload: &mut NonZeroU64,
@@ -370,19 +368,6 @@ impl AttemptManifestProjection {
                 "attempt projection differs from the original bound manifest".into(),
             ));
         }
-        let inherited_admissions: Box<[_]> = match activation.replacement_admissions {
-            None => Box::new([]),
-            Some(admissions) => {
-                validate_replacement_admissions(graph.participations().copied(), admissions)?;
-                admissions
-                    .iter()
-                    .map(|admission| AttemptInheritedAdmission {
-                        participation: admission.participation(),
-                        receipt: admission.receipt(),
-                    })
-                    .collect()
-            }
-        };
         let window = policy.coordination.dispatch.create_permits();
         let deployment_window = NonZeroUsize::new(window).ok_or_else(|| {
             TaskExecutionError::Schedule("the attempt deployment window is empty".into())
@@ -421,7 +406,6 @@ impl AttemptManifestProjection {
             activation: AttemptActivation {
                 identity,
                 policy: activation.lifecycle,
-                inherited_admissions,
             },
             plan: FrozenAttemptPlan {
                 graph,
@@ -469,25 +453,4 @@ impl AttemptManifestProjection {
             establish,
         })
     }
-}
-
-/// Project only the qualified receipts already retained by the logical owner.
-pub(crate) fn validate_replacement_admissions(
-    mut expected: impl ExactSizeIterator<Item = ParticipationRef>,
-    admissions: &[ReplacementWorkerAdmissionEvidence],
-) -> Result<(), TaskExecutionError> {
-    let actual = admissions
-        .iter()
-        .map(ReplacementWorkerAdmissionEvidence::participation)
-        .collect::<BTreeSet<_>>();
-    if admissions.len() != actual.len()
-        || expected.len() != actual.len()
-        || expected.any(|participant| !actual.contains(&participant))
-    {
-        return Err(TaskExecutionError::Schedule(
-            "qualified replacement admission set differs from the Task manifest participations"
-                .into(),
-        ));
-    }
-    Ok(())
 }

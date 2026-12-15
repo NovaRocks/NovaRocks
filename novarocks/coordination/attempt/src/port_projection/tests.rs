@@ -299,31 +299,21 @@ fn logical_selected_task_input_roundtrips_without_host_reference_or_fact_downgra
     roundtrip_failure(ExecutionFailure::from_input(original));
 }
 #[test]
-fn logical_replacement_witness_roundtrips_with_same_definitive_input() {
+fn logical_identity_refusal_roundtrips_with_same_definitive_input() {
     let (_, p, op) = identity();
     let input = ExecutionFailureInput::new(
         FailureFact::new(
             novarocks_execution_types::failure::FailureClass::Invariant,
             novarocks_coordination_types::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
         ),
-        SafeDetail::truncating(
-            "original CreateTask identity mismatch with independent replacement",
-        ),
+        SafeDetail::truncating("original CreateTask identity mismatch"),
         ExecutionFailureSite::Operation {
             participation: p,
             operation_id: op,
             kind: OperationKind::CreateTask,
         },
     );
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &input,
-        p,
-        op,
-        crate::test_support::backend(999),
-    )
-    .unwrap();
-    let mut original = ExecutionFailure::from_input(input);
-    original.attach_pre_ready_replacement(witness).unwrap();
+    let original = ExecutionFailure::from_input(input);
     roundtrip_failure(original);
 }
 #[test]

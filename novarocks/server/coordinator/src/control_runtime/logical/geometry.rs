@@ -16,7 +16,7 @@
 // under the License.
 
 //! Fixed logical source inventory. Participation fan-in stays at its original
-//! owner and cannot enlarge the logical mailbox at installation or replacement.
+//! owner and cannot enlarge the logical mailbox at installation.
 
 use novarocks_control_runtime::{actor::ActorConfig, causal_input::CAUSAL_INPUT_POSITIONS};
 use novarocks_control_runtime_core::{
@@ -26,11 +26,10 @@ use novarocks_control_runtime_core::{
 use novarocks_logical_execution::start::LogicalStart;
 
 pub(super) const OUTPUT_UNITS: usize = 32;
-// Per activation: six active Backend purposes; six replacement purposes;
-// Start/Stop/Reply; schema/End reservation/End/attempt failure; register/settle
-// each of two obligation kinds; port delivery; lifecycle diagnostic; ACK and
-// consumer tails. A purpose is single-flight until its original roles retire.
-pub(super) const ATTEMPT_PURPOSES: usize = 27;
+// Six Backend operations, Start/Stop/Reply, four consumer operations,
+// register/settle running work, port delivery, lifecycle diagnostics and
+// two independent tails. Each purpose retains its original exit position.
+pub(super) const ATTEMPT_PURPOSES: usize = 6 + 3 + 4 + 2 + 1 + 1 + 2;
 // Original output/completion/failure/InternalReply/Ready/diagnostics/convergence;
 // preparation retirement; stage/cancel/WorkOwner; snapshot/registry/retirable;
 // the original bootstrap/cancellation observer, committed join-readiness notice,
@@ -42,17 +41,12 @@ const OVERFLOW: &str = "logical host geometry overflows";
 #[derive(Clone, Debug)]
 pub(super) struct LogicalGeometry {
     pub(super) actor: ActorId,
-    pub(super) attempts: usize,
     pub(super) purposes: usize,
     pub(super) config: ActorConfig,
 }
 impl LogicalGeometry {
-    pub(super) fn derive(scope: ScopeId, start: &LogicalStart) -> Result<Self, &'static str> {
-        let attempts = usize::try_from(start.budgets.max_attempts.get()).map_err(|_| OVERFLOW)?;
-        let purposes = attempts
-            .checked_mul(ATTEMPT_PURPOSES)
-            .and_then(|n| n.checked_add(EXECUTION_PURPOSES))
-            .ok_or(OVERFLOW)?;
+    pub(super) fn derive(scope: ScopeId, _start: &LogicalStart) -> Result<Self, &'static str> {
+        let purposes = ATTEMPT_PURPOSES + EXECUTION_PURPOSES;
         // Result and actual exit use independent causal pairs. Waiting for a
         // result input's effects to retire before filling its own exit would
         // create a cycle when those effects depend on the actual exit fact.
@@ -60,19 +54,13 @@ impl LogicalGeometry {
             .checked_mul(2 * CAUSAL_INPUT_POSITIONS)
             .ok_or(OVERFLOW)?;
         let mut mailbox = [0; InputClass::ALL.len()];
-        // One ordered port-fact inlet per attempt, registry facts, bootstrap,
+        // One ordered port-fact inlet, registry facts, bootstrap,
         // and the independently prepaid infrastructure marker.
-        mailbox[InputClass::Lifecycle.index()] = reports
-            .checked_add(attempts)
-            .and_then(|n| n.checked_add(3))
-            .ok_or(OVERFLOW)?;
+        mailbox[InputClass::Lifecycle.index()] = reports.checked_add(4).ok_or(OVERFLOW)?;
         mailbox[InputClass::Control.index()] = 2; // original cancel cause and coalescing close
-        // Authorization, pre-ready and data request inlets per attempt;
+        // Authorization and data request inlets;
         // consumer and snapshot inlets are shared by the original execution.
-        mailbox[InputClass::Ordinary.index()] = attempts
-            .checked_mul(3)
-            .and_then(|n| n.checked_add(2))
-            .ok_or(OVERFLOW)?;
+        mailbox[InputClass::Ordinary.index()] = 4;
         mailbox[InputClass::Timer.index()] = 1;
         let max_batches = mailbox
             .into_iter()
@@ -102,7 +90,6 @@ impl LogicalGeometry {
             .ok_or(OVERFLOW)?;
         Ok(Self {
             actor,
-            attempts,
             purposes,
             config,
         })

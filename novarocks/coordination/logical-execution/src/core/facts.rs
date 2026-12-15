@@ -37,9 +37,6 @@ impl<'a> LogicalFacts<'a> {
             crate::state::ExecutionPhase::Running { activation } => {
                 LogicalPhase::Running(activation)
             }
-            crate::state::ExecutionPhase::Replacing { identity } => {
-                LogicalPhase::Replacing(identity)
-            }
             crate::state::ExecutionPhase::Converging => LogicalPhase::Converging,
         }
     }
@@ -54,12 +51,6 @@ impl<'a> LogicalFacts<'a> {
     }
     pub fn current_activation(&self) -> Option<AttemptActivationIdentity> {
         self.core.state.current_activation()
-    }
-    pub fn attempts_started(&self) -> u32 {
-        self.core.state.attempts_started()
-    }
-    pub fn max_attempts(&self) -> u32 {
-        self.core.state.max_attempts()
     }
     pub fn original_internal_consumer_exited(&self) -> bool {
         self.core
@@ -96,15 +87,13 @@ impl<'a> LogicalFacts<'a> {
     pub fn ingress_closed(&self) -> bool {
         self.core.ingress_closed
     }
-    pub fn attempts(&self) -> impl Iterator<Item = AttemptFacts<'a>> + 'a {
+    pub fn attempt(&self) -> AttemptFacts<'a> {
         let core = self.core;
-        core.attempts.values().map(move |attempt| AttemptFacts {
+        let attempt = &core.attempt;
+        AttemptFacts {
             activation: attempt.activation,
             participations: &attempt.participations,
-            accepted_failure: core
-                .state
-                .attempt(attempt.activation.execution())
-                .and_then(|a| a.accepted_failure.as_ref()),
+            accepted_failure: core.state.accepted_failure(),
             backend_run_failure: attempt.backend_run_failure.as_ref(),
             authority_open: !core.business_closed() && attempt.establish.authority_open(),
             activated: attempt.activated,
@@ -119,18 +108,17 @@ impl<'a> LogicalFacts<'a> {
             remote_deadline: attempt.convergence.remote_deadline(),
             root_projection: attempt.root.as_ref().and_then(RootControl::accepted),
             delivery_root: core.visibility.root(attempt.activation),
-        })
+        }
     }
     pub fn participation(
         &self,
         activation: AttemptActivationIdentity,
         p: ParticipationRef,
     ) -> Option<ParticipationFacts> {
-        let attempt = self
-            .core
-            .attempts
-            .get(&activation.execution())
-            .filter(|a| a.activation == activation)?;
+        let attempt = &self.core.attempt;
+        if attempt.activation != activation {
+            return None;
+        }
         let snapshot = attempt.stand_down.snapshot(p)?;
         Some(ParticipationFacts {
             closure: snapshot.closure,

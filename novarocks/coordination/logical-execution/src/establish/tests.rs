@@ -19,7 +19,7 @@
 
 use super::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_coordination_types::{IdSeed, OperationIds, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON};
+use novarocks_coordination_types::{IdSeed, OperationIds};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
@@ -250,21 +250,6 @@ fn reauthorize(
         _ => panic!("Establish replay must return its issued identity"),
     }
 }
-fn refusal(p: ParticipationRef, op: TaskOperationId, kind: OperationKind) -> ExecutionFailureInput {
-    ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("exact process identity refused"),
-        ExecutionFailureSite::Operation {
-            participation: p,
-            operation_id: op,
-            kind,
-        },
-    )
-}
-
 #[test]
 fn pre_worker_admission_refusal_closes_replay_without_a_grant() {
     let p = participation(2);
@@ -1000,36 +985,6 @@ fn authorized_issue_immediately_requires_abort_before_transport_handoff() {
 }
 
 #[test]
-fn inherited_admission_keeps_the_qualification_dispatch_time() {
-    let p = participation(2);
-    let mut ledger = ledger(&[p], 3, 2);
-    assert_eq!(
-        ledger.import_admission(request(p, 1), ticket(p, 1), time(3), time(12)),
-        Ok(AdmissionIssueDisposition::Granted)
-    );
-    assert_eq!(ledger.snapshot(p).unwrap().conservative_expiry, time(13));
-    assert_eq!(
-        ledger.authorize(time(13), establish(p, ticket(p, 1), 1)),
-        Err(EstablishIssueError::TicketExpired)
-    );
-}
-
-#[test]
-fn expired_inherited_admission_does_not_start_a_new_lifetime() {
-    let p = participation(2);
-    let mut ledger = ledger(&[p], 3, 2);
-    assert_eq!(
-        ledger.import_admission(request(p, 1), ticket(p, 1), time(3), time(13)),
-        Ok(AdmissionIssueDisposition::Retryable)
-    );
-    assert!(ledger.snapshot(p).is_none());
-    assert_eq!(
-        ledger.stand_down_fact(p),
-        Ok(EstablishStandDownFact::AbortRequired)
-    );
-}
-
-#[test]
 fn admission_and_establish_have_independent_budgets() {
     let p = participation(2);
     let mut ledger = ledger(&[p], 2, 1);
@@ -1082,58 +1037,6 @@ fn establish_replay_cannot_substitute_another_operation() {
         ledger.snapshot(p).unwrap().identity.unwrap().operation_id,
         op
     );
-}
-
-#[test]
-fn create_refusal_requires_an_observed_parent_and_rechecks_late_parent_settlement() {
-    let (mut ledger, p, reference, op) = held_issue(2);
-    let create = refusal(p, operation(700), OperationKind::CreateTask);
-    assert!(!ledger.correlates(&create));
-    assert_eq!(
-        ledger.stand_down_fact(p),
-        Ok(EstablishStandDownFact::AbortRequired)
-    );
-    ledger
-        .settle_establish(reference, p, op, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
-    assert!(ledger.correlates(&create));
-    ledger
-        .settle_establish(reference, p, op, AttemptIssueSettlement::TransportUnknown)
-        .unwrap();
-    assert!(ledger.correlates(&create));
-    ledger
-        .settle_establish(
-            reference,
-            p,
-            op,
-            AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
-        )
-        .unwrap();
-    assert!(!ledger.correlates(&create));
-}
-
-#[test]
-fn update_refusal_matches_the_exact_establish_operation() {
-    let (ledger, p, _, op) = held_issue(2);
-    assert!(ledger.correlates(&refusal(p, op, OperationKind::UpdateParticipation)));
-    assert!(!ledger.correlates(&refusal(
-        p,
-        operation(800),
-        OperationKind::UpdateParticipation
-    )));
-    let unrelated = ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("unrelated operation"),
-        ExecutionFailureSite::Operation {
-            participation: p,
-            operation_id: op,
-            kind: OperationKind::AbortParticipation,
-        },
-    );
-    assert!(!ledger.correlates(&unrelated));
 }
 
 #[test]
@@ -1215,20 +1118,6 @@ fn authorized_transport_handoff_can_arrive_after_authority_closes() {
         reauthorize(&mut ledger, p, op, time(3)),
         Err(EstablishIssueError::IssueAuthorityRevoked)
     );
-}
-
-#[test]
-fn create_refusal_can_correlate_with_applied_or_exact_identity_refused_parent() {
-    for outcome in [
-        OperationOutcome::Accepted,
-        OperationOutcome::IdentityMismatch,
-    ] {
-        let (mut ledger, p, reference, op) = owned_issue(2);
-        ledger
-            .settle_establish(reference, p, op, AttemptIssueSettlement::Worker(outcome))
-            .unwrap();
-        assert!(ledger.correlates(&refusal(p, operation(701), OperationKind::CreateTask)));
-    }
 }
 
 #[test]

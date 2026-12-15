@@ -28,7 +28,6 @@ use crate::query_execution::{
     lifecycle_plan::{AttemptCredentialStorage, AttemptTerminalCredentialResolver},
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_coordination_types::RecoveryMode;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::{
     InternalComputationConsumer, QueryExecutionError, QueryExecutionFuture,
@@ -80,7 +79,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
 }
 
 /// Bind a client identity only to diagnostics; the original runtime remains
-/// the sole owner of reservations, activation and recovery.
+/// the sole owner of reservations and activation.
 pub(crate) fn trace_client_statement(
     inner: Arc<dyn LogicalExecutionLauncher>,
     client_query_id: novarocks_query::session_control::ClientQueryId,
@@ -470,14 +469,13 @@ pub(super) fn validate_initial_computation_start(
             Ok(())
         }
         (Some(credentials), Some(reservation))
-            if description.recovery() == RecoveryMode::NoRecovery
-                && diagnostics == ComputationDiagnostics::None
+            if diagnostics == ComputationDiagnostics::None
                 && credentials.execution() == reservation.execution() =>
         {
             Ok(())
         }
         _ => Err(
-            "initial computation requires its matching original reserved NoRecovery execution without Profile diagnostics",
+            "initial computation requires its matching original reserved execution without Profile diagnostics",
         ),
     }
 }
@@ -493,6 +491,21 @@ pub(crate) struct PreparedLogicalComputation {
     pub(super) diagnostics: ComputationDiagnostics,
     pub(super) initial_credentials: Option<Arc<InitialComputationCredentials>>,
 }
+
+#[cfg(all(test, novarocks_dev_controls))]
+impl PreparedLogicalComputation {
+    /// Hold the original preparation before any remote effect.
+    pub(crate) fn bind_for_preparation_test(
+        self,
+        attempts: impl novarocks_query::api::AttemptPreparationPort,
+        capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    ) -> Result<novarocks_query::api::QueryExecutionRequest, QueryExecutionError> {
+        novarocks_query::api::QueryExecutionRequest::bind(self.description, attempts)
+            .with_result_capacity(capacity.clone())?
+            .with_internal_consumer(self.consumer)
+    }
+}
+
 fn validate_prepared_computation(
     description: &FrozenExecutionDescription,
     plan: novarocks_query::api::PlanSeal,
@@ -594,11 +607,9 @@ impl PreparedLogicalComputation {
         mut self,
         initial: InitialComputationReservation,
     ) -> Result<(Self, ReservedExecutionIdentity), DistributedQueryError> {
-        if self.description.recovery() != RecoveryMode::NoRecovery
-            || self.initial_credentials.is_some()
-        {
+        if self.diagnostics != ComputationDiagnostics::None || self.initial_credentials.is_some() {
             return Err(initial_credential_error(
-                "initial computation credentials require one unbound NoRecovery computation",
+                "initial computation credentials require one unbound computation without Profile diagnostics",
             ));
         }
         let (reserved, credentials) = initial.into_start_parts();
@@ -620,7 +631,7 @@ mod initial_reservation_tests {
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
     use std::{
-        num::{NonZeroU32, NonZeroUsize},
+        num::NonZeroUsize,
         time::{Duration, Instant},
     };
 
@@ -648,11 +659,7 @@ mod initial_reservation_tests {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroU32::MIN,
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         )
     }
@@ -752,7 +759,6 @@ mod initial_reservation_tests {
             description.effect(),
             novarocks_coordination_types::ExecutionEffect::None
         );
-        assert_eq!(description.recovery(), RecoveryMode::NoRecovery);
         let initial =
             InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
         // The domain's stable state keeps this original Arc after the initial
@@ -928,8 +934,8 @@ mod initial_reservation_tests {
 
     #[cfg(novarocks_dev_controls)]
     #[tokio::test]
-    async fn original_profile_recovery_stays_unreserved_and_refuses_reserved_inputs() {
-        use crate::query_execution::internal_consumer::test_fixture::internal_profile_recovery_description;
+    async fn original_profile_stays_unreserved_and_refuses_reserved_inputs() {
+        use crate::query_execution::internal_consumer::test_fixture::internal_profile_description;
         use novarocks_workload_control::{
             ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
         };
@@ -946,11 +952,7 @@ mod initial_reservation_tests {
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
-        let (description, _) = internal_profile_recovery_description(&root.owner.scope()).await;
-        assert_eq!(
-            description.recovery(),
-            RecoveryMode::RestartAttemptBeforeVisibility
-        );
+        let (description, _) = internal_profile_description(&root.owner.scope()).await;
         validate_initial_computation_start(
             &description,
             ComputationDiagnostics::Profile,
@@ -963,23 +965,17 @@ mod initial_reservation_tests {
             InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
         let (reservation, credentials) = initial.into_start_parts();
         let execution = reservation.execution();
-        // Reject recovery even if diagnostics are None; Profile is a separate
-        // refusal from the reserved NoRecovery constraint.
-        for diagnostics in [
-            ComputationDiagnostics::None,
-            ComputationDiagnostics::Profile,
-        ] {
-            assert!(
-                validate_initial_computation_start(
-                    &description,
-                    diagnostics,
-                    Some(&credentials),
-                    Some(&reservation)
-                )
-                .is_err()
-            );
-            assert_eq!(reservation.execution(), execution);
-        }
+        let diagnostics = ComputationDiagnostics::Profile;
+        assert!(
+            validate_initial_computation_start(
+                &description,
+                diagnostics,
+                Some(&credentials),
+                Some(&reservation)
+            )
+            .is_err()
+        );
+        assert_eq!(reservation.execution(), execution);
         let source = credentials.take_source(execution).unwrap();
         drop(source);
         credentials.seal_for_terminal().unwrap();

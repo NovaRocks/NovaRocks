@@ -86,17 +86,13 @@ pub enum TaskExecutionError {
         waited: Duration,
     },
     /// Establish for this frozen backend process exhausted its bounded exact
-    /// replay authorization while every Worker outcome remained unknown. The
-    /// whole-attempt recovery owner must observe whether this exact process
-    /// was replaced before deciding a successor schedule.
+    /// replay authorization while every Worker outcome remained unknown.
     #[cfg(test)]
     PreReadyEstablishTransportUnknown {
         backend: WorkerProcessId,
     },
-    /// The Worker definitively rejected the initial Establish. The immutable
-    /// attempt is unusable, but only the whole-attempt recovery owner may
-    /// decide whether independently observed process replacement permits a
-    /// successor schedule.
+    /// The Worker definitively rejected the original Establish. Preserve
+    /// the exact operation and rejection through terminal projection.
     #[cfg(test)]
     PreReadyEstablishRejected {
         participation: ParticipationRef,
@@ -566,8 +562,6 @@ mod canonical_input_tests {
         },
         operation::{DomainFailureOutcome, OperationDomainFailure, OperationResult},
     };
-    use novarocks_query::api::BackendFailureTopology;
-    use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
     fn participation() -> ParticipationRef {
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -626,10 +620,6 @@ mod canonical_input_tests {
                 failure.class(),
                 novarocks_coordination_types::AttemptFailureClass::ResourceGovernance
             );
-            assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
-            );
         }
     }
 
@@ -687,10 +677,6 @@ mod canonical_input_tests {
             assert_eq!(
                 failure.class(),
                 novarocks_coordination_types::AttemptFailureClass::ExecutionFailure
-            );
-            assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
             );
             assert_eq!(failure.error().execution_failure(), Some(&input));
             assert!(!failure.error().message().contains(raw));
@@ -760,15 +746,10 @@ mod canonical_input_tests {
             }
         );
         assert_eq!(input.fact().reason().code(), 15);
-        assert_eq!(
-            input.topology_requirement(),
-            novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
-        );
     }
     #[test]
     fn owner_failure_is_an_invariant_with_no_process_recovery_qualification() {
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_query::api::AttemptTopologyRequirement;
         let input = TaskExecutionError::OperationFailed {
             participation: participation(),
             operation_id: novarocks_execution_types::testkit::task_operation_id(),
@@ -785,10 +766,6 @@ mod canonical_input_tests {
         assert_eq!(
             input.attempt_class(),
             AttemptFailureClass::ContractViolation
-        );
-        assert_eq!(
-            input.topology_requirement(),
-            AttemptTopologyRequirement::LiveSnapshot
         );
     }
 
@@ -834,9 +811,8 @@ mod canonical_input_tests {
         }
     }
     #[test]
-    fn only_original_covered_connection_loss_requests_exact_process_recovery() {
+    fn only_original_covered_connection_loss_reports_exact_backend_loss() {
         use novarocks_coordination_types::AttemptFailureClass;
-        use novarocks_query::api::AttemptTopologyRequirement;
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let actual = TaskExecutionError::ParticipantUnobservable {
             backend,
@@ -853,11 +829,7 @@ mod canonical_input_tests {
         );
         assert_eq!(
             actual.attempt_class(),
-            AttemptFailureClass::RecoverableInfrastructure
-        );
-        assert_eq!(
-            actual.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(backend)
+            AttemptFailureClass::ExecutionFailure
         );
         for state in ["budget_exhausted", "rejected", "connection_lost"] {
             let unknown = TaskExecutionError::ParticipantUnobservable {
@@ -872,10 +844,6 @@ mod canonical_input_tests {
             assert_eq!(
                 unknown.attempt_class(),
                 AttemptFailureClass::ExecutionFailure
-            );
-            assert_eq!(
-                unknown.topology_requirement(),
-                AttemptTopologyRequirement::LiveSnapshot
             );
         }
     }

@@ -257,11 +257,7 @@ async fn run() {
             supervisor: LogicalExecutionSupervisorConfig::new(
                 std::num::NonZeroUsize::MIN,
                 std::num::NonZeroUsize::MIN,
-                LogicalExecutionRowsConfig::new(
-                    std::num::NonZeroUsize::MIN,
-                    std::num::NonZeroU32::new(1).unwrap(),
-                    Duration::from_secs(5),
-                ),
+                LogicalExecutionRowsConfig::new(std::num::NonZeroUsize::MIN),
             ),
             namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
             observation_budget: None,

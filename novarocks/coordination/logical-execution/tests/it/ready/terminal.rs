@@ -15,19 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::recovery::contract::*;
+use crate::fixtures::attempt::*;
 use crate::support::*;
 use novarocks_coordination_types::{
-    AttemptIssueSettlement, AttemptRootFailure, AttemptRootProjection, ExecutionFailure,
-    ExecutionFailureInput, QueryFailureReason, SelectedTaskTermination,
-};
-use novarocks_execution_types::{
-    SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
+    AttemptIssueSettlement, AttemptRootFailure, AttemptRootProjection, QueryFailureReason,
 };
 use std::num::NonZeroU64;
 
 fn internal(
-    r: &mut RecoveryFixture,
+    r: &mut AttemptFixture,
     a: AttemptActivationIdentity,
     source: u64,
     id: u64,
@@ -42,7 +38,7 @@ fn internal(
     });
     token
 }
-fn rejected(r: &RecoveryFixture, token: LogicalRequestToken) -> bool {
+fn rejected(r: &AttemptFixture, token: LogicalRequestToken) -> bool {
     r.f.effects.iter().any(|e| {
         matches!(
             &e.body, LogicalEffectBody::Consumer(ConsumerEffect::InternalReply {
@@ -52,8 +48,9 @@ fn rejected(r: &RecoveryFixture, token: LogicalRequestToken) -> bool {
     })
 }
 #[test]
-fn deferred_old_end_retirement_keeps_logical_outcome_open_until_original_successor_failure() {
-    let mut r = RecoveryFixture::new(LogicalOutputMode::InternalResultStream);
+
+fn failure_after_consumed_end_rejects_pending_ready_once_and_retains_late_exit() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::InternalResultStream);
     r.establish_initial(AttemptIssueSettlement::TransportUnknown);
     let status = TaskStatus::try_new(
         root(1),
@@ -102,34 +99,33 @@ fn deferred_old_end_retirement_keeps_logical_outcome_open_until_original_success
     assert_eq!(r.f.core.facts().conclusion(), None);
     assert!(r.f.core.facts().ready_cut().is_none());
     assert!(!r.f.core.facts().output_visible());
-    let first = backend_failure(1, "original A failure after deferred internal End");
-    r.fail(activation(1), first.clone());
-    let (dispatch, _) = r.prepare(roster(2));
-    let grants = dispatch
-        .replacement
-        .iter()
-        .enumerate()
-        .map(|(i, p)| admission(*p, 81 + i as u8, 1000))
-        .collect::<Vec<_>>();
-    r.f.now = at(10);
-    r.qualify(&dispatch, grants, at(5));
-    let (b, _) = r.activate(&dispatch);
-    let registration = internal(
+
+    let receipt = InternalEndReceiptId(NonZeroU64::MIN);
+    internal(
         &mut r,
-        b,
-        202,
-        1002,
-        InternalRequest::RegisterSource {
-            root: root(2),
-            plan: PLAN,
-            supervised_exit: true,
+        activation(1),
+        201,
+        1010,
+        InternalRequest::EndDecoded {
+            receipt,
+            end: end(0, 27),
         },
     );
-    assert!(r.f.effects.iter().any(|e| matches!(
-        &e.body, LogicalEffectBody::Consumer(ConsumerEffect::InternalReply {
-            token, response: InternalResponse::SourceRegistered, ..
-        }) if *token == registration
-    )));
+    let pending = internal(
+        &mut r,
+        activation(1),
+        201,
+        1011,
+        InternalRequest::AcceptReady {
+            receipt,
+            root: root(1),
+            plan: PLAN,
+            end: end(0, 27),
+        },
+    );
+    assert!(!rejected(&r, pending));
+    let first = backend_failure(1, "original A failure after deferred internal End");
+    r.fail(activation(1), first.clone());
     let old_error = novarocks_logical_execution::failure::query_failure(
         QueryFailureReason::InternalConsumerPanicked,
         "old A consumer finally returned its own original error",
@@ -153,64 +149,15 @@ fn deferred_old_end_retirement_keeps_logical_outcome_open_until_original_success
             end: end(0, 27),
         },
     );
-    assert!(rejected(&r, old_exit));
-    assert!(rejected(&r, old_decoded));
-    assert_eq!(r.f.core.facts().conclusion(), None);
-    assert!(r.f.core.facts().failure().is_none());
-    assert!(!r.f.core.facts().original_internal_consumer_exited());
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(
-            ConsumerEffect::PublishFailure(_) | ConsumerEffect::PublishReady { .. }
-        )
-    )));
-    let selected = SelectedTaskTermination::new(
-        root(2),
-        TerminationDetail::Failed(TaskFailure::new(
-            QueryFailureReason::ResultProtocol.failure_fact(),
-            SafeDetail::truncating("B consumer rejected its original replacement result"),
-        )),
-    );
-    let input = ExecutionFailureInput::from_selected_task(&selected).unwrap();
-    let failure = ExecutionFailure::from_input(input.clone());
-    internal(
-        &mut r,
-        b,
-        202,
-        1005,
-        InternalRequest::Failed(FailureReport::from_attempt(&failure)),
-    );
+
+    assert!(r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::Consumer(ConsumerEffect::InternalReply{token,response:InternalResponse::Applied,..}) if *token == old_decoded)));
+    assert!(!rejected(&r, old_exit));
+    assert!(r.f.core.facts().original_internal_consumer_exited());
     assert_eq!(
         r.f.core.facts().conclusion(),
         Some(LogicalConclusion::Failed)
     );
-    assert_eq!(r.f.core.facts().failure(), Some(failure.error()));
-    assert_eq!(
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == activation(1))
-            .unwrap()
-            .accepted_failure,
-        Some(first.input())
-    );
-    assert_eq!(
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == b)
-            .unwrap()
-            .accepted_failure,
-        Some(&input)
-    );
-    let published =
-        r.f.effects
-            .iter()
-            .filter_map(|e| match &e.body {
-                LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(error)) => Some(error),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-    assert_eq!(published, vec![failure.error()]);
+    assert_eq!(r.f.core.facts().failure(), Some(first.error()));
     assert!(r.f.core.facts().ready_cut().is_none());
+    assert_eq!(r.f.effects.iter().filter(|e|matches!(&e.body,LogicalEffectBody::Consumer(ConsumerEffect::InternalReply{token,response:InternalResponse::Rejected(_),..})if *token==pending)).count(),1);
 }

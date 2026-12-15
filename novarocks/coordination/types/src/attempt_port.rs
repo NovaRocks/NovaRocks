@@ -25,10 +25,7 @@
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_execution_types::{
-    OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef, TaskIdentity,
-    TaskStatus,
-};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskIdentity, TaskStatus};
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.
@@ -67,13 +64,6 @@ impl AttemptAuthorizationRef {
     }
 }
 
-/// Initialization-only evidence. Cleanup remains with the active isolation owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptInheritedAdmission {
-    pub participation: ParticipationRef,
-    pub receipt: ParticipationAdmissionTicketReceipt,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttemptCompletionPolicy {
     AcceptedRootSuccessSeal,
@@ -109,7 +99,6 @@ pub struct AttemptComputationCut {
 pub struct AttemptActivation {
     pub identity: AttemptActivationIdentity,
     pub policy: AttemptLifecyclePolicy,
-    pub inherited_admissions: Box<[AttemptInheritedAdmission]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -66,9 +66,6 @@ impl fmt::Display for SplitAssignmentError {
 impl std::error::Error for SplitAssignmentError {}
 
 /// Allocates monotonic sequences for one task attempt.
-///
-/// A new attempt constructs a new allocator, so a sequence from a replaced
-/// round can never be reused or resumed.
 #[derive(Debug, Default)]
 pub(crate) struct SplitSequenceAllocator {
     next: BTreeMap<i32, u64>,

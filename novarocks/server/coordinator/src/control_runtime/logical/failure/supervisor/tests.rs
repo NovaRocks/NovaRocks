@@ -21,7 +21,6 @@
 use super::*;
 use novarocks_coordination_types::{MonotonicInstant, QueryExecutionErrorKind};
 use novarocks_execution_types::{AttemptId, QueryId};
-use novarocks_logical_execution::input::ObligationKind;
 use novarocks_query::coordination::executor::GovernanceObligationSnapshot;
 use std::time::{Duration, Instant};
 
@@ -34,171 +33,45 @@ fn activation(actor: u64, generation: u64) -> AttemptActivationIdentity {
 }
 fn row(
     activation: AttemptActivationIdentity,
-    kind: ObligationKind,
     state: GovernanceObligationState,
 ) -> GovernanceObligationSnapshot {
-    GovernanceObligationSnapshot {
-        activation,
-        kind,
-        state,
-    }
+    GovernanceObligationSnapshot { activation, state }
 }
 fn assert_conflict(error: QueryExecutionError) {
     assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
     assert_eq!(
         error.message(),
-        "original governance kinds have conflicting remote dispositions"
+        "original governance settlement changed identity or disposition"
     );
 }
 
 #[test]
-fn completed_normal_disposition_is_retained_when_late_opposite_observation_is_refused() {
+fn original_remote_disposition_survives_replay_and_rejects_conflicting_facts() {
+    use GovernanceObligationState::*;
     let original = activation(3, 19);
-    for (settled, opposite, positive) in [
-        (
-            GovernanceObligationState::Resolved,
-            GovernanceObligationState::RemoteTrackingEnded,
-            true,
-        ),
-        (
-            GovernanceObligationState::RemoteTrackingEnded,
-            GovernanceObligationState::Resolved,
-            false,
-        ),
+    for (state, opposite, positive) in [
+        (Resolved, RemoteTrackingEnded, true),
+        (RemoteTrackingEnded, Resolved, false),
     ] {
-        let mut remote = Vec::new();
-        remember_completed(
-            &mut remote,
-            &[row(original, ObligationKind::RunningWork, settled)],
-        )
-        .unwrap();
-        assert_eq!(remote.len(), 1);
-        assert_eq!(remote[0].activation, original);
-        assert_eq!(remote[0].positive, positive);
-        // Same-owner completed rows remain idempotent across rescans.
-        remember_completed(
-            &mut remote,
-            &[
-                row(original, ObligationKind::RunningWork, settled),
-                row(original, ObligationKind::RetiredAttempt, settled),
-            ],
-        )
-        .unwrap();
-        assert_eq!(remote.len(), 1);
-        let error = remember_completed(
-            &mut remote,
-            &[row(original, ObligationKind::RetiredAttempt, opposite)],
-        )
-        .unwrap_err();
-        assert_conflict(error);
-        assert_eq!(remote.len(), 1);
-        assert_eq!(remote[0].activation, original);
-        assert_eq!(
-            remote[0].positive, positive,
-            "later observation cannot overwrite the retained normal end"
-        );
-    }
-}
-
-#[test]
-fn conflicting_completed_governance_kinds_are_refused_in_either_order() {
-    let original = activation(3, 19);
-    let resolved = row(
-        original,
-        ObligationKind::RunningWork,
-        GovernanceObligationState::Resolved,
-    );
-    let ended = row(
-        original,
-        ObligationKind::RetiredAttempt,
-        GovernanceObligationState::RemoteTrackingEnded,
-    );
-    for (rows, first_positive) in [([resolved, ended], true), ([ended, resolved], false)] {
-        let mut remote = Vec::new();
-        assert_conflict(remember_completed(&mut remote, &rows).unwrap_err());
-        assert_eq!(remote.len(), 1);
-        assert_eq!(remote[0].activation, original);
-        assert_eq!(
-            remote[0].positive, first_positive,
-            "conflict preserves the first original completed fact"
-        );
-    }
-}
-
-#[test]
-fn completed_dispositions_keep_full_activation_generation_and_actor_separate() {
-    let first = activation(3, 19);
-    let next_generation = activation(3, 20);
-    let other_actor = activation(4, 19);
-    assert_eq!(first.execution(), next_generation.execution());
-    let mut remote = Vec::new();
-    remember_completed(
-        &mut remote,
-        &[
-            row(
-                first,
-                ObligationKind::RunningWork,
-                GovernanceObligationState::Resolved,
-            ),
-            row(
-                next_generation,
-                ObligationKind::RunningWork,
-                GovernanceObligationState::RemoteTrackingEnded,
-            ),
-            row(
-                other_actor,
-                ObligationKind::RetiredAttempt,
-                GovernanceObligationState::Resolved,
-            ),
-        ],
-    )
-    .unwrap();
-    assert_eq!(remote.len(), 3);
-    for (identity, positive) in [(first, true), (next_generation, false), (other_actor, true)] {
-        let selected = remote
-            .iter()
-            .filter(|entry| entry.activation == identity)
-            .collect::<Vec<_>>();
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].positive, positive);
-    }
-}
-
-#[test]
-fn absent_held_and_in_flight_rows_supply_no_completed_remote_disposition() {
-    let original = activation(3, 19);
-    let other = activation(3, 20);
-    for state in [
-        GovernanceObligationState::Absent,
-        GovernanceObligationState::Registering,
-        GovernanceObligationState::Held,
-        GovernanceObligationState::Settling,
-    ] {
-        let mut remote = Vec::new();
-        remember_completed(
-            &mut remote,
-            &[
-                row(original, ObligationKind::RunningWork, state),
-                row(original, ObligationKind::RetiredAttempt, state),
-            ],
-        )
-        .unwrap();
-        assert!(
-            remote.is_empty(),
-            "an unfinished original row proves no positive or negative remote end"
-        );
-        remote.push(Remote {
-            activation: other,
-            positive: false,
-        });
-        remember_completed(
-            &mut remote,
-            &[row(original, ObligationKind::RunningWork, state)],
-        )
-        .unwrap();
-        assert_eq!(remote.len(), 1);
-        assert_eq!(remote[0].activation, other);
-        assert!(!remote[0].positive);
+        let mut remote = None;
+        remember_completed(&mut remote, None).unwrap();
+        for pending in [Absent, Registering, Held, Settling] {
+            remember_completed(&mut remote, Some(row(original, pending))).unwrap();
+            assert!(remote.is_none());
+        }
+        for _ in 0..2 {
+            remember_completed(&mut remote, Some(row(original, state))).unwrap();
+        }
+        for other in [
+            row(original, opposite),
+            row(activation(3, 20), state),
+            row(activation(4, 19), state),
+        ] {
+            assert_conflict(remember_completed(&mut remote, Some(other)).unwrap_err());
+            let held = remote.as_ref().unwrap();
+            assert_eq!(held.activation, original);
+            assert_eq!(held.positive, positive);
+        }
     }
 }
 

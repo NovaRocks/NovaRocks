@@ -261,9 +261,6 @@ impl Core {
             RequestedLeaseDurations::new(initial_lease, steady_lease),
             split_source,
         )?;
-        if !activation.inherited_admissions.is_empty() {
-            execution.adopt_replacement_admissions(&activation.inherited_admissions)?;
-        }
         execution.activate_covered_observation();
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
@@ -680,6 +677,21 @@ impl Core {
             .advance(&mut self.execution, now, effect, token, context)
     }
 
+    /// Drive a first admission through the participant, dispatcher and original reply path.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn admit_original_for_test(&mut self, participation: ParticipationRef) {
+        use crate::execution::ack_phase::{admission_intent, dispatch_admission};
+        let request = admission_intent(&mut self.execution, participation);
+        let reply = dispatch_admission(
+            &mut self.execution,
+            request,
+            1,
+            novarocks_execution_types::OperationOutcome::Accepted,
+        );
+        self.execution.apply_dispatched_reply(&reply).1.unwrap();
+    }
+
     /// Issue a real subscription generation without a Backend startup fixture.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1090,7 +1102,6 @@ mod tests {
                     retain_diagnostics: true,
                     observe_task_summaries: false,
                 },
-                inherited_admissions: Box::new([]),
             },
             plan: FrozenAttemptPlan {
                 graph,
@@ -1146,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_logical_stop_preserves_selected_task_and_replacement_witness_at_core_boundary() {
+    fn direct_logical_stop_preserves_selected_task_and_identity_refusal_at_core_boundary() {
         use crate::{
             AttemptCore,
             input::{AttemptInput, AttemptInputClaim},
@@ -1154,7 +1165,7 @@ mod tests {
         };
         use novarocks_coordination_types::{
             AttemptStopReason, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-            PreReadyProcessReplacementWitness, QueryFailureReason, SelectedTaskTermination,
+            QueryFailureReason, SelectedTaskTermination,
         };
         use novarocks_execution_types::{
             OperationKind, SafeDetail, TaskFailure,
@@ -1187,23 +1198,14 @@ mod tests {
                 FailureClass::Invariant,
                 novarocks_coordination_types::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
             ),
-            SafeDetail::truncating("original CreateTask refusal with independent replacement"),
+            SafeDetail::truncating("original CreateTask refusal"),
             ExecutionFailureSite::Operation {
                 participation,
                 operation_id: operation,
                 kind: OperationKind::CreateTask,
             },
         );
-        let witness = PreReadyProcessReplacementWitness::try_new(
-            &input,
-            participation,
-            operation,
-            crate::test_support::backend(999),
-        )
-        .unwrap();
-        let mut replacement = ExecutionFailure::from_input(input);
-        replacement.attach_pre_ready_replacement(witness).unwrap();
-        for original in [selected, replacement] {
+        for original in [selected, ExecutionFailure::from_input(input)] {
             let seed = start();
             let now = seed.initial_now;
             let activation = seed.activation.identity;
@@ -1296,65 +1298,52 @@ mod tests {
             input::{AttemptInput, AttemptInputClaim},
         };
         use novarocks_coordination_types::AttemptStopReason;
-        for failed_reply in [false, true] {
-            for use_owner in [false, true] {
-                let mut start = start();
-                start.sources.owner = start.sources.qa;
-                let sources = start.sources;
-                let activation = start.activation.identity;
-                let now = start.initial_now;
-                let mut core = Core::new(start).unwrap();
-                core.handle(
-                    now,
-                    AttemptInputClaim {
-                        source: sources.actor,
-                        input: AttemptInputId(id(300)),
-                        backend_cut: None,
-                        selected_cut: None,
+        for use_owner in [false, true] {
+            let mut start = start();
+            start.sources.owner = start.sources.qa;
+            let sources = start.sources;
+            let activation = start.activation.identity;
+            let now = start.initial_now;
+            let mut core = Core::new(start).unwrap();
+            core.handle(
+                now,
+                AttemptInputClaim {
+                    source: sources.actor,
+                    input: AttemptInputId(id(300)),
+                    backend_cut: None,
+                    selected_cut: None,
+                },
+                AttemptInput::Bootstrap,
+                &mut Units(32),
+            )
+            .unwrap();
+            let result = core.handle(
+                now,
+                AttemptInputClaim {
+                    source: if use_owner {
+                        sources.owner
+                    } else {
+                        sources.actor
                     },
-                    AttemptInput::Bootstrap,
-                    &mut Units(32),
-                )
-                .unwrap();
-                let result = core.handle(
-                    now,
-                    AttemptInputClaim {
-                        source: if use_owner {
-                            sources.owner
-                        } else {
-                            sources.actor
-                        },
-                        input: AttemptInputId(id(301)),
-                        backend_cut: None,
-                        selected_cut: None,
+                    input: AttemptInputId(id(301)),
+                    backend_cut: None,
+                    selected_cut: None,
+                },
+                AttemptInput::Port(LogicalToAttempt {
+                    activation,
+                    body: LogicalToAttemptBody::Stop {
+                        reason: AttemptStopReason::LogicalExecutionFailed,
+                        failure: crate::test_support::logical_failure(
+                            "original logical owner stop",
+                        ),
                     },
-                    AttemptInput::Port(LogicalToAttempt {
-                        activation,
-                        body: if failed_reply {
-                            LogicalToAttemptBody::PreReadyReplacementOwnerFailed {
-                                token: novarocks_coordination_types::AttemptRequestToken::new(id(
-                                    19,
-                                )),
-                                failure: novarocks_coordination_types::ExecutionFailure::from_input(
-                                    crate::port_projection::owner_failure(),
-                                ),
-                            }
-                        } else {
-                            LogicalToAttemptBody::Stop {
-                                reason: AttemptStopReason::LogicalExecutionFailed,
-                                failure: crate::test_support::logical_failure(
-                                    "original logical owner stop",
-                                ),
-                            }
-                        },
-                    }),
-                    &mut Units(32),
-                );
-                assert_eq!(result.is_ok(), use_owner, "{result:?}");
-                if use_owner {
-                    assert!(result.unwrap().stop_producing);
-                    assert!(core.terminal.requires_logical_failure_stand_down());
-                }
+                }),
+                &mut Units(32),
+            );
+            assert_eq!(result.is_ok(), use_owner, "{result:?}");
+            if use_owner {
+                assert!(result.unwrap().stop_producing);
+                assert!(core.terminal.requires_logical_failure_stand_down());
             }
         }
     }
@@ -5557,10 +5546,9 @@ mod tests {
         let original = participation.worker_process_id();
         let replacement = crate::test_support::backend(80);
         core.terminal
-            .record_execution_failure(
+            .record_original_failure(AttemptFailure::TaskProtocol(Box::new(
                 TaskExecutionError::PreReadyEstablishTransportUnknown { backend: original },
-                &core.execution,
-            )
+            )))
             .unwrap();
         let step = |core: &mut Core, source, n, input, selected_cut| {
             core.handle(

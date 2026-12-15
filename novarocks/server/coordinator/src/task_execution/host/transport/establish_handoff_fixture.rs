@@ -16,7 +16,6 @@
 // under the License.
 
 //! Only this adapter knows Actor routing and its original paid causal result.
-//! Replacement qualification supplies its QA leg directly to the same kernel.
 //! Test fixture custody for one actual admission or Establish launch job.
 //!
 //! Mount only beneath the cfg(test) transport module. The caller must retain

@@ -265,7 +265,7 @@ impl LogicalRuntimeInstall for LogicalRuntimeInstaller {
         );
         // The normal source catalog occupies [purposes, purposes+A+6).
         let marker_source = geometry
-            .source(geometry.purposes + geometry.attempts + 6)
+            .source(geometry.purposes + 7)
             .expect("logical marker source geometry");
         let marker = runtime
             .reserve_admitted_input_for(
@@ -292,7 +292,7 @@ impl LogicalRuntimeInstall for LogicalRuntimeInstaller {
         );
         let bootstrap = inputs.bootstrap();
         let inputs = LogicalInputBank::new(inputs, wake.clone());
-        let links = LogicalAttemptLinks::new(geometry.attempts, wake.clone(), failure.reporter());
+        let links = LogicalAttemptLinks::new(wake.clone(), failure.reporter());
         links.bind_observations(observations);
         let ports = self.ports.bind(LogicalPortInstallContext {
             #[cfg(test)]

@@ -57,7 +57,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_logical_execution::{effect::LogicalEffectBody, start::LogicalStart};
 use novarocks_query::coordination::executor::{GovernanceExecutor, GovernanceObligationSnapshot};
-pub(crate) use scripts::{LogicalScript, SuccessorScript, participations};
+pub(crate) use scripts::{LogicalScript, participations};
 use std::{
     sync::{
         Arc, Mutex,
@@ -253,7 +253,6 @@ impl CoordinatorFixture {
                     script.clone(),
                     governor.clone(),
                     start.clone(),
-                    p.clock.clone(),
                 ))
             },
         );
@@ -286,14 +285,8 @@ impl CoordinatorFixture {
         }
         let loan =
             original.expect("actual ActivateAttempt must issue its original link before binding");
-        let participations = if activation == logical.start.first_attempt.activation {
-            Arc::from(logical.start.first_attempt.participations.as_ref())
-        } else {
-            logical
-                .script
-                .prepared_roster(activation.execution())
-                .expect("same original prepared successor roster")
-        };
+        assert_eq!(activation, logical.start.first_attempt.activation);
+        let participations = Arc::from(logical.start.first_attempt.participations.as_ref());
         let input_loan = logical
             .parts
             .inputs
@@ -457,10 +450,10 @@ impl CoordinatorFixture {
         LogicalObservation {
             effects: script.effects(),
             received,
-            governor: logical
-                .governor
-                .upgrade()
-                .map_or_else(|| script.governor_snapshot(), |g| g.cleanup_inventory()),
+            governor: logical.governor.upgrade().map_or_else(
+                || script.governor_snapshot(),
+                |g| g.cleanup_inventory().into_iter().collect(),
+            ),
             failed,
             exited: self
                 .runtime()
@@ -651,8 +644,7 @@ async fn shared_original_two_owner_smoke_retires_actual_host_runtime_and_ledger(
     };
     use novarocks_logical_execution::effect::ConsumerEffect;
     let mut fixture = CoordinatorFixture::new();
-    let logical =
-        fixture.install_logical(LogicalScript::start(9001, 0, 1), LogicalScript::default());
+    let logical = fixture.install_logical(LogicalScript::start(9001, 0), LogicalScript::default());
     let attempt = fixture
         .activate_attempt(
             &logical,

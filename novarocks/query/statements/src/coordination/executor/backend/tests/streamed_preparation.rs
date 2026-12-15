@@ -21,7 +21,7 @@ use crate::preparation::{
     ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
     FrozenExecutionDescription, OutputContract,
 };
-use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::ExecutionEffect;
 
 #[tokio::test]
 async fn streamed_cut_retains_original_producer_after_preparation_exits() {
@@ -36,7 +36,6 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
             Vec::new(),
             OutputContract::CompletionOnly,
             ExecutionEffect::None,
-            RecoveryMode::NoRecovery,
             Vec::new(),
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -46,7 +45,6 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
     let drops = Arc::new(AtomicUsize::new(0));
     let seed = BackendLogicalExecutionSeed::issue(
         description.plan_identity(),
-        None,
         RetiringOriginalPreparation {
             drops: drops.clone(),
             _window: binding.try_window_alias().unwrap(),
@@ -78,7 +76,6 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         activation().generation(),
     );
     let backend = BackendExecutor::new(
-        None,
         Arc::new(UnboundInstalledAttemptPort),
         body.clone(),
         Weak::new(),
@@ -86,10 +83,6 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         registration,
         initial,
         Arc::new(schedule()),
-        CoordinatorProcessId::try_from_bytes(
-            OperationIds::new(IdSeed::new(93, 100)).issue().to_bytes(),
-        )
-        .unwrap(),
         Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
         cancellation,
     );

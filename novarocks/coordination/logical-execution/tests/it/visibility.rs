@@ -208,7 +208,6 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
     let report = FailureReport {
         error: QueryExecutionError::from_execution(observed.clone()),
         original_attempt_failure: Some(Box::new(observed)),
-        pre_ready_replacement: None,
     };
     f.result(
         source.action,
@@ -219,15 +218,7 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
         }),
     );
     assert_eq!(f.core.facts().conclusion(), None);
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .accepted_failure
-            .is_none()
-    );
+    assert!(f.core.facts().attempt().accepted_failure.is_none());
     let producer = TaskIdentity::new(
         activation(1).execution(),
         novarocks_execution_types::StageId::new(2).unwrap(),
@@ -257,15 +248,9 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
         },
     )));
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
+    assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
     f.relay(RelayRequest::DeliveryFailed(report));
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
+    assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
 }
 
 fn selected_original_failure() -> novarocks_coordination_types::SelectedTaskTermination {
@@ -360,15 +345,7 @@ fn root_withdrawal_waits_for_original_authoritative_terminal() {
     assert_eq!(demanded, root(1));
     assert_eq!(f.core.facts().conclusion(), None);
     assert!(f.core.facts().failure().is_none());
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .accepted_failure
-            .is_none()
-    );
+    assert!(f.core.facts().attempt().accepted_failure.is_none());
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Relay(RelayEffect::Stop { activation: a }) if a == activation(1)
@@ -419,10 +396,7 @@ fn root_withdrawal_waits_for_original_authoritative_terminal() {
         f.core.facts().failure(),
         Some(&QueryExecutionError::from_execution(original.clone()))
     );
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
+    assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(
@@ -450,10 +424,7 @@ fn authoritative_failure_after_root_facts_beats_late_end_slot_readiness() {
         f.core.facts().failure().unwrap().execution_failure(),
         Some(&original)
     );
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
+    assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
@@ -479,15 +450,7 @@ fn committed_end_success_cannot_be_revoked_by_late_original_task_failure() {
         Some(LogicalConclusion::Succeeded)
     );
     assert!(f.core.facts().failure().is_none());
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .accepted_failure
-            .is_none()
-    );
+    assert!(f.core.facts().attempt().accepted_failure.is_none());
     assert_eq!(
         f.effects
             .iter()
@@ -547,12 +510,9 @@ fn end_writer_failure_remains_supervision_health_after_committed_success() {
 }
 
 #[test]
-fn original_schema_failure_closes_recovery_and_rejects_pending_visibility() {
+fn original_schema_failure_rejects_pending_visibility() {
     use novarocks_coordination_types::{ExecutionFailureInput, QueryExecutionError};
-    let mut s = start(LogicalOutputMode::ResultStream);
-    s.policy.recovery = RecoveryMode::RestartAttemptBeforeVisibility;
-    s.budgets.replacement_reservation_valid_for = Some(std::time::Duration::from_millis(50));
-    let mut f = Fixture::with_start(s);
+    let mut f = Fixture::new(LogicalOutputMode::ResultStream);
     f.begin();
     f.finished_root();
     f.relay(RelayRequest::OpenDelivery {
@@ -593,7 +553,7 @@ fn original_schema_failure_closes_recovery_and_rejects_pending_visibility() {
     ));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
+        LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
             | LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
     )));
 }
@@ -626,14 +586,7 @@ fn coalesced_root_versions_may_skip_live_states_but_old_observations_do_not_regr
             failure: AttemptRootFailure::None,
         },
     )));
-    let accepted = f
-        .core
-        .facts()
-        .attempts()
-        .next()
-        .unwrap()
-        .root_projection
-        .unwrap();
+    let accepted = f.core.facts().attempt().root_projection.unwrap();
     assert_eq!(
         accepted.status.version(),
         TaskStatusVersion::new(6).unwrap()
@@ -712,7 +665,6 @@ fn original_backend_run_panic() -> FailureReport {
             "original backend run poll panic",
         ),
         original_attempt_failure: None,
-        pre_ready_replacement: None,
     }
 }
 
@@ -749,7 +701,7 @@ fn committed_success_before_end_reply_survives_residual_backend_run_failure() {
         Some(LogicalConclusion::Succeeded)
     );
     assert!(f.core.facts().failure().is_none());
-    let attempt = f.core.facts().attempts().next().unwrap();
+    let attempt = f.core.facts().attempt();
     assert_eq!(attempt.backend_run_failure, Some(&failure));
     assert!(attempt.accepted_failure.is_none());
     // The original End result has not been consumed, and no actual Backend
@@ -807,15 +759,7 @@ fn backend_run_failure_before_success_seal_prevents_end_authorization() {
     });
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(&failure.error));
-    assert_eq!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .backend_run_failure,
-        Some(&failure)
-    );
+    assert_eq!(f.core.facts().attempt().backend_run_failure, Some(&failure));
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(

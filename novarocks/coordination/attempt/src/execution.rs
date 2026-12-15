@@ -57,7 +57,6 @@ use crate::input::{
 };
 use crate::intent::TaskOperationQueueRequest;
 use crate::lease::RequestedLeaseDurations;
-use novarocks_coordination_types::AttemptInheritedAdmission as ReplacementWorkerAdmissionEvidence;
 use novarocks_coordination_types::{MonotonicInstant, StatusObservation};
 use novarocks_execution_types::{
     AdmissionEpochCapability, CancelReason, OperationKind, ParticipationRef, TaskIdentity,
@@ -570,34 +569,6 @@ impl QueryTaskExecution {
         })
     }
 
-    /// Installs the complete admission set acquired by a qualified
-    /// replacement. Missing, duplicate, or foreign evidence is rejected
-    /// before the first Task-protocol turn.
-    pub(crate) fn adopt_replacement_admissions(
-        &mut self,
-        admissions: &[ReplacementWorkerAdmissionEvidence],
-    ) -> Result<(), TaskExecutionError> {
-        let expected = self.owners.keys().copied().collect::<BTreeSet<_>>();
-        let actual = admissions
-            .iter()
-            .map(|evidence| evidence.participation)
-            .collect::<BTreeSet<_>>();
-        if admissions.len() != actual.len() || actual != expected {
-            return Err(TaskExecutionError::Schedule(
-                "qualified replacement admission set differs from the Task manifest participations"
-                    .to_owned(),
-            ));
-        }
-        let now = self.now;
-        for admission in admissions.iter() {
-            self.owners
-                .get_mut(&admission.participation)
-                .expect("the complete replacement admission set was validated")
-                .adopt_replacement_admission(admission.receipt, now)?;
-        }
-        Ok(())
-    }
-
     pub const fn graph(&self) -> &TaskGraph {
         &self.graph
     }
@@ -652,31 +623,6 @@ impl QueryTaskExecution {
         self.owners
             .get(&self.graph.participation_on_backend(backend)?)?
             .pre_ready_observation_remaining(self.now)
-    }
-
-    pub(crate) fn rejected_establish_observation_remaining(
-        &self,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    ) -> Option<Duration> {
-        self.owners
-            .get(&participation)?
-            .rejected_establish_observation_remaining(operation_id, self.now)
-    }
-
-    /// Only the Task that accepted this exact Create refusal retains its
-    /// snapshot. A participation/op correlation cannot manufacture that evidence.
-    pub(crate) fn rejected_create_observation_remaining(
-        &self,
-        identity: TaskIdentity,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    ) -> Option<Duration> {
-        let task = self.task_by_identity_ref(identity)?;
-        if task.participation() != participation {
-            return None;
-        }
-        task.rejected_create_observation_remaining(operation_id, self.now)
     }
 
     /// Takes participations whose task-operation acknowledgement requires an
@@ -1629,25 +1575,11 @@ impl QueryTaskExecution {
                     .owners
                     .get(&participation)
                     .is_some_and(ParticipationOwner::establish_acknowledged);
-                let observation_horizon = self
-                    .owners
-                    .get(&participation)
-                    .and_then(ParticipationOwner::create_refusal_observation_horizon);
                 let previous_status = task.status().map(TaskStatus::version);
                 let result = if prior_create {
-                    task.on_prior_create_ack(
-                        ack,
-                        self.now,
-                        participation_established,
-                        observation_horizon,
-                    )
+                    task.on_prior_create_ack(ack, self.now, participation_established)
                 } else {
-                    task.on_create_ack(
-                        ack,
-                        self.now,
-                        participation_established,
-                        observation_horizon,
-                    )
+                    task.on_create_ack(ack, self.now, participation_established)
                 };
                 let became_owned = !was_owned && task.create_ownership_proven();
                 let create_rejected_without_custody = task.create_rejected();
@@ -4607,11 +4539,10 @@ mod bounded_drain_tests {
     }
 
     #[test]
-    fn exact_task_refusal_keeps_its_original_horizon_without_finding_a_sibling() {
+    fn exact_task_refusal_preserves_the_original_operation_without_custody() {
         use novarocks_execution_types::OperationOutcome;
         let mut execution = many_tasks(128);
         let refused = identity(&execution, 128);
-        let sibling = identity(&execution, 1);
         let participation = execution.task(refused.task_id()).unwrap().participation();
         begin_test_establish(&mut execution, participation);
         let op = enqueue_create(&mut execution, refused, grant(1));
@@ -4621,48 +4552,8 @@ mod bounded_drain_tests {
             .acknowledge(&refusal_reply(op, OperationOutcome::IdentityMismatch))
             .unwrap_err();
         assert!(matches!(error, TaskExecutionError::OperationFailed {
-                task: Some(task),
-                create_rejected_without_custody: true,
-                ..
-            } if task == refused));
-        let original = execution
-            .rejected_create_observation_remaining(refused, participation, op)
-            .unwrap();
-        assert!(original > Duration::ZERO);
-        assert_eq!(
-            execution.rejected_create_observation_remaining(sibling, participation, op),
-            None
-        );
-        let foreign = crate::test_support::remote(2).participation();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(refused, foreign, op),
-            None
-        );
-        let unrelated_operation = execution.ids.issue();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(
-                refused,
-                participation,
-                unrelated_operation
-            ),
-            None
-        );
-        let mut controller = crate::terminal::TerminalController::new();
-        controller
-            .record_execution_failure(error, &execution)
-            .unwrap();
-        assert!(
-            matches!(controller.observation(), Some(crate::terminal::PreReadyObservation::RejectedIdentity {
-            task: Some(task), participation: part, operation, kind: OperationKind::CreateTask
-        }) if task == refused && part == participation && operation == op)
-        );
-        execution
-            .set_now(execution.now.saturating_add(Duration::from_millis(1)))
-            .unwrap();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(refused, participation, op),
-            Some(original.saturating_sub(Duration::from_millis(1)))
-        );
+ task:Some(task), participation: part,operation_id,create_rejected_without_custody:true, ..
+} if task==refused && part==participation && operation_id==op));
     }
     #[test]
     fn original_create_unknown_keeps_the_same_tasks_admitted_split_out_of_dispatch() {

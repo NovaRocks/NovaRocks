@@ -886,9 +886,6 @@ fn compose_coordinator_workload_policy(
         // capacity knob.
         waiting_bytes: 1,
         capacity_wait_timeout: Duration::from_millis(input.capacity_wait_timeout_ms),
-        restarts_per_work: input.restarts_per_work,
-        old_attempts_per_work: input.old_attempts_per_work,
-        old_attempts_limit: input.old_attempts_limit,
         unknown_creates_limit: input.unknown_creates_limit,
         scope_records_limit: scope_limit,
         obligation_records_limit: input.obligation_records_limit,
@@ -942,34 +939,15 @@ fn compose_coordinator_workload_runtime(
         NonZeroUsize::new(value)
             .ok_or_else(|| anyhow::anyhow!("runtime.coordinator_workload.{field} must be nonzero"))
     };
-    let max_attempts = input
-        .restarts_per_work
-        .checked_add(1)
-        .and_then(|value| u32::try_from(value).ok())
-        .and_then(std::num::NonZeroU32::new)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "runtime.coordinator_workload.restarts_per_work cannot form a nonzero u32 attempt bound"
-            )
-        })?;
-    if input.logical_replacement_reservation_ms == 0 {
-        anyhow::bail!(
-            "runtime.coordinator_workload.logical_replacement_reservation_ms must be nonzero"
-        );
-    }
     if input.logical_remote_cleanup_timeout_ms == 0 {
         anyhow::bail!(
             "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
         );
     }
-    let rows = LogicalExecutionRowsConfig::new(
-        nonzero(
-            "logical_rows_delivery_capacity",
-            input.logical_rows_delivery_capacity,
-        )?,
-        max_attempts,
-        Duration::from_millis(input.logical_replacement_reservation_ms),
-    );
+    let rows = LogicalExecutionRowsConfig::new(nonzero(
+        "logical_rows_delivery_capacity",
+        input.logical_rows_delivery_capacity,
+    )?);
     let supervisor = LogicalExecutionSupervisorConfig::new(
         nonzero(
             "logical_participation_admission_issue_capacity",
@@ -1340,21 +1318,6 @@ mod tests {
             config.runtime.actual_exec_threads()
         );
 
-        config
-            .runtime
-            .coordinator_workload
-            .logical_replacement_reservation_ms = 0;
-        assert!(
-            compose_coordinator_workload_runtime(&config.runtime)
-                .expect_err("zero replacement reservation must fail preflight")
-                .to_string()
-                .contains("logical_replacement_reservation_ms")
-        );
-
-        config
-            .runtime
-            .coordinator_workload
-            .logical_replacement_reservation_ms = 30_000;
         // FE admission no longer derives an allocation budget from mem_limit.
         config.runtime.mem_limit = "64M".to_string();
         assert!(compose_coordinator_workload_runtime(&config.runtime).is_ok());

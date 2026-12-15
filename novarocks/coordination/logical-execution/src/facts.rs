@@ -18,10 +18,7 @@
 //! Read-only protocol observations. These facts grant no resources or authority.
 pub use crate::convergence::CleanupPath;
 pub use crate::stand_down::{AbortParticipationIssueState, ParticipationClosureState};
-use crate::{
-    LogicalExecutionCore,
-    input::{FailureReport, QualificationIdentity},
-};
+use crate::{LogicalExecutionCore, input::FailureReport};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRootProjection, ExecutionFailureInput, MonotonicInstant,
     QueryExecutionError,
@@ -32,7 +29,6 @@ use novarocks_execution_types::{ParticipationRef, TaskIdentity, TaskOperationId}
 pub enum LogicalPhase {
     Instantiating(AttemptActivationIdentity),
     Running(AttemptActivationIdentity),
-    Replacing(QualificationIdentity),
     Converging,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

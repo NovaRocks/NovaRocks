@@ -18,6 +18,7 @@
 //! Process-boundary backend self-registration acceptance.
 
 use super::distributed_writer::{assert_commit_never_invoked, publication_terminals};
+use super::query_lifecycle::single_attempt;
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::StaticRestCatalogs;
 use super::trino_protocol::require_error;
@@ -165,7 +166,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(node_names::NodeNames {
             coordinator_conflict: true,
         }),
-        Box::new(PreReadyReplan::default()),
+        Box::new(PreReadyReadWorkerReplaced::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
     ]
@@ -938,7 +939,7 @@ fn query_membership(context: &mut ScenarioContext, phase: &str, iceberg: bool) -
     Ok(())
 }
 
-const REPLAN_SQL: &str = "SELECT v FROM pre_ready_replan.ns.probe ORDER BY v";
+const PRE_READY_READ_SQL: &str = "SELECT v FROM pre_ready_read.ns.probe ORDER BY v";
 const DML_SQL: &str = "INSERT INTO pre_ready_dml.ns.orders VALUES (1, 10), (2, 20)";
 
 // The original submitted query and its physical reader remain one owner.
@@ -1108,11 +1109,11 @@ fn membership_statement(sql: &str) -> StatementSpec {
 }
 
 #[derive(Default)]
-struct PreReadyReplan {
+struct PreReadyReadWorkerReplaced {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for PreReadyReplan {
+impl Scenario for PreReadyReadWorkerReplaced {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.recovery")
     }
@@ -1128,7 +1129,7 @@ impl Scenario for PreReadyReplan {
     }
 
     fn name(&self) -> &'static str {
-        "membership/pre-ready-replan"
+        "membership/pre-ready-read-worker-replaced"
     }
 
     fn test_session_plan(
@@ -1139,7 +1140,14 @@ impl Scenario for PreReadyReplan {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
-            vec![membership_statement(REPLAN_SQL)],
+            vec![
+                membership_statement(PRE_READY_READ_SQL),
+                StatementSpec {
+                    sql: PRE_READY_READ_SQL.into(),
+                    faults: vec![],
+                    observations: vec![],
+                },
+            ],
             &[0],
             cluster_size,
             deadline,
@@ -1149,7 +1157,7 @@ impl Scenario for PreReadyReplan {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == REQUIRED_BACKENDS,
-            "pre-ready replan acceptance requires exactly {REQUIRED_BACKENDS} BEs"
+            "pre-ready read requires exactly {REQUIRED_BACKENDS} BEs"
         );
         // The subject is a backend replaced after it admitted the attempt and
         // before the attempt became ready, so the query has to place a task on
@@ -1158,26 +1166,27 @@ impl Scenario for PreReadyReplan {
         // backend chosen from the query id. A connector scan is what fans a
         // fragment out to every live backend, which is why this fixture is a
         // real table rather than a UNION ALL of literals.
-        let catalog = "pre_ready_replan";
-        let warehouse = super::connector::create_warehouse(context, "pre-ready-replan")?;
+        let catalog = "pre_ready_read";
+        let warehouse =
+            super::connector::create_warehouse(context, "pre-ready-read-worker-replaced")?;
         let mut setup = {
-            context.remaining("connect replan setup client")?;
+            context.remaining("connect read setup client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
         super::connector::create_catalog(&mut setup, catalog, &warehouse)
-            .context("create replan private REST Iceberg catalog")?;
+            .context("create private REST Iceberg catalog")?;
         setup
             .execute(format!("CREATE SCHEMA {catalog}.ns"))
-            .context("create replan Iceberg namespace")?;
+            .context("create read Iceberg namespace")?;
         setup
             .execute(format!("USE {catalog}.ns"))
-            .context("select replan Iceberg catalog and namespace")?;
+            .context("select read Iceberg catalog and namespace")?;
         setup
             .execute("CREATE TABLE probe (v BIGINT)")
-            .context("create replan scan table")?;
+            .context("create read scan table")?;
         setup
             .execute("INSERT INTO probe VALUES (1), (2)")
-            .context("seed replan scan table")?;
+            .context("seed read scan table")?;
         drop(setup);
 
         let target = 0;
@@ -1185,13 +1194,12 @@ impl Scenario for PreReadyReplan {
         let selected = self.intent.take(0)?;
         let connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let pending = connection.submit(REPLAN_SQL)?;
-        context.action(format!(
-            "submitted exact replan client_query_id={}",
-            pending.query_id
-        ));
+        let pending = connection.submit(PRE_READY_READ_SQL)?;
+        let client_id = pending.query_id.clone();
+        let details = pending.submission_observation().detail.cloned();
+        context.action(format!("submitted pre-ready read client={client_id}"));
         let cancel = pending.cancel_handle();
-        let (pending, observation) = selected.arm_pending(context, pending, REPLAN_SQL)?;
+        let (pending, observation) = selected.arm_pending(context, pending, PRE_READY_READ_SQL)?;
         let token = selected.token.clone();
         let rendezvous = match RestartAfterEstablishRendezvous::bind(&token) {
             Ok(rendezvous) => rendezvous,
@@ -1223,8 +1231,7 @@ impl Scenario for PreReadyReplan {
                 return membership_cleanup(Err(primary), drained);
             }
         };
-        let mut observation_drained = false;
-        let phase = (|| -> Result<()> {
+        let phase = (|| -> Result<_> {
             let restart_ack = rendezvous.wait_for_trigger(context.deadline())?;
             // The canonical owner validates the original session/process receipt.
             // FE publishes this exact first-attempt binding before Establish runs.
@@ -1237,7 +1244,34 @@ impl Scenario for PreReadyReplan {
                     Some(1),
                 )?
                 .context("fired restart lacks its declared first-attempt binding")?;
-            let expected_attempt = bound_replan_attempt(&binding, &token, target)?;
+            let query = bound_establish_query(&binding, &token, target, old_process_id)?;
+            let marker = format!(
+                "{} execution_id={}:{}:1 backend_index={target} process_id={old_process_id} token={token}",
+                novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
+                query.high(),
+                query.low()
+            );
+            while context
+                .handle()
+                .be_current_live_log_line(target, &|line| line.trim_end() == marker)?
+                .is_none()
+            {
+                ensure!(
+                    !actor.terminal.load(Ordering::Acquire),
+                    "read ended before its Establish marker"
+                );
+                thread::sleep(
+                    Duration::from_millis(20)
+                        .min(context.remaining("observe original Establish marker")?),
+                );
+            }
+            ensure!(
+                !actor.terminal.load(Ordering::Acquire),
+                "read ended before worker replacement"
+            );
+            context.action(format!(
+                "verified held Establish for execution {query} on original worker {old_process_id}"
+            ));
 
             let deadline = context.deadline();
             context
@@ -1255,34 +1289,34 @@ impl Scenario for PreReadyReplan {
                 .context("clear pre-ready restart trigger")?;
             drop(restart_ack);
 
-            let remaining = context.remaining("await re-planned query")?;
-            let result = actor.result.recv_timeout(remaining).map_err(|error| {
-                anyhow::anyhow!("pre-ready query did not return before deadline: {error}")
-            })??;
-            let rows = membership_bigint_rows(&result)?;
-            ensure!(
-                rows == vec![1, 2],
-                "pre-ready re-planned query returned unexpected rows: {rows:?}"
-            );
-            let deadline = context.deadline();
+            let error = match actor
+                .result
+                .recv_timeout(context.remaining("await pre-ready read failure")?)?
+            {
+                Ok(result) => bail!("original pre-ready read unexpectedly succeeded: {result:?}"),
+                Err(StatementFailure::Trino(error)) => error,
+                Err(error) => return Err(error.into()),
+            };
             let terminal = context
                 .handle()
-                .await_query_lifecycle_statement_observation(&observation, true, deadline)
-                .context("read terminal snapshot for re-planned statement")?;
+                .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
             ensure!(
-                terminal.attempt_id == 2
-                    && terminal.process_namespace == expected_attempt.process_namespace
-                    && terminal.local_sequence == expected_attempt.local_sequence,
-                "pre-ready replacement snapshot mismatch: candidate={terminal:?}, target={expected_attempt:?}"
+                error
+                    .terminal_stats
+                    .as_ref()
+                    .is_some_and(|stats| stats.query_id == client_id),
+                "pre-ready read error lacks the original terminal query: {error:?}"
             );
-            context
-                .handle()
-                .drain_query_lifecycle_statement_binding(&observation, deadline)?;
-            observation_drained = true;
+            single_attempt::check_failure(context, &binding, &terminal, &error)?;
+            single_attempt::check_pending_details(
+                context,
+                &details.context("pre-ready POST omitted infoUri")?,
+                &terminal,
+            )?;
             context.action(format!(
-            "replaced BE[{target}] after EstablishParticipation and observed successful statement attempt=2 completion with new_process_id={replacement_process_id}"
-        ));
-            Ok(())
+                "original read failed after BE[{target}] changed from {old_process_id} to {replacement_process_id}"
+            ));
+            Ok(terminal)
         })();
         let cleared = if phase.is_err() {
             context
@@ -1294,40 +1328,48 @@ impl Scenario for PreReadyReplan {
         };
         let phase = membership_cleanup(phase, cleared);
         let primary = actor.finish_after(context, phase);
-        let drained = if observation_drained {
-            Ok(())
-        } else {
-            {
-                let original_deadline = context.deadline();
-                context
-                    .handle()
-                    .drain_query_lifecycle_statement_binding(&observation, original_deadline)
-            }
-        };
-        membership_cleanup(primary, drained)
+        let deadline = context.deadline();
+        let drained = context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline);
+        let terminal = membership_cleanup(primary, drained)?;
+        let (result, _) = single_attempt::resubmit_read(
+            context,
+            &self.intent.take(1)?,
+            PRE_READY_READ_SQL,
+            &client_id,
+            &terminal,
+        )?;
+        let rows = membership_bigint_rows(&result)?;
+        ensure!(
+            rows == [1, 2],
+            "independent pre-ready read returned {rows:?}"
+        );
+        context.action(format!("new read {} returned {rows:?}", result.query_id));
+        Ok(())
     }
 }
 
-fn bound_replan_attempt(
+fn bound_establish_query(
     binding: &StatementExecutionBinding,
     token: &str,
     backend_index: usize,
-) -> Result<novarocks_cluster_harness::QueryLifecycleAttemptTarget> {
+    process: WorkerProcessId,
+) -> Result<novarocks_execution_types::QueryId> {
     binding.validate()?;
     ensure!(
         binding.statement_run_token == token
             && binding.backend_index == backend_index
+            && binding.process()? == process
             && binding.attempt_id == 1,
-        "restart binding must name the exact fired token/backend and first attempt"
+        "restart binding must name the exact fired token, backend process and first attempt"
     );
-    let local_sequence =
-        u64::try_from(binding.query_id_lo).context("restart binding local sequence is negative")?;
-    ensure!(local_sequence > 0, "restart binding local sequence is zero");
-    Ok(novarocks_cluster_harness::QueryLifecycleAttemptTarget {
-        process_namespace: u64::from_ne_bytes(binding.query_id_hi.to_ne_bytes()),
-        local_sequence,
-        attempt_id: 2,
-    })
+    let query = binding.execution()?.query_id();
+    ensure!(
+        query.process_attribution().is_some(),
+        "restart binding lacks process attribution"
+    );
+    Ok(query)
 }
 
 #[derive(Default)]
@@ -1485,7 +1527,7 @@ impl Scenario for PreReadyDmlNoRecovery {
                     .handle()
                     .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
                 ensure!(
-                    terminal.attempt_id == 1,
+                    terminal.attempt_id == 1 && terminal.failure_fact.is_some(),
                     "pre-ready DML must retain its original attempt without auto-recovery, got: {terminal:?}"
                 );
                 context
@@ -1596,7 +1638,7 @@ mod binding_tests {
     use super::*;
 
     #[test]
-    fn replan_binding_uses_the_exact_fired_token_backend_and_signed_namespace() {
+    fn establish_binding_uses_the_exact_fired_token_backend_and_signed_namespace() {
         let binding = StatementExecutionBinding {
             schema_version: 1,
             target_session_id: "original-session".into(),
@@ -1607,37 +1649,70 @@ mod binding_tests {
             query_id_lo: 12,
             attempt_id: 1,
         };
-        let target = bound_replan_attempt(&binding, "fired", 1).expect("exact binding");
-        assert_eq!(
-            target.process_namespace,
-            u64::from_ne_bytes((-11_i64).to_ne_bytes())
-        );
-        assert_eq!(target.local_sequence, 12);
-        assert_eq!(target.attempt_id, 2);
-        assert!(bound_replan_attempt(&binding, "fired", 0).is_err());
-        assert!(bound_replan_attempt(&binding, "unrelated", 1).is_err());
+        let process = binding.process().unwrap();
+        let query = bound_establish_query(&binding, "fired", 1, process).expect("exact binding");
+        let attribution = query.process_attribution().unwrap();
+        assert_eq!(attribution.namespace().get(), (-11_i64) as u64);
+        assert_eq!(attribution.sequence().get(), 12);
+        assert!(bound_establish_query(&binding, "fired", 0, process).is_err());
+        assert!(bound_establish_query(&binding, "unrelated", 1, process).is_err());
+        let foreign = "01900000-0000-7000-8000-000000000002".parse().unwrap();
+        assert!(bound_establish_query(&binding, "fired", 1, foreign).is_err());
         let mut later = binding.clone();
         later.attempt_id = 2;
-        assert!(bound_replan_attempt(&later, "fired", 1).is_err());
+        assert!(bound_establish_query(&later, "fired", 1, process).is_err());
     }
 
     #[test]
-    fn membership_plans_reserve_the_original_fault_and_only_an_ordinary_successor() {
+    fn pre_ready_read_has_two_independent_submissions_and_only_one_restart() {
+        let scenario = PreReadyReadWorkerReplaced::default();
         let deadline = Instant::now() + Duration::from_secs(10);
-        for sql in [REPLAN_SQL, DML_SQL] {
-            let owner = SqlIntentOwner::default();
-            let plan = owner
-                .freeze(vec![membership_statement(sql)], &[0], 3, deadline)
-                .unwrap();
-            plan.validate_selected_intents(3).unwrap();
-            let selected = owner.take(0).unwrap();
-            assert_eq!(selected.sql, sql);
-            assert_eq!(
-                selected.faults,
-                vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)]
-            );
-            assert_eq!(selected.deadline, deadline);
-            assert!(owner.take(0).is_err());
-        }
+        let plan = scenario
+            .test_session_plan(
+                &ScenarioLaunchConfig::default(),
+                Path::new("/unused"),
+                3,
+                deadline,
+            )
+            .unwrap()
+            .unwrap();
+        plan.validate_selected_intents(3).unwrap();
+        let original = scenario.intent.take(0).unwrap();
+        let resubmission = scenario.intent.take(1).unwrap();
+        assert_eq!(original.sql, PRE_READY_READ_SQL);
+        assert_eq!(
+            original.faults,
+            vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)]
+        );
+        assert_eq!(original.deadline, deadline);
+        assert_eq!(resubmission.sql, original.sql);
+        assert_ne!(resubmission.token, original.token);
+        assert!(resubmission.faults.is_empty());
+        assert!(scenario.intent.take(0).is_err());
+        assert!(scenario.intent.take(1).is_err());
+    }
+
+    #[test]
+    fn pre_ready_dml_reserves_the_original_fault_and_only_an_ordinary_successor() {
+        let scenario = PreReadyDmlNoRecovery::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let plan = scenario
+            .test_session_plan(
+                &ScenarioLaunchConfig::default(),
+                Path::new("/unused"),
+                3,
+                deadline,
+            )
+            .unwrap()
+            .unwrap();
+        plan.validate_selected_intents(3).unwrap();
+        let selected = scenario.intent.take(0).unwrap();
+        assert_eq!(selected.sql, DML_SQL);
+        assert_eq!(
+            selected.faults,
+            vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)]
+        );
+        assert_eq!(selected.deadline, deadline);
+        assert!(scenario.intent.take(0).is_err());
     }
 }

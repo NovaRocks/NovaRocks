@@ -104,7 +104,7 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 | `standalone --role fe\|be --etc-dir DIR` | `bin/launcher run --etc-dir DIR` |
 | `standalone --role all-in-one --fe-etc-dir C --be-etc-dir W` | `novarocks all-in-one --coordinator-etc-dir C --worker-etc-dir W` |
 | `bin/novarocksctl` | 发行包的 `bin/launcher` 六命令，实例由同一数据根或显式 PID 路径定位 |
-| `novarocks.runtime.frontend-workload.*` | `novarocks.runtime.coordinator-workload.*` |
+| `novarocks.runtime.frontend-workload.*` | 仍支持的键迁到 `novarocks.runtime.coordinator-workload.*`。两套前缀下的 `restarts-per-work`、`old-attempts-per-work`、`old-attempts-limit`、`logical-replacement-reservation-ms` 都须删除。 |
 | `novarocks.server.frontend-{drain,cleanup}-timeout-ms` | `novarocks.server.coordinator-{drain,cleanup}-timeout-ms` |
 | `novarocks.runtime.task-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-worker-max-queued-{bytes,operations}` |
 | `novarocks.runtime.task-max-active-tasks-per-backend`、`novarocks.runtime.task-max-active-tasks-per-worker` | 删除。配置这些退役键会导致启动失败。 |
@@ -112,9 +112,11 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 | `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
 | `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
 | `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |
-| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 5，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
+| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 6，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
 | `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 4，使用 `workers[]` 和 `conflicts[]` |
 | `/v1/memory/authority` | `/novarocks/v1/memory/authority`，schema 2 |
 | `/v1/catalogs/activity` | `/novarocks/v1/catalogs/activity`，schema 1 |
+
+集群管理 schema 6 删除 `workload.governance.old_attempts`。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
 
 按同一版本整组重启，或采用隔离的蓝绿部署。同步切换可执行文件、配置、管理读取器、监控及配置报告使用方。按资源路径核对 schema，再解析管理数据。配置预览读取器应使用 schema 2。指标按迁移后的家族和标签更新查询，详见 [指标迁移表](metrics-migration.md)。

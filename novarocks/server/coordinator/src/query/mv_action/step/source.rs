@@ -217,14 +217,6 @@ impl std::fmt::Display for PhaseExitUnproven {
 impl std::error::Error for PhaseExitUnproven {}
 
 impl StepSource {
-    pub(super) fn pending_fence(
-        &self,
-    ) -> Option<Arc<crate::mv::domain::refresh::pending_fence::PendingFence>> {
-        self.io
-            .pending_fence()
-            .map(|(fence, _, _)| Arc::clone(fence))
-    }
-
     pub(super) fn new(
         input: Arc<CommandInput>,
         request: StepRequest,
@@ -240,7 +232,6 @@ impl StepSource {
             target,
             statement,
             repartition,
-            replay,
         } = request
         else {
             return Err(service(
@@ -306,7 +297,6 @@ impl StepSource {
             statement,
             connector_context: context.clone(),
             repartition_fields: repartition,
-            replay,
             request,
         });
         let session_properties = Arc::clone(execution.session_property_inputs());

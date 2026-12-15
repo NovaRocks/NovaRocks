@@ -145,7 +145,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
             vec![],
             OutputContract::CompletionOnly,
             ExecutionEffect::None,
-            RecoveryMode::NoRecovery,
             vec![],
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -154,7 +153,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     );
     let seed = BackendLogicalExecutionSeed::issue(
         description.plan_identity(),
-        None,
         OriginalPreparation {
             owner: Some(Box::new(OriginalDormant {
                 execution,
@@ -186,15 +184,13 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         same.session
             .as_mut()
             .unwrap()
-            .begin_preparation(execution, AttemptTopologyRequirement::LiveSnapshot)
+            .begin_preparation(execution)
             .unwrap();
         let mut returned = None;
         let causes = FutureCauses::default();
         let outcome = poll_original(
             same.session.as_mut().unwrap().prepare_pending(),
             &causes,
-            None,
-            None,
             |value| returned = Some(value),
         )
         .await;
@@ -225,7 +221,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         );
     original.runtime_exit = Some(Box::new(runtime_exit));
     original.backend = Some(BackendExecutor::new(
-        None,
         Arc::new(super::super::UnboundInstalledAttemptPort),
         body.clone(),
         Weak::new(),
@@ -233,7 +228,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         registration.clone(),
         activation,
         schedule,
-        coordinator,
         Arc::new(Clock),
         scope.cancellation().unwrap(),
     ));
@@ -241,10 +235,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     assert!(Arc::ptr_eq(&backend.registration, &registration));
     original.activation_result = Some(
         backend
-            .execute(BackendEffect::ActivateAttempt {
-                activation,
-                inherited_admissions: vec![],
-            })
+            .execute(BackendEffect::ActivateAttempt { activation })
             .await,
     );
     match original.activation_result.as_ref().unwrap() {
@@ -261,7 +252,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     }
     assert_eq!(counts.preparation_factories.load(Ordering::SeqCst), 1);
     assert_eq!(counts.preparation_polls.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.bind_calls.load(Ordering::SeqCst), 0);
     assert_eq!(scope.cancellation().unwrap().reason(), None);
     assert_eq!(counts.activate_calls.load(Ordering::SeqCst), 1);
     assert_eq!(counts.activation_future_drops.load(Ordering::SeqCst), 1);
@@ -272,7 +262,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         "the unused original return reservation must not become an active owner"
     );
     assert!(
-        backend.lock().active.is_empty(),
+        backend.lock().active.is_none(),
         "no Run or installed active owner was created"
     );
     assert_eq!(
@@ -283,10 +273,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     for _ in 0..2 {
         original.convergence_results.push(
             backend
-                .execute(BackendEffect::ConvergeDormant {
-                    execution,
-                    remote_deadline: MonotonicInstant::from_origin(Duration::from_secs(1)),
-                })
+                .execute(BackendEffect::AbandonResources { activation })
                 .await,
         );
     }
