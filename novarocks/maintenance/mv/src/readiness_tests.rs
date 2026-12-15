@@ -335,13 +335,25 @@ async fn one_target_object_is_projected_once_however_many_attachments_see_it() {
     .unwrap();
 
     let outcome = service
-        .observe_and_install(Uuid::now_v7(), request, &through_alias)
+        .observe_and_install(Uuid::now_v7(), request.clone(), &through_alias)
         .await
         .unwrap();
     let MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(owner) = outcome else {
         panic!("a second attachment must not mint a second projection: {outcome:?}");
     };
     assert_eq!(owner, target());
+    let object = through_alias
+        .facts
+        .source_revision()
+        .target_object_id
+        .clone();
+    assert!(
+        service
+            .legacy()
+            .resolve_current_id(request, &object, &through_alias)
+            .await
+            .is_err()
+    );
     assert_eq!(repository.list_keyed_projections().await.unwrap().len(), 1);
     // The alias is not an MV of its own, so nothing guards a catalog on its
     // behalf and nothing reads it as a target.
@@ -1027,5 +1039,51 @@ async fn replacing_the_object_at_the_same_name_allocates_a_distinct_cache_identi
             .resolve_current_id(request(1, Arc::default()), &object, &second)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn storage_rename_within_one_catalog_reuses_only_the_exact_object_id() {
+    let (repository, service) = service().await;
+    let ready = service.legacy();
+    let original = source(11);
+    let object = original.facts.source_revision().target_object_id.clone();
+    let initial = request(1, Arc::default());
+    let id = ready
+        .resolve_current_id(initial.clone(), &object, &original)
+        .await
+        .unwrap();
+    let renamed = MvTarget::from_parts(Some("ice"), "sales", "renamed");
+    let mut current = source(12);
+    current.facts = sample_keyed_projection(renamed.clone(), Some(12));
+    let request = MvCurrentProjectionRequest::try_new(
+        initial.catalog().clone(),
+        renamed.clone(),
+        initial.context().clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        ready
+            .resolve_current_id(request, &object, &current)
+            .await
+            .unwrap(),
+        id
+    );
+    assert!(service.load_ready(&target()).await.unwrap().is_none());
+    assert_eq!(
+        service
+            .load_ready(&renamed)
+            .await
+            .unwrap()
+            .unwrap()
+            .projection
+            .mv_id,
+        id
+    );
+    let projections = repository.list_keyed_projections().await.unwrap();
+    assert_eq!(projections.len(), 1);
+    assert_eq!(
+        projections[0].projection.facts.publication_snapshot(),
+        Some(12)
     );
 }

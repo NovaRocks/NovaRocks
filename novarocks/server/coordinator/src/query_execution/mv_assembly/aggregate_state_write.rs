@@ -546,7 +546,6 @@ impl PreparedAggregateStateWrite {
             declaration,
             documents: self.documents.clone(),
             refresh_state: None,
-            full_refresh_markers: None,
             partition_replace: None,
             partition_removal: None,
         })

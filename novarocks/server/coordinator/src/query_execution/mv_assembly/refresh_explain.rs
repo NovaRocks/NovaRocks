@@ -156,7 +156,7 @@ async fn explain_original_inner(
                 observed_current: current,
                 binding: state,
                 result_baseline: baseline,
-                force_full: force_source || version_changed,
+                force_source,
                 ordinary_refresh: !input.statement.is_full(),
             },
             context,

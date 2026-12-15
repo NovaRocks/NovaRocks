@@ -206,7 +206,6 @@ fn mv_storage_reset_changes_layout_and_root_without_losing_previous_publication(
                 mutation: KeyedMutation::StorageReset(Box::new(KeyedMvStorageReset {
                     layout: preview,
                     documents: documents(&next),
-                    resolved_markers: Default::default(),
                 })),
             },
         },

@@ -208,37 +208,6 @@ pub struct ConnectorObservedSlot {
     pub value: ConnectorSlotValue,
     pub writer: Option<i64>,
 }
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ConnectorMarkerKey {
-    pub owner: String,
-    pub name: String,
-    pub binding: String,
-}
-impl ConnectorMarkerKey {
-    pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_document_token(&self.owner)?;
-        validate_document_token(&self.name)?;
-        validate_document_token(&self.binding)
-    }
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorMarkerValue {
-    pub format: ConnectorDocumentFormat,
-    pub content: Bytes,
-}
-impl ConnectorMarkerValue {
-    pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_format(&self.format)
-    }
-    pub fn digest(&self, key: &ConnectorMarkerKey) -> DocumentIdentity {
-        let mut hash = Sha256::new();
-        hash.update(b"novarocks-document-marker/v2\0");
-        hash_value_header(&mut hash, &key.owner, &key.name, &self.format);
-        hash_lp32(&mut hash, key.binding.as_bytes());
-        hash_content(&mut hash, &self.content);
-        DocumentIdentity(hash.finalize().into())
-    }
-}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorSnapshotRecord {
     pub owner: String,
@@ -260,56 +229,14 @@ pub struct KeyedCreate {
     pub roots: BTreeMap<String, DocumentIdentity>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct KeyedMarkerWrite {
-    pub markers: BTreeMap<ConnectorMarkerKey, ConnectorMarkerValue>,
-}
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KeyedPublication {
     pub records: Vec<ConnectorSnapshotRecord>,
     pub versions: Vec<ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, DocumentIdentity>,
-    pub markers_set: BTreeMap<ConnectorMarkerKey, ConnectorMarkerValue>,
-    pub markers_remove: BTreeSet<ConnectorMarkerKey>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KeyedSlotChange {
     pub slots: BTreeMap<ConnectorSlotName, ConnectorSlotValue>,
-    pub markers_remove: BTreeSet<ConnectorMarkerKey>,
-}
-
-/// Atomically retires one observed publication without writing data files.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedRetirement {
-    pub operation_id: crate::connector::ConnectorMutationOperationId,
-    pub retired_publication: crate::connector::LakePublicationId,
-    /// The snapshot known to carry the exact retired publication.
-    pub baseline_snapshot_id: i64,
-    pub expected_root: DocumentIdentity,
-    pub retired_record: ConnectorSnapshotRecord,
-    pub record: ConnectorSnapshotRecord,
-    pub invalid_marker: (ConnectorMarkerKey, ConnectorMarkerValue),
-}
-
-impl KeyedRetirement {
-    fn validate(&self) -> Result<(), ConnectorError> {
-        self.retired_record.validate()?;
-        self.record.validate()?;
-        self.invalid_marker.0.validate()?;
-        self.invalid_marker.1.validate()?;
-        if self.baseline_snapshot_id < 0
-            || self.retired_record.owner != self.record.owner
-            || self.retired_record.owner != self.invalid_marker.0.owner
-            || self.retired_record.name == self.record.name
-            || self.retired_record.binding != Some(self.expected_root)
-            || self.record.binding.is_some()
-            || self.invalid_marker.0.name != "invalid"
-        {
-            return Err(invalid(
-                "retirement requires its admitted publication, record and Invalid marker",
-            ));
-        }
-        Ok(())
-    }
 }
 
 fn validate_slots(
@@ -317,15 +244,6 @@ fn validate_slots(
 ) -> Result<(), ConnectorError> {
     for (name, value) in slots {
         name.validate()?;
-        value.validate()?;
-    }
-    Ok(())
-}
-fn validate_markers(
-    markers: &BTreeMap<ConnectorMarkerKey, ConnectorMarkerValue>,
-) -> Result<(), ConnectorError> {
-    for (key, value) in markers {
-        key.validate()?;
         value.validate()?;
     }
     Ok(())
@@ -349,30 +267,17 @@ impl KeyedCreate {
         Ok(())
     }
 }
-impl KeyedMarkerWrite {
-    pub fn validate(&self) -> Result<(), ConnectorError> {
-        if self.markers.is_empty() {
-            return Err(invalid("marker write must contain a marker"));
-        }
-        validate_markers(&self.markers)
-    }
-}
 impl KeyedSlotChange {
     pub fn validate(&self) -> Result<(), ConnectorError> {
         if self.slots.is_empty() {
             return Err(invalid("slot change must contain a slot"));
         }
-        validate_slots(&self.slots)?;
-        for marker in &self.markers_remove {
-            marker.validate()?;
-        }
-        Ok(())
+        validate_slots(&self.slots)
     }
 }
 impl KeyedPublication {
     pub fn validate(&self) -> Result<(), ConnectorError> {
         validate_versions(&self.versions)?;
-        validate_markers(&self.markers_set)?;
         let mut names = BTreeSet::new();
         for record in &self.records {
             record.validate()?;
@@ -382,14 +287,6 @@ impl KeyedPublication {
         }
         for owner in self.roots.keys() {
             validate_document_token(owner)?;
-        }
-        for key in &self.markers_remove {
-            key.validate()?;
-            if self.markers_set.contains_key(key) {
-                return Err(invalid(
-                    "marker cannot be set and removed in one publication",
-                ));
-            }
         }
         Ok(())
     }
@@ -498,7 +395,6 @@ pub struct KeyedDocumentView {
     /// An empty current snapshot alone cannot establish this fact.
     pub before_first_data_publication: bool,
     pub slots: BTreeMap<ConnectorSlotName, ConnectorObservedSlot>,
-    pub markers: BTreeMap<ConnectorMarkerKey, ConnectorMarkerValue>,
     pub versions: BTreeMap<DocumentIdentity, ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, KeyedDocumentRoot>,
     pub current_records: Vec<ConnectorSnapshotRecord>,
@@ -617,9 +513,6 @@ pub struct ConnectorMvVersionCarry {
 /// The exact admission remains attached to every catalog mutation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyedMutation {
-    Markers(KeyedMarkerWrite),
-    /// Update markers on the exact observed metadata base and main.
-    FencedMarkers(KeyedMarkerWrite),
     SlotChange(KeyedSlotChange),
     /// A single admitted slot change and evaluated user property update.
     SlotChangeWithTableProperties {
@@ -627,7 +520,6 @@ pub enum KeyedMutation {
         properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     },
     Expiry(KeyedExpiry),
-    Retirement(Box<KeyedRetirement>),
     StorageReset(Box<super::KeyedMvStorageReset>),
     CarryMvViewVersion(Box<ConnectorMvVersionCarry>),
 }
@@ -641,7 +533,7 @@ pub struct KeyedMutationIntent {
 impl KeyedMutationIntent {
     pub const fn management_operation(&self) -> super::ConnectorDocumentManagementOperation {
         match self.mutation {
-            KeyedMutation::Retirement(_) | KeyedMutation::StorageReset(_) => {
+            KeyedMutation::StorageReset(_) => {
                 super::ConnectorDocumentManagementOperation::Publication
             }
             KeyedMutation::CarryMvViewVersion(_) => {
@@ -667,16 +559,6 @@ impl KeyedMutationIntent {
             ));
         }
         match &self.mutation {
-            KeyedMutation::Markers(write) => write.validate(),
-            KeyedMutation::FencedMarkers(write) => {
-                write.validate()?;
-                if self.expected_snapshot != self.expected_metadata.snapshot_id() {
-                    return Err(invalid(
-                        "fenced markers require their exact metadata base and main",
-                    ));
-                }
-                Ok(())
-            }
             KeyedMutation::SlotChange(change) => change.validate(),
             KeyedMutation::SlotChangeWithTableProperties { change, properties } => {
                 change.validate()?;
@@ -692,18 +574,6 @@ impl KeyedMutationIntent {
                     return Err(ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
                         "combined slot change cannot replace partitioning without its managed write",
-                    ));
-                }
-                Ok(())
-            }
-            KeyedMutation::Retirement(retirement) => {
-                retirement.validate()?;
-                if retirement.operation_id != operation_id
-                    || self.expected_snapshot.is_none()
-                    || self.expected_snapshot != self.expected_metadata.snapshot_id()
-                {
-                    return Err(invalid(
-                        "retirement does not match its exact operation and parent observation",
                     ));
                 }
                 Ok(())
@@ -799,26 +669,11 @@ impl KeyedCreateIntent {
         Ok(())
     }
 }
-/// Owner-scoped marker behavior evaluated on the metadata of each full-write
-/// attempt. Marker keys and names belong to the document owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeyedFullRefreshMarkers {
-    Fenced {
-        owner: String,
-        keys: BTreeSet<ConnectorMarkerKey>,
-    },
-    ClearObserved {
-        owner: String,
-        names: BTreeSet<String>,
-    },
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedPublicationIntent {
     pub declaration: super::ConnectorDocumentPublicationDeclaration,
     pub documents: KeyedPublication,
     pub refresh_state: Option<super::ConnectorMvRefreshState>,
-    pub full_refresh_markers: Option<KeyedFullRefreshMarkers>,
     pub partition_replace:
         Option<crate::connector::read_stack::ConnectorMvTargetPartitionSelection>,
     pub partition_removal: Option<super::ConnectorMvPartitionRemoval>,
@@ -868,44 +723,9 @@ impl KeyedPublicationIntent {
                     != crate::connector::ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite
                 || selection.object_id() != declaration.target_object_id()
                 || declaration.partition_spec_replacement().is_some()
-                || matches!(self.full_refresh_markers, Some(KeyedFullRefreshMarkers::ClearObserved { .. })))
+)
         {
             return Err(invalid("invalid partition replacement on a keyed publication"));
-        }
-        if let Some(policy) = &self.full_refresh_markers {
-            if declaration.technique()
-                != crate::connector::ConnectorManagedPublicationTechnique::Full
-            {
-                return Err(invalid("marker policy requires a full keyed publication"));
-            }
-            match policy {
-                KeyedFullRefreshMarkers::Fenced { owner, keys } => {
-                    validate_document_token(owner)?;
-                    for key in keys {
-                        key.validate()?;
-                        if &key.owner != owner {
-                            return Err(invalid(
-                                "marker fence contains a different document owner",
-                            ));
-                        }
-                    }
-                }
-                KeyedFullRefreshMarkers::ClearObserved { owner, names } => {
-                    validate_document_token(owner)?;
-                    for name in names {
-                        validate_document_token(name)?;
-                    }
-                    if names.is_empty()
-                        || self
-                            .documents
-                            .markers_set
-                            .keys()
-                            .any(|key| &key.owner == owner && names.contains(&key.name))
-                    {
-                        return Err(invalid("invalid observed marker removal policy"));
-                    }
-                }
-            }
         }
         Ok(())
     }
@@ -1135,7 +955,7 @@ mod tests {
         assert!(DocumentIdentity::parse_hex(&"A".repeat(64)).is_err());
     }
     #[test]
-    fn slot_writer_and_marker_binding_are_integrity_facts() {
+    fn slot_writer_is_an_integrity_fact() {
         let value = ConnectorSlotValue {
             format: version(vec![]).format().clone(),
             content: Bytes::from_static(b"value"),
@@ -1143,18 +963,6 @@ mod tests {
         let name = ConnectorSlotName::try_new("novarocks.mv", "configuration").unwrap();
         assert_ne!(value.digest(&name, None), value.digest(&name, Some(1)));
         assert_ne!(value.digest(&name, Some(1)), value.digest(&name, Some(2)));
-        let marker = ConnectorMarkerValue {
-            format: value.format.clone(),
-            content: value.content.clone(),
-        };
-        let key = ConnectorMarkerKey {
-            owner: name.owner,
-            name: name.name,
-            binding: "first".into(),
-        };
-        let mut other = key.clone();
-        other.binding = "second".into();
-        assert_ne!(marker.digest(&key), marker.digest(&other));
     }
     #[test]
     fn slot_change_accepts_same_value_and_has_no_caller_writer() {
@@ -1169,7 +977,6 @@ mod tests {
         );
         change.validate().unwrap();
         change.clone().validate().unwrap();
-        assert!(KeyedMarkerWrite::default().validate().is_err());
     }
     #[test]
     fn empty_snapshot_totals_must_be_known() {

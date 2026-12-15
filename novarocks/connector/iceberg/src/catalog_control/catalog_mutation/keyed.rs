@@ -24,20 +24,19 @@ use crate::commit::attempt::prepared::{
 };
 use crate::commit::attempt::{self, RetryPolicy};
 use crate::commit::model::{
-    BaseIdentity, CommitProtocol, Dependency, FileChanges, FrozenRequest, MV_MAIN_ADVANCED,
-    MvRefreshDependencies, OperationIntent, OperationIntentParts, OperationToken, RequestShape,
-    StartSnapshot, TableTarget,
+    BaseIdentity, CommitProtocol, Dependency, FileChanges, FrozenRequest, MvRefreshDependencies,
+    OperationIntent, OperationIntentParts, OperationToken, RequestShape, StartSnapshot,
+    TableTarget,
 };
 use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::slot_change::{
     SLOT_STORAGE_EFFECT_SUMMARY_KEY, SlotChangePreparer, document_error,
 };
-use crate::commit::staging::{PreparedChange, Preparer, StagedView, StagingBase};
+use crate::commit::staging::{PreparedChange, Preparer, StagingBase};
 use crate::document_storage::{keyed, observation};
 use novarocks_connector_api::connector::{
-    DocumentIdentity, KeyedDocumentObservationRequest, KeyedMarkerWrite, KeyedMutation,
-    KeyedMutationIntent, KeyedMvStorageReset, KeyedRetirement, KeyedSlotChange,
-    MV_RESULT_DOCUMENT_OWNER,
+    DocumentIdentity, KeyedDocumentObservationRequest, KeyedMutation, KeyedMutationIntent,
+    KeyedMvStorageReset, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER,
 };
 use novarocks_connector_types::ConnectorProviderBindingKey;
 use sha2::{Digest, Sha256};
@@ -45,9 +44,7 @@ use sha2::{Digest, Sha256};
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {
     if matches!(
         documents.mutation,
-        KeyedMutation::Retirement(_)
-            | KeyedMutation::StorageReset(_)
-            | KeyedMutation::CarryMvViewVersion(_)
+        KeyedMutation::StorageReset(_) | KeyedMutation::CarryMvViewVersion(_)
     ) {
         CatalogOperation::PublishDocuments
     } else {
@@ -55,45 +52,11 @@ pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOpera
     }
 }
 
-struct MarkerPreparer {
-    write: KeyedMarkerWrite,
-    expected_metadata: Option<novarocks_connector_types::ConnectorCommittedVersion>,
-}
-#[async_trait::async_trait]
-impl Preparer for MarkerPreparer {
-    async fn prepare(
-        &self,
-        view: &StagedView<'_>,
-        _intent: &OperationIntent,
-    ) -> crate::iceberg::Result<PreparedChange> {
-        let updates = keyed::write::marker_properties(view.metadata(), &self.write)
-            .map_err(document_error)?;
-        if let Some(expected) = &self.expected_metadata {
-            let location = observation::metadata_location(expected).map_err(document_error)?;
-            let actual =
-                observation::committed_version_from_metadata(view.metadata(), Some(&location))
-                    .map_err(document_error)?;
-            // Preflight also checks the actual catalog pointer in the frozen
-            // request. Together these are the complete admitted version.
-            if &actual != expected {
-                return Err(fenced_marker_base_changed());
-            }
-        }
-        Ok(PreparedChange {
-            requirements: Vec::new(),
-            updates: vec![TableUpdate::SetProperties { updates }],
-        })
-    }
-}
-
-fn validate_fenced_marker_base(
+fn validate_version_carry_base(
     frozen: &FrozenRequest,
     documents: &KeyedMutationIntent,
 ) -> crate::iceberg::Result<()> {
-    if !matches!(
-        &documents.mutation,
-        KeyedMutation::FencedMarkers(_) | KeyedMutation::CarryMvViewVersion(_)
-    ) {
+    if !matches!(&documents.mutation, KeyedMutation::CarryMvViewVersion(_)) {
         return Ok(());
     }
     let expected_location =
@@ -106,15 +69,15 @@ fn validate_fenced_marker_base(
             if r#ref == "main" && *snapshot_id == documents.expected_snapshot)
         })
     {
-        return Err(fenced_marker_base_changed());
+        return Err(version_carry_base_changed());
     }
     Ok(())
 }
 
-fn fenced_marker_base_changed() -> crate::iceberg::Error {
+fn version_carry_base_changed() -> crate::iceberg::Error {
     crate::iceberg::Error::new(
         crate::iceberg::ErrorKind::CatalogCommitConflicts,
-        "Fenced marker metadata base or main changed before dispatch",
+        "MV version carry metadata base or main changed before dispatch",
     )
 }
 
@@ -283,66 +246,14 @@ fn snapshot_mismatch(
     if documents.expected_snapshot == observed {
         return None;
     }
-    Some(
-        if matches!(documents.mutation, KeyedMutation::Retirement(_)) {
-            ExternalMutationOutcome::KnownUncommitted {
-                failure: crate::commit::commit_failure::validation_failure(
-                    crate::commit::model::CommitOperation::RefreshMaterializedView,
-                    MV_MAIN_ADVANCED,
-                ),
-                cleanup: ExternalMutationFinalization::Complete,
-            }
-        } else {
-            known_conflict("keyed document mutation snapshot does not match its observation")
-        },
-    )
-}
-
-fn retirement_evidence_target(
-    frozen: &FrozenRequest,
-    retirement: &KeyedRetirement,
-    target: &ConnectorTableIdentity,
-    uuid: uuid::Uuid,
-    parent: Option<i64>,
-) -> crate::iceberg::Result<IcebergMutationEvidenceTarget> {
-    let parent =
-        parent.ok_or_else(|| document_error(internal("retirement has no asserted parent")))?;
-    let selected = frozen
-        .ref_snapshot_after("main")
-        .ok_or_else(|| document_error(internal("retirement has no selected snapshot")))?;
-    let record = &retirement.record;
-    let key = keyed::keys::record_key(&record.owner, &record.name);
-    let envelope = keyed::record::encode_record(record).map_err(document_error)?;
-    let exact_snapshot = frozen.updates().iter().any(|update| {
-        matches!(update, TableUpdate::AddSnapshot { snapshot }
-            if snapshot.snapshot_id() == selected
-                && snapshot.parent_snapshot_id() == Some(parent)
-                && snapshot.summary().operation == crate::iceberg::spec::Operation::Append
-                && snapshot.summary().additional_properties.get(&key) == Some(&envelope))
-    });
-    if !exact_snapshot {
-        return Err(document_error(internal(
-            "retirement lost the original selected snapshot or record",
-        )));
-    }
-    Ok(IcebergMutationEvidenceTarget::KeyedRetirement {
-        namespace: target.namespace.to_string(),
-        table: target.table.to_string(),
-        table_uuid: uuid.to_string(),
-        operation_id: retirement.operation_id.to_bytes(),
-        retired_publication: retirement.retired_publication.to_bytes(),
-        asserted_parent: parent,
-        preselected_snapshot: selected,
-        record_owner: record.owner.clone(),
-        record_name: record.name.clone(),
-        record_envelope: envelope,
-    })
+    Some(known_conflict(
+        "keyed document mutation snapshot does not match its observation",
+    ))
 }
 
 fn mutation_snapshot_loading(documents: &KeyedMutationIntent) -> SnapshotLoading {
     match &documents.mutation {
-        KeyedMutation::Retirement(_)
-        | KeyedMutation::CarryMvViewVersion(_)
+        KeyedMutation::CarryMvViewVersion(_)
         | KeyedMutation::SlotChange(_)
         | KeyedMutation::SlotChangeWithTableProperties { .. } => SnapshotLoading::All,
         _ => SnapshotLoading::Refs,
@@ -357,16 +268,6 @@ fn mutation_intent(
 ) -> Result<OperationIntent, ConnectorError> {
     let snapshot_loading = mutation_snapshot_loading(documents);
     let (shape, dependencies, protocol) = match &documents.mutation {
-        KeyedMutation::Markers(_) => (
-            RequestShape::MetadataOnly,
-            vec![Dependency::NoRead],
-            CommitProtocol::Legacy,
-        ),
-        KeyedMutation::FencedMarkers(_) => (
-            RequestShape::FencedMarkers,
-            vec![Dependency::RefUnchanged],
-            CommitProtocol::Legacy,
-        ),
         KeyedMutation::SlotChange(change)
         | KeyedMutation::SlotChangeWithTableProperties { change, .. } => {
             let observed = keyed::view::parse_properties(metadata.properties())
@@ -393,19 +294,6 @@ fn mutation_intent(
             Vec::new(),
             CommitProtocol::MvAlterProperties {
                 slots: Default::default(),
-            },
-        ),
-        KeyedMutation::Retirement(retirement) => (
-            RequestShape::SnapshotProducing,
-            Vec::new(),
-            CommitProtocol::MvRetirement {
-                admitted: MvRefreshDependencies {
-                    roots: std::collections::BTreeMap::from([(
-                        retirement.retired_record.owner.clone(),
-                        Some(retirement.expected_root),
-                    )]),
-                    slots: Default::default(),
-                },
             },
         ),
         KeyedMutation::StorageReset(reset) => (
@@ -494,9 +382,8 @@ pub(super) fn execute(
             observation::validate_expected_object(object_id, table.metadata())?;
             keyed::view::parse_properties(table.metadata().properties())
                 .map_err(observation::keyed_read_error)?;
-            if !matches!(documents.mutation, KeyedMutation::Retirement(_))
-                && (observation::committed_version(&table)? != documents.expected_metadata
-                    || table.metadata().current_snapshot_id() != documents.expected_snapshot)
+            if observation::committed_version(&table)? != documents.expected_metadata
+                || table.metadata().current_snapshot_id() != documents.expected_snapshot
             {
                 return Ok(known_conflict(
                     "keyed document mutation observation has changed",
@@ -560,27 +447,6 @@ pub(super) fn execute(
             let target = preflight_documents.admission.target();
             let operation_id = preflight_request.operation_id.to_bytes();
             let target = match &preflight_documents.mutation {
-                KeyedMutation::Markers(_) | KeyedMutation::FencedMarkers(_) => {
-                    validate_fenced_marker_base(frozen, &preflight_documents)?;
-                    let properties = frozen
-                        .updates()
-                        .iter()
-                        .filter_map(|update| match update {
-                            TableUpdate::SetProperties { updates } => Some(updates),
-                            _ => None,
-                        })
-                        .flat_map(|updates| updates.iter())
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect();
-                    IcebergMutationEvidenceTarget::KeyedMarkers {
-                        namespace: target.namespace.to_string(),
-                        table: target.table.to_string(),
-                        table_uuid: uuid.to_string(),
-                        operation_id,
-                        properties,
-                        fenced: frozen.shape() == RequestShape::FencedMarkers,
-                    }
-                }
                 KeyedMutation::SlotChange(change)
                 | KeyedMutation::SlotChangeWithTableProperties { change, .. } => {
                     slot_change_evidence_target(
@@ -595,14 +461,11 @@ pub(super) fn execute(
                             .map(|(updates, digest)| (updates.as_slice(), *digest)),
                     )?
                 }
-                KeyedMutation::Retirement(retirement) => {
-                    retirement_evidence_target(frozen, retirement, target, *uuid, *parent)?
-                }
                 KeyedMutation::StorageReset(reset) => {
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_fenced_marker_base(frozen, &preflight_documents)?;
+                    validate_version_carry_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -671,22 +534,10 @@ pub(super) fn execute(
     let evidence_policy = inner.evidence_policy();
     let publisher = journal.observe_prepared(inner);
     let preparer: Option<Box<dyn Preparer + Send + Sync>> = match &documents.mutation {
-        KeyedMutation::Markers(markers) | KeyedMutation::FencedMarkers(markers) => {
-            Some(Box::new(MarkerPreparer {
-                write: markers.clone(),
-                expected_metadata: matches!(&documents.mutation, KeyedMutation::FencedMarkers(_))
-                    .then(|| documents.expected_metadata.clone()),
-            }))
-        }
         KeyedMutation::SlotChange(change)
         | KeyedMutation::SlotChangeWithTableProperties { change, .. } => {
             Some(Box::new(SlotChangePreparer {
                 change: change.clone(),
-            }))
-        }
-        KeyedMutation::Retirement(retirement) => {
-            Some(Box::new(crate::commit::retirement::RetirementPreparer {
-                retirement: retirement.as_ref().clone(),
             }))
         }
         KeyedMutation::StorageReset(reset) => Some(Box::new(
@@ -896,9 +747,8 @@ pub(super) async fn execute_async(
             observation::validate_expected_object(object_id, table.metadata())?;
             keyed::view::parse_properties(table.metadata().properties())
                 .map_err(observation::keyed_read_error)?;
-            if !matches!(documents.mutation, KeyedMutation::Retirement(_))
-                && (observation::committed_version(&table)? != documents.expected_metadata
-                    || table.metadata().current_snapshot_id() != documents.expected_snapshot)
+            if observation::committed_version(&table)? != documents.expected_metadata
+                || table.metadata().current_snapshot_id() != documents.expected_snapshot
             {
                 return Ok(known_conflict(
                     "keyed document mutation observation has changed",
@@ -962,27 +812,6 @@ pub(super) async fn execute_async(
             let target = preflight_documents.admission.target();
             let operation_id = preflight_request.operation_id.to_bytes();
             let target = match &preflight_documents.mutation {
-                KeyedMutation::Markers(_) | KeyedMutation::FencedMarkers(_) => {
-                    validate_fenced_marker_base(frozen, &preflight_documents)?;
-                    let properties = frozen
-                        .updates()
-                        .iter()
-                        .filter_map(|update| match update {
-                            TableUpdate::SetProperties { updates } => Some(updates),
-                            _ => None,
-                        })
-                        .flat_map(|updates| updates.iter())
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect();
-                    IcebergMutationEvidenceTarget::KeyedMarkers {
-                        namespace: target.namespace.to_string(),
-                        table: target.table.to_string(),
-                        table_uuid: uuid.to_string(),
-                        operation_id,
-                        properties,
-                        fenced: frozen.shape() == RequestShape::FencedMarkers,
-                    }
-                }
                 KeyedMutation::SlotChange(change)
                 | KeyedMutation::SlotChangeWithTableProperties { change, .. } => {
                     slot_change_evidence_target(
@@ -997,14 +826,11 @@ pub(super) async fn execute_async(
                             .map(|(updates, digest)| (updates.as_slice(), *digest)),
                     )?
                 }
-                KeyedMutation::Retirement(retirement) => {
-                    retirement_evidence_target(frozen, retirement, target, *uuid, *parent)?
-                }
                 KeyedMutation::StorageReset(reset) => {
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_fenced_marker_base(frozen, &preflight_documents)?;
+                    validate_version_carry_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -1072,22 +898,10 @@ pub(super) async fn execute_async(
     };
     let publisher = journal.observe_catalog_prepared(inner, receiving, &request.context);
     let preparer: Option<Box<dyn Preparer + Send + Sync>> = match &documents.mutation {
-        KeyedMutation::Markers(markers) | KeyedMutation::FencedMarkers(markers) => {
-            Some(Box::new(MarkerPreparer {
-                write: markers.clone(),
-                expected_metadata: matches!(&documents.mutation, KeyedMutation::FencedMarkers(_))
-                    .then(|| documents.expected_metadata.clone()),
-            }))
-        }
         KeyedMutation::SlotChange(change)
         | KeyedMutation::SlotChangeWithTableProperties { change, .. } => {
             Some(Box::new(SlotChangePreparer {
                 change: change.clone(),
-            }))
-        }
-        KeyedMutation::Retirement(retirement) => {
-            Some(Box::new(crate::commit::retirement::RetirementPreparer {
-                retirement: retirement.as_ref().clone(),
             }))
         }
         KeyedMutation::StorageReset(reset) => Some(Box::new(

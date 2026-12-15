@@ -270,11 +270,12 @@ pub(super) fn verify_state_commit_races(
     b: &mut SqlSession,
     oracle: (&str, &StorageRowOracle),
     actor_a_route: (Actor<'_>, &FixtureControl),
-    actor_b: Actor<'_>,
+    actor_b_route: (Actor<'_>, &FixtureControl),
     object_exists: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<()> {
     let (rest, _) = oracle;
     let (mut actor_a, forwarding_a) = actor_a_route;
+    let (actor_b, forwarding_b) = actor_b_route;
     a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     b.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     verify_calibration(context, a, b, rest, &actor_a, &actor_b)?;
@@ -289,10 +290,14 @@ pub(super) fn verify_state_commit_races(
         &actor_b,
         object_exists,
     )?;
+    for lose_t in [true, false] {
+        verify_lost_receipt(context, a, oracle, &actor_a, object_exists, lose_t)?;
+    }
     for variant in [
         LateFullBasis::Retained,
         LateFullBasis::Expired,
-        LateFullBasis::Replaced,
+        LateFullBasis::BothExpired,
+        LateFullBasis::BothExpiredFull,
     ] {
         verify_late_full(context, a, b, oracle, &actor_a, &actor_b, variant)?;
     }
@@ -300,7 +305,15 @@ pub(super) fn verify_state_commit_races(
         verify_orphan_result_race(context, a, b, rest, &mut actor_a, &actor_b, old_first)?;
     }
     for (label, amount) in C_BASIS_CASES {
-        verify_shifted_same_state_base(context, a, b, rest, &actor_a, &actor_b, label, amount)?;
+        verify_shifted_same_state_base(
+            context,
+            a,
+            b,
+            rest,
+            &actor_a,
+            (&actor_b, forwarding_b),
+            (label, amount),
+        )?;
     }
     Ok(())
 }
@@ -311,20 +324,48 @@ fn verify_shifted_same_state_base(
     peer: &mut SqlSession,
     rest: &str,
     later_b: &Actor<'_>,
-    advancing_a: &Actor<'_>,
-    label: &str,
-    amount: i64,
+    advancing: (&Actor<'_>, &FixtureControl),
+    case: (&str, i64),
 ) -> Result<()> {
+    let (label, amount) = case;
+    let (advancing_a, forwarding) = advancing;
     let race = Race::prepare_baseline(context, primary, rest, later_b, label, "west")?;
+    // A freezes W9 before C freezes W10. Keep T5 visible to C at the
+    // forwarding proxy, then retain A's S request at the entry proxy.
+    let w9 = race.append(context, peer, rest, 30)?;
+    let a_offset = advancing_a.offset()?;
+    let state_hold =
+        forwarding.retain_mv_commit("ns", &race.state, RetainedMvCommit::AggregateState)?;
+    let held =
+        advancing_a
+            .proxy
+            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
+    let a = advancing_a.start(&race.target, context);
+    wait_for_retained_mv_commit(
+        context,
+        &a,
+        &state_hold,
+        "retain A's W9 state before it advances T",
+    )?;
+    execute(
+        context,
+        peer,
+        "remove the only W9 addition before C freezes W10",
+        &format!(
+            "DELETE FROM {} WHERE region = 'east' AND amount = 30",
+            qualified(&race.source)
+        ),
+    )?;
+    let w10 = window_snapshot(&load_metadata(context, rest, "ns", &race.source)?)?;
+    ensure!(w9 != race.source_endpoint && w10 != w9);
     let c_offset = later_b.offset()?;
-    let c;
     let gate = FileTrigger::create(
         &context.scenario_root().join(format!(
             "aggregate-{label}-gate/mv-refresh-at-aggregate-state-observed.trigger"
         )),
         &format!("token={label}\n"),
     )?;
-    c = later_b.start(&race.target, context);
+    let c = later_b.start(&race.target, context);
     wait_for_fe_marker(
         context,
         &c,
@@ -332,17 +373,10 @@ fn verify_shifted_same_state_base(
             "{} phase=aggregate-state-observed token={label}",
             novarocks_observation_markers::MV_RECOVERY_PHASE
         ),
-        "pause C after it observed the old S/P/T and before it freezes the source",
+        "pause C after it observes W10 and the original S/P/T",
     )?;
 
-    let w9 = race.append(context, peer, rest, 30)?;
-    let a_offset = advancing_a.offset()?;
-    let a;
-    let held =
-        advancing_a
-            .proxy
-            .retain_mv_commit("ns", &race.storage, RetainedMvCommit::Publication)?;
-    a = advancing_a.start(&race.target, context);
+    let state_receipt = state_hold.finish()?;
     wait_for_retained_mv_commit(
         context,
         &a,
@@ -355,17 +389,6 @@ fn verify_shifted_same_state_base(
     ensure!(
         window_snapshot(&load_metadata(context, rest, "ns", &race.storage)?)? == race.original_s
     );
-    execute(
-        context,
-        peer,
-        "remove the only W9 addition before C freezes W10",
-        &format!(
-            "DELETE FROM {} WHERE region = 'east' AND amount = 30",
-            qualified(&race.source)
-        ),
-    )?;
-    let w10 = window_snapshot(&load_metadata(context, rest, "ns", &race.source)?)?;
-    ensure!(w9 != race.source_endpoint && w10 != w9);
     gate.remove()?;
     c.recv_timeout(
         context.remaining("join C before a statement on the same deployment can write")?,
@@ -406,12 +429,11 @@ fn verify_shifted_same_state_base(
 
     let w11 = race.append(context, primary, rest, amount)?;
     let b_offset = later_b.offset()?;
-    let pre_refresh_log = context.handle().fe_server_info_log()?;
     let sql = format!("REFRESH MATERIALIZED VIEW {}", qualified(&race.target));
     let terminal = primary.execute(&sql)?;
     let b_trace = later_b.trace(b_offset)?;
     let b_t_count = count_commits(&b_trace, &race.state, RetainedMvCommit::AggregateState);
-    let (landed, prefix_proof) = if amount == 7 {
+    if amount == 7 {
         ensure!(
             b_t_count == 1,
             "W11 did not write T from its real leading head"
@@ -421,53 +443,27 @@ fn verify_shifted_same_state_base(
             b_t.expected_main_snapshot == Some(t6)
                 && b_t.aggregate_state_update == Some(AggregateStateUpdate::Incremental)
         );
-        let info = context.handle().fe_server_info_log()?;
-        let delta = info
-            .strip_prefix(pre_refresh_log.as_str())
-            .context("the FE log changed during B's refresh")?;
-        let matching = delta
-            .lines()
-            .filter(|line| {
-                line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
-                    && strict_replay_marker_field(line, "result_snapshot")
-                        == Some(c_s.to_string().as_str())
-                    && strict_replay_marker_field(line, "state_from")
-                        == Some(race.original_t.to_string().as_str())
-                    && strict_replay_marker_field(line, "state_to") == Some(t6.to_string().as_str())
-            })
-            .collect::<Vec<_>>();
-        let [proof] = matching.as_slice() else {
-            bail!("expected one exact prefix receipt against C's S: {matching:?}")
-        };
-        ensure!(
-            strict_replay_marker_field(proof, "requested") == Some("1")
-                && strict_replay_marker_field(proof, "matched") == Some("1")
-                && strict_replay_marker_field(proof, "insufficient_keys") == Some("0")
-        );
-        (
-            prove_publication(context, primary, rest, &race, c_s, t6, w11, (3, 37))?,
-            Some((*proof).to_owned()),
-        )
     } else {
-        ensure!(
-            b_t_count == 0,
-            "W9 to W11 net-zero continuation wrote another T snapshot"
-        );
-        ensure!(ahead == load_metadata(context, rest, "ns", &race.state)?);
-        (
-            prove_publication(
-                context,
-                primary,
-                rest,
-                &race,
-                c_s,
-                race.original_t,
-                w11,
-                (3, 60),
-            )?,
-            None,
-        )
-    };
+        ensure!(b_t_count == 0 && ahead == load_metadata(context, rest, "ns", &race.state)?);
+    }
+    let landed = prove_expected_publication(
+        context,
+        primary,
+        rest,
+        &race,
+        ExpectedPublication {
+            parent_s: c_s,
+            parent_t: if amount == 7 { t6 } else { race.original_t },
+            historical_t: None,
+            historical_state: None,
+            source: w11,
+            update: 1,
+            result_shape: ResultPublicationShape::Full,
+            east: if amount == 7 { (3, 37) } else { (3, 60) },
+            rows: ResultRows::Public,
+        },
+    )?;
+    ensure!(!data_writes(&b_trace.objects, &c_result)?.is_empty());
     let (_, published) = one_commit(&b_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&published, &landed)?;
     write_json(
@@ -476,8 +472,8 @@ fn verify_shifted_same_state_base(
         &json!({
             "c_state_basis": race.original_t, "c_result_snapshot": c_s, "c_bag": c_bag,
             "a_leading_t": t6, "w8": race.source_endpoint, "w9": w9, "w10": w10, "w11": w11,
-            "c_trace": c_trace, "a_trace": a_trace, "b_trace": b_trace, "b_prefix_verified": prefix_proof,
-            "a_terminal": a_terminal, "a_rejected_catalog_response": stale.trace(), "b_published": landed,
+            "c_trace": c_trace, "a_trace": a_trace, "b_trace": b_trace,
+            "a_terminal": a_terminal, "a_state_gate": state_receipt.trace(), "a_rejected_catalog_response": stale.trace(), "b_published": landed,
             "b_terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
         }),
     )?;
@@ -510,13 +506,22 @@ pub(super) fn verify_state_lineage_races(
     b: &mut SqlSession,
     fixture: &ManagedMvRestFixture,
     peer: &novarocks_cluster_harness::CrossProcessCluster,
-    mut actor_a: Actor<'_>,
-    actor_b: Actor<'_>,
+    primary: (Actor<'_>, &FixtureControl),
+    secondary: (Actor<'_>, &FixtureControl),
 ) -> Result<()> {
+    let (mut actor_a, forwarding_a) = primary;
+    let (actor_b, forwarding_b) = secondary;
     verify_compaction_race(context, a, b, fixture, &actor_a, &actor_b)?;
     actor_a.port = context.trino_port();
     select_catalog_and_database(context, a, CATALOG)?;
-    join_vector::verify(context, a, b, fixture, &actor_a, &actor_b)?;
+    join_vector::verify(
+        context,
+        a,
+        b,
+        fixture,
+        (&actor_a, forwarding_a),
+        (&actor_b, forwarding_b),
+    )?;
     partition_isolation::verify(context, a, b, fixture, peer, &actor_a, &actor_b)
 }
 
@@ -604,15 +609,22 @@ fn verify_compaction_race(
         qualified(&race.target)
     ))?;
     let b_trace = actor_b.trace(b_offset)?;
-    let published = prove_publication(
+    let published = prove_expected_publication(
         context,
         b,
         rest,
         &race,
-        race.original_s,
-        compacted,
-        to,
-        (4, 67),
+        ExpectedPublication {
+            parent_s: race.original_s,
+            parent_t: compacted,
+            historical_t: None,
+            historical_state: None,
+            source: to,
+            update: 1,
+            result_shape: ResultPublicationShape::Full,
+            east: (4, 67),
+            rows: ResultRows::Public,
+        },
     )?;
     let (request_id, request) =
         one_commit(&b_trace, &race.state, RetainedMvCommit::AggregateState)?;
@@ -1059,11 +1071,145 @@ fn verify_unknown_race(
     race.drop(context, b, rest)
 }
 
+fn verify_lost_receipt(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    (rest, row_reader): (&str, &StorageRowOracle),
+    actor: &Actor<'_>,
+    object_exists: &dyn Fn(&str) -> Result<bool>,
+    lose_t: bool,
+) -> Result<()> {
+    let label = if lose_t { "lost_t" } else { "lost_s" };
+    let race = Race::prepare(context, conn, rest, actor, label)?;
+    let sql = format!("REFRESH MATERIALIZED VIEW {}", qualified(&race.target));
+    let old_s = load_metadata(context, rest, "ns", &race.storage)?;
+    let old_t = load_metadata(context, rest, "ns", &race.state)?;
+    let offset = actor.offset()?;
+    let (table, kind) = if lose_t {
+        (&race.state, RetainedMvCommit::AggregateState)
+    } else {
+        (&race.storage, RetainedMvCommit::Publication)
+    };
+    let guard = actor.proxy.fault_mv_commit(
+        "ns",
+        table,
+        kind,
+        PublicationFault::AfterCommitBeforeResponseHideTableLoad,
+    )?;
+    let failure = conn
+        .execute(&sql)
+        .expect_err("unverifiable response loss must fail");
+    let evidence = guard.finish()?;
+    let error = mv_public_error(&failure)?;
+    ensure!(
+        error.message.contains("CommitUnknown"),
+        "unexpected original outcome: {error:?}"
+    );
+    let trace = actor.trace(offset)?;
+    let (id, _) = one_commit(&trace, table, kind)?;
+    ensure!(response(&trace, id)? == 200 && client_response(&trace, id)? == 503);
+    let (tid, t_request) = one_commit(&trace, &race.state, RetainedMvCommit::AggregateState)?;
+    let state = load_metadata(context, rest, "ns", &race.state)?;
+    let t = window_snapshot(&state)?;
+    ensure!(
+        response(&trace, tid)? == 200
+            && t_request.expected_main_snapshot == Some(race.original_t)
+            && t_request.expected_table_uuid.as_deref() == Some(race.state_uuid.as_str())
+            && t_request.new_main_snapshot == Some(t)
+            && state["table-uuid"] == old_t["table-uuid"]
+            && t_request.aggregate_state_update == Some(AggregateStateUpdate::Incremental)
+    );
+    let result = load_metadata(context, rest, "ns", &race.storage)?;
+    if lose_t {
+        require_no_other_publication(&race, &trace)?;
+        ensure!(result == old_s);
+    } else {
+        ensure!(
+            publication_points(summary(&result, window_snapshot(&result)?)?)?
+                == (t, race.source_endpoint)
+        );
+    }
+    let retained = object_writes(&trace.objects, if lose_t { &state } else { &result }, "")?;
+    ensure!(
+        !retained.is_empty()
+            && trace
+                .objects
+                .iter()
+                .all(|e| e.operation != S3Operation::Delete || !retained.contains(&e.object_path))
+    );
+    verify_retained_objects(&retained, object_exists)?;
+    let retry_offset = actor.offset()?;
+    if lose_t {
+        let lines = mv_text_lines(&conn.execute(format!("EXPLAIN {sql}"))?)?;
+        ensure!(
+            lines
+                .iter()
+                .any(|(line,)| line == "Aggregate state write: None")
+                && lines
+                    .iter()
+                    .any(|(line,)| line == "Aggregate result publication: Replace")
+        );
+        crate::actors::sql::expect_update_count(&conn.execute(&sql)?, 2)?;
+    } else {
+        require_no_change_refresh(context, conn, &sql)?;
+    }
+    let retry = actor.trace(retry_offset)?;
+    ensure!(
+        count_commits(&retry, &race.state, RetainedMvCommit::AggregateState) == 0
+            && count_commits(&retry, &race.storage, RetainedMvCommit::Publication)
+                == usize::from(lose_t)
+    );
+    ensure!(state == load_metadata(context, rest, "ns", &race.state)?);
+    let storage = CapturedStorage::capture(context, rest, &race.target)?;
+    ensure!(storage.name == race.storage);
+    let applied = prove_expected_publication(
+        context,
+        conn,
+        rest,
+        &race,
+        ExpectedPublication {
+            parent_s: race.original_s,
+            parent_t: race.original_t,
+            historical_t: None,
+            historical_state: None,
+            source: race.source_endpoint,
+            update: 1,
+            result_shape: if lose_t {
+                ResultPublicationShape::Full
+            } else {
+                ResultPublicationShape::Direct
+            },
+            east: (3, 60),
+            rows: ResultRows::Physical {
+                storage: &storage,
+                reader: row_reader,
+                label,
+            },
+        },
+    )?;
+    let (_, submitted) = one_commit(
+        if lose_t { &retry } else { &trace },
+        &race.storage,
+        RetainedMvCommit::Publication,
+    )?;
+    assert_publication_request(&submitted, &applied)?;
+    let noop = actor.offset()?;
+    require_no_change_refresh(context, conn, &sql)?;
+    require_read_only_catalog_requests(actor.proxy, noop.catalog)?;
+    write_json(
+        context,
+        label,
+        &json!({"error":failure,"events":evidence.trace(),"original":trace,"retained":retained,"retry":retry,"applied":applied}),
+    )?;
+    race.drop(context, conn, rest)
+}
+
 #[derive(Clone, Copy)]
 enum LateFullBasis {
     Retained,
     Expired,
-    Replaced,
+    BothExpired,
+    BothExpiredFull,
 }
 
 fn verify_late_full(
@@ -1079,7 +1225,8 @@ fn verify_late_full(
     let label = match variant {
         LateFullBasis::Retained => "late_full",
         LateFullBasis::Expired => "late_expired",
-        LateFullBasis::Replaced => "late_replaced",
+        LateFullBasis::BothExpired => "late_expired_both",
+        LateFullBasis::BothExpiredFull => "late_expired_both_full",
     };
     let race = Race::prepare(context, a, rest, actor_a, label)?;
     let a_offset = actor_a.offset()?;
@@ -1117,86 +1264,9 @@ fn verify_late_full(
         qualified(&race.source)
     ))?;
     let to = window_snapshot(&load_metadata(context, rest, "ns", &race.source)?)?;
-    if matches!(variant, LateFullBasis::Replaced) {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(context.remaining("remove the isolated old T before explicit rebuild")?)
-            .build()?;
-        client
-            .delete(format!(
-                "{}/v1/namespaces/ns/tables/{}",
-                rest.trim_end_matches('/'),
-                race.state
-            ))
-            .send()?
-            .error_for_status()?;
-        let terminal = b.execute(format!(
-            "ALTER MATERIALIZED VIEW {} EXECUTE rebuild",
-            qualified(&race.target)
-        ))?;
-        let rebuilt = load_metadata(context, rest, "ns", &race.storage)?;
-        let s = window_snapshot(&rebuilt)?;
-        let (replacement, replacement_uuid) = state_binding(&rebuilt)?;
-        ensure!(replacement != race.state && replacement_uuid != race.state_uuid);
-        let new_t = load_metadata(context, rest, "ns", &replacement)?;
-        let t = window_snapshot(&new_t)?;
-        let stages =
-            verify_result_topology(&rebuilt, race.original_s, s, ResultPublicationShape::Full)?;
-        ensure!(
-            new_t["table-uuid"].as_str() == Some(replacement_uuid.as_str())
-                && publication_points(summary(&rebuilt, s)?)? == (t, to)
-        );
-        let winner_trace = actor_b.trace(b_offset)?;
-        let (request_id, request) =
-            one_commit(&winner_trace, &race.storage, RetainedMvCommit::Publication)?;
-        ensure!(
-            response(&winner_trace, request_id)? == 200
-                && request.expected_main_snapshot == Some(race.original_s)
-                && request.new_main_snapshot == Some(s)
-                && request.full_refresh_stages == stages
-        );
-        ensure!(
-            request.snapshot_record_sha256.get(RECORD)
-                == Some(&hex_digest(
-                    summary(&rebuilt, s)?[RECORD]
-                        .as_str()
-                        .context("missing rebuilt P")?
-                ))
-        );
-        let bag = verify_visible_bag(context, b, &race, to, (4, 67))?;
-        let stale = old.finish()?;
-        ensure!(stale.summary().contains("downstream-conflict"));
-        let rejected = terminal_failure(
-            context,
-            &original,
-            "join the stale full request bound to the removed T",
-        )?;
-        let old_trace = actor_a.trace(a_offset)?;
-        ensure!(count_commits(&old_trace, &race.storage, RetainedMvCommit::Publication) == 1);
-        ensure!(
-            rebuilt == load_metadata(context, rest, "ns", &race.storage)?
-                && new_t == load_metadata(context, rest, "ns", &replacement)?
-        );
-        write_json(
-            context,
-            "aggregate-late-replaced",
-            &json!({
-                "stale_request": old_trace, "actual_rejection": stale.trace(), "original_terminal": rejected,
-                "rebuild_request": winner_trace, "rebuild_terminal_pages": terminal.pages,
-                "initial_state_uuid": race.state_uuid, "replacement_uuid": replacement_uuid,
-                "replacement_snapshot": t, "result_snapshot": s, "source_endpoint": to, "bag": bag,
-            }),
-        )?;
-        race.drop(context, b, rest)?;
-        ensure!(
-            load_metadata(context, rest, "ns", &replacement).is_err(),
-            "MV DROP did not remove its replacement state"
-        );
-        return Ok(());
-    }
-    b.execute(full)?;
+    b.execute(&full)?;
     let first_terminal = b.execute(&refresh)?;
-    b.execute(reset)?;
+    b.execute(&reset)?;
     let first_trace = actor_b.trace(b_offset)?;
     let first = prove_expected_publication(
         context,
@@ -1308,9 +1378,67 @@ fn verify_late_full(
         .context("missing A's actual rebased publication dispatch")?;
     assert_publication_request(rebased, &late)?;
 
+    let force = matches!(variant, LateFullBasis::BothExpiredFull);
+    if matches!(
+        variant,
+        LateFullBasis::BothExpired | LateFullBasis::BothExpiredFull
+    ) {
+        for (table, expired, head) in [
+            (&race.state, t6, first.t),
+            (&race.source, race.source_endpoint, to),
+        ] {
+            let before = load_metadata(context, rest, "ns", table)?;
+            ensure!(snapshot_ids(&before)?.contains(&expired));
+            let after = commit_updates(
+                context,
+                rest,
+                "ns",
+                table,
+                &before,
+                vec![json!({"action":"remove-snapshots","snapshot-ids":[expired]})],
+                &format!("{label}-expire-{table}"),
+            )?;
+            ensure!(window_snapshot(&after)? == head && !snapshot_ids(&after)?.contains(&expired));
+        }
+    }
+    if force {
+        b.execute(&full)?;
+    }
     let after_offset = actor_b.offset()?;
-    let after_terminal = b.execute(refresh)?;
+    let plan = mv_text_lines(&b.execute(format!("EXPLAIN {refresh}"))?)?;
+    let write = if force { "Complete" } else { "None" };
+    ensure!(
+        plan.iter()
+            .any(|(line,)| line == &format!("Aggregate state write: {write}"))
+            && plan
+                .iter()
+                .any(|(line,)| line == "Aggregate result publication: Replace"),
+        "unexpected follow-up plan: {plan:?}"
+    );
+    require_read_only_catalog_requests(actor_b.proxy, after_offset.catalog)?;
+    let after_terminal = b.execute(&refresh)?;
+    crate::actors::sql::expect_update_count(&after_terminal, 2)?;
     let after_trace = actor_b.trace(after_offset)?;
+    let source = load_metadata(context, rest, "ns", &race.source)?;
+    let t = load_metadata(context, rest, "ns", &race.state)?;
+    let files =
+        super::private_aggregate::data_requests(&after_trace.objects, &source, S3Operation::Get)?;
+    ensure!(
+        files.is_empty() != force
+            && !super::private_aggregate::data_requests(
+                &after_trace.objects,
+                &t,
+                S3Operation::Get
+            )?
+            .is_empty()
+    );
+    if force {
+        ensure!(
+            race.cold_files
+                .iter()
+                .all(|path| files.contains(path.as_str()))
+        );
+    }
     let after = prove_expected_publication(
         context,
         b,
@@ -1318,8 +1446,8 @@ fn verify_late_full(
         &race,
         ExpectedPublication {
             parent_s: late.s,
-            parent_t: t6,
-            historical_t: Some(first.t),
+            parent_t: if force { first.t } else { t6 },
+            historical_t: (!force).then_some(first.t),
             historical_state: None,
             source: to,
             update: 2,
@@ -1328,10 +1456,28 @@ fn verify_late_full(
             rows: ResultRows::Public,
         },
     )?;
+    let current = storage.load(context, rest)?;
+    storage.assert_aggregate_rows(
+        context,
+        row_reader,
+        &current,
+        "n",
+        &fixture_bag(&race, (4, 67)),
+        &format!("{label}-repaired"),
+    )?;
     let (_, after_request) =
         one_commit(&after_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&after_request, &after)?;
-    ensure!(count_commits(&after_trace, &race.state, RetainedMvCommit::AggregateState) == 0);
+    ensure!(
+        count_commits(&after_trace, &race.state, RetainedMvCommit::AggregateState)
+            == usize::from(force)
+    );
+    let done = actor_b.offset()?;
+    require_no_change_refresh(context, b, &refresh)?;
+    require_read_only_catalog_requests(actor_b.proxy, done.catalog)?;
+    if force {
+        b.execute(&reset)?;
+    }
     write_json(
         context,
         &format!("aggregate-{label}"),
@@ -1409,10 +1555,9 @@ fn verify_orphan_result_race(
         (held_a.finish()?, b_result)
     };
     let outcome = successor.recv_timeout(context.remaining("join the surviving S requester")?)?;
-    ensure!(
-        outcome.is_ok() != old_first,
-        "the surviving FE received the wrong terminal result: {outcome:?}"
-    );
+    outcome
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("surviving full S publication failed: {e:#}"))?;
     ensure!(
         if old_first {
             b_result.summary()
@@ -1424,19 +1569,52 @@ fn verify_orphan_result_race(
     );
     let a_trace = actor_a.trace(a_offset)?;
     let b_trace = actor_b.trace(b_offset)?;
-    let published = prove_publication(
+    let (_, a_s) = one_commit(&a_trace, &race.storage, RetainedMvCommit::Publication)?;
+    let b_requests = b_trace
+        .catalog
+        .iter()
+        .filter_map(|e| match &e.event {
+            CatalogRequestEvent::Received {
+                mv_commit: Some(commit),
+                ..
+            } if is_commit(&e.event, &race.storage, RetainedMvCommit::Publication) => {
+                Some((e.request_id, commit.as_ref()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    ensure!(b_requests.len() == if old_first { 2 } else { 1 });
+    let b_s = b_requests[0].1;
+    let (winning_id, winner) = *b_requests.last().context("missing full S request")?;
+    let parent = if old_first {
+        ensure!(response(&b_trace, b_requests[0].0)? == 409);
+        a_s.new_main_snapshot.context("original A omitted S")?
+    } else {
+        race.original_s
+    };
+    ensure!(
+        winner.expected_main_snapshot == Some(parent)
+            && response(&b_trace, winning_id)? == 200
+            && winner.aggregate_publication == b_s.aggregate_publication
+    );
+    let published = prove_expected_publication(
         context,
         b,
         rest,
         &race,
-        race.original_s,
-        race.original_t,
-        race.source_endpoint,
-        (3, 60),
+        ExpectedPublication {
+            parent_s: parent,
+            parent_t: race.original_t,
+            historical_t: None,
+            historical_state: None,
+            source: race.source_endpoint,
+            update: 1,
+            result_shape: ResultPublicationShape::Full,
+            east: (3, 60),
+            rows: ResultRows::Public,
+        },
     )?;
     ensure!(published.t == head);
-    let (_, a_s) = one_commit(&a_trace, &race.storage, RetainedMvCommit::Publication)?;
-    let (_, b_s) = one_commit(&b_trace, &race.storage, RetainedMvCommit::Publication)?;
     let a_p = a_s
         .aggregate_publication
         .as_ref()
@@ -1455,8 +1633,7 @@ fn verify_orphan_result_race(
             && a_p.ordered_inputs_sha256 == b_p.ordered_inputs_sha256
             && a_p.publication_id != b_p.publication_id
     );
-    let winner = if old_first { a_s } else { b_s };
-    assert_publication_request(&winner, &published)?;
+    assert_publication_request(winner, &published)?;
     ensure!(count_commits(&b_trace, &race.state, RetainedMvCommit::AggregateState) == 0);
     write_json(
         context,
@@ -1465,7 +1642,7 @@ fn verify_orphan_result_race(
             "actor_a": a_trace, "actor_b": b_trace, "a_reaped_before_either_result_request": true,
             "actual_a_result": a_result.trace(), "actual_b_result": b_result.trace(),
             "b_terminal": outcome.err().map(|err| format!("{err:#}")), "publication": published,
-            "state_uuid": race.state_uuid, "winner": if old_first { "dead A's held request" } else { "B" },
+            "state_uuid": race.state_uuid, "winner": "B", "rebased":old_first,
         }),
     )?;
     race.drop(context, b, rest)?;
@@ -1522,7 +1699,7 @@ fn prove_publication(
     )
 }
 
-enum ResultPublicationShape {
+pub(super) enum ResultPublicationShape {
     Direct,
     Full,
 }
@@ -1663,7 +1840,7 @@ fn prove_expected_publication(
     })
 }
 
-fn verify_result_topology(
+pub(super) fn verify_result_topology(
     metadata: &Value,
     parent: i64,
     selected: i64,
@@ -1960,10 +2137,8 @@ fn assert_publication_request(
 
 fn require_no_other_publication(race: &Race, original: &Trace) -> Result<()> {
     ensure!(
-        count_commits(original, &race.storage, RetainedMvCommit::Publication) == 0
-            && count_commits(original, &race.storage, RetainedMvCommit::PendingMarker) == 0
-            && count_commits(original, &race.storage, RetainedMvCommit::Retirement) == 0,
-        "the losing T request authorized an extra S, Pending or Invalid publication",
+        original.catalog.iter().all(|event|!matches!(&event.event,CatalogRequestEvent::Received{path,method,..} if method=="POST" && path.ends_with(&format!("/namespaces/ns/tables/{}",race.storage)))),
+        "the losing T request authorized an extra S dispatch",
     );
     Ok(())
 }

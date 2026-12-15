@@ -441,7 +441,7 @@ pub(super) fn status(
     context.remaining("read managed MV status")?;
     let result = conn
         .execute(format!(
-            "SELECT manageability, data_eligibility, unsettled_effects \
+            "SELECT manageability, data_eligibility \
          FROM system.runtime.materialized_view_states \
          WHERE catalog_name = '{catalog}' AND schema_name = 'ns' AND name = '{mv}'"
         ))
@@ -449,23 +449,12 @@ pub(super) fn status(
     let [row] = result.rows.as_slice() else {
         bail!("expected one exact MV status row");
     };
-    let [
-        TrinoValue::Text(phase),
-        TrinoValue::Text(eligibility),
-        count,
-    ] = row.as_slice()
-    else {
+    let [TrinoValue::Text(phase), TrinoValue::Text(eligibility)] = row.as_slice() else {
         bail!("MV state table returned an unexpected row: {row:?}");
-    };
-    let unsettled = match count {
-        TrinoValue::Integer(count) => Some(count.to_string()),
-        TrinoValue::Null => None,
-        count => bail!("MV state table returned an invalid count: {count:?}"),
     };
     Ok(vec![
         ("Phase".into(), Some(phase.clone())),
         ("DataEligibility".into(), Some(eligibility.clone())),
-        ("UnsettledEffects".into(), unsettled),
     ])
 }
 

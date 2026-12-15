@@ -1002,6 +1002,16 @@ impl StateStoreMvRepositoryExecution<'_> {
             .install_keyed_projection(operation_id, facts, expected)
             .await
     }
+    pub(crate) async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: keyed::LoadedKeyedMvProjection,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        self.write_repository()
+            .relocate_keyed_projection(operation_id, facts, expected)
+            .await
+    }
     pub async fn delete_keyed_projection(
         &self,
         operation_id: Uuid,
@@ -1033,13 +1043,41 @@ impl WriteRepository<'_> {
         facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
         expected: Option<keyed::LoadedKeyedMvProjection>,
     ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
-        let target = facts.target();
         if expected
             .as_ref()
-            .is_some_and(|loaded| loaded.projection.facts.target() != target)
+            .is_some_and(|loaded| loaded.projection.facts.target() != facts.target())
         {
             return Err(invalid("keyed projection replacement target differs"));
         }
+        self.write_projection(operation_id, facts, expected).await
+    }
+
+    async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: keyed::LoadedKeyedMvProjection,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        let old = &expected.projection.facts;
+        if old.target() == facts.target()
+            || old.target().catalog() != facts.target().catalog()
+            || old.source_revision().target_object_id != facts.source_revision().target_object_id
+        {
+            return Err(invalid(
+                "keyed projection relocation requires the same catalog and object under a new name",
+            ));
+        }
+        self.write_projection(operation_id, facts, Some(expected))
+            .await
+    }
+
+    async fn write_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: Option<keyed::LoadedKeyedMvProjection>,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        let target = facts.target();
         self.run(InstallProjection {
             operation_id,
             facts,
@@ -1187,17 +1225,28 @@ impl WriteCommand for InstallProjection {
                 let stored = codec::decode_keyed_projection(&root, &record.value)
                     .map_err(|error| T::from_store(invalid_state_store(error)))?
                     .value;
-                if stored.mv_id != expected.projection.mv_id || stored.facts.target() != target {
+                let original_target = stored.facts.target();
+                if stored.mv_id != expected.projection.mv_id
+                    || original_target != expected.projection.facts.target()
+                    || stored.facts.source_revision().target_object_id
+                        != expected.projection.facts.source_revision().target_object_id
+                {
                     return Err(T::from_store(conflict_state_store(
                         "keyed projection root identity differs",
                     )));
                 }
                 let previous = keyed::keyed_dependencies(stored.mv_id, &stored.facts);
-                let current = transaction.read_get(&index).await?.ok_or_else(|| {
-                    T::from_store(conflict_state_store("keyed target index vanished"))
-                })?;
-                let lookup: DecodedMvRecord<MvTargetLookup> = decode_record(&index, &current.value)
+                let original_index = target_key(&original_target)
                     .map_err(|error| T::from_store(invalid_state_store(error)))?;
+                let current = transaction
+                    .read_get(&original_index)
+                    .await?
+                    .ok_or_else(|| {
+                        T::from_store(conflict_state_store("keyed target index vanished"))
+                    })?;
+                let lookup: DecodedMvRecord<MvTargetLookup> =
+                    decode_record(&original_index, &current.value)
+                        .map_err(|error| T::from_store(invalid_state_store(error)))?;
                 if lookup.value.mv_id != expected.projection.mv_id {
                     return Err(T::from_store(conflict_state_store(
                         "keyed target index changed",
@@ -1206,6 +1255,19 @@ impl WriteCommand for InstallProjection {
                 if stored.facts.source_revision().target_object_id
                     == facts.source_revision().target_object_id
                 {
+                    if original_target != target {
+                        transaction
+                            .write_delete(original_index, Precondition::Version(current.version))
+                            .await?;
+                        put_target_lookup(
+                            transaction,
+                            operation_id,
+                            index,
+                            stored.mv_id,
+                            Precondition::Absent,
+                        )
+                        .await?;
+                    }
                     (
                         stored.mv_id,
                         Precondition::Version(record.version),

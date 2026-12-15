@@ -14,7 +14,6 @@ pub enum MvRefreshFailureClass {
     PublicationNotApplied,
     AdmissionRefused,
     NotStarted,
-    MarkerOutcomeUnknown,
     TemporaryShortage,
     BindingChanged,
     RecoveryUnavailable,

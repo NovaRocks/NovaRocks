@@ -261,6 +261,7 @@ pub struct ConnectorDocumentPublicationDeclaration {
     storage_projection_digest: Option<[u8; 32]>,
     slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
     expected_root: Option<(String, super::DocumentIdentity)>,
+    fixed_result_head: Option<Option<i64>>,
     aggregate_state: Option<(ConnectorTableObjectId, Option<i64>)>,
     aggregate_state_layout: Option<(
         super::ConnectorPreparedAggregateStateLayout,
@@ -356,6 +357,7 @@ impl ConnectorDocumentPublicationDeclaration {
             storage_projection_digest,
             slot_update: None,
             expected_root: None,
+            fixed_result_head: None,
             aggregate_state: None,
             aggregate_state_layout: None,
         })
@@ -412,6 +414,23 @@ impl ConnectorDocumentPublicationDeclaration {
         Ok(self)
     }
 
+    /// A fixed result publication must still name the head it read, including
+    /// the empty main before a first snapshot. Ordinary full overwrites may rebase.
+    pub fn with_fixed_result_head(mut self, head: Option<i64>) -> Result<Self, ConnectorError> {
+        if self.aggregate_state.is_some()
+            || self.fixed_result_head.is_some()
+            || head.is_some_and(|snapshot| snapshot <= 0)
+        {
+            return Err(invalid("invalid or repeated fixed result head"));
+        }
+        self.fixed_result_head = Some(head);
+        Ok(self)
+    }
+
+    pub const fn fixed_result_head(&self) -> Option<Option<i64>> {
+        self.fixed_result_head
+    }
+
     /// Guard the original application binding across all Provider commit rounds.
     pub fn with_expected_root(
         mut self,
@@ -444,6 +463,7 @@ impl ConnectorDocumentPublicationDeclaration {
             ConnectorManagedPublicationTechnique as Technique,
         };
         if self.aggregate_state.is_some()
+            || self.fixed_result_head.is_some()
             || storage == self.target_object_id
             || expected_head.is_some_and(|snapshot| snapshot <= 0)
             || (self.technique == Technique::Incremental && expected_head.is_none())
@@ -904,23 +924,6 @@ impl ConnectorDocumentStorage {
         table: &crate::connector::ConnectorTableMetadata,
         context: ConnectorRequestContext,
     ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
-        self.project_keyed_observed_scope(table, context, false)
-    }
-
-    pub fn project_keyed_rebuild_documents_from_observed(
-        &self,
-        table: &crate::connector::ConnectorTableMetadata,
-        context: ConnectorRequestContext,
-    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
-        self.project_keyed_observed_scope(table, context, true)
-    }
-
-    fn project_keyed_observed_scope(
-        &self,
-        table: &crate::connector::ConnectorTableMetadata,
-        context: ConnectorRequestContext,
-        rebuild_only: bool,
-    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
         let request = super::KeyedDocumentDefinitionRequest {
             owner: self.owner().clone(),
             catalog_handle: self.catalog_handle().clone(),
@@ -929,11 +932,7 @@ impl ConnectorDocumentStorage {
         };
         request.validate()?;
         let provider = self.observation()?;
-        let view = if rebuild_only {
-            provider.project_keyed_rebuild_documents_from_observed(&request, table)?
-        } else {
-            provider.project_keyed_documents_from_observed(&request, table)?
-        };
+        let view = provider.project_keyed_documents_from_observed(&request, table)?;
         view.validate_for(&super::KeyedDocumentObservationRequest {
             owner: request.owner,
             catalog_handle: request.catalog_handle,
@@ -1031,23 +1030,6 @@ impl ConnectorDocumentStorage {
         self.observation()?
             .decode_keyed_slot_change_evidence(request, evidence)
     }
-    pub fn decode_keyed_retirement_evidence(
-        &self,
-        request: super::KeyedDocumentObservationRequest,
-        evidence: crate::connector::ExternalMutationEvidence,
-    ) -> Result<super::UnknownCommitEvidence, ConnectorError> {
-        self.validate_keyed_request(&request)?;
-        if evidence.descriptor() != self.binding.descriptor()
-            || evidence.incarnation() != self.owner.incarnation
-        {
-            return Err(invalid(
-                "retirement evidence does not match its retained control generation",
-            ));
-        }
-        self.observation()?
-            .decode_keyed_retirement_evidence(request, evidence)
-    }
-
     pub fn decode_mv_storage_reset_evidence(
         &self,
         request: super::KeyedDocumentObservationRequest,

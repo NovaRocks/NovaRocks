@@ -546,7 +546,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 observed_current,
                 binding,
                 result_baseline: refresh_state_baseline,
-                force_full: force_source || version_changed,
+                force_source,
                 ordinary_refresh,
             },
             connector_context,

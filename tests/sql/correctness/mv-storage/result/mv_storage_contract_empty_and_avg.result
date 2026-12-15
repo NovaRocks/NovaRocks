@@ -1,20 +1,28 @@
--- query 8
+-- query 12
+-- types	varchar	bigint
+sensor	value
+
+-- query 15
+-- types	varchar	bigint
+sensor	value
+
+-- query 22
 -- types	varchar	bigint
 sensor	total
 
--- query 12
+-- query 26
 -- types	varchar	bigint
 sensor	total
 a	30
 b	7
 
--- query 15
+-- query 29
 -- types	varchar	double
 sensor	mean
 a	15.0
 b	7.0
 
--- query 18
+-- query 32
 -- types	varchar	double
 sensor	mean
 a	30.0

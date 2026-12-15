@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{
-    envelope::{decode_marker, decode_slot, decode_version},
+    envelope::{decode_slot, decode_version},
     keys::{DocumentKey, corrupt, is_legacy_key, parse_key, version_key},
     record::decode_record,
 };
@@ -24,11 +24,10 @@ use crate::document_storage::refresh_state;
 use crate::iceberg::spec::{Operation, TableMetadata};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot,
-    ConnectorSlotName, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity,
-    FullKeyedDocumentView, FullObservationToken, KeyedDocumentObservationRequest,
-    KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation,
-    SnapshotFileTotals,
+    ConnectorDocumentVersion, ConnectorObservedSlot, ConnectorSlotName, ConnectorSnapshotOperation,
+    ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView, FullObservationToken,
+    KeyedDocumentObservationRequest, KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView,
+    KeyedSnapshotObservation, SnapshotFileTotals,
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -94,7 +93,6 @@ pub(crate) fn parse_snapshot_records(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct KeyedProperties {
     pub slots: BTreeMap<ConnectorSlotName, ConnectorObservedSlot>,
-    pub markers: BTreeMap<ConnectorMarkerKey, ConnectorMarkerValue>,
     pub versions: BTreeMap<DocumentIdentity, ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, KeyedDocumentRoot>,
 }
@@ -113,7 +111,6 @@ fn parse_properties_scope(
         return Err(KeyedDocumentReadError::LegacyFormat { key: key.clone() });
     }
     let mut slots = BTreeMap::new();
-    let mut markers = BTreeMap::new();
     let mut versions = BTreeMap::new();
     let mut roots = BTreeMap::new();
     let mut entries: Vec<_> = properties.iter().collect();
@@ -130,10 +127,6 @@ fn parse_properties_scope(
             Some(DocumentKey::Slot(_)) => {
                 let (name, slot) = decode_slot(key, value)?;
                 slots.insert(name, slot);
-            }
-            Some(DocumentKey::Marker(_)) => {
-                let (name, marker) = decode_marker(key, value)?;
-                markers.insert(name, marker);
             }
             Some(DocumentKey::Root(owner)) => {
                 let identity = DocumentIdentity::parse_hex(value).map_err(|e| corrupt(key, e))?;
@@ -154,7 +147,6 @@ fn parse_properties_scope(
     }
     Ok(KeyedProperties {
         slots,
-        markers,
         versions,
         roots,
     })
@@ -187,13 +179,7 @@ pub(crate) fn mv_binding_root(
     let binding_identity = if root.dangling {
         crate::commit::slot_change::result_publication_carrier(metadata, || Ok(()))
             .map_err(|error| crate::catalog::error::map_read_error(&error))?
-            .and_then(|carrier| {
-                carrier
-                    .records
-                    .into_iter()
-                    .find(|record| record.name == "publication")
-            })
-            .and_then(|record| record.binding)
+            .and_then(|carrier| carrier.publication.binding)
             .ok_or_else(|| corrupt(&key, "MV binding root is dangling"))?
     } else {
         root.identity
@@ -227,32 +213,25 @@ pub(crate) fn project_view(
     request: &KeyedDocumentObservationRequest,
     metadata_version: ConnectorCommittedVersion,
 ) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
-    project_view_scope(metadata, request, metadata_version, false)
+    let (view, damage) = project_observed_view(metadata, request, metadata_version)?;
+    if let Some(error) = damage {
+        return Err(error.into());
+    }
+    Ok(view)
 }
 
-pub(crate) fn project_rebuild_view(
+/// Keep the independently verified root available to ownership and historical
+/// reads. A damaged current publication remains an error on the head itself.
+pub(crate) fn project_observed_view(
     metadata: &TableMetadata,
     request: &KeyedDocumentObservationRequest,
     metadata_version: ConnectorCommittedVersion,
-) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
-    project_view_scope(metadata, request, metadata_version, true)
-}
-
-fn project_view_scope(
-    metadata: &TableMetadata,
-    request: &KeyedDocumentObservationRequest,
-    metadata_version: ConnectorCommittedVersion,
-    rebuild_only: bool,
-) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
+) -> Result<(KeyedDocumentView, Option<ConnectorError>), KeyedDocumentReadError> {
     request.validate()?;
     metadata_version.validate()?;
-    let current_properties = if rebuild_only {
-        None
-    } else {
-        metadata
-            .current_snapshot()
-            .map(|s| &s.summary().additional_properties)
-    };
+    let current_properties = metadata
+        .current_snapshot()
+        .map(|s| &s.summary().additional_properties);
     if let Some(key) = metadata
         .properties()
         .keys()
@@ -278,28 +257,36 @@ fn project_view_scope(
     }
     let KeyedProperties {
         slots,
-        markers,
         versions,
         roots,
     } = parse_properties_scope(metadata.properties(), true)?;
-    if rebuild_only
-        && roots
-            .get(MV_DOCUMENT_OWNER)
-            .is_none_or(|root| root.dangling)
-    {
-        return Err(corrupt(
-            &super::keys::root_key(MV_DOCUMENT_OWNER),
-            "MV rebuild requires an independent complete binding root",
-        )
-        .into());
-    }
-    let current_records = current_properties
-        .map(|summary| parse_snapshot_records(summary, true))
-        .transpose()?
-        .unwrap_or_default();
-    for record in &current_records {
-        if reference_closure(&versions, record.binding).is_err() {
-            validate_record_binding(metadata, record)?;
+    let mut damage = None;
+    let mut current_records = Vec::new();
+    if let Some(summary) = current_properties {
+        let mut entries: Vec<_> = summary.iter().collect();
+        entries.sort_by_key(|(key, _)| *key);
+        for (key, value) in entries {
+            let Some(DocumentKey::Record { owner, name }) = parse_key(key, true)? else {
+                continue;
+            };
+            let decoded = decode_record(key, value).and_then(|record| {
+                if reference_closure(&versions, record.binding).is_err() {
+                    validate_record_binding(metadata, &record)?;
+                }
+                Ok(record)
+            });
+            match decoded {
+                Ok(record) => current_records.push(record),
+                Err(error)
+                    if error.kind() == ConnectorErrorKind::CorruptData
+                        && owner == MV_DOCUMENT_OWNER
+                        && name == "publication"
+                        && roots.contains_key(MV_DOCUMENT_OWNER) =>
+                {
+                    damage = Some(error)
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     let totals = metadata
@@ -319,24 +306,29 @@ fn project_view_scope(
         })
         .transpose()?
         .unwrap_or_default();
-    Ok(KeyedDocumentView {
-        owner: request.owner.clone(),
-        table: request.target.clone(),
-        object_id: request.object_id.clone(),
-        metadata_version,
-        current_snapshot: metadata.current_snapshot_id(),
-        current_snapshot_file_totals: totals,
-        before_first_data_publication: proves_initial_slot_history(metadata),
-        slots,
-        markers,
-        versions,
-        roots,
-        current_records,
-        current_refresh_state: current_properties
-            .and_then(|properties| properties.get(refresh_state::SUMMARY_KEY))
-            .map(|raw| refresh_state::decode(raw))
-            .transpose(),
-    })
+    Ok((
+        KeyedDocumentView {
+            owner: request.owner.clone(),
+            table: request.target.clone(),
+            object_id: request.object_id.clone(),
+            metadata_version,
+            current_snapshot: metadata.current_snapshot_id(),
+            current_snapshot_file_totals: totals,
+            before_first_data_publication: proves_initial_slot_history(metadata),
+            slots,
+            versions,
+            roots,
+            current_records,
+            current_refresh_state: match &damage {
+                Some(error) => Err(error.clone()),
+                None => current_properties
+                    .and_then(|properties| properties.get(refresh_state::SUMMARY_KEY))
+                    .map(|raw| refresh_state::decode(raw))
+                    .transpose(),
+            },
+        },
+        damage,
+    ))
 }
 
 fn proves_initial_slot_history(metadata: &TableMetadata) -> bool {

@@ -36,6 +36,10 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
   amount BIGINT,
   name VARCHAR
 ) WITH (format_version = 3);
+-- Keep the changed file small relative to the full scan.
+INSERT INTO ice_rest.ns_${uuid0}.orders
+SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
+FROM TABLE(sequence(1, 4096)) AS cold(id);
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(200, 200, 'keep'),
   ROW(1, 1, 'delete-miss'),
@@ -46,6 +50,7 @@ FROM orders
 WHERE amount > 100;
 
 -- query 2
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=1
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
@@ -58,13 +63,18 @@ SELECT id, amount, name FROM orders_mv ORDER BY id;
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(3, 3, 'insert-miss');
-REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 5
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=3,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 6
 -- @imv_equivalence_check=orders_mv
 SELECT id, amount, name FROM orders_mv ORDER BY id;
 
--- query 6
+-- query 7
 -- Both changes stay below the filter threshold: DELETE removes one excluded
 -- row and UPDATE rewrites another excluded row. Their combined delta has no
 -- materialized output, but must still be committed as a refresh watermark.
@@ -73,13 +83,29 @@ DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 1;
 UPDATE ice_rest.ns_${uuid0}.orders
 SET name = 'update-miss-rewritten'
 WHERE id = 2;
+
+-- query 8
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=4,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
 REFRESH MATERIALIZED VIEW orders_mv;
 
--- query 7
+-- query 9
 -- @imv_equivalence_check=orders_mv
 SELECT id, amount, name FROM orders_mv ORDER BY id;
 
--- query 8
+-- query 10
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 11
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=3,view=true,table-commits=4,full-refreshes=1,source=orders,logical-rows=1,metadata-only-last=true
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_mv;

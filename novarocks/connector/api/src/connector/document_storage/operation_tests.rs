@@ -102,7 +102,6 @@ impl ConnectorDocumentStorageObservation for Observation {
             },
             before_first_data_publication: false,
             slots: Default::default(),
-            markers: Default::default(),
             versions: Default::default(),
             roots: Default::default(),
             current_records: vec![],

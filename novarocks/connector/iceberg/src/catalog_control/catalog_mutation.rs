@@ -3523,70 +3523,9 @@ fn reconcile_evidence(
         })
     };
     match &target {
-        IcebergMutationEvidenceTarget::KeyedMarkers {
-            namespace,
-            table,
-            table_uuid,
-            operation_id,
-            properties,
-            fenced,
-        } => {
-            if *operation_id != evidence.operation_id().to_bytes() {
-                return Err(invalid("keyed marker evidence has another operation"));
-            }
-            if *fenced {
-                return ambiguous("Fenced marker settlement requires its original journal".into());
-            }
-            let physical = provider
-                .runtime()
-                .observe_table_classified_for_request_with_snapshots(
-                    namespace,
-                    table,
-                    context,
-                    crate::catalog::SnapshotLoading::Refs,
-                )
-                .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
-            if physical.table.metadata().uuid().to_string() != *table_uuid {
-                return ambiguous("keyed marker target has been replaced".into());
-            }
-            crate::document_storage::keyed::view::parse_properties(
-                physical.table.metadata().properties(),
-            )
-            .map_err(crate::document_storage::observation::keyed_read_error)?;
-            if properties.is_empty() {
-                return Err(invalid("keyed marker evidence is empty"));
-            }
-            for (key, value) in properties {
-                if !matches!(
-                    crate::document_storage::keyed::keys::parse_key(key, false)
-                        .map_err(crate::document_storage::observation::keyed_read_error)?,
-                    Some(crate::document_storage::keyed::keys::DocumentKey::Marker(_))
-                ) {
-                    return Err(invalid("keyed marker evidence includes a non-marker key"));
-                }
-                crate::document_storage::keyed::envelope::decode_marker(key, value)?;
-            }
-            return if properties
-                .iter()
-                .all(|(key, value)| physical.table.metadata().properties().get(key) == Some(value))
-            {
-                Ok(ExternalMutationOutcome::KnownCommitted {
-                    cleanup:
-                        novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
-                    effect: ExternalMutationEffect::Applied,
-                    receipt: receipt(provider, evidence.operation_id(), evidence.operation_kind())?,
-                    finalization: ExternalMutationFinalization::Complete,
-                })
-            } else {
-                ambiguous(
-                    "keyed marker values are not yet observed; the caller may reissue the exact marker write".into(),
-                )
-            };
-        }
         IcebergMutationEvidenceTarget::KeyedSlotChange { .. }
         | IcebergMutationEvidenceTarget::KeyedSlotStorageChange { .. }
-        | IcebergMutationEvidenceTarget::KeyedStorageReset { .. }
-        | IcebergMutationEvidenceTarget::KeyedRetirement { .. } => {
+        | IcebergMutationEvidenceTarget::KeyedStorageReset { .. } => {
             return Err(unsupported(
                 "keyed snapshot outcomes are resolved through the retained document lease",
             ));
@@ -6092,365 +6031,6 @@ mod tests {
             .count()
     }
 
-    #[test]
-    fn keyed_marker_execute_preserves_current_records_and_other_properties() {
-        use novarocks_connector_api::connector::{
-            ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
-        };
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        provider
-            .execute(keyed_channel_request(
-                &provider,
-                &table,
-                keyed_configuration_change(),
-            ))
-            .unwrap();
-        let loaded = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        let fixture_provider = provider.clone();
-        let physical = loaded.table.clone();
-        provider
-            .runtime()
-            .resources()
-            .catalog_runtime()
-            .block_on(async move {
-                crate::commit::run::append_snapshot_for_test(
-                    fixture_provider,
-                    physical,
-                    vec![],
-                    "main".into(),
-                    BTreeMap::from([(
-                        "novarocks.doc.v2.record.novarocks.test~publication".into(),
-                        "2.-.a2VlcA".into(),
-                    )]),
-                )
-                .await
-            })
-            .unwrap()
-            .unwrap();
-        provider
-            .runtime()
-            .control_state()
-            .invalidate_table_cache(&table.namespace, &table.table);
-        let before = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        let files_before = metadata_file_count(before.table.metadata().location());
-        let marker = KeyedMutation::Markers(KeyedMarkerWrite {
-            markers: BTreeMap::from([(
-                ConnectorMarkerKey {
-                    owner: "novarocks.mv".into(),
-                    name: "pending".into(),
-                    binding: "attempt-7".into(),
-                },
-                ConnectorMarkerValue {
-                    format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
-                    content: Bytes::from_static(b"intent"),
-                },
-            )]),
-        });
-        assert!(matches!(
-            provider
-                .execute(keyed_channel_request(&provider, &table, marker))
-                .unwrap(),
-            ExternalMutationOutcome::KnownCommitted {
-                finalization: ExternalMutationFinalization::Complete,
-                ..
-            }
-        ));
-        let after = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        assert_eq!(
-            metadata_file_count(after.table.metadata().location()),
-            files_before + 1
-        );
-        assert_eq!(
-            before.table.metadata().current_snapshot(),
-            after.table.metadata().current_snapshot()
-        );
-        let additions: Vec<_> = after
-            .table
-            .metadata()
-            .properties()
-            .iter()
-            .filter(|(key, value)| before.table.metadata().properties().get(*key) != Some(*value))
-            .collect();
-        assert_eq!(additions.len(), 1);
-        assert_eq!(
-            additions[0].0,
-            "novarocks.doc.v2.mark.novarocks.mv~pending~attempt-7"
-        );
-        for (key, value) in before.table.metadata().properties() {
-            assert_eq!(after.table.metadata().properties().get(key), Some(value));
-        }
-    }
-
-    #[test]
-    fn fenced_marker_async_reconciliation_uses_original_scope_and_does_not_republish() {
-        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_connector_api::connector::{
-            ConnectorCatalogMutationReceiving, ConnectorMarkerKey, ConnectorMarkerValue,
-            KeyedMarkerWrite, KeyedMutation,
-        };
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-        for (drift, lands) in [(false, false), (false, true), (true, false)] {
-            let markers = KeyedMarkerWrite {
-                markers: BTreeMap::from([(
-                    ConnectorMarkerKey {
-                        owner: "novarocks.mv".into(),
-                        name: "pending".into(),
-                        binding: "original-fenced-attempt".into(),
-                    },
-                    ConnectorMarkerValue {
-                        format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1)
-                            .unwrap(),
-                        content: Bytes::from_static(b"fenced-intent"),
-                    },
-                )]),
-            };
-            let base = test_metadata(HashMap::new());
-            let desired =
-                crate::document_storage::keyed::write::marker_properties(&base, &markers).unwrap();
-            let before = serde_json::json!({
-                "metadata-location": "memory://warehouse/managed/mv/metadata/before.json",
-                "metadata": &base,
-            });
-            let drifted = serde_json::json!({
-                "metadata-location": "memory://warehouse/managed/mv/metadata/concurrent.json",
-                "metadata": &base,
-            });
-            let mut after = serde_json::to_value(&base).unwrap();
-            for (key, value) in &desired {
-                after["properties"][key] = serde_json::Value::String(value.clone());
-            }
-            let after = serde_json::json!({
-                "metadata-location": "memory://warehouse/managed/mv/metadata/after.json",
-                "metadata": after,
-            });
-            let admitted = Arc::new(AtomicBool::new(false));
-            let read_admission = Arc::clone(&admitted);
-            let reads_after_admission = AtomicUsize::new(0);
-            let issued = Arc::new(AtomicBool::new(false));
-            let landing_visible = Arc::new(AtomicBool::new(false));
-            let read_landing = Arc::clone(&landing_visible);
-            let observing = Arc::clone(&issued);
-            let dispatch = Arc::clone(&issued);
-            let table_path = "/v1/namespaces/managed/tables/mv";
-            let server = TestServer::start(
-                Script::new()
-                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                    .on_fn("GET", table_path, move |_, _| {
-                        let metadata = if lands
-                            && observing.load(Ordering::Acquire)
-                            && read_landing.load(Ordering::Acquire)
-                        {
-                            &after
-                        } else if drift && read_admission.load(Ordering::Acquire)
-                            && reads_after_admission.fetch_add(1, Ordering::AcqRel) > 0
-                        {
-                            &drifted
-                        } else {
-                            &before
-                        };
-                        Reply::json(200, metadata)
-                    })
-                    .on_fn("POST", table_path, move |request, _| {
-                        assert!(!dispatch.swap(true, Ordering::AcqRel), "one original dispatch");
-                        let sent: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-                        assert!(sent["requirements"].as_array().unwrap().iter().any(|requirement| {
-                            requirement["type"] == "assert-ref-snapshot-id" && requirement["ref"] == "main"
-                                && requirement["snapshot-id"].is_null()
-                        }));
-                        assert_eq!(sent["updates"], serde_json::json!([{"action":"set-properties", "updates":desired}]));
-                        Reply::json(500, &serde_json::json!({
-                            "error": {"message":"publication response lost", "type":"RuntimeException", "code":500}
-                        }))
-                    }),
-            );
-            let (executor, provider) = variant_definition_provider_observed(&server.url(), None);
-            let table = ConnectorTableIdentity {
-                instance_id: provider.descriptor().instance_id.clone(),
-                namespace: "managed".into(),
-                table: "mv".into(),
-            };
-            let request =
-                keyed_channel_request(&provider, &table, KeyedMutation::FencedMarkers(markers));
-            let lease = document_control_planning_pin(&provider)
-                .derive_mutation_lease()
-                .unwrap();
-            let original = ConnectorCatalogMutationReceiving::new();
-            admitted.store(true, Ordering::Release);
-            executor
-                .block_on(lease.execute_async_in(request.clone(), &original))
-                .unwrap();
-            if drift {
-                assert!(matches!(
-                    original.observation().validated_outcome(),
-                    Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })),
-                ));
-                assert!(server.requests_to("POST", table_path).is_empty());
-                continue;
-            }
-            let exact_evidence = {
-                let observed = original.observation();
-                let Some(Ok(ExternalMutationOutcome::CommitUnknown { evidence, .. })) =
-                    observed.validated_outcome()
-                else {
-                    panic!(
-                        "the original dispatch loses its acknowledgement: {:?}",
-                        observed.validated_outcome()
-                    );
-                };
-                assert!(observed.provider_exited());
-                evidence.clone()
-            };
-            landing_visible.store(true, Ordering::Release);
-            assert!(matches!(
-                provider
-                    .reconcile(ConnectorCatalogMutationReconcileRequest {
-                        evidence: exact_evidence.without_process_local_payload(),
-                        context: context(),
-                    })
-                    .unwrap(),
-                ExternalMutationOutcome::CommitUnknown { .. }
-            ));
-            let detached = ConnectorCatalogMutationReceiving::new();
-            executor
-                .block_on(lease.reconcile_async_in(
-                    &request,
-                    ConnectorCatalogMutationReconcileRequest {
-                        evidence: exact_evidence.without_process_local_payload(),
-                        context: context(),
-                    },
-                    &detached,
-                ))
-                .unwrap();
-            assert!(matches!(
-                detached.observation().validated_outcome(),
-                Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))
-            ));
-            let reconciliation = ConnectorCatalogMutationReceiving::new();
-            executor
-                .block_on(lease.reconcile_async_in(
-                    &request,
-                    ConnectorCatalogMutationReconcileRequest {
-                        evidence: exact_evidence,
-                        context: context(),
-                    },
-                    &reconciliation,
-                ))
-                .unwrap();
-            let result = reconciliation.observation();
-            assert!(result.provider_exited());
-            match result.validated_outcome() {
-                Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::Applied,
-                    cleanup: ExternalMutationFinalization::Complete,
-                    receipt,
-                    ..
-                })) if lands => assert_eq!(receipt.operation_id(), request.operation_id),
-                Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) if !lands => {}
-                other => panic!("unexpected exact marker reconciliation: {other:?}"),
-            }
-            assert!(matches!(
-                original.observation().validated_outcome(),
-                Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))
-            ));
-            assert_eq!(server.requests_to("POST", table_path).len(), 1);
-        }
-    }
-
-    #[test]
-    fn keyed_marker_reconcile_checks_every_exact_value_and_mismatch_stays_unknown() {
-        use novarocks_connector_api::connector::{
-            ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
-        };
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let markers = KeyedMarkerWrite {
-            markers: (1..=2)
-                .map(|index| {
-                    (
-                        ConnectorMarkerKey {
-                            owner: "novarocks.mv".into(),
-                            name: "pending".into(),
-                            binding: format!("attempt-{index}"),
-                        },
-                        ConnectorMarkerValue {
-                            format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1)
-                                .unwrap(),
-                            content: Bytes::from_static(b"intent"),
-                        },
-                    )
-                })
-                .collect(),
-        };
-        let request =
-            keyed_channel_request(&provider, &table, KeyedMutation::Markers(markers.clone()));
-        let loaded = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        let properties: BTreeMap<_, _> = crate::document_storage::keyed::write::marker_properties(
-            loaded.table.metadata(),
-            &markers,
-        )
-        .unwrap()
-        .into_iter()
-        .collect();
-        let make = |properties| {
-            evidence(
-                &provider,
-                request.operation_id,
-                "keyed-documents",
-                IcebergMutationEvidenceTarget::KeyedMarkers {
-                    namespace: table.namespace.to_string(),
-                    table: table.table.to_string(),
-                    table_uuid: loaded.table.metadata().uuid().to_string(),
-                    operation_id: request.operation_id.to_bytes(),
-                    properties,
-                    fenced: false,
-                },
-            )
-            .unwrap()
-        };
-        provider.execute(request.clone()).unwrap();
-        assert!(matches!(
-            provider
-                .reconcile(ConnectorCatalogMutationReconcileRequest {
-                    evidence: make(properties.clone()),
-                    context: context()
-                })
-                .unwrap(),
-            ExternalMutationOutcome::KnownCommitted { .. }
-        ));
-        for key in markers.markers.keys() {
-            let mut mismatch = properties.clone();
-            mismatch.insert(
-                crate::document_storage::keyed::keys::marker_key(key),
-                crate::document_storage::keyed::envelope::encode_marker(
-                    key,
-                    &ConnectorMarkerValue {
-                        format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1)
-                            .unwrap(),
-                        content: Bytes::from_static(b"different"),
-                    },
-                )
-                .unwrap(),
-            );
-            assert!(
-                matches!(provider.reconcile(ConnectorCatalogMutationReconcileRequest {evidence:make(mismatch),context:context()}).unwrap(),ExternalMutationOutcome::CommitUnknown {evidence,..} if evidence.operation_id()==request.operation_id)
-            );
-        }
-    }
-
     fn drop_request(
         provider: &IcebergMetadata,
         policy: DropPolicy,
@@ -8451,6 +8031,7 @@ mod tests {
     struct KeyedFinalizationFixture {
         // Release the actual HTTP handler before any server/runtime teardown.
         release: ReleaseProducerRead,
+        warehouse: tempfile::TempDir,
         wire: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
         server: crate::rest_protocol::test_server::TestServer,
         root: Arc<crate::activity::CatalogActivity>,
@@ -8464,24 +8045,22 @@ mod tests {
 
     fn keyed_finalization_fixture(projection_error: bool) -> KeyedFinalizationFixture {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_connector_api::connector::{
-            CatalogScopeIdentity, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorStopOwner,
-            KeyedMarkerWrite, KeyedMutation,
-        };
+        use novarocks_connector_api::connector::{CatalogScopeIdentity, ConnectorStopOwner};
         struct ReplyState {
             before: serde_json::Value,
             after: Option<serde_json::Value>,
-            desired: HashMap<String, String>,
             committed: bool,
         }
-        let before = test_metadata(HashMap::new());
+        let warehouse = tempfile::tempdir().unwrap();
+        let location = format!("file://{}", warehouse.path().display());
+        let mut before = serde_json::to_value(test_metadata(HashMap::new())).unwrap();
+        before["location"] = serde_json::json!(location);
         let state = Arc::new(std::sync::Mutex::new(ReplyState {
             before: serde_json::json!({
-                "metadata-location": "memory://warehouse/managed/mv/metadata/before.json",
+                "metadata-location": format!("{location}/metadata/before.json"),
                 "metadata": before,
             }),
             after: None,
-            desired: HashMap::new(),
             committed: false,
         }));
         let wire = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
@@ -8531,12 +8110,36 @@ mod tests {
                             serde_json::from_slice(&request.body).unwrap();
                         let mut state = post_state.lock().unwrap();
                         assert!(!state.committed, "one actual mutation only");
-                        assert_eq!(
-                            body["updates"],
-                            serde_json::json!([
-                                {"action": "set-properties", "updates": state.desired}
-                            ])
+                        let updates: Vec<TableUpdate> =
+                            serde_json::from_value(body["updates"].clone()).unwrap();
+                        let before: crate::iceberg::spec::TableMetadata =
+                            serde_json::from_value(state.before["metadata"].clone()).unwrap();
+                        let mut builder = before.into_builder(Some(
+                            state.before["metadata-location"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                        ));
+                        for update in updates {
+                            builder = update.apply(builder).unwrap();
+                        }
+                        let after = builder.build().unwrap().metadata;
+                        assert!(after.current_snapshot_id().is_some());
+                        assert!(
+                            after
+                                .properties()
+                                .contains_key(&crate::document_storage::keyed::keys::slot_key(
+                                &novarocks_connector_api::connector::ConnectorSlotName::try_new(
+                                    "novarocks.mv",
+                                    "configuration"
+                                )
+                                .unwrap()
+                            ))
                         );
+                        state.after = Some(serde_json::json!({
+                            "metadata-location": format!("{location}/metadata/after.json"),
+                            "metadata": after,
+                        }));
                         state.committed = true;
                         Reply::json(200, state.after.as_ref().unwrap())
                     },
@@ -8548,28 +8151,50 @@ mod tests {
             ConnectorInstanceId::parse("ice").unwrap(),
             uuid::Uuid::now_v7(),
         ));
-        let (_executor, provider) =
-            variant_definition_provider_observed(&server.url(), Some(root.generation()));
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let binding = IcebergReadBinding::new(
+            None,
+            novarocks_fs::FsAccessResolver::new(),
+            Arc::new(novarocks_fs::TokioFileIoRuntime::new(
+                executor.handle().clone(),
+            )),
+            novarocks_fs::TokioRefreshExecutor::shared(executor.handle().clone()),
+            Arc::new(novarocks_fs::TokioFileIoSpawner::new(
+                executor.handle().clone(),
+            )),
+        );
+        let config = crate::catalog_config::parse_catalog_configuration(
+            "ice",
+            &[
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), server.url()),
+                (
+                    "warehouse".into(),
+                    format!("file://{}", warehouse.path().display()),
+                ),
+            ],
+        )
+        .unwrap();
+        let metadata = IcebergMetadataContext::try_new(
+            IcebergCatalogControlState::new(config),
+            IcebergMetadataResources::new(binding, executor.handle().clone())
+                .with_activity(root.generation()),
+        )
+        .unwrap();
+        let provider = IcebergMetadata::new(
+            ConnectorInstanceDescriptor {
+                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            },
+            ProviderBindingEpoch::from_bytes([6; 16]),
+            Arc::new(metadata),
+        );
         let table = ConnectorTableIdentity {
             instance_id: provider.descriptor().instance_id.clone(),
             namespace: "managed".into(),
             table: "mv".into(),
         };
-        let markers = KeyedMarkerWrite {
-            markers: BTreeMap::from([(
-                ConnectorMarkerKey {
-                    owner: "novarocks.mv".into(),
-                    name: "pending".into(),
-                    binding: "activity-finalization".into(),
-                },
-                ConnectorMarkerValue {
-                    format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
-                    content: Bytes::from_static(b"intent"),
-                },
-            )]),
-        };
-        let mut request =
-            keyed_channel_request(&provider, &table, KeyedMutation::Markers(markers.clone()));
+        let mut request = keyed_channel_request(&provider, &table, keyed_configuration_change());
         let operation_id = request.operation_id;
         let stop = ConnectorStopOwner::new();
         request.context = ConnectorRequestContext::try_new(
@@ -8579,26 +8204,13 @@ mod tests {
             256 * 1024,
         )
         .unwrap();
-        let desired =
-            crate::document_storage::keyed::write::marker_properties(&before, &markers).unwrap();
-        let mut after = serde_json::to_value(&before).unwrap();
-        for (key, value) in &desired {
-            after["properties"][key] = serde_json::Value::String(value.clone());
-        }
-        {
-            let mut state = state.lock().unwrap();
-            state.desired = desired;
-            state.after = Some(serde_json::json!({
-                "metadata-location": "memory://warehouse/managed/mv/metadata/after.json",
-                "metadata": after,
-            }));
-        }
         KeyedFinalizationFixture {
+            warehouse,
             release: _server_release,
             wire,
             server,
             root,
-            executor: _executor,
+            executor,
             provider,
             request,
             operation_id,
@@ -8617,6 +8229,7 @@ mod tests {
         // preparation request and cannot revoke either publication fact.
         for projection_error in [false, true] {
             let KeyedFinalizationFixture {
+                warehouse: _warehouse,
                 release: _server_release,
                 wire,
                 server,
@@ -10060,7 +9673,6 @@ mod tests {
                     content: Bytes::from_static(b"paused"),
                 },
             )]),
-            markers_remove: Default::default(),
         })
     }
 
@@ -10276,54 +9888,6 @@ mod tests {
                 .len(),
             2
         );
-    }
-
-    #[test]
-    fn keyed_marker_channel_is_metadata_only_and_same_value_replay_is_stable() {
-        use novarocks_connector_api::connector::{
-            ConnectorMarkerKey, ConnectorMarkerValue, KeyedMarkerWrite, KeyedMutation,
-        };
-        let (_executor, _warehouse, provider) = document_provider();
-        let table = guarded_table(&provider);
-        let marker = KeyedMutation::Markers(KeyedMarkerWrite {
-            markers: BTreeMap::from([(
-                ConnectorMarkerKey {
-                    owner: "novarocks.mv".into(),
-                    name: "pending".into(),
-                    binding: "attempt-1".into(),
-                },
-                ConnectorMarkerValue {
-                    format: ConnectorDocumentFormat::try_new("novarocks.mv", "intent", 1).unwrap(),
-                    content: Bytes::from_static(b"intent"),
-                },
-            )]),
-        });
-        assert!(matches!(
-            provider
-                .execute(keyed_channel_request(&provider, &table, marker.clone()))
-                .unwrap(),
-            ExternalMutationOutcome::KnownCommitted { .. }
-        ));
-        let before = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        assert_eq!(before.table.metadata().current_snapshot_id(), None);
-        assert!(matches!(
-            provider
-                .execute(keyed_channel_request(&provider, &table, marker))
-                .unwrap(),
-            ExternalMutationOutcome::KnownCommitted { .. }
-        ));
-        let after = provider
-            .runtime()
-            .load_table(&table.namespace, &table.table)
-            .unwrap();
-        assert_eq!(
-            before.table.metadata().properties(),
-            after.table.metadata().properties()
-        );
-        assert_eq!(after.table.metadata().snapshots().len(), 0);
     }
 
     #[test]
@@ -10957,6 +10521,7 @@ mod tests {
         // The same two real HTTP replies as the original synchronous oracle.
         for projection_error in [false, true] {
             let KeyedFinalizationFixture {
+                warehouse: _warehouse,
                 release: _server_release,
                 wire,
                 server,

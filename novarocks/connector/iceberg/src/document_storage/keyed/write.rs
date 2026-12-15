@@ -24,7 +24,7 @@ use super::{envelope, keys, limits, record, view};
 use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{Snapshot, TableMetadata};
 use novarocks_connector_api::connector::{
-    ConnectorDocumentVersion, DocumentIdentity, KeyedCreate, KeyedMarkerWrite, KeyedPublication,
+    ConnectorDocumentVersion, DocumentIdentity, KeyedCreate, KeyedPublication,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::{BTreeMap, HashMap};
@@ -90,28 +90,6 @@ pub(crate) fn create_properties(
     }
     trace_updates(
         &HashMap::new(),
-        &[TableUpdate::SetProperties {
-            updates: properties.clone(),
-        }],
-        0,
-    );
-    Ok(properties)
-}
-
-pub(crate) fn marker_properties(
-    metadata: &TableMetadata,
-    documents: &KeyedMarkerWrite,
-) -> Result<HashMap<String, String>, ConnectorError> {
-    documents.validate()?;
-    view::parse_properties(metadata.properties())
-        .map_err(super::super::observation::keyed_read_error)?;
-    let properties = documents
-        .markers
-        .iter()
-        .map(|(key, value)| Ok((keys::marker_key(key), envelope::encode_marker(key, value)?)))
-        .collect::<Result<HashMap<_, _>, ConnectorError>>()?;
-    trace_updates(
-        metadata.properties(),
         &[TableUpdate::SetProperties {
             updates: properties.clone(),
         }],
@@ -188,9 +166,6 @@ fn publication_updates_with_latest(
     for (owner, id) in &documents.roots {
         properties.insert(keys::root_key(owner), id.to_hex());
     }
-    for (key, value) in &documents.markers_set {
-        properties.insert(keys::marker_key(key), envelope::encode_marker(key, value)?);
-    }
     properties.extend(latest);
     let mut summary = BTreeMap::new();
     for entry in &documents.records {
@@ -199,19 +174,11 @@ fn publication_updates_with_latest(
             record::encode_record(entry)?,
         );
     }
-    let removals: Vec<_> = documents
-        .markers_remove
-        .iter()
-        .map(keys::marker_key)
-        .collect();
     let mut updates = Vec::new();
     if !properties.is_empty() {
         updates.push(TableUpdate::SetProperties {
             updates: properties,
         });
-    }
-    if !removals.is_empty() {
-        updates.push(TableUpdate::RemoveProperties { removals });
     }
     trace_updates(
         metadata.properties(),

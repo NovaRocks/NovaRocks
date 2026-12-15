@@ -21,9 +21,5 @@
     "binding": "3e6dcbe63d386fb2cc877344a82de817676f83150f33f4598e504a69aea1585e",
     "binding_value": "{\"v\":2,\"owner\":\"novarocks.mv\",\"name\":\"binding\",\"format\":{\"owner\":\"novarocks.mv\",\"name\":\"binding\",\"version\":2},\"refs\":[{\"rel\":\"definition\",\"id\":\"ac4521071978af5f7d8d5bbfc0cab097ab0d0283c35dfbc808754fdfad6954e3\"},{\"rel\":\"interpretation\",\"id\":\"f8e8da93abaf5a0da5e9d4b357bc533821391d228b212ace703aaabddbb2e4b8\"},{\"rel\":\"mapping\",\"id\":\"b47419e5fa2e14f78ab7fc951891b0398d7331edf97bbad61d2ad90fe73aab48\"}],\"content\":\"CAIakgEIARIHY2F0YWxvZxoCbnMiBGJhc2UqBGxlZnQyBm9iamVjdDgBQiQKB2ljZWJlcmcSFWNvbm5lY3Rvci1zbmFwc2hvdC1pZBgBIAlKC29iamVjdC1mYWN0UglwYXRoLWZhY3RaCXR5cGUtZmFjdGIRZGVjbGFyYXRpb25zLWZhY3RyD29jY3VycmVuY2UtZmFjdBqTAQgCEgdjYXRhbG9nGgJucyIEYmFzZSoFcmlnaHQyBm9iamVjdDgBQiQKB2ljZWJlcmcSFWNvbm5lY3Rvci1zbmFwc2hvdC1pZBgBIAlKC29iamVjdC1mYWN0UglwYXRoLWZhY3RaCXR5cGUtZmFjdGIRZGVjbGFyYXRpb25zLWZhY3RyD29jY3VycmVuY2UtZmFjdCISCAASBXZhbHVlGgdpbnRlZ2VyMmYKIHJycnJycnJycnJycnJycnJycnJycnJycnJycnJycnJyEiBkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZBogb29vb29vb29vb29vb29vb29vb29vb29vb29vb29vb28\",\"id\":\"3e6dcbe63d386fb2cc877344a82de817676f83150f33f4598e504a69aea1585e\"}"
   },
-  "mapping": "b47419e5fa2e14f78ab7fc951891b0398d7331edf97bbad61d2ad90fe73aab48",
-  "invalid_definition_marker": {
-    "key": "novarocks.doc.v2.mark.novarocks.mv~invalid-definition~d5177df2b92f713805414ff9fd8f6ea805042bf5e5ef1945b4a753e27142e54f",
-    "envelope": "{\"v\":2,\"owner\":\"novarocks.mv\",\"name\":\"invalid-definition\",\"binding\":\"d5177df2b92f713805414ff9fd8f6ea805042bf5e5ef1945b4a753e27142e54f\",\"format\":{\"owner\":\"novarocks.mv\",\"name\":\"invalid-definition\",\"version\":1},\"content\":\"CAEaIEhCxGklM9rSfPFosFbvnKqbyRr5y6BzZMBLCKwrOt2EOhwIARIYU291cmNlIGNvbHVtbiBpcyBtaXNzaW5n\",\"digest\":\"93475f2a6bb444302a04bb9831ae7e56396c5ce99b8cf3970546e29925c22e48\"}"
-  }
+  "mapping": "b47419e5fa2e14f78ab7fc951891b0398d7331edf97bbad61d2ad90fe73aab48"
 }

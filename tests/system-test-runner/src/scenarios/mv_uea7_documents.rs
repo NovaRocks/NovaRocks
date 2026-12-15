@@ -1607,9 +1607,26 @@ impl Documents {
                 "current corruption lost its exact original document key or typed Connector corruption fact in {}",
                 diagnostic_path.display()
             );
+            conn.execute(format!(
+                "SET SESSION {catalog}.incremental_refresh_enabled = false"
+            ))?;
+            for command in ["EXPLAIN REFRESH", "REFRESH"] {
+                let error = conn
+                    .execute(format!("{command} MATERIALIZED VIEW {case}"))
+                    .expect_err("disabling incremental refresh must not bypass corrupt documents");
+                ensure!(
+                    mv_public_error(&error)?
+                        .message
+                        .contains("[query.execution.invalid_data]")
+                );
+            }
+            conn.execute(format!(
+                "RESET SESSION {catalog}.incremental_refresh_enabled"
+            ))?;
             let after = load_metadata(context, rest, NS, &storage)?;
             ensure!(
-                snapshot_ids(&after)? == snapshot_ids(&frozen)?
+                after == frozen
+                    && snapshot_ids(&after)? == snapshot_ids(&frozen)?
                     && after["current-snapshot-id"] == frozen["current-snapshot-id"],
                 "corruption rejection committed a snapshot"
             );
@@ -1635,6 +1652,7 @@ impl Documents {
         );
         for sql in [
             "SELECT k1, v2 FROM half_pair",
+            "EXPLAIN REFRESH MATERIALIZED VIEW half_pair",
             "REFRESH MATERIALIZED VIEW half_pair",
         ] {
             let failure = conn
@@ -1646,6 +1664,22 @@ impl Documents {
                 "partial publication lost its original diagnostic: {public:?}",
             );
         }
+        conn.execute(format!(
+            "SET SESSION {catalog}.incremental_refresh_enabled = false"
+        ))?;
+        for command in ["EXPLAIN REFRESH", "REFRESH"] {
+            let error = conn
+                .execute(format!("{command} MATERIALIZED VIEW half_pair"))
+                .expect_err("a partial publication must block full refresh");
+            ensure!(
+                mv_public_error(&error)?
+                    .message
+                    .contains("matching private publication")
+            );
+        }
+        conn.execute(format!(
+            "RESET SESSION {catalog}.incremental_refresh_enabled"
+        ))?;
         assert_rows(
             context,
             conn,
@@ -1660,36 +1694,39 @@ impl Documents {
         execute(
             context,
             conn,
-            "rebuild a partial publication using the independent V/S/B fence",
-            "ALTER MATERIALIZED VIEW half_pair EXECUTE rebuild",
+            "remove the damaged object using the independent V/S/B identity",
+            "DROP MATERIALIZED VIEW half_pair",
         )?;
+        create_mv(context, conn, "half_pair")?;
+        refresh(context, conn, "half_pair")?;
+        let replacement = current_mv_storage_name(context, rest, NS, "half_pair")?;
         assert_rows(
             context,
             conn,
             "SELECT k1, v2 FROM half_pair ORDER BY k1",
             &[(1, 10), (2, 20)],
-            "read exact rows after explicit half-pair recovery",
+            "read the newly created publication",
         )?;
-        let repaired = load_metadata(context, rest, NS, &half_storage)?;
+        let repaired = load_metadata(context, rest, NS, &replacement)?;
         let head = repaired["current-snapshot-id"]
             .as_i64()
-            .context("rebuild lacks S.main")?;
+            .context("replacement lacks S.main")?;
         ensure!(
-            repaired["table-uuid"] == frozen["table-uuid"]
+            repaired["table-uuid"] != frozen["table-uuid"]
                 && repaired["current-snapshot-id"] != frozen["current-snapshot-id"],
-            "explicit rebuild did not advance the original S",
+            "new publication did not use an independent S",
         );
         let summary = repaired["snapshots"]
             .as_array()
-            .context("rebuilt S has no history")?
+            .context("replacement S has no history")?
             .iter()
             .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(head))
-            .context("rebuilt S.main is not retained")?["summary"]
+            .context("replacement S.main is not retained")?["summary"]
             .clone();
         let rebuilt = wire::record(
             summary[RECORD]
                 .as_str()
-                .context("rebuild did not write P")?,
+                .context("replacement did not write P")?,
         )?;
         let counts = novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
             &rebuilt.payload,
@@ -1699,7 +1736,7 @@ impl Documents {
             novarocks_cluster_harness::mv_snapshot_oracle::RefreshState::from_summary(&summary)?
                 .is_some()
                 && counts.rows == 2,
-            "explicit rebuild did not publish the expected complete result",
+            "replacement did not publish the expected complete result",
         );
 
         create_mv(context, conn, "history")?;

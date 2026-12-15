@@ -23,7 +23,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 3
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,table-commits=2,markers=invalid-definition-binding
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,view=true,table-commits=1
 SELECT 1;
 
 -- query 4
@@ -32,7 +32,7 @@ ALTER TABLE source_table RENAME COLUMN lost TO v;
 
 -- query 5
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=4,full-refreshes=1,source=source_table,logical-rows=1,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_table,logical-rows=1
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 6
@@ -49,7 +49,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 9
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=5,full-refreshes=1,markers=invalid-definition-publication
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1
 SELECT 1;
 
 -- query 10
@@ -58,7 +58,7 @@ ALTER TABLE source_table RENAME COLUMN lost TO v;
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=7,full-refreshes=2,full-refresh-last=true,source=source_table,logical-rows=2,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=3,full-refreshes=2,full-refresh-last=true,source=source_table,logical-rows=2
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12

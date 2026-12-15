@@ -333,10 +333,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                         record.owner == MV_RESULT_DOCUMENT_OWNER
                             && matches!(
                                 record.name.as_str(),
-                                "publication"
-                                    | "retirement"
-                                    | "recovery"
-                                    | MV_STORAGE_RESET_RECORD_NAME
+                                "publication" | MV_STORAGE_RESET_RECORD_NAME
                             )
                     });
                 if stop {
@@ -491,15 +488,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         request: &KeyedDocumentDefinitionRequest,
         table: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
-        project_keyed_original(self, request, table, false)
-    }
-
-    fn project_keyed_rebuild_documents_from_observed(
-        &self,
-        request: &KeyedDocumentDefinitionRequest,
-        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    ) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
-        project_keyed_original(self, request, table, true)
+        project_keyed_original(self, request, table)
     }
 
     fn observe_keyed_document_definition<'a>(
@@ -622,84 +611,6 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
     ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
         decode_keyed_slot_evidence(self, &request, &evidence)
-    }
-
-    fn decode_keyed_retirement_evidence(
-        &self,
-        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
-        evidence: novarocks_connector_api::connector::ExternalMutationEvidence,
-    ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
-        use crate::reconcile_payload::{IcebergMutationEvidenceTarget, decode_mutation_evidence};
-        use novarocks_connector_api::connector::{
-            KeyedDispatchRecord, KeyedSnapshotDispatch, UnknownCommitEvidence,
-            UnknownCommitIdentity,
-        };
-        request.validate()?;
-        let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
-        if evidence.descriptor() != self.descriptor()
-            || evidence.incarnation() != self.incarnation()
-            || request.owner.instance_id != self.descriptor().instance_id
-            || request.owner.incarnation != self.incarnation()
-            || evidence.schema_version()
-                != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
-            || evidence.operation_kind() != "keyed-documents"
-        {
-            return Err(invalid(
-                "retirement evidence belongs to another provider or operation",
-            ));
-        }
-        let payload = decode_mutation_evidence(evidence.provider_payload())
-            .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
-        let IcebergMutationEvidenceTarget::KeyedRetirement {
-            namespace,
-            table,
-            table_uuid,
-            operation_id,
-            asserted_parent,
-            preselected_snapshot,
-            record_owner,
-            record_name,
-            record_envelope,
-            ..
-        } = payload.target
-        else {
-            return Err(invalid("evidence does not describe a retirement"));
-        };
-        if namespace != request.target.namespace.as_ref()
-            || table != request.target.table.as_ref()
-            || table_uuid.as_bytes() != request.object_id.as_bytes().as_ref()
-            || operation_id != evidence.operation_id().to_bytes()
-            || asserted_parent <= 0
-            || preselected_snapshot <= 0
-            || asserted_parent == preselected_snapshot
-        {
-            return Err(invalid(
-                "retirement evidence does not match its exact object and operation",
-            ));
-        }
-        let key = super::keyed::keys::record_key(&record_owner, &record_name);
-        let record = super::keyed::record::decode_record(&key, &record_envelope)?;
-        if record.binding.is_some() || record.payload.is_empty() {
-            return Err(invalid(
-                "retirement evidence has no detached retirement record",
-            ));
-        }
-        Ok(UnknownCommitEvidence {
-            asserted_parent: Some(asserted_parent),
-            preselected_snapshot,
-            identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
-                target: request.object_id,
-                operation_id: evidence.operation_id(),
-                delete_stage: None,
-                records: vec![KeyedDispatchRecord {
-                    owner: record_owner,
-                    name: record_name,
-                    envelope: Bytes::from(record_envelope),
-                }],
-                repartition_effect: None,
-                refresh_state_digest: None,
-            })),
-        })
     }
 
     fn decode_mv_storage_reset_evidence(
@@ -863,7 +774,6 @@ fn project_keyed_original(
     storage: &super::create::IcebergDocumentStorage,
     request: &KeyedDocumentDefinitionRequest,
     table: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    rebuild_only: bool,
 ) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
@@ -893,12 +803,7 @@ fn project_keyed_original(
         &request.target.table,
     )?;
     let metadata = observed.access.metadata();
-    let project = if rebuild_only {
-        super::keyed::view::project_rebuild_view
-    } else {
-        super::keyed::project_view
-    };
-    project(
+    let (view, _) = super::keyed::view::project_observed_view(
         metadata,
         &KeyedDocumentObservationRequest {
             owner: request.owner.clone(),
@@ -908,7 +813,8 @@ fn project_keyed_original(
             context: request.context.clone(),
         },
         committed_version_from_metadata(metadata, observed.access.metadata_location())?,
-    )
+    )?;
+    Ok(view)
 }
 
 fn original_layout_observation<'a>(

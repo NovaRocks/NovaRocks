@@ -38,15 +38,8 @@ pub(crate) struct GraphExpectation<'a> {
     append_last: bool,
     interpretation_changes: bool,
     binding_changes: Option<usize>,
-    marker: Option<MarkerExpectation>,
     source: Option<&'a str>,
     decimal_mapping: Option<&'a str>,
-}
-
-#[derive(Clone, Copy)]
-enum MarkerExpectation {
-    Clear,
-    InvalidDefinition(wire::MarkerScope),
 }
 
 pub(crate) struct GraphReport {
@@ -185,7 +178,6 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
     let mut append_last = false;
     let mut interpretation_changes = false;
     let mut binding_changes = None;
-    let mut marker = None;
     let mut source = None;
     let mut decimal_mapping = None;
     let mut table_commits = None;
@@ -205,17 +197,6 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
             "append-last=true" if !append_last => append_last = true,
             "interpretation-changes=true" if !interpretation_changes => {
                 interpretation_changes = true
-            }
-            "markers=clear" if marker.is_none() => marker = Some(MarkerExpectation::Clear),
-            "markers=invalid-definition-binding" if marker.is_none() => {
-                marker = Some(MarkerExpectation::InvalidDefinition(
-                    wire::MarkerScope::Binding,
-                ))
-            }
-            "markers=invalid-definition-publication" if marker.is_none() => {
-                marker = Some(MarkerExpectation::InvalidDefinition(
-                    wire::MarkerScope::Publication,
-                ))
             }
             value if value.starts_with("source=") && source.is_none() => {
                 source = Some(rest_identifier(&value["source=".len()..])?);
@@ -366,7 +347,6 @@ pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>>
         append_last,
         interpretation_changes,
         binding_changes,
-        marker,
         source,
         decimal_mapping,
     })
@@ -398,10 +378,7 @@ fn publication_carrier<'a>(
         if summary[wire::PUBLICATION_KEY].is_string() {
             return Ok(Some(snapshot));
         }
-        if summary["operation"] != "replace"
-            || !summary[wire::RETIREMENT_KEY].is_null()
-            || !summary[wire::STORAGE_RESET_KEY].is_null()
-        {
+        if summary["operation"] != "replace" || !summary[wire::STORAGE_RESET_KEY].is_null() {
             break;
         }
         current = snapshot["parent-snapshot-id"].as_i64();
@@ -739,7 +716,6 @@ fn verify_graph_bound_to_view(
         expectation.full_refreshes
     );
     let mut publications = BTreeMap::<[u8; 16], String>::new();
-    let mut retirements = BTreeMap::<[u8; 16], String>::new();
     let mut slots = 0;
     let mut external_replaces = 0;
     let mut slot_ids = BTreeSet::new();
@@ -747,8 +723,6 @@ fn verify_graph_bound_to_view(
     let mut reset_operations = BTreeSet::new();
     let mut generation = None;
     let mut interpretations = BTreeSet::new();
-    let markers = wire::markers(&properties)?;
-    let mut active_publication = None;
     let mut active_state_snapshot = None;
     let mut ordered_bindings = Vec::new();
     let mut last_publication = None;
@@ -841,55 +815,6 @@ fn verify_graph_bound_to_view(
             }
             continue;
         }
-        if let Some(retirement_frame) = records.get(wire::RETIREMENT_KEY) {
-            let retirement = wire::retirement(retirement_frame)?;
-            ensure!(frame.is_none(), "retired snapshot also carries P");
-            if Some(id) == current {
-                ensure!(
-                    markers.iter().any(|marker| marker.name == "invalid"
-                        && marker.identity == retirement.retired
-                        && marker.retirement_revision == Some(retirement.revision)),
-                    "Current retirement lacks its exact Invalid marker"
-                );
-            }
-            match retirements.entry(retirement.operation) {
-                std::collections::btree_map::Entry::Occupied(proved) => {
-                    ensure!(
-                        proved.get() == retirement_frame,
-                        "retirement operation reused with different bytes"
-                    );
-                }
-                std::collections::btree_map::Entry::Vacant(unseen) => {
-                    ensure!(
-                        operation == "append" && !files_changed,
-                        "retirement must be a zero-file append"
-                    );
-                    let parent = parent.context("retirement lacks its original parent")?;
-                    ensure!(
-                        parent["manifest-list"] != snapshot["manifest-list"],
-                        "retirement reused the parent's manifest list identity"
-                    );
-                    let parent_frame = parent["summary"][wire::PUBLICATION_KEY]
-                        .as_str()
-                        .context("retirement parent lacks P")?;
-                    let previous = wire::record(parent_frame)?;
-                    let previous_binding = previous.binding.context("retired P lacks B")?;
-                    let facts = binding_facts(&properties, &previous_binding, storage_uuid)?;
-                    ensure!(
-                        facts.decoded.publication(&previous.payload)?.id == retirement.retired,
-                        "retirement names a different P than its exact parent"
-                    );
-                    for key in ["total-data-files", "total-delete-files", "total-records"] {
-                        ensure!(
-                            parent["summary"][key] == snapshot["summary"][key],
-                            "retirement changed parent {key}"
-                        );
-                    }
-                    unseen.insert(retirement_frame.clone());
-                    continue;
-                }
-            }
-        }
         let mut is_publication = false;
         if let Some(frame) = frame {
             let record = wire::record(frame)?;
@@ -956,7 +881,6 @@ fn verify_graph_bound_to_view(
                 }
             }
             if Some(id) == active_carrier {
-                active_publication = Some(p.id);
                 active_state_snapshot = p.state_snapshot;
                 if let Some(minimum) = expectation.delete_files_min {
                     ensure!(
@@ -1072,9 +996,8 @@ fn verify_graph_bound_to_view(
                 + expectation.slot_changes
                 + expectation.full_refreshes
                 + expectation.external_replaces
-                + expectation.storage_resets
-                + retirements.len(),
-        "retained snapshots differ from publications, slot changes, FULL deletes, external REPLACE and retirements"
+                + expectation.storage_resets,
+        "retained snapshots differ from publications, slot changes, FULL deletes, external REPLACE and storage resets"
     );
     if let Some(changes) = expectation.binding_changes {
         let actual = ordered_bindings
@@ -1085,30 +1008,6 @@ fn verify_graph_bound_to_view(
             actual == changes,
             "binding changed {actual} times, expected {changes}"
         );
-    }
-    if let Some(expected) = expectation.marker {
-        match expected {
-            MarkerExpectation::Clear => ensure!(markers.is_empty(), "MV retains marker properties"),
-            MarkerExpectation::InvalidDefinition(scope) => {
-                let expected_identity = match scope {
-                    wire::MarkerScope::Publication => active_publication
-                        .context("publication-scoped marker requires Current P")?
-                        .to_vec(),
-                    wire::MarkerScope::Binding => {
-                        ensure!(
-                            active_publication.is_none(),
-                            "B-scoped marker requires an unpublished target"
-                        );
-                        wire::decode_identity(root)?
-                    }
-                };
-                ensure!(
-                    matches!(markers.as_slice(), [marker] if marker.name == "invalid-definition"
-                        && marker.scope == scope && marker.identity == expected_identity),
-                    "MV lacks the single expected invalid-definition marker with its exact scope"
-                );
-            }
-        }
     }
     if expectation.slot_changes > 0 {
         ensure!(

@@ -170,14 +170,15 @@ async fn prepare_refresh_inner(
     let private_aggregate = refresh.aggregate_state.is_some();
     let mut base_table_object_ids = BTreeMap::new();
     for base in &plan.contract.base_refs {
-        // A private continuation already holds each original source object.
-        // It can publish from T without preparing a base-table scan.
-        let object = if private_aggregate {
-            io.captured_sources().require(&base.table)?.object.clone()
-        } else {
-            let observed = io.schema(source, &base.table, connector_context).await?;
-            observed.table_object_id().clone()
-        };
+        // Fresh refreshes and private continuations can finish without a
+        // source scan. Both already captured the original source identity.
+        let object =
+            if private_aggregate || plan.contract.decision == ExecutableRefreshDecision::NoChange {
+                io.captured_sources().require(&base.table)?.object.clone()
+            } else {
+                let observed = io.schema(source, &base.table, connector_context).await?;
+                observed.table_object_id().clone()
+            };
         base_table_object_ids.insert(base.occurrence_id, object);
     }
     let expected_target_snapshot_id = match &plan.contract.state_baseline {
@@ -2279,7 +2280,7 @@ async fn prepare_coordinator_incremental_write(
             if let Some((removal, overlays)) = removal {
                 admitted.bind_partition_replace(removal)?;
                 return Ok(PreparedIncrementalRefreshWork::PartitionReplace {
-                    write: rebuild.into_full_overwrite(),
+                    write: rebuild.into_partition_replace(),
                     admitted,
                     overlays,
                 });

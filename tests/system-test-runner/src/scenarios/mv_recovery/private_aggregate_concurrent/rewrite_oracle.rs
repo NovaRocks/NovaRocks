@@ -62,6 +62,21 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
         west_count,
         west_total,
     } = point;
+    let original = fs::read_to_string(artifacts.join("spark.stdout"))?;
+    let prefix = format!("NOVAROCKS_T_EAST_ORIGINAL {old_state} ");
+    let points = original
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&prefix))
+        .collect::<Vec<_>>();
+    let [point] = points.as_slice() else {
+        anyhow::bail!("expected one original east group: {points:?}")
+    };
+    let (file, pos) = point.split_once(' ').context("missing original position")?;
+    ensure!(
+        file.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+    );
+    let pos = pos.parse::<u64>()?;
     let scala = artifacts.join("prove-dv.scala");
     fs::write(
         &scala,
@@ -86,7 +101,12 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
       s"T snapshot $snapshot did not contain exactly one of each expected group")
     keys
   }}
-  val (oldPath, oldPos, _) = groupPositions({old_state}L)("east")
+  val oldPath = new String(java.util.Base64.getDecoder.decode("{file}"), "UTF-8")
+  val oldPos = {pos}L
+  if (table.snapshot({old_state}L) != null) {{
+    val (observed, position, _) = groupPositions({old_state}L)("east")
+    require(observed == oldPath && position == oldPos, "retained T changed the sampled position")
+  }}
   val compacted = groupPositions({compacted_state}L)
   val (path, pos, hash) = compacted("east")
   val (survivorPath, survivorPos, survivorHash) = compacted("{cold_key}")
@@ -120,6 +140,27 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
     tasks.close()
   }}
 
+  val resultTable = Spark3Util.loadIcebergTable(spark, "ice_rest_mv.ns.{result}")
+  require(resultTable.currentSnapshot().snapshotId() == {result_snapshot}L)
+  if ("{count_column}" == "orders") {{
+    val origin = resultTable.currentSnapshot().parentId()
+    val rows = spark.read.format("iceberg").option("snapshot-id",origin.toString).load("ice_rest_mv.ns.{result}")
+      .select("region", "orders", "total", "_file", "_pos").collect().filter(_.getString(0) == "east")
+    require(rows.length == 1 && rows.head.getLong(1) == 2L && rows.head.getLong(2) == 30L)
+    val resultPath = rows.head.getString(3)
+    val resultPos = rows.head.getLong(4)
+    val files = resultTable.newScan().useSnapshot({result_snapshot}L).planFiles()
+    try {{
+      files.iterator().asScala.find(_.file().location() == resultPath).foreach {{ task =>
+        require(!task.deletes().isEmpty,"the surviving S file has no deletion")
+        val loader = new BaseDeleteLoader(new java.util.function.Function[DeleteFile, InputFile] {{
+          override def apply(file: DeleteFile): InputFile = resultTable.io().newInputFile(file)
+        }})
+        require(loader.loadPositionDeletes(task.deletes(),resultPath).isDeleted(resultPos),"S did not withdraw its own previous east position")
+      }}
+    }} finally {{ files.close() }}
+    println(s"NOVAROCKS_S_WITHDRAWN parent=$origin file=$resultPath position=$resultPos")
+  }}
   val result = spark.read.format("iceberg").option("snapshot-id", "{result_snapshot}")
     .load("ice_rest_mv.ns.{result}").select("region", "{count_column}", "total").orderBy("region").collect()
   require(result.length == 2 && result(0).getString(0) == "east" && result(0).getLong(1) == {east_count}L && result(0).getLong(2) == {east_total}L &&

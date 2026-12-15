@@ -291,7 +291,6 @@ pub(crate) async fn observe_public_view_storage(
 ) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
     observe_public_view_storage_for_operation(planning, view, context, io, StorageRead::Current)
         .await
-        .map(|(storage, _)| storage)
 }
 
 pub(crate) async fn observe_drop_storage(
@@ -301,39 +300,31 @@ pub(crate) async fn observe_drop_storage(
 ) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
     observe_public_view_storage_for_operation(planning, view, context, None, StorageRead::Ownership)
         .await
-        .map(|(storage, _)| storage)
 }
 
-pub(crate) enum StorageRead {
+enum StorageRead {
     Current,
-    AllowHistorical,
     Ownership,
 }
 
-pub(crate) async fn observe_public_view_storage_for_operation(
+async fn observe_public_view_storage_for_operation(
     planning: &ConnectorControlPlanningPin,
     view: &ConnectorCurrentView,
     context: ConnectorRequestContext,
     io: Option<&MvRefreshPreparationIo>,
     read: StorageRead,
-) -> Result<
-    (
-        NamedViewStorage,
-        Option<novarocks_mv::persistence::documents::MvDocumentError>,
-    ),
-    novarocks_mv::persistence::documents::MvDocumentError,
-> {
+) -> Result<NamedViewStorage, novarocks_mv::persistence::documents::MvDocumentError> {
     use crate::connector::schema_creation::load_coordinator_table_async;
     use crate::mv::domain::lake_rebuild::named_document_view;
 
     let ConnectorObjectKind::MaterializedView { storage_table } = &view.kind else {
-        return Ok((NamedViewStorage::OrdinaryView, None));
+        return Ok(NamedViewStorage::OrdinaryView);
     };
     let [namespace] = storage_table.namespace.as_ref() else {
-        return Ok((NamedViewStorage::CannotResolve, None));
+        return Ok(NamedViewStorage::CannotResolve);
     };
     if storage_table.catalog.is_some() {
-        return Ok((NamedViewStorage::CannotResolve, None));
+        return Ok(NamedViewStorage::CannotResolve);
     }
     if view.identity.instance_id != planning.binding().descriptor().instance_id {
         return Err(ConnectorError::new(
@@ -382,56 +373,23 @@ pub(crate) async fn observe_public_view_storage_for_operation(
             .into());
         }
         Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
-            return Ok((NamedViewStorage::CannotResolve, None));
+            return Ok(NamedViewStorage::CannotResolve);
         }
         Err(error) => return Err(error.into()),
     };
-    if matches!(read, StorageRead::Ownership) {
-        let lease = planning.derive_document_storage_lease()?;
-        let root = lease.project_keyed_rebuild_documents_from_observed(&original, context)?;
-        if !root.roots.contains_key(MV_RESULT_DOCUMENT_OWNER) {
-            return Ok((NamedViewStorage::Foreign(Box::new(original)), None));
-        }
-        return Ok((
-            NamedViewStorage::Managed {
-                original: Box::new(original),
-                documents: Box::new(root),
-            },
-            None,
-        ));
-    }
-    // A historical read still needs the root when the head pair is damaged.
-    let (documents, damage) = match named_document_view(planning, &original, context.clone()) {
-        Ok(Some(view)) => (view, None),
-        Ok(None) => return Ok((NamedViewStorage::Foreign(Box::new(original)), None)),
-        Err(error)
-            if matches!(read, StorageRead::AllowHistorical) && error.is_publication_damage() =>
-        {
-            let lease = planning.derive_document_storage_lease()?;
-            let Ok(root) =
-                lease.project_keyed_rebuild_documents_from_observed(&original, context.clone())
-            else {
-                return Err(error);
-            };
-            if !root.roots.contains_key(MV_RESULT_DOCUMENT_OWNER) {
-                return Err(error);
-            }
-            (root, Some(error))
-        }
-        Err(error) => return Err(error),
+    let Some(documents) = named_document_view(planning, &original, context.clone())? else {
+        return Ok(NamedViewStorage::Foreign(Box::new(original)));
     };
-    let original = if damage.is_some() {
-        original
-    } else {
-        complete_mv_storage_ancestry(planning, original, &documents, &context, io).await?
+    let original = match read {
+        StorageRead::Ownership => original,
+        StorageRead::Current => {
+            complete_mv_storage_ancestry(planning, original, &documents, &context, io).await?
+        }
     };
-    Ok((
-        NamedViewStorage::Managed {
-            original: Box::new(original),
-            documents: Box::new(documents),
-        },
-        damage,
-    ))
+    Ok(NamedViewStorage::Managed {
+        original: Box::new(original),
+        documents: Box::new(documents),
+    })
 }
 
 /// A refs-only load can describe main without retaining the parents needed

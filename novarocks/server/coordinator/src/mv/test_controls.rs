@@ -388,7 +388,10 @@ impl MvTestControls {
                 && let Ok(mut claim) = authorized.grant.claim_once(self.process)
             {
                 claim.record_hit().map_err(|error| error.to_string())?;
-                tracing::info!(catalog, namespace, mv, %token, "Omitted the original incremental aggregate state withdrawal summary");
+                eprintln!(
+                    "{} catalog={catalog} namespace={namespace} mv={mv} token={token}",
+                    novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED
+                );
                 return Ok(true);
             }
         }

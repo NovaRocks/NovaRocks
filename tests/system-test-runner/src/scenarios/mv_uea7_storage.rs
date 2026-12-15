@@ -295,6 +295,9 @@ impl Scenario for MvStorageContract {
             .execute(format!("DROP TABLE {CATALOG}.{NAMESPACE}.{state_name}"))
             .expect_err("ordinary SQL must refuse private state DROP");
         let _ = mv_public_error(&forbidden)?;
+        conn.execute("INSERT INTO orders VALUES (1, 11)")?;
+        let advanced = load_metadata(context, &rest_uri, NAMESPACE, "orders")?;
+        ensure!(advanced["current-snapshot-id"] != source_second["current-snapshot-id"]);
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .timeout(context.remaining("remove the isolated state table externally")?)
@@ -306,10 +309,7 @@ impl Scenario for MvStorageContract {
             ))
             .send()?
             .error_for_status()?;
-        let missing = conn
-            .execute("REFRESH MATERIALIZED VIEW orders_mv")
-            .expect_err("normal REFRESH must refuse missing private state");
-        let _ = mv_public_error(&missing)?;
+        require_unusable_state(&mut conn)?;
         ensure!(second == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         let state_url = format!(
             "{}/v1/namespaces/{NAMESPACE}/tables/{state_name}",
@@ -342,28 +342,28 @@ impl Scenario for MvStorageContract {
             foreign["table-uuid"] != state_second["table-uuid"]
                 && foreign["properties"][owner_slot].as_str() == Some(claimed_owner)
         );
-        let wrong_object = conn
-            .execute("REFRESH MATERIALIZED VIEW orders_mv")
-            .expect_err("normal REFRESH must refuse a different T at the bound name");
-        let _ = mv_public_error(&wrong_object)?;
+        require_unusable_state(&mut conn)?;
         ensure!(second == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         ensure!(foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         execute(
             context,
             &mut conn,
-            "rebuild an aggregate whose private table is gone",
-            "ALTER MATERIALIZED VIEW orders_mv EXECUTE rebuild",
+            "drop the original MV and leave the foreign table untouched",
+            "DROP MATERIALIZED VIEW orders_mv",
         )?;
+        ensure!(foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
+        conn.execute("CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1")?;
+        conn.execute("REFRESH MATERIALIZED VIEW orders_mv")?;
         let rebuilt = load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
         let (rebuilt_state, rebuilt_uuid) = state_binding(&rebuilt)?;
-        ensure!(rebuilt_state != state_name && rebuilt["table-uuid"] == second["table-uuid"]);
+        ensure!(rebuilt_state != state_name && rebuilt["table-uuid"] != second["table-uuid"]);
         let rebuilt_t = load_metadata(context, &rest_uri, NAMESPACE, &rebuilt_state)?;
-        assert_aggregate_publication(&rebuilt, &rebuilt_t, &source_second, &rebuilt_uuid)?;
+        assert_aggregate_publication(&rebuilt, &rebuilt_t, &advanced, &rebuilt_uuid)?;
         assert_rows(
             context,
             &mut conn,
             "SELECT k1, total FROM orders_mv ORDER BY k1",
-            &[(1, 98_005), (2, 100_007)],
+            &[(1, 98_016), (2, 100_007)],
             "verify the new private binding's visible result",
         )?;
         execute(
@@ -378,7 +378,7 @@ impl Scenario for MvStorageContract {
         );
         ensure!(
             foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?,
-            "REFRESH, rebuild or DROP changed a same-name foreign state object"
+            "REFRESH, re-creation or DROP changed a same-name foreign state object"
         );
         client.delete(state_url).send()?.error_for_status()?;
         verify_empty_aggregate_results(context, &mut conn)?;
@@ -406,6 +406,24 @@ impl Scenario for MvStorageContract {
         };
         fixture.shutdown()
     }
+}
+
+fn require_unusable_state(conn: &mut SqlSession) -> Result<()> {
+    for enabled in [true, false] {
+        conn.execute(format!(
+            "SET SESSION {CATALOG}.incremental_refresh_enabled = {enabled}"
+        ))?;
+        for command in ["EXPLAIN REFRESH", "REFRESH"] {
+            let failure = conn
+                .execute(format!("{command} MATERIALIZED VIEW orders_mv"))
+                .expect_err("stale aggregate MV must refuse missing or foreign private state");
+            mv_public_error(&failure)?;
+        }
+    }
+    conn.execute(format!(
+        "RESET SESSION {CATALOG}.incremental_refresh_enabled"
+    ))?;
+    Ok(())
 }
 
 fn verify_aggregate_partition_isolation(

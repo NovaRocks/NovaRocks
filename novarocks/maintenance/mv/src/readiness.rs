@@ -475,7 +475,9 @@ impl MvKeyedReadinessExecution {
         let unchanged = expected
             .as_ref()
             .is_some_and(|old| old.projection.facts.has_same_current_facts(&facts));
-        if expected.as_ref().is_none_or(|old| {
+        let loaded = if unchanged {
+            expected.expect("unchanged requires a root")
+        } else if expected.as_ref().is_none_or(|old| {
             old.projection.facts.source_revision().target_object_id
                 != facts.source_revision().target_object_id
         }) && let Some(existing) = self
@@ -484,16 +486,21 @@ impl MvKeyedReadinessExecution {
             .await?
         {
             check_context(request.context())?;
-            self.runtime.set_unavailable(
-                target,
-                "target object is already projected through another catalog".into(),
-            );
-            return Ok(MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(
-                existing.projection.facts.target(),
-            ));
-        }
-        let loaded = if unchanged {
-            expected.expect("unchanged requires a root")
+            let owner = existing.projection.facts.target();
+            if expected.is_some() || owner.catalog() != target.catalog() {
+                self.runtime.set_unavailable(
+                    target,
+                    "target object is already projected under another name".into(),
+                );
+                return Ok(MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(
+                    owner,
+                ));
+            }
+            // The public view now points at a renamed storage table. Move its
+            // sole projection by exact UUID and version in the install CAS.
+            self.repository
+                .relocate_keyed_projection(operation_id, facts, existing)
+                .await?
         } else {
             self.repository
                 .install_keyed_projection(operation_id, facts, expected)
@@ -1316,6 +1323,27 @@ impl ReadinessRepository {
                 self.repository
                     .in_requests(execution.as_ref())
                     .install_keyed_projection(operation_id, facts, expected)
+                    .await
+            }
+        }
+    }
+    async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: crate::state_store_repository::keyed::LoadedKeyedMvProjection,
+    ) -> Result<crate::state_store_repository::keyed::LoadedKeyedMvProjection, MvRepositoryError>
+    {
+        match &self.execution {
+            ReadinessExecution::Legacy => {
+                self.repository
+                    .relocate_keyed_projection(operation_id, facts, expected)
+                    .await
+            }
+            ReadinessExecution::Original(execution) => {
+                self.repository
+                    .in_requests(execution.as_ref())
+                    .relocate_keyed_projection(operation_id, facts, expected)
                     .await
             }
         }

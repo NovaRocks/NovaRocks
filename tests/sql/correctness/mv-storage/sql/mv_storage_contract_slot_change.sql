@@ -165,7 +165,7 @@ REFRESH MATERIALIZED VIEW unknown_storage_mv;
 -- @result_rows_where=name=unknown_storage_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'unknown_storage_mv';
 
 -- query 20

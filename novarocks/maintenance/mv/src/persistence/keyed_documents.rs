@@ -1316,7 +1316,6 @@ fn keyed_view_from_fixture(
             delete_files: Some(0),
         },
         slots,
-        markers: BTreeMap::new(),
         versions: versions
             .versions()
             .into_iter()

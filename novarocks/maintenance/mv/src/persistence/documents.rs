@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum MvDocumentError {
     KeyedStorage(novarocks_connector_api::connector::KeyedDocumentReadError),
     Codec(PersistenceCodecError),
+    DamagedPublication(Box<MvDocumentError>),
     Contract(String),
     Connector(novarocks_connector_types::ConnectorError),
     Validation(ValidationError),
@@ -49,17 +50,18 @@ impl MvDocumentError {
                     error.map_message(diagnostic),
                 ),
             ),
-            other => Self::Contract(diagnostic(other.to_string())),
+            other => Self::DamagedPublication(Box::new(other)),
         }
     }
 
-    pub fn is_publication_damage(&self) -> bool {
+    fn is_publication_damage(&self) -> bool {
         use novarocks_connector_api::connector::KeyedDocumentReadError;
         use novarocks_connector_types::ConnectorErrorKind;
         match self {
             Self::KeyedStorage(KeyedDocumentReadError::Invalid(error)) | Self::Connector(error) => {
                 error.kind() == ConnectorErrorKind::CorruptData
             }
+            Self::Codec(PersistenceCodecError::UnknownFormatVersion { .. }) => false,
             Self::Codec(_) | Self::Contract(_) => true,
             _ => false,
         }
@@ -72,6 +74,10 @@ impl std::fmt::Display for MvDocumentError {
             Self::KeyedStorage(error) => {
                 write!(formatter, "MV keyed document storage failed: {error}")
             }
+            Self::DamagedPublication(error) => write!(
+                formatter,
+                "Damaged materialized view publication: {error}. DROP MATERIALIZED VIEW and recreate it"
+            ),
             Self::Codec(error) => write!(formatter, "MV document codec failed: {error}"),
             Self::Contract(message) => write!(formatter, "invalid MV document contract: {message}"),
             Self::Connector(error) => {
@@ -82,7 +88,17 @@ impl std::fmt::Display for MvDocumentError {
     }
 }
 
-impl std::error::Error for MvDocumentError {}
+impl std::error::Error for MvDocumentError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DamagedPublication(error) => Some(error.as_ref()),
+            Self::Codec(error) => Some(error),
+            Self::Connector(error) => Some(error),
+            Self::KeyedStorage(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<novarocks_connector_api::connector::KeyedDocumentReadError> for MvDocumentError {
     fn from(error: novarocks_connector_api::connector::KeyedDocumentReadError) -> Self {

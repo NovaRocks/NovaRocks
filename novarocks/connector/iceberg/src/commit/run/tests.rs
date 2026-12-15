@@ -332,9 +332,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
                     versions: vec![layout.clone()],
                     roots: BTreeMap::from([(OWNER.into(), layout.identity())]),
                     records: vec![snapshot.clone()],
-                    ..Default::default()
                 },
-                full_refresh_markers: None,
                 partition_replace: None,
             },
             records: BTreeMap::from([(
@@ -1295,8 +1293,6 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
         }],
         versions: vec![d, l, b.clone()],
         roots: BTreeMap::from([("novarocks.test".into(), b.identity())]),
-        markers_set: BTreeMap::new(),
-        markers_remove: Default::default(),
     };
     PreparedKeyed {
         intent: KeyedPublicationIntent {
@@ -1304,7 +1300,6 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
             partition_removal: None,
             declaration: declaration.clone(),
             documents,
-            full_refresh_markers: None,
             partition_replace: None,
         },
         declaration,
@@ -2592,4 +2587,105 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         expected.spec_id()
     );
     assert_eq!(live_data_paths(&fixture, &after).await, [path]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyed_fixed_result_conflict_at_write_admission_does_not_dispatch() {
+    use novarocks_failure_types::{
+        FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
+    };
+
+    let fixture = row_lineage_fixture().await;
+    seed_empty_snapshot(&fixture).await;
+    let before = fixture
+        .catalog
+        .load_table(fixture.table.identifier())
+        .await
+        .unwrap();
+    let head = before.metadata().current_snapshot_id();
+    let mut prepared = prepare_keyed_variant(
+        &fixture,
+        ConnectorManagedPublicationTechnique::Incremental,
+        false,
+    )
+    .await;
+    let original = prepared.declaration.clone();
+    let position =
+        crate::commit::write_shared::mv_content_position_base(before.metadata(), "main", head)
+            .unwrap();
+    append_snapshot_for_test(
+        fixture.provider.clone(),
+        before,
+        Vec::new(),
+        "main".into(),
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    fixture
+        .provider
+        .runtime()
+        .control_state()
+        .invalidate_table_cache("db", "t");
+    let winner = fixture
+        .catalog
+        .load_table(fixture.table.identifier())
+        .await
+        .unwrap();
+    assert_ne!(head, winner.metadata().current_snapshot_id());
+    fixture.catalog.clear();
+    let control = write_control(&fixture);
+    use ConnectorManagedPublicationShape::{Data, InsertOnlyChangeStream, RowMutation};
+    use ConnectorManagedPublicationTechnique::{Full, Incremental, MetadataOnly};
+    let declared = || original.expected_base().clone();
+    for (technique, shape, base, fixed, conflict) in [
+        (Incremental, InsertOnlyChangeStream, declared(), true, true),
+        (Incremental, RowMutation, position, true, true),
+        (MetadataOnly, Data, declared(), true, true),
+        (Full, Data, declared(), true, true),
+        // A full overwrite may retry after admission. It has no fixed-head
+        // conflict classification for an unrelated stale admission token.
+        (Full, Data, declared(), false, false),
+        (Incremental, RowMutation, declared(), true, false),
+        (Incremental, Data, declared(), true, false),
+        (
+            Incremental,
+            InsertOnlyChangeStream,
+            ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"invalid-base")).unwrap(),
+            true,
+            false,
+        ),
+    ] {
+        let declaration = ConnectorDocumentPublicationDeclaration::try_new(
+            original.publication_id(),
+            original.admission().clone(),
+            original.target_object_id().clone(),
+            base,
+            technique,
+            original.empty_input(),
+            None,
+            None,
+        )
+        .unwrap();
+        prepared.declaration = if fixed {
+            declaration.with_fixed_result_head(head).unwrap()
+        } else {
+            declaration
+        };
+        let Err(error) = control.begin_write(keyed_begin_shape(&prepared, shape)) else {
+            panic!("stale or malformed publication reached a write session");
+        };
+        assert_eq!(
+            error.failure_fact().reason() == ICEBERG_COMMIT_VALIDATION_CONFLICT,
+            conflict,
+            "{technique:?} {shape:?} fixed={fixed}: {error:?}"
+        );
+        if !conflict {
+            assert_eq!(
+                error.kind(),
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest
+            );
+        }
+        assert!(fixture.catalog.commits().is_empty());
+    }
 }

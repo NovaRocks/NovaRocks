@@ -16,21 +16,18 @@
 // under the License.
 
 use novarocks_connector_api::connector::{
-    ConnectorMarkerKey, ConnectorSlotName, DocumentIdentity, KeyedDocumentReadError,
-    validate_document_token,
+    ConnectorSlotName, DocumentIdentity, KeyedDocumentReadError, validate_document_token,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub(crate) const PREFIX: &str = "novarocks.doc.";
 pub(crate) const V2_PREFIX: &str = "novarocks.doc.v2.";
-pub(crate) const MARKER_PREFIX: &str = "novarocks.doc.v2.mark.";
 pub(crate) const RECORD_PREFIX: &str = "novarocks.doc.v2.record.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DocumentKey {
     Version(DocumentIdentity),
     Slot(ConnectorSlotName),
-    Marker(ConnectorMarkerKey),
     Root(String),
     Record { owner: String, name: String },
 }
@@ -95,16 +92,6 @@ pub(crate) fn parse_key(
                 name: (*name).into(),
             })
         }
-        ("mark", [owner, name, binding]) => {
-            validate(owner)?;
-            validate(name)?;
-            validate(binding)?;
-            DocumentKey::Marker(ConnectorMarkerKey {
-                owner: (*owner).into(),
-                name: (*name).into(),
-                binding: (*binding).into(),
-            })
-        }
         ("root", [owner]) => {
             validate(owner)?;
             DocumentKey::Root((*owner).into())
@@ -130,9 +117,6 @@ pub(crate) fn version_key(identity: DocumentIdentity) -> String {
 }
 pub(crate) fn slot_key(name: &ConnectorSlotName) -> String {
     format!("{V2_PREFIX}slot.{}~{}", name.owner, name.name)
-}
-pub(crate) fn marker_key(key: &ConnectorMarkerKey) -> String {
-    format!("{MARKER_PREFIX}{}~{}~{}", key.owner, key.name, key.binding)
 }
 pub(crate) fn root_key(owner: &str) -> String {
     format!("{V2_PREFIX}root.{owner}")

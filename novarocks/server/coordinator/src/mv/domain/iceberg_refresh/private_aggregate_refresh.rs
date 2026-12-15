@@ -225,7 +225,9 @@ pub(crate) struct PrivateAggregateRefreshRequest {
     pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
     pub(crate) result_baseline: RefreshStateBaseline,
-    pub(crate) force_full: bool,
+    // The visible version can lag behind an already committed complete
+    // state. Only an explicit source computation overrides that proof.
+    pub(crate) force_source: bool,
     pub(crate) ordinary_refresh: bool,
 }
 
@@ -525,7 +527,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.force_full || requires_view_replacement || baseline.from.is_none() {
+    let mut write = if input.force_source || requires_view_replacement || baseline.from.is_none() {
         AggregateStateWrite::Complete
     } else if same_source_endpoints {
         AggregateStateWrite::None

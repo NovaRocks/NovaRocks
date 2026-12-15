@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::keys::{corrupt, marker_key, slot_key, version_key};
+use super::keys::{corrupt, slot_key, version_key};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot,
-    ConnectorSlotName, ConnectorSlotValue, DocumentIdentity,
+    ConnectorDocumentVersion, ConnectorObservedSlot, ConnectorSlotName, ConnectorSlotValue,
+    DocumentIdentity,
 };
 use novarocks_connector_types::ConnectorDocumentFormat;
 use novarocks_connector_types::ConnectorError;
@@ -75,18 +75,6 @@ struct Slot {
     content: String,
     digest: String,
 }
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Marker {
-    v: u8,
-    owner: String,
-    name: String,
-    binding: String,
-    format: Format,
-    content: String,
-    digest: String,
-}
-
 fn json<T: Serialize>(value: &T) -> Result<String, ConnectorError> {
     serde_json::to_string(value).map_err(|e| {
         ConnectorError::new(
@@ -207,42 +195,4 @@ pub(crate) fn decode_slot(
             writer: v.writer,
         },
     ))
-}
-pub(crate) fn encode_marker(
-    key: &ConnectorMarkerKey,
-    value: &ConnectorMarkerValue,
-) -> Result<String, ConnectorError> {
-    key.validate()?;
-    value.validate()?;
-    json(&Marker {
-        v: 2,
-        owner: key.owner.clone(),
-        name: key.name.clone(),
-        binding: key.binding.clone(),
-        format: (&value.format).into(),
-        content: URL_SAFE_NO_PAD.encode(&value.content),
-        digest: value.digest(key).to_hex(),
-    })
-}
-pub(crate) fn decode_marker(
-    key: &str,
-    value: &str,
-) -> Result<(ConnectorMarkerKey, ConnectorMarkerValue), ConnectorError> {
-    let v: Marker = canonical(key, value)?;
-    storage_version(key, v.v)?;
-    let identity = ConnectorMarkerKey {
-        owner: v.owner,
-        name: v.name,
-        binding: v.binding,
-    };
-    identity.validate().map_err(|e| corrupt(key, e))?;
-    let marker = ConnectorMarkerValue {
-        format: v.format.decode().map_err(|e| corrupt(key, e))?,
-        content: content(key, &v.content)?,
-    };
-    marker.validate().map_err(|e| corrupt(key, e))?;
-    if key != marker_key(&identity) || v.digest != marker.digest(&identity).to_hex() {
-        return Err(corrupt(key, "marker identity or digest mismatch"));
-    }
-    Ok((identity, marker))
 }

@@ -32,38 +32,45 @@ const STATE_RECORD: &str = "novarocks.doc.v2.record.novarocks.mv.aggregate-state
 const HEALTHY_TOKEN: &str = "withdrawal-healthy";
 const HEALTHY_PHASE: &str = "aggregate-state-committed";
 
-#[derive(Clone, Copy)]
+const SUMMARY_TOKEN: &str = "omit-original-state-summary";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
-    KeepWindow,
-    CancelWindow,
-    HealthyCancel,
+    Reuse,
+    ForceFull,
+    ScanCost,
+    Healthy,
+    MissingSummary,
 }
 
 impl Case {
     fn label(self) -> &'static str {
         match self {
-            Self::KeepWindow => "missing-unchanged",
-            Self::CancelWindow => "missing-cancelled",
-            Self::HealthyCancel => "healthy-cancelled",
+            Self::Reuse => "reuse",
+            Self::ForceFull => "forced",
+            Self::ScanCost => "cost",
+            Self::Healthy => "healthy",
+            Self::MissingSummary => "no_summary",
         }
     }
-
     fn source(self) -> &'static str {
         match self {
-            Self::KeepWindow => "withdrawal_unchanged_orders",
-            Self::CancelWindow => "withdrawal_cancelled_orders",
-            Self::HealthyCancel => "withdrawal_healthy_orders",
+            Self::Reuse => "reuse_orders",
+            Self::ForceFull => "forced_orders",
+            Self::ScanCost => "cost_orders",
+            Self::Healthy => "healthy_orders",
+            Self::MissingSummary => "no_summary_orders",
         }
     }
-
     fn target(self) -> &'static str {
         match self {
-            Self::KeepWindow => "withdrawal_unchanged_mv",
-            Self::CancelWindow => "withdrawal_cancelled_mv",
-            Self::HealthyCancel => "withdrawal_healthy_mv",
+            Self::Reuse => "reuse_mv",
+            Self::ForceFull => "forced_mv",
+            Self::ScanCost => "cost_mv",
+            Self::Healthy => "healthy_mv",
+            Self::MissingSummary => "no_summary_mv",
         }
     }
-
     fn refresh(self) -> String {
         format!("REFRESH MATERIALIZED VIEW {}", qualified(self.target()))
     }
@@ -81,7 +88,7 @@ impl Case {
 }
 
 pub(super) fn fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
-    [Case::KeepWindow, Case::CancelWindow]
+    [Case::Reuse, Case::ForceFull, Case::ScanCost]
         .into_iter()
         .map(|case| StatementSpec {
             sql: case.refresh(),
@@ -98,6 +105,9 @@ pub(super) fn fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
         .collect()
 }
 
+pub(super) fn summary_grant() -> novarocks_dev_controls::session::DomainGrant {
+    control_plan::omit_state_summary(CATALOG, NS, Case::MissingSummary.target(), SUMMARY_TOKEN)
+}
 pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_dev_controls::session::DomainGrant> {
     let hold = healthy_hold(root);
     fs::create_dir_all(&hold)?;
@@ -105,7 +115,7 @@ pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_dev_controls::sessi
         HEALTHY_TOKEN,
         CATALOG,
         NS,
-        Case::HealthyCancel.target(),
+        Case::Healthy.target(),
         HEALTHY_PHASE,
         HEALTHY_TOKEN,
         &hold,
@@ -130,7 +140,8 @@ struct PreparedCase {
 }
 
 pub(super) struct PreparedCases {
-    missing: [PreparedCase; 2],
+    missing: [PreparedCase; 3],
+    summary: PreparedCase,
     healthy: PreparedCase,
 }
 
@@ -150,7 +161,7 @@ pub(super) fn prepare(
                 conn,
                 rest,
                 proxy,
-                Case::KeepWindow,
+                Case::Reuse,
                 Some(faults.take(0)?),
             )?,
             prepare_case(
@@ -158,11 +169,20 @@ pub(super) fn prepare(
                 conn,
                 rest,
                 proxy,
-                Case::CancelWindow,
+                Case::ForceFull,
                 Some(faults.take(1)?),
             )?,
+            prepare_case(
+                context,
+                conn,
+                rest,
+                proxy,
+                Case::ScanCost,
+                Some(faults.take(2)?),
+            )?,
         ],
-        healthy: prepare_case(context, conn, rest, proxy, Case::HealthyCancel, None)?,
+        summary: prepare_case(context, conn, rest, proxy, Case::MissingSummary, None)?,
+        healthy: prepare_case(context, conn, rest, proxy, Case::Healthy, None)?,
     })
 }
 
@@ -353,11 +373,13 @@ pub(super) fn verify(
     rest: &str,
     proxy: &FixtureControl,
     row_reader: &StorageRowOracle,
+    objects: &novarocks_cluster_harness::s3_write_fault::S3WriteFault,
     cases: PreparedCases,
 ) -> Result<()> {
     for prepared in cases.missing {
-        conn = verify_missing(context, conn, rest, proxy, row_reader, prepared)?;
+        conn = verify_missing(context, conn, rest, proxy, row_reader, objects, prepared)?;
     }
+    verify_missing_summary(context, &mut conn, rest, proxy, cases.summary)?;
     verify_healthy(context, conn, rest, proxy, cases.healthy)
 }
 
@@ -367,6 +389,7 @@ fn verify_missing(
     rest: &str,
     proxy: &FixtureControl,
     row_reader: &StorageRowOracle,
+    objects: &novarocks_cluster_harness::s3_write_fault::S3WriteFault,
     prepared: PreparedCase,
 ) -> Result<SqlSession> {
     let case = prepared.case;
@@ -397,48 +420,8 @@ fn verify_missing(
             && ahead["table-uuid"].as_str() == Some(prepared.state_uuid.as_str())
     );
 
-    let cancellation = matches!(case, Case::CancelWindow);
-    let (to, east_at_to) = if cancellation {
-        (cancel_window(context, &mut conn, rest, case, w9)?, (2, 30))
-    } else {
-        (w9, (3, 60))
-    };
-    let mut successor = restart_with_empty_store(context, conn)?;
-    let b_before = observation(proxy, &prepared)?;
-    let prior_log = context.handle().fe_server_info_log()?;
-    let (refusal, successor_pages) = observe_refresh(&mut successor, &statement);
-    let b_after = observation(proxy, &prepared)?;
-    let b_requests = proxy.request_observations()?;
-    let prefix = read_prefix(context, &prior_log, prepared.s8, prepared.t5, t6, false);
-    write_json(
-        &prepared.artifact,
-        "03-b-leading-withdrawal-failure.json",
-        &json!({
-            "client_receipts":successor_pages, "prefix":prefix.as_ref().ok(),
-            "prefix_diagnostic":prefix.as_ref().err().map(ToString::to_string),
-            "from":w9,"to":to,"requests":&b_requests[b_before.requests..],
-            "mutations_before":b_before.receipt(),"mutations_after":b_after.receipt(),
-            "result":load_metadata(context, rest, NS, &prepared.storage)?,
-            "state":load_metadata(context, rest, NS, &prepared.state)?,
-        }),
-    )?;
-    require_insufficiency(refusal, "the leading state window")?;
-    prefix?;
-    b_before.require(b_after, 0, 0)?;
-    require_no_markers(&b_requests[b_before.requests..], &prepared)?;
-    ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
-            && ahead == load_metadata(context, rest, NS, &prepared.state)?
-    );
-    ensure!(
-        to != prepared.old_source,
-        "the published source endpoint must be stale"
-    );
     let storage = CapturedStorage::capture(context, rest, case.target())?;
-    ensure!(
-        storage.name == prepared.storage,
-        "the public view no longer points to the original S"
-    );
+    ensure!(storage.name == prepared.storage);
     storage.assert_aggregate_rows(
         context,
         row_reader,
@@ -447,24 +430,11 @@ fn verify_missing(
         &[("west", HISTORY_ROWS, history_total())],
         case.label(),
     )?;
-    compare_visible(
-        context,
-        &mut successor,
-        case,
-        to,
-        Some(east_at_to),
-        Some(east_at_to),
-    )?;
-    if cancellation {
-        verify_full_successor(
-            context,
-            &mut successor,
-            rest,
-            proxy,
-            &prepared,
-            &ahead,
-            (w9, to),
-        )?;
+    let mut successor = restart_with_empty_store(context, conn)?;
+    let cost = case == Case::ScanCost;
+    let complete = case != Case::Reuse;
+    let endpoint = if cost {
+        let to = cancel_window(context, &mut successor, rest, case, w9)?;
         let source = load_metadata(context, rest, NS, case.source())?;
         ensure!(window_snapshot(&source)? == to);
         let update = query(
@@ -501,154 +471,178 @@ fn verify_missing(
                     }),
             "bulk UPDATE did not publish the direct source child for every west row: {update:?}"
         );
-        verify_full_replay(
-            context,
-            &mut successor,
-            rest,
-            proxy,
-            &prepared,
-            FullReplaceProbe {
-                ahead: &ahead,
-                endpoints: (w9, updated_to),
-                selection: FullReplaceSelection::ScanCost,
-            },
-        )?;
+
+        updated_to
+    } else {
+        w9
+    };
+    if case == Case::ForceFull {
+        successor.execute(format!(
+            "SET SESSION {CATALOG}.incremental_refresh_enabled=false"
+        ))?;
+    }
+    ensure!(
+        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
+            && ahead == load_metadata(context, rest, NS, &prepared.state)?
+    );
+    let before = observation(proxy, &prepared)?;
+    let lines = mv_text_lines(&successor.execute(format!("EXPLAIN {statement}"))?)?;
+    let chosen = if complete { "Complete" } else { "None" };
+    ensure!(
+        lines
+            .iter()
+            .any(|(line,)| line == &format!("Aggregate state write: {chosen}"))
+            && lines
+                .iter()
+                .any(|(line,)| line == "Aggregate result publication: Replace"),
+        "unexpected plan: {lines:?}"
+    );
+    if cost {
+        let delta = explained_scan_bytes(&lines, "Aggregate incremental scan bytes: ");
+        let full = explained_scan_bytes(&lines, "Aggregate complete scan bytes: ");
+        ensure!(
+            delta.zip(full).is_some_and(|(d, f)| d > f),
+            "missing cost crossover: {lines:?}"
+        );
+    }
+    before.require(observation(proxy, &prepared)?, 0, 0)?;
+    let io_offset = objects.events().len();
+    let (terminal, receipts) = observe_refresh(&mut successor, &statement);
+    let terminal = terminal?;
+    crate::actors::sql::expect_update_count(&terminal, 2)?;
+    let after = observation(proxy, &prepared)?;
+    before.require(after, usize::from(complete), 1)?;
+    let requests = proxy.request_observations()?;
+    let trace = &requests[before.requests..];
+    require_no_markers(trace, &prepared)?;
+    let result = load_metadata(context, rest, NS, &prepared.storage)?;
+    let state = load_metadata(context, rest, NS, &prepared.state)?;
+    let source = load_metadata(context, rest, NS, case.source())?;
+    let events = objects.events();
+    let io = &events[io_offset..];
+    use novarocks_cluster_harness::s3_write_fault::S3Operation;
+    let source_reads = private_aggregate::data_requests(io, &source, S3Operation::Get)?;
+    let state_reads = private_aggregate::data_requests(io, &state, S3Operation::Get)?;
+    let t = window_snapshot(&state)?;
+    ensure!(source_reads.is_empty() != complete && !state_reads.is_empty());
+    ensure!(
+        state["table-uuid"] == prepared.old_t["table-uuid"]
+            && result["table-uuid"] == prepared.old_s["table-uuid"]
+    );
+    if complete {
+        ensure!(t != t6 && private_aggregate::state_update(&state, t)? == [2]);
+    } else {
+        ensure!(ahead == state);
+    }
+    let s = window_snapshot(&result)?;
+    private_aggregate_concurrent::verify_result_topology(
+        &result,
+        prepared.s8,
+        s,
+        private_aggregate_concurrent::ResultPublicationShape::Full,
+    )?;
+    ensure!(publication_points(summary(&result, s)?)? == (t, endpoint));
+    let east = if cost { (2, 30) } else { (3, 60) };
+    let west = history_total() + if cost { HISTORY_ROWS } else { 0 };
+    storage.assert_aggregate_rows(
+        context,
+        row_reader,
+        &result,
+        "orders",
+        &[("east", east.0, east.1), ("west", HISTORY_ROWS, west)],
+        &format!("{}-published", case.label()),
+    )?;
+    successor.execute("SET SESSION novarocks_enable_materialized_view_rewrite=false")?;
+    let oracle=successor.execute(format!("SELECT region,COUNT(*),SUM(amount) FROM {} FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region",qualified(case.source())))?;
+    let mut expected = expected_bag(Some(east));
+    expected[1][2] = TrinoValue::Integer(west);
+    ensure!(oracle.rows == expected);
+    write_json(
+        &prepared.artifact,
+        "03-successor.json",
+        &json!({"plan":lines,"requests":trace,"receipts":receipts,"state":state,"result":result,"io":io}),
+    )?;
+    require_no_change_refresh(context, &mut successor, &statement)?;
+    after.require(observation(proxy, &prepared)?, 0, 0)?;
+    if case == Case::ForceFull {
+        successor.execute(format!(
+            "RESET SESSION {CATALOG}.incremental_refresh_enabled"
+        ))?;
     }
     clean_case(context, &mut successor, rest, &prepared)?;
     Ok(successor)
 }
 
-fn verify_full_successor(
+fn verify_missing_summary(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     rest: &str,
     proxy: &FixtureControl,
-    prepared: &PreparedCase,
-    ahead: &Value,
-    endpoints: (i64, i64),
+    prepared: PreparedCase,
 ) -> Result<()> {
-    conn.execute(format!(
-        "SET SESSION {CATALOG}.incremental_refresh_enabled = false"
-    ))?;
-    let outcome = verify_full_replay(
-        context,
-        conn,
-        rest,
-        proxy,
-        prepared,
-        FullReplaceProbe {
-            ahead,
-            endpoints,
-            selection: FullReplaceSelection::SessionPreference,
-        },
-    );
-    let reset = conn
-        .execute(format!(
-            "RESET SESSION {CATALOG}.incremental_refresh_enabled"
-        ))
-        .map(|_| ())
-        .map_err(anyhow::Error::from);
-    control_plan::with_cleanup(outcome, reset)
-}
-
-#[derive(Clone, Copy)]
-enum FullReplaceSelection {
-    SessionPreference,
-    ScanCost,
-}
-
-struct FullReplaceProbe<'a> {
-    ahead: &'a Value,
-    endpoints: (i64, i64),
-    selection: FullReplaceSelection,
-}
-
-fn verify_full_replay(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    rest: &str,
-    proxy: &FixtureControl,
-    prepared: &PreparedCase,
-    probe: FullReplaceProbe<'_>,
-) -> Result<()> {
-    let case = prepared.case;
-    let statement = case.refresh();
-    let (from, to) = probe.endpoints;
-    let (plan_artifact, refusal_artifact) = match probe.selection {
-        FullReplaceSelection::SessionPreference => {
-            ("04-full-plan.json", "05-full-prefix-refusal.json")
-        }
-        FullReplaceSelection::ScanCost => {
-            ("07-cost-full-plan.json", "08-cost-full-prefix-refusal.json")
-        }
-    };
-    let plan_before = observation(proxy, prepared)?;
-    let explanation = query(
-        context,
-        conn,
-        &format!("EXPLAIN {statement}"),
-        "observe the planned full state technique with the original replayable prefix",
-    )?;
-    let lines = mv_text_lines(&explanation)?;
-    let plan_after = observation(proxy, prepared)?;
-    let delta_bytes = explained_scan_bytes(&lines, "Aggregate incremental scan bytes: ");
-    let complete_bytes = explained_scan_bytes(&lines, "Aggregate complete scan bytes: ");
-    write_json(
-        &prepared.artifact,
-        plan_artifact,
-        &json!({
-            "lines":lines,"from":from,"to":to,"pages":explanation.pages,
-            "incremental_scan_bytes":delta_bytes,"complete_scan_bytes":complete_bytes,
-            "mutations_before":plan_before.receipt(),"mutations_after":plan_after.receipt(),
-        }),
-    )?;
-    plan_before.require(plan_after, 0, 0)?;
+    let endpoint = append_window(context, conn, rest, &prepared)?;
+    let sql = prepared.case.refresh();
+    let before = observation(proxy, &prepared)?;
+    let plan = mv_text_lines(&conn.execute(format!("EXPLAIN {sql}"))?)?;
     ensure!(
-        lines
-            .iter()
-            .any(|(line,)| line == "MV refresh: FullReplace"),
-        "the ordinary REFRESH did not acquire a complete state plan: {lines:?}"
+        plan.iter()
+            .any(|(line,)| line == "Aggregate state write: Incremental")
     );
-    if matches!(probe.selection, FullReplaceSelection::ScanCost) {
-        ensure!(
-            delta_bytes
-                .zip(complete_bytes)
-                .is_some_and(|(delta, complete)| delta > complete),
-            "the default strategy did not prove a more expensive incremental scan: {lines:?}"
-        );
-    }
-    let before = observation(proxy, prepared)?;
-    let prior_log = context.handle().fe_server_info_log()?;
-    let (terminal, receipts) = observe_refresh(conn, &statement);
-    let after = observation(proxy, prepared)?;
-    let prefix = read_prefix(
-        context,
-        &prior_log,
-        prepared.s8,
-        prepared.t5,
-        window_snapshot(probe.ahead)?,
-        false,
+    let (terminal, pages) = observe_refresh(conn, &sql);
+    let failure = terminal.expect_err("missing T withdrawal summary must fail");
+    let error = mv_public_error(&failure)?;
+    ensure!(
+        error
+            .message
+            .contains("Aggregate MV computation lacks withdrawal verification for the state table"),
+        "unexpected failure: {error:?}"
     );
+    let marker = format!(
+        "{} catalog={CATALOG} namespace={NS} mv={} token={SUMMARY_TOKEN}",
+        novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED,
+        prepared.case.target()
+    );
+    ensure!(
+        context
+            .handle()
+            .fe_log_contents()?
+            .matches(marker.as_str())
+            .count()
+            == 1
+    );
+    before.require(observation(proxy, &prepared)?, 0, 0)?;
     let requests = proxy.request_observations()?;
-    let result = load_metadata(context, rest, NS, &prepared.storage)?;
-    let state = load_metadata(context, rest, NS, &prepared.state)?;
+    let trace = &requests[before.requests..];
+    for table in [&prepared.state, &prepared.storage] {
+        ensure!(trace.iter().all(|e|!matches!(&e.event,CatalogRequestEvent::Received{method,path,..} if method=="POST" && path.ends_with(&format!("/namespaces/{NS}/tables/{table}")))));
+    }
+    ensure!(
+        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
+            && prepared.old_t == load_metadata(context, rest, NS, &prepared.state)?
+    );
     write_json(
         &prepared.artifact,
-        refusal_artifact,
-        &json!({
-            "client_receipts":receipts, "prefix":prefix.as_ref().ok(),
-            "prefix_diagnostic":prefix.as_ref().err().map(ToString::to_string),
-            "from":from,"to":to,"requests":&requests[before.requests..],
-            "mutations_before":before.receipt(),"mutations_after":after.receipt(),
-            "state":state,"result":result,
-        }),
+        "02-omitted-summary.json",
+        &json!({"marker":marker,"plan":plan,"terminal":pages,"requests":trace}),
     )?;
-    require_insufficiency(terminal, "the leading state window")?;
-    prefix?;
-    before.require(after, 0, 0)?;
-    require_no_markers(&requests[before.requests..], prepared)?;
-    ensure!(prepared.old_s == result && *probe.ahead == state);
-    Ok(())
+    conn.execute(&sql)?;
+    before.require(observation(proxy, &prepared)?, 1, 1)?;
+    let state = load_metadata(context, rest, NS, &prepared.state)?;
+    require_incremental_child(&state, prepared.t5)?;
+    let result = load_metadata(context, rest, NS, &prepared.storage)?;
+    ensure!(
+        publication_points(summary(&result, window_snapshot(&result)?)?)?
+            == (window_snapshot(&state)?, endpoint)
+    );
+    compare_visible(
+        context,
+        conn,
+        prepared.case,
+        endpoint,
+        Some((3, 60)),
+        Some((3, 60)),
+    )?;
+    clean_case(context, conn, rest, &prepared)
 }
 
 fn explained_scan_bytes(lines: &[(String,)], prefix: &str) -> Option<u128> {
@@ -708,24 +702,28 @@ fn verify_healthy(
     restart_coordinator(context, "start healthy B with an empty StateStore")?;
     let mut successor = connect(context)?;
     let b_before = observation(proxy, &prepared)?;
-    let info = context.handle().fe_server_info_log()?;
     let terminal = query(
         context,
         &mut successor,
         &case.refresh(),
-        "apply the cancellation after verifying the healthy prefix",
+        "replace S from the exact T after cancellation",
     )?;
     let b_after = observation(proxy, &prepared)?;
     let state = load_metadata(context, rest, NS, &prepared.state)?;
     let result = load_metadata(context, rest, NS, &prepared.storage)?;
-    let prefix = read_prefix(context, &info, prepared.s8, prepared.t5, t6, true)?;
+    private_aggregate_concurrent::verify_result_topology(
+        &result,
+        prepared.s8,
+        window_snapshot(&result)?,
+        private_aggregate_concurrent::ResultPublicationShape::Full,
+    )?;
     let requests = proxy.request_observations()?;
     write_json(
         &prepared.artifact,
         "02-healthy-replay.json",
         &json!({
             "source_enters":w9,"source_cancels":to,"a_committed_t":ahead,"final_t":state,"final_s":result,
-            "b_prefix":prefix,"terminal_pages":terminal.pages,"update_count":terminal.update_count,
+            "terminal_pages":terminal.pages,"update_count":terminal.update_count,
             "a_mutations_before":a_before.receipt(),"a_mutations_after":a_after.receipt(),
             "b_mutations_before":b_before.receipt(),"b_mutations_after":b_after.receipt(),
             "a_requests":&requests[a_before.requests..a_after.requests],"b_requests":&requests[b_before.requests..],
@@ -799,11 +797,10 @@ fn require_no_markers(trace: &[CatalogRequestObservation], prepared: &PreparedCa
             && (path.ends_with(&result_path) || path.ends_with(&state_path))
         {
             ensure!(
-                !commit.kinds.contains(&RetainedMvCommit::PendingMarker)
-                    && commit
-                        .set_marker_keys
-                        .iter()
-                        .all(|key| !key.contains("~pending~") && !key.contains("~invalid~")),
+                commit
+                    .set_marker_keys
+                    .iter()
+                    .all(|key| !key.contains("~pending~") && !key.contains("~invalid~")),
                 "private aggregate recovery issued an old Pending or Invalid mutation: {request:?}"
             );
         }
@@ -925,44 +922,6 @@ fn require_insufficiency(
         "unexpected original withdrawal refusal: {error:?}"
     );
     Ok(())
-}
-
-fn read_prefix(
-    context: &mut ScenarioContext,
-    before: &str,
-    s: i64,
-    from: i64,
-    to: i64,
-    healthy: bool,
-) -> Result<String> {
-    let after = context.handle().fe_server_info_log()?;
-    let delta = after
-        .strip_prefix(before)
-        .context("B FE log changed during withdrawal verification")?;
-    let (s, from, to) = (s.to_string(), from.to_string(), to.to_string());
-    let matches = delta
-        .lines()
-        .filter(|line| {
-            line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
-                && strict_replay_marker_field(line, "result_snapshot") == Some(s.as_str())
-                && strict_replay_marker_field(line, "state_from") == Some(from.as_str())
-                && strict_replay_marker_field(line, "state_to") == Some(to.as_str())
-        })
-        .collect::<Vec<_>>();
-    let [proof] = matches.as_slice() else {
-        bail!(
-            "expected exactly one prefix receipt against S and the leading T window: {matches:?}"
-        );
-    };
-    ensure!(
-        strict_replay_marker_field(proof, "requested") == Some("1")
-            && strict_replay_marker_field(proof, "matched")
-                == Some(if healthy { "1" } else { "0" })
-            && strict_replay_marker_field(proof, "insufficient_keys")
-                == Some(if healthy { "0" } else { "1" }),
-        "the leading-window proof has different counts: {proof}"
-    );
-    Ok((*proof).to_owned())
 }
 
 fn compare_visible(

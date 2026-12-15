@@ -16,6 +16,7 @@
 
 """Inspect a public Iceberg view and its exact storage publication over REST."""
 
+import base64
 import json
 from pathlib import Path
 import sys
@@ -169,8 +170,69 @@ def verify_property_rejection(uri, namespace, phase):
         path.unlink()
 
 
+def compare_publication(stage, uri, namespace, name, directory):
+    """Observe isolated published V/S and, for an aggregate, its single T."""
+    def receipt(kind, target):
+        response = read_json(uri, "v1", "namespaces", namespace, kind, target)
+        return {key: response[key] for key in ("metadata-location", "metadata")}
+
+    view = receipt("views", name)
+    v = view["metadata"]
+    version = member(v["versions"], "version-id", v["current-version-id"])
+    pointer = version["storage-table"]
+    assert pointer["namespace"] == [namespace] and not pointer.get("catalog")
+    storage = receipt("tables", pointer["name"])
+    s = storage["metadata"]
+    head = member(s["snapshots"], "snapshot-id", s["current-snapshot-id"])
+    assert head["snapshot-id"] == s["refs"]["main"]["snapshot-id"]
+    assert head["summary"][PUBLICATION] and head["summary"]["refresh-state"]
+    current = {"view": view, "storage": storage}
+    listing = read_json(uri, "v1", "namespaces", namespace, "tables")
+    assert not listing.get("next-page-token")
+    states = [item["name"] for item in listing["identifiers"]
+              if item["name"].startswith("__novarocks_mv_state_")]
+    version, root, encoded = head["summary"][PUBLICATION].split(".")
+    assert version == "2" and root == s["properties"]["novarocks.doc.v2.root.novarocks.mv"]
+    payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    if payload[0] == 4:
+        assert len(payload) == 33
+        state, = states
+        current["state"] = receipt("tables", state)
+        t = current["state"]["metadata"]
+        state_snapshot = int.from_bytes(payload[17:25], "big", signed=True)
+        assert state_snapshot == t["current-snapshot-id"] == t["refs"]["main"]["snapshot-id"]
+    else:
+        assert payload[0] == 3 and len(payload) == 25 and not states
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / f"{stage}.json").open("x", encoding="utf-8") as stream:
+        json.dump(current, stream, sort_keys=True, indent=2)
+    if stage == "capture":
+        return
+    before = json.loads((directory / "capture.json").read_text(encoding="utf-8"))
+    if stage == "unchanged":
+        assert current == before, "A read, rejection or no-op changed the published target"
+        return
+    assert stage == "replace"
+    assert before["view"] == view
+    old = before["storage"]["metadata"]
+    assert s["table-uuid"] == old["table-uuid"]
+    delete = member(s["snapshots"], "snapshot-id", head["parent-snapshot-id"])
+    assert head["summary"]["operation"] == "append" and delete["summary"]["operation"] == "delete"
+    assert delete["parent-snapshot-id"] == old["current-snapshot-id"]
+    if "state" in before:
+        old_state = before["state"]["metadata"]
+        new_state = current["state"]["metadata"]
+        assert new_state["table-uuid"] == old_state["table-uuid"]
+        assert new_state["current-snapshot-id"] != old_state["current-snapshot-id"]
+
+
 def main():
     stage, *args = sys.argv[1:]
+    if stage in ("capture", "unchanged", "replace"):
+        compare_publication(stage, *args)
+        print(f"MV_PUBLICATION_{stage.upper()}")
+        return
     if stage == "property-rejection":
         verify_property_rejection(*args)
         print("MV_OBJECTS_VERIFIED")

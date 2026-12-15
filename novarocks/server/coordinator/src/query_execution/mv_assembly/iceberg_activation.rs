@@ -207,6 +207,12 @@ fn prepare_first_refresh_document_write_request(
     let declaration =
         document_publication_declaration(prepared.publication_intent(), base.clone(), empty_input)
             .map_err(invalid_activation)?;
+    let declaration = if prepared.replaces_partitions() {
+        declaration
+            .with_fixed_result_head(prepared.publication_intent().expected_target_snapshot_id())?
+    } else {
+        declaration
+    };
     // The publication document cannot exist yet: it describes inputs and an
     // output this write has not produced. The declaration is the authority the
     // one later bind is checked against.
@@ -595,6 +601,15 @@ pub(crate) fn document_publication_declaration(
         publication.storage_projection_digest(),
     )
     .map_err(|error| format!("build the MV document publication declaration: {error}"))?;
+    let declaration = if technique != ConnectorManagedPublicationTechnique::Full
+        || publication.partition_spec_replacement().is_some()
+    {
+        declaration
+            .with_fixed_result_head(publication.expected_target_snapshot_id())
+            .map_err(|error| format!("bind the fixed MV result head: {error}"))?
+    } else {
+        declaration
+    };
     let declaration = if let Some(binding) = publication.expected_root() {
         declaration
             .with_expected_root(

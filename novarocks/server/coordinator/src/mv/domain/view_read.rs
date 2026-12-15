@@ -37,10 +37,7 @@ use novarocks_sql::planning::{catalog::ResolvedAnalyzerTable, mv::SqlMvCreatePer
 use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTableBindingStore};
 use crate::catalog_application::query_catalog::{
     CatalogResolutionError,
-    relation::{
-        ConnectorQueryViewMaterialization, NamedViewStorage, StorageRead,
-        observe_public_view_storage_for_operation,
-    },
+    relation::{ConnectorQueryViewMaterialization, NamedViewStorage, observe_public_view_storage},
 };
 use crate::mv::domain::application::MvApplicationError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
@@ -64,7 +61,6 @@ pub(crate) struct MvHistoricalRead {
 pub(crate) struct MvObservedStorageForRead {
     original: ConnectorTableMetadata,
     documents: KeyedDocumentView,
-    current_error: Option<SqlCompileError>,
     complete_original: Arc<OnceCell<Result<ConnectorTableMetadata, SqlCompileError>>>,
 }
 
@@ -219,15 +215,9 @@ async fn observe_original_storage(
         return Ok(None);
     };
     let planning = &view.planning_pin;
-    let (observation, current_error) = observe_public_view_storage_for_operation(
-        planning,
-        public,
-        context.clone(),
-        io,
-        StorageRead::AllowHistorical,
-    )
-    .await
-    .map_err(document_error)?;
+    let observation = observe_public_view_storage(planning, public, context.clone(), io)
+        .await
+        .map_err(document_error)?;
     let NamedViewStorage::Managed {
         original,
         documents,
@@ -238,7 +228,6 @@ async fn observe_original_storage(
     Ok(Some(MvObservedStorageForRead {
         original: *original,
         documents: *documents,
-        current_error: current_error.map(document_error),
         complete_original: Arc::new(OnceCell::new()),
     }))
 }
@@ -255,14 +244,8 @@ fn project_storage_candidate(
     let MvObservedStorageForRead {
         original,
         documents,
-        current_error,
         ..
     } = pinned;
-    if expected.is_none()
-        && let Some(current_error) = current_error
-    {
-        return Err(current_error);
-    }
     let planning = &view.planning_pin;
     let catalog = planning
         .binding()

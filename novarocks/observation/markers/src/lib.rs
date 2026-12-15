@@ -163,6 +163,7 @@ marker_registry! {
     MV_AGGREGATE_SCOPE_RESOLVED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_RESOLVED", MaterializedView, Unconditional, ["execution_id", "task", "channel", "present"]),
     MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED", MaterializedView, Unconditional, ["execution_id", "fragment_id", "plan_node_id"]),
     MV_SCAN_PRUNING_COVERAGE => ("NOVAROCKS_MV_SCAN_PRUNING_COVERAGE", MaterializedView, Unconditional, ["execution_id", "scan", "basis", "files", "identity_digest"]),
+    MV_AGGREGATE_STATE_SUMMARY_OMITTED => ("NOVAROCKS_MV_AGGREGATE_STATE_SUMMARY_OMITTED", MaterializedView, FaultInjection, ["catalog", "namespace", "mv", "token"]),
     MV_CONTENT_TARGET_ENUMERATION_CLOSED => ("NOVAROCKS_MV_CONTENT_TARGET_ENUMERATION_CLOSED", MaterializedView, FaultInjection, ["execution_id", "scan", "token"]),
     MV_CONTENT_APPLY_INSERT_DROPPED => ("NOVAROCKS_MV_CONTENT_APPLY_INSERT_DROPPED", MaterializedView, FaultInjection, ["execution_id", "driver_id", "task_key", "token"]),
     MV_DOCUMENT_EXPIRY_PLANNED => ("NOVAROCKS_MV_DOCUMENT_EXPIRY_PLANNED", MaterializedView, FaultInjection, ["token"]),
