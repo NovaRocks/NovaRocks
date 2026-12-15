@@ -294,7 +294,9 @@ SQL client
   MV 的 CREATE、DROP、普通 ALTER、Refresh/Repartition 与 EXPLAIN 分别走原 Root 的
   控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、readiness 与 Provider activation。
   `novarocks/maintenance/mv/src/service.rs` 的 `MvProductOperations` 保业务闸门，
-  `novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
+  `novarocks/maintenance/mv/src/activity.rs` 按原在途语句保护私有表清理。
+  `process_runtime.rs` 与 `readiness.rs` 按目标管理投影失效、有序重读和安装。
+  同 FE 上的操作也按湖上条件竞争，原请求效果与写后重读分别结算。
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
 - `novarocks/scalar/types/src/canonical_fact.rs` 提供版本化事实的规范编码；
@@ -305,20 +307,17 @@ SQL client
   核对 B 对 D/L/M 的完整引用，历史 P 使用自己的 B 解码源水位。见
   [ADR-0267](docs/adr/ADR-0267-mv-publishes-bound-source-and-storage-facts.md)。
 
-- `novarocks/maintenance/mv/src/persistence/{resolution.rs,keyed_documents.rs}` 从 S 的当前快照记录、
-  表属性标记与 Provider 的初始发布事实解析适用的 P。改写、刷新和 EXPLAIN 读取同一资格。
-  `novarocks/server/coordinator/src/mv/domain/refresh/{strategy.rs,decision.rs,recovery.rs}`
-  分别拥有策略、完整覆盖与删除核验决定、按 Pending 指向的旧 P/B 和冻结预算进行的严格恢复。
-  Iceberg 的 `commit/mv_dispatch.rs` 及 `commit/retirement.rs` 核对当轮标记键、固定 main 与退役载体。
-  状态观察、外部效果结论和原清理各自取证。见
-  [ADR-0278](docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)。
+- `novarocks/maintenance/mv/src/persistence/{resolution.rs,keyed_documents.rs}` 解析 S 的适用发布。
+  只沿等价整理追溯 P 与标准记录，按原 B 解释历史。点名读取、改写、刷新和 EXPLAIN 共用资格。
+  `novarocks/server/coordinator/src/mv/domain/refresh/{strategy.rs,decision.rs}` 负责选型与本句撤回核验。
+  规划估算不改变执行限额。Iceberg 的 `commit/write_stack/control.rs` 在准入时分类固定头冲突，
+  `commit/mv_dispatch.rs` 保留原派发和完整覆盖的阶段证据。
 
 - `novarocks/maintenance/mv/src/aggregate_refresh.rs`、
-  `novarocks/server/coordinator/src/query/mv_action/step/{aggregate,aggregate_prefix}.rs` 与
-  `novarocks/connector/iceberg/src/document_storage/keyed/aggregate_state.rs` 分别拥有聚合 MV 的
-  接续决定、原语句内私有 T 写入与前段核验、以及 Provider 对 T 的准确快照证据。可见 S 的
-  发布只消费原请求确证的 T 快照。前段核验的 P/B、S/T 身份及窗口随同一 Root 保留。
-  见 [ADR-0290](docs/adr/ADR-0290-aggregate-mv-state-precedes-result-publication.md)。
+  `novarocks/server/coordinator/src/query/mv_action/step/aggregate.rs` 与
+  `novarocks/connector/iceberg/src/document_storage/keyed/aggregate_state.rs` 分别负责聚合刷新决策、
+  原语句内私有 T 写入与核实、T 的实际快照和等价证据。已对齐时从实际 T 头计算差量，
+  T 领先或无法证明对齐时从本句确证的 T 完整覆盖 S。见 [ADR-0330](docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)。
 
 - `novarocks/server/coordinator/src/catalog_application/statement.rs`
   Catalog, database and table DDL against the projected catalog.

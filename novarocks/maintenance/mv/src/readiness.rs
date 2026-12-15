@@ -410,6 +410,7 @@ impl MvKeyedReadinessExecution {
         .await
     }
 
+    // Design: ADR-0330 (docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
     async fn install_observation(
         &self,
         operation_id: Uuid,

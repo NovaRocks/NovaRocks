@@ -4,20 +4,24 @@
 单次刷新只更新点名对象。下游读到的是上游已可服务的发布。基表有更新时，上游需先完成自身刷新。
 
 在 Trino 客户端读取最后一页确认命令结算。使用临时 FE 时，之后发送正常关闭信号并等进程实际退出。
-发布响应丢失时以 catalog 的提交证据判断结果。普通刷新按原窗口严格核验，遇到可处理的既有 Invalid 或 Pending 时可显式重建。
+已新鲜的 MV 返回 0。需要计算时，关闭增量会从源重新计算。没有快照的源和具有真实快照的零行源是两种输入。
+后者可以首次发布空结果。前者在单源投影启用增量时可跳过，完整刷新要求当前快照。
 
 ```sql
 REFRESH MATERIALIZED VIEW ice_rest.analytics.orders_mv;
 
-SELECT target_uuid, data_eligibility, unsettled_effects
+SELECT target_uuid, data_eligibility
 FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'analytics' AND name = 'orders_mv';
-
-ALTER MATERIALIZED VIEW ice_rest.analytics.orders_mv EXECUTE rebuild;
 ```
 
-`data_eligibility` 来自实际湖上对象。`unsettled_effects` 只计当前 FE 已观察的本对象未决操作。
-NULL 表示本 FE 缺相应观察。跨部署核对数据资格、原 P 与标记并检查远端提交效果。
+`data_eligibility` 描述实际湖上对象的数据资格。核实某次提交还须比对原请求、对象 UUID、父快照与该次发布记录。
+同一 FE 上的刷新和 DDL 也能并发。固定基准已推进时，先核实胜者，再按当前对象决定是否再次刷新。
+结果未知时要保留原请求和文件，核对 catalog 的实际效果。后续 REFRESH 独立读取当前状态，不能据此推断上次请求的成败。
+
+聚合刷新先提交私有状态表 T，再发布结果表 S。只提交 T 时，下一次普通刷新可从已核实的 T 完整发布 S。
+撤回核验失败时先检查输入和目标内容。现行发布对损坏或必要的 T 已丢失时，保存定义与对象身份，核实在途操作已结束，
+执行 `DROP MATERIALIZED VIEW` 后按定义重新创建并刷新。按准确归属清理遗留的私有表，切勿接管同名异主对象。
 
 ## 空 Store 与配置迁移
 
@@ -27,10 +31,11 @@ NULL 表示本 FE 缺相应观察。跨部署核对数据资格、原 P 与标�
 
 ## 旧对象与名字重用
 
-升级到标准发布格式前，保存需要重建的 MV 定义和原对象身份，暂停向旧 FE 提交 MV 创建、刷新和修改，并等在途语句全部退出。用旧版本删除全部旧 MV，再查询 `system.runtime.materialized_view_storage_orphans` 并清理经核实的旧私有表。随后停止旧 FE、部署新版并按需重建和刷新。
+升级到语句内核验版本前，保存需要重建的 MV 定义和原对象身份，暂停向旧 FE 提交 MV 创建、刷新和修改，并等在途语句全部退出。用旧版本删除全部旧 MV，再查询 `system.runtime.materialized_view_storage_orphans` 并清理经核实的旧私有表。随后停止旧 FE、部署新版并按需重建和刷新。新版不迁移旧格式，不能依赖新版删除旧对象。
 Iceberg REST 按名执行 DROP。已经发出但首次迟到的 DROP 可能删除之后创建的同名对象。
 需要保留后继对象时，先取得原请求实际收束的证据，再重用公开名字。
 
+- [ADR-0330 刷新核验与条件发布](../../adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
 - [湖上对象与条件发布](../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
 - [FE/BE 分布式部署](distributed.md)
 - [可替换 FE 与 drain](disposable-frontend.md)

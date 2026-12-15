@@ -1700,6 +1700,7 @@ fn publication_facts_from_interpreted(
     })
 }
 
+// Design: ADR-0330 (docs/adr/ADR-0330-verify-materialized-view-refreshes-within-the-statement.md)
 fn verify_original_publication(
     published: &MvRefreshPublicationFinalizationFacts,
     observation: Option<&novarocks_connector_api::connector::KeyedWriteObservation>,

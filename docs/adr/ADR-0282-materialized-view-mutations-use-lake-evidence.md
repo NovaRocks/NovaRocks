@@ -5,6 +5,10 @@ domain: [frontend-mv, table-maintenance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0330
+    scope: "Pending-based recovery and exclusive coordination. Named lake observations, original request evidence and conditional commits remain in force."
+    link: "ADR-0330-verify-materialized-view-refreshes-within-the-statement.md"
 partially-supersedes:
   - id: ADR-0268
     scope: "Persistent management admission and cross-process writer recovery for Iceberg materialized views."

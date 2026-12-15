@@ -1,3 +1,17 @@
+---
+id: ADR-0290
+title: "Aggregate MV state precedes result publication"
+domain: [frontend-mv]
+status: active
+supersedes: []
+superseded-by: null
+partially-superseded-by:
+  - id: ADR-0330
+    scope: "Leading-window deltas, prefix verification and explicit rebuild. Private layouts and state-before-result publication remain in force."
+    link: "ADR-0330-verify-materialized-view-refreshes-within-the-statement.md"
+date: 2026-11-30
+---
+
 # ADR-0290 聚合 MV 先提交私有状态，再发布可见结果
 
 UEA-7B4 于 2026-11-30 接受此决策，承接 [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) 和 [ADR-0282](ADR-0282-materialized-view-mutations-use-lake-evidence.md)。

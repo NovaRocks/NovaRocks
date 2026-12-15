@@ -74,7 +74,7 @@ HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case �
 
 每次 FE/BE launch/restart 在 spawn 前读真实产物自报，保存原双流、实际退出和角色映射；会话绑定实际 Process 与准确 statement/动作目标。自报的 profile 声明、binary cfg、package 局部事实及 null/unknown 分列，明确不作发布认证。缺授权、错误产物、原期限到期和实际资源/进程清理失败都保留原始失败，不能用未命中注入的正常结果代替通过。
 
-LNP-3A/LNP-3D 与 `mv-storage-contract` 保留原 SQL、`.result` 和独立文档图，旧 CALL/directive 禁止扩展。当前 whole-family wipe 必须是显式 FE launch/family 授权、一次认领、隔离串行且 MV owner 停止 admission/实际 join 后台；普通裸 CALL 不授予擦除权。唯一后续迁移责任见 [correctness map](correctness/README.md#mv-受控过渡与后续迁移)，不在本次新增恢复或擦除 API。
+`mv-storage` 和 `iceberg-ivm` 用独立 REST 文档图、成功提交数、实际行和终页判断刷新效果。发布对由同一快照的私有记录和标准记录组成，当前记录损坏时验证点名访问被拒、改写跳过和删除重建。核验失败保留本句计数，后续普通刷新从实际表头重新规划。擦除仅在本次 FE 启动和整个 MV Accelerator family 获得明确授权、停止准入并等实际工作退出后进行。隔离要求见 [正确性用例说明](correctness/README.md#mv-受控过渡与后续迁移)。
 
 ## SQL 方言与用例作者
 

@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0330
+    scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, actual withdrawals and coverage remain in force."
+    link: "ADR-0330-verify-materialized-view-refreshes-within-the-statement.md"
   - id: ADR-0282
     scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
     link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"

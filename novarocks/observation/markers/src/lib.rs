@@ -158,7 +158,6 @@ marker_registry! {
     MEM_1_M07_ROOT_OBSERVATION_COORDINATOR => ("NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_COORDINATOR", Fixture, Unconditional, ["coordinator_process_id"]),
     MV_ACTION_ACTUAL_EXIT => ("NOVAROCKS_MV_ACTION_ACTUAL_EXIT", MaterializedView, Unconditional, ["backend", "client_query_id", "execution_id", "external_effect", "session_key", "stage", "statement_generation", "status_version", "task"]),
     MV_AGGREGATE_STATE_ADJUDICATED => ("NOVAROCKS_MV_AGGREGATE_STATE_ADJUDICATED", MaterializedView, Unconditional, ["publication_id", "asserted_parent", "candidate_snapshot", "observed_main", "conclusion"]),
-    MV_AGGREGATE_PREFIX_VERIFIED => ("NOVAROCKS_MV_AGGREGATE_PREFIX_VERIFIED", MaterializedView, Unconditional, ["result_snapshot", "state_from", "state_to", "requested", "matched", "insufficient_keys"]),
     MV_AGGREGATE_REFRESH_PLANNED => ("NOVAROCKS_MV_AGGREGATE_REFRESH_PLANNED", MaterializedView, Unconditional, ["catalog", "namespace", "table", "publication_id", "strategy", "result_snapshot", "state_snapshot", "delta_bytes", "complete_bytes", "partition_bytes"]),
     MV_AGGREGATE_SCOPE_RESOLVED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_RESOLVED", MaterializedView, Unconditional, ["execution_id", "task", "channel", "present"]),
     MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED", MaterializedView, Unconditional, ["execution_id", "fragment_id", "plan_node_id"]),
