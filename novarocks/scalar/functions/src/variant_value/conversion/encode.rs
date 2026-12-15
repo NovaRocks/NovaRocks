@@ -27,7 +27,8 @@ use novarocks_value_arrays::variant::{
 use super::{bad_cast, duplicate_key};
 use crate::{
     KernelFailure,
-    builtin::{json_sql::read_scalar_value_type, json_sql_selected::RowFailure},
+    json_sql::read_scalar_value_type,
+    json_sql_selected::RowFailure,
     json_value::{self, FixedText, JsonWork, Kind, Node, Number, Scalar, Scratch},
     kernel_control::internal,
 };

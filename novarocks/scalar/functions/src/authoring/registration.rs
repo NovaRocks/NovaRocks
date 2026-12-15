@@ -22,13 +22,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_scalar_types::{
-    CallEffectContext, CallProofScope, CompilePhase, FunctionArgumentTypes,
-    ValueSchemaCreationScope,
+    CallEffectContext, CallProofScope, CompilePhase, FunctionArgumentTypes, SemanticParameterRef,
+    SemanticParameters, ValueSchemaCreationScope,
 };
 
 use super::{
     CallEffects, CompileCheckpoints, FunctionEffectDeclaration, PureCompileControl,
     ScalarFunctionFacts, ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
+    ScalarPattern,
 };
 use crate::binding_control::{self, ScalarTypes};
 use crate::kernel_control::{compile_failure, invalid};
@@ -64,14 +65,14 @@ struct MergedPart {
 struct PendingOverload {
     canonical: Box<str>,
     description: &'static str,
-    definition: ScalarOverload,
+    definition: ScalarOverload<ScalarPattern>,
 }
 
 impl PartialScalarRegistry {
-    pub(crate) fn register(
+    pub(crate) fn register<S: Into<ScalarPattern>>(
         &mut self,
         bundle: &'static str,
-        part: ScalarPartialDefinition,
+        part: ScalarPartialDefinition<S>,
     ) -> Result<(), FunctionCatalogError> {
         let name = part.facts.name;
         crate::validate_canonical_name(name)?;
@@ -93,11 +94,26 @@ impl PartialScalarRegistry {
         let mut signatures = BTreeMap::new();
         let mut overloads = Vec::with_capacity(part.overloads.len());
         for definition in part.overloads {
-            definition
-                .signature
-                .validate_authored(definition.result_type.is_some())
-                .map_err(|error| catalogue_error("authored scalar signature", error))?;
-            let canonical: Box<str> = definition.signature.canonical().into();
+            let definition = definition.into_pattern();
+            let canonical: Box<str> = match &definition.signature {
+                ScalarPattern::Ordinary(signature) => {
+                    signature
+                        .validate_authored(definition.result_type.is_some())
+                        .map_err(|error| catalogue_error("authored scalar signature", error))?;
+                    signature.canonical().into()
+                }
+                ScalarPattern::Exact(pattern) => {
+                    if part.facts.visibility != FunctionVisibility::Hidden
+                        || name != pattern.name()
+                        || definition.result_type.is_some()
+                        || definition.effects.environment_dependencies.as_ref()
+                            != pattern.dependencies()
+                    {
+                        return Err(catalogue_error("exact scalar declaration", name));
+                    }
+                    pattern.canonical().into()
+                }
+            };
             let first_bundle = existing
                 .and_then(|existing| existing.signatures.get(canonical.as_ref()).copied())
                 .or_else(|| signatures.insert(canonical.clone(), bundle));
@@ -146,8 +162,7 @@ impl MergedPart {
         let ScalarFunctionFacts {
             name, visibility, ..
         } = self.facts;
-        let function = FunctionId::try_new(format!("builtin.scalar/{name}/v1"))
-            .map_err(|error| catalogue_error("authored scalar function", error))?;
+        let function = function_identity(name)?;
         let mut declarations = Vec::with_capacity(self.overloads.len());
         let mut implementations = Vec::with_capacity(self.overloads.len());
         let mut overloads = Vec::with_capacity(self.overloads.len());
@@ -158,10 +173,12 @@ impl MergedPart {
             definition,
         } in self.overloads
         {
-            let identity = super::scalar_overload_id(name, &canonical)
-                .map_err(|error| catalogue_error("authored scalar overload", error))?;
+            let identity = overload_identity(name, &canonical)?;
             if visibility == FunctionVisibility::Public {
-                let mut signature = definition.signature.public_signature(None);
+                let ScalarPattern::Ordinary(declared) = &definition.signature else {
+                    return Err(catalogue_error("public exact scalar", name));
+                };
+                let mut signature = declared.public_signature(None);
                 signature.description = description.into();
                 display.push((identity.clone(), vec![signature]));
             }
@@ -203,6 +220,19 @@ impl MergedPart {
     }
 }
 
+pub(super) fn function_identity(name: &str) -> Result<FunctionId, FunctionCatalogError> {
+    FunctionId::try_new(format!("builtin.scalar/{name}/v1"))
+        .map_err(|error| catalogue_error("authored scalar function", error))
+}
+
+pub(super) fn overload_identity(
+    name: &str,
+    canonical: &str,
+) -> Result<FunctionOverloadId, FunctionCatalogError> {
+    super::scalar_overload_id(name, canonical)
+        .map_err(|error| catalogue_error("authored scalar overload", error))
+}
+
 fn catalogue_error(subject: &'static str, error: impl fmt::Display) -> FunctionCatalogError {
     FunctionCatalogError::InvalidStableIdentity {
         subject,
@@ -213,7 +243,7 @@ fn catalogue_error(subject: &'static str, error: impl fmt::Display) -> FunctionC
 struct AuthoredOverload {
     identity: FunctionOverloadId,
     canonical: Box<str>,
-    definition: ScalarOverload,
+    definition: ScalarOverload<ScalarPattern>,
 }
 
 pub(crate) struct AuthoredScalar {
@@ -273,11 +303,10 @@ impl AuthoredScalar {
         resolved: ResolvedScalarValueSignature,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        overload.definition.signature.require_operations(
-            &resolved.argument_types,
-            &resolved.return_type,
-            work,
-        )?;
+        let ScalarPattern::Ordinary(signature) = &overload.definition.signature else {
+            return Err(invalid_selection());
+        };
+        signature.require_operations(&resolved.argument_types, &resolved.return_type, work)?;
         let mut argument_types = Vec::with_capacity(resolved.argument_types.len());
         for value in resolved.argument_types {
             work.step()?;
@@ -304,7 +333,34 @@ impl AuthoredScalar {
             let overload = self.overload(&selected.overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let declared = &overload.definition.signature;
+            let declared = match &overload.definition.signature {
+                ScalarPattern::Ordinary(signature) => signature,
+                ScalarPattern::Exact(pattern) => {
+                    // The exact relation borrows the original ports. It creates
+                    // no replacement type or list of expected arguments.
+                    let target = arguments.expected().ok_or_else(invalid_selection)?;
+                    let FunctionResultType::Scalar(actual) = &selected.result_type else {
+                        return Err(invalid_selection().into());
+                    };
+                    if selected.aggregate.is_some()
+                        || arguments.len() != selected.argument_types.len()
+                        || !pattern.accepts(arguments, target, work)?
+                        || !binding_control::exact_type(actual, target, work)?
+                    {
+                        return Err(invalid_selection().into());
+                    }
+                    for (original, frozen) in arguments.iter().zip(&selected.argument_types) {
+                        work.step()?;
+                        let FunctionArgumentType::Value(ty) = frozen else {
+                            return Err(invalid_selection().into());
+                        };
+                        if !binding_control::exact_type(original, ty, work)? {
+                            return Err(invalid_selection().into());
+                        }
+                    }
+                    return Ok(());
+                }
+            };
             let signature = || Ok(declared);
             let mut decision = match crate::scalar_construction::borrow_creator(&mut creation) {
                 Some(creation) => scalar_value_decision_at_overload_with_creator_in(
@@ -344,11 +400,7 @@ impl AuthoredScalar {
             if !binding_control::exact_type(&resolved.return_type, actual, work)? {
                 return Err(invalid_selection().into());
             }
-            overload.definition.signature.require_operations(
-                &resolved.argument_types,
-                &resolved.return_type,
-                work,
-            )?;
+            declared.require_operations(&resolved.argument_types, &resolved.return_type, work)?;
             Ok(())
         })
     }
@@ -423,7 +475,18 @@ impl FunctionBindingResolver for AuthoredScalar {
             let mut candidates = Vec::with_capacity(self.overloads.len());
             for (index, overload) in self.overloads.iter().enumerate() {
                 work.step()?;
-                let signature = &overload.definition.signature;
+                let signature = match &overload.definition.signature {
+                    ScalarPattern::Ordinary(signature) => signature,
+                    ScalarPattern::Exact(pattern) => {
+                        if pattern.automatic()
+                            && let Some(selected) =
+                                pattern.try_select(&overload.identity, request, arguments, work)?
+                        {
+                            return Ok(selected);
+                        }
+                        continue;
+                    }
+                };
                 candidates.push(OverloadCandidate {
                     index,
                     signature,
@@ -436,6 +499,9 @@ impl FunctionBindingResolver for AuthoredScalar {
                     )?,
                     result_type: overload.definition.result_type,
                 });
+            }
+            if candidates.is_empty() {
+                return Err(FunctionBindingError::NoMatchingOverload);
             }
             let (index, resolved) =
                 select_authored_overload_observed(&candidates, arguments, work)?;
@@ -453,7 +519,14 @@ impl FunctionBindingResolver for AuthoredScalar {
             let overload = self.overload(overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let declared = &overload.definition.signature;
+            let declared = match &overload.definition.signature {
+                ScalarPattern::Ordinary(signature) => signature,
+                ScalarPattern::Exact(pattern) => {
+                    return pattern
+                        .try_select(&overload.identity, request, arguments, work)?
+                        .ok_or(FunctionBindingError::NoMatchingOverload);
+                }
+            };
             let mut decision =
                 scalar_value_decision_at_overload(|| Ok(declared), arguments, work.control())
                     .map_err(binding_resolution_error)?;
@@ -522,34 +595,40 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
                 };
                 values.push(value.clone());
             }
-            let arguments = ScalarTypes::from_values(&values);
+            let arguments = ScalarTypes::from_values(&values).with_expected(result);
             work.flush()?;
-            let mut decision = scalar_value_decision_at_overload(
-                || Ok(&overload.definition.signature),
-                arguments,
-                work.control(),
-            )
-            .map_err(binding_resolution_error)
-            .map_err(|err| match err {
-                FunctionBindingError::NoMatchingOverload => unavailable(),
-                other => other,
-            })?;
-            decision.finish_authored(arguments, overload.definition.result_type, work)?;
-            let resolved = decision.into_signature();
-            if values.len() != resolved.argument_types.len()
-                || !binding_control::exact_type(result, &resolved.return_type, work)?
-            {
-                return Err(unavailable());
-            }
-            for (actual, declared) in values.iter().zip(&resolved.argument_types) {
-                if !binding_control::exact_type(actual, declared, work)? {
-                    return Err(unavailable());
+            match &overload.definition.signature {
+                ScalarPattern::Exact(pattern) => {
+                    if !pattern.accepts(arguments, result, work)? {
+                        return Err(unavailable());
+                    }
+                }
+                ScalarPattern::Ordinary(signature) => {
+                    let mut decision = scalar_value_decision_at_overload(
+                        || Ok(signature),
+                        arguments,
+                        work.control(),
+                    )
+                    .map_err(binding_resolution_error)
+                    .map_err(|err| match err {
+                        FunctionBindingError::NoMatchingOverload => unavailable(),
+                        other => other,
+                    })?;
+                    decision.finish_authored(arguments, overload.definition.result_type, work)?;
+                    let resolved = decision.into_signature();
+                    if values.len() != resolved.argument_types.len()
+                        || !binding_control::exact_type(result, &resolved.return_type, work)?
+                    {
+                        return Err(unavailable());
+                    }
+                    for (actual, declared) in values.iter().zip(&resolved.argument_types) {
+                        if !binding_control::exact_type(actual, declared, work)? {
+                            return Err(unavailable());
+                        }
+                    }
+                    signature.require_operations(&values, result, work)?;
                 }
             }
-            overload
-                .definition
-                .signature
-                .require_operations(&values, result, work)?;
             if let ScalarImplementation::Row(factory) = &overload.definition.implementation {
                 let inputs = if matches!(
                     overload.definition.effects.argument_control,
@@ -565,6 +644,18 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
                 })?;
             }
             Ok(())
+        })
+    }
+
+    fn admit_frozen_environment_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        environment: &[SemanticParameterRef],
+        parameters: &SemanticParameters,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        binding_scope(control, |work| {
+            self.check_environment(selected, environment, parameters, work)
         })
     }
 
@@ -595,6 +686,41 @@ impl AuthoredOverload {
 }
 
 impl AuthoredScalar {
+    fn check_environment(
+        &self,
+        selected: &FunctionBindingSelection,
+        environment: &[SemanticParameterRef],
+        parameters: &SemanticParameters,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingError> {
+        let unavailable =
+            || FunctionBindingError::UnavailableImplementation(selected.overload.clone());
+        let keys = &self
+            .declaration
+            .effect_declaration(&selected.overload)?
+            .environment_dependencies;
+        if environment.len() != keys.len() {
+            return Err(unavailable());
+        }
+        for key in keys {
+            let mut found = false;
+            for reference in environment {
+                work.step()?;
+                if reference.expected_key == *key {
+                    if found {
+                        return Err(unavailable());
+                    }
+                    parameters.require(*reference).map_err(|_| unavailable())?;
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
+
     fn refine(
         &self,
         input: CallEffectInput<'_>,
@@ -615,19 +741,7 @@ impl AuthoredScalar {
         let base = self
             .declaration
             .effect_declaration(&input.selected.overload)?;
-        let mut environment = Vec::with_capacity(input.environment.len());
-        for parameter in input.environment {
-            work.step()?;
-            if !base
-                .environment_dependencies
-                .contains(&parameter.expected_key)
-            {
-                return Err(FunctionBindingError::InvalidBinding(
-                    "authored scalar has an undeclared environment dependency".into(),
-                ));
-            }
-            environment.push(*parameter);
-        }
+        self.check_environment(input.selected, input.environment, input.parameters, work)?;
         let row_error = overload.row_error(input.selected, work)?;
         let effects = CallEffects {
             value_stability: base.value_stability,
@@ -637,7 +751,7 @@ impl AuthoredScalar {
             argument_control: base.argument_control,
             instance_state: base.instance_state,
             observable_effects: base.observable_effects,
-            environment: environment.into_boxed_slice(),
+            environment: input.environment.into(),
             proof_scope: input.proof_scope,
         };
         let effects = match overload.definition.refine_effects {
@@ -647,6 +761,11 @@ impl AuthoredScalar {
             }
             None => effects,
         };
+        if effects.environment.as_ref() != input.environment {
+            return Err(FunctionBindingError::InvalidBinding(
+                "authored scalar changed its frozen environment".into(),
+            ));
+        }
         if row_error == FunctionIntrinsicRowError::NoRowError && effects.own_row_error != row_error
         {
             return Err(FunctionBindingError::InvalidBinding(

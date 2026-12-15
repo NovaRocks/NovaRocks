@@ -215,7 +215,11 @@ fn all_44_temporal_shapes_are_hidden_and_execute_on_the_shared_identities() {
             .metadata()
             .definitions()
             .iter()
-            .filter(|d| d.visibility() == FunctionVisibility::Hidden)
+            .filter(|d| d.visibility() == FunctionVisibility::Hidden
+                && d.binding_declaration()
+                    .is_some_and(
+                        |decl| OperatorFunction::from_function_id(decl.function_id()).is_some()
+                    ))
             .count(),
         5
     );

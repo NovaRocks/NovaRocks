@@ -30,7 +30,7 @@ use novarocks_scalar_types::{
 use std::{alloc::Layout, cell::Cell, ptr::NonNull, sync::Arc};
 
 #[test]
-fn returning_temporal_observes_cancel_inside_text() {
+fn returning_temporal_charges_one_borrow_and_observes_both_parser_boundaries() {
     use crate::KernelEvaluationControl;
     use novarocks_scalar_types::{
         TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
@@ -95,17 +95,21 @@ fn returning_temporal_observes_cancel_inside_text() {
             ),
             "{target:?}"
         );
-        let stop_at = work.steps / 2;
-        assert!(stop_at > 1024);
-        let mut work = Work::new(&ledger);
-        work.stop_at = Some(stop_at);
-        let cancelled =
-            super::scalar_result::convert_path_value(&item, &target, facts, &Control, &mut work);
-        assert!(matches!(
-            cancelled,
-            Err(super::PathOutputError::Host(KernelFailure::Cancelled))
-        ));
-        assert_eq!(work.steps, stop_at);
+        assert_eq!(work.lengths, [text.len()]);
+        assert_eq!(work.steps, 3);
+        for stop_at in 1..=3 {
+            let mut work = Work::new(&ledger);
+            work.stop_at = Some(stop_at);
+            let cancelled = super::scalar_result::convert_path_value(
+                &item, &target, facts, &Control, &mut work,
+            );
+            assert!(matches!(
+                cancelled,
+                Err(super::PathOutputError::Host(KernelFailure::Cancelled))
+            ));
+            assert_eq!(work.steps, stop_at);
+            assert_eq!(work.lengths, [text.len()]);
+        }
         assert_eq!(ledger.live.get(), 0);
     }
 }
@@ -272,6 +276,7 @@ impl Drop for Grant<'_> {
 }
 
 struct Work<'a> {
+    lengths: Vec<usize>,
     ledger: &'a Ledger,
     steps: usize,
     stop_at: Option<usize>,
@@ -282,10 +287,21 @@ impl<'a> Work<'a> {
     fn new(ledger: &'a Ledger) -> Self {
         Self {
             ledger,
+            lengths: Vec::new(),
             steps: 0,
             stop_at: None,
             output: Vec::new(),
         }
+    }
+}
+
+impl crate::json_value::JsonScalarWork for Work<'_> {
+    fn advance(&mut self, bytes: usize) -> Result<(), KernelFailure> {
+        self.lengths.push(bytes);
+        self.step()
+    }
+    fn flush(&mut self) -> Result<(), KernelFailure> {
+        self.step()
     }
 }
 

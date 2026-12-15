@@ -57,6 +57,7 @@ pub enum LiteralError {
     InvalidTime,
     Precision,
     Range,
+    DateMidnightOverflow,
     IntervalRange,
     NonexistentLocalTime,
     InvalidZone,
@@ -115,7 +116,7 @@ impl std::fmt::Display for LiteralError {
             Self::InvalidDate => "invalid calendar date",
             Self::InvalidTime => "invalid clock time",
             Self::Precision => "invalid temporal precision",
-            Self::Range => "temporal value out of range",
+            Self::Range | Self::DateMidnightOverflow => "temporal value out of range",
             Self::IntervalRange => "interval field overflow",
             Self::NonexistentLocalTime => "local time falls in a time zone gap",
             Self::InvalidZone => "invalid time zone",
@@ -404,27 +405,26 @@ impl<'a, E: From<LiteralError>, S: FnMut() -> Result<(), E>> CastText<'a, S> {
     }
 }
 
-pub(crate) fn parse_time_cast_observed<E: From<LiteralError>>(
+pub(crate) fn parse_time_cast(
     text: &str,
     precision: TemporalPrecision,
     with_zone: bool,
-    step: impl FnMut() -> Result<(), E>,
-) -> Result<(i64, Option<i16>), E> {
-    let (clock, offset) = time_text(text, step)?;
+) -> Result<(i64, Option<i16>), LiteralError> {
+    let (clock, offset) = time_text(text, || Ok::<_, LiteralError>(()))?;
     if !with_zone {
         if offset.is_some() {
-            return Err(LiteralError::Syntax.into());
+            return Err(LiteralError::Syntax);
         }
         let (_, fraction) = literal_fraction(clock.fraction)?;
         let picos = clock.seconds * PICOS_PER_SECOND + fraction;
         return Ok((round_time(picos, precision)?, None));
     }
-    Ok(zoned_clock(
+    zoned_clock(
         clock.seconds,
         rounding_prefix(clock.fraction, precision),
         offset,
         precision,
-    )?)
+    )
 }
 
 pub(crate) fn parse_time_literal_observed<E: From<LiteralError>>(
@@ -458,13 +458,12 @@ fn time_text<E: From<LiteralError>>(
     Ok((clock, offset))
 }
 
-pub(crate) fn parse_timestamp_cast_observed<E: From<LiteralError>>(
+pub(crate) fn parse_timestamp_cast(
     text: &str,
     target: TemporalType,
     session_zone: Option<TimeZoneKey>,
-    step: impl FnMut() -> Result<(), E>,
-) -> Result<ParsedTemporal, E> {
-    timestamp_text(text, Some((target, session_zone)), step)
+) -> Result<ParsedTemporal, LiteralError> {
+    timestamp_text(text, Some((target, session_zone)), || Ok(()))
 }
 
 pub(crate) fn parse_timestamp_literal_observed<E: From<LiteralError>>(
@@ -577,7 +576,7 @@ pub fn parse_timestamp_literal(text: &str) -> Result<ParsedTemporal, LiteralErro
 /// String conversions resolve gaps with java.time's forward shift and can
 /// supply a session zone when no zone is present in a zoned target.
 #[cfg(test)]
-fn parse_timestamp_cast(
+fn reference_timestamp_cast(
     text: &str,
     target: TemporalType,
     session_zone: Option<TimeZoneKey>,
@@ -863,7 +862,7 @@ pub fn date_to_timestamp(
 ) -> Result<ParsedTemporal, LiteralError> {
     let micros = i64::from(days)
         .checked_mul(SECONDS_PER_DAY * MICROS_PER_SECOND)
-        .ok_or(LiteralError::Range)?;
+        .ok_or(LiteralError::DateMidnightOverflow)?;
     checked(
         TemporalType::Timestamp(precision),
         TemporalValue::Timestamp(TemporalMicros::whole_micros(micros)),
@@ -890,7 +889,7 @@ pub fn round_timestamp(
         .ok_or(LiteralError::Range)
 }
 
-pub(crate) fn round_time(picos: i64, precision: TemporalPrecision) -> Result<i64, LiteralError> {
+pub fn round_time(picos: i64, precision: TemporalPrecision) -> Result<i64, LiteralError> {
     let rounded = round_half_up(i128::from(picos), precision).ok_or(LiteralError::Range)?;
     // Rounded time-of-day may be exactly a day. Reduce it before validation.
     i64::try_from(rounded.rem_euclid(i128::from(PICOS_PER_DAY))).map_err(|_| LiteralError::Range)
@@ -975,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn observed_text_cast_preserves_capture_semantics() {
+    fn text_cast_preserves_capture_semantics() {
         let precision = TemporalPrecision::MICROSECONDS;
         let session = TimeZoneKey::parse("America/New_York");
         let long_year = format!("+{}2024-1-2", "0".repeat(4096));
@@ -1000,9 +999,8 @@ mod tests {
                 "2024-01-01 12:00:00 UTC+0000000000000000000000:00",
                 "1900-02-29",
             ] {
-                let reference = parse_timestamp_cast(text, ty, session);
-                let actual =
-                    parse_timestamp_cast_observed(text, ty, session, || Ok::<_, LiteralError>(()));
+                let reference = reference_timestamp_cast(text, ty, session);
+                let actual = parse_timestamp_cast(text, ty, session);
                 assert_eq!(actual.ok(), reference.ok(), "{ty:?} {text:?}");
             }
         }
@@ -1016,7 +1014,7 @@ mod tests {
             "12:34 +14:01",
         ] {
             assert_eq!(
-                parse_time_cast_observed(text, precision, true, || Ok::<_, LiteralError>(())).ok(),
+                parse_time_cast(text, precision, true).ok(),
                 parse_zoned_time_cast(text, precision).ok(),
                 "{text:?}",
             );
@@ -1029,22 +1027,25 @@ mod tests {
         let extended = "-270000-01-01 12:34:56.123456789012";
         let local = parse_timestamp_literal(extended).unwrap().value;
         let named = format!("{extended} America/New_York");
-        assert_eq!(parse_timestamp_cast(&named, ty, None).unwrap().value, local);
-        let fixed = parse_timestamp_cast("2024-01-01 00:00:00 +18:00", ty, None)
+        assert_eq!(
+            reference_timestamp_cast(&named, ty, None).unwrap().value,
+            local
+        );
+        let fixed = reference_timestamp_cast("2024-01-01 00:00:00 +18:00", ty, None)
             .unwrap()
             .value;
         assert_eq!(
             fixed,
-            parse_timestamp_cast("2024-01-01 00:00:00", ty, None)
+            reference_timestamp_cast("2024-01-01 00:00:00", ty, None)
                 .unwrap()
                 .value,
         );
-        let gap = parse_timestamp_cast("2024-03-10 02:30:00 America/New_York", ty, None)
+        let gap = reference_timestamp_cast("2024-03-10 02:30:00 America/New_York", ty, None)
             .unwrap()
             .value;
         assert_eq!(
             gap,
-            parse_timestamp_cast("2024-03-10 03:30:00", ty, None)
+            reference_timestamp_cast("2024-03-10 03:30:00", ty, None)
                 .unwrap()
                 .value,
         );

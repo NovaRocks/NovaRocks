@@ -55,8 +55,6 @@ mod tests {
             )
             .chain(collection_lambdas)
             .collect::<BTreeSet<_>>();
-        // TRC-6d6 moved these existing disposition entries to dedicated
-        // temporal owners outside the generic registry and dynamic resolver.
         for name in [
             "current_date",
             "date",
@@ -80,24 +78,6 @@ mod tests {
             "week",
             "week_of_year",
             "year",
-        ] {
-            assert!(declared.insert(name.to_owned()), "{name}");
-            assert!(
-                catalog
-                    .definition(name, FunctionKind::Scalar)
-                    .and_then(|definition| definition.binding_declaration())
-                    .is_some(),
-                "{name}"
-            );
-            assert!(
-                matches!(
-                    builtin_disposition(name),
-                    Some(BuiltinDisposition::InstalledScalar(_))
-                ),
-                "{name}"
-            );
-        }
-        for name in [
             "mod",
             "atan2",
             "power",

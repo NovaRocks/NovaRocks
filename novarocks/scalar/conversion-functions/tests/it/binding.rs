@@ -1,0 +1,389 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use novarocks_functions::{FunctionFailureBehavior, FunctionVisibility, testkit::check_compile};
+use novarocks_scalar_types::{ArgumentControl, FunctionArgumentTypes, FunctionNullBehavior};
+
+fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
+    FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap()
+}
+
+#[test]
+fn one_hidden_definition_declares_every_automatic_and_explicit_purpose() {
+    let catalog = catalog();
+    let metadata = catalog.metadata();
+    let [definition] = metadata.definitions() else {
+        panic!("one conversion definition")
+    };
+    assert_eq!(definition.visibility(), FunctionVisibility::Hidden);
+    let declaration = definition.binding_declaration().unwrap();
+    declaration.validate_complete_effects().unwrap();
+    let overloads = declaration.overloads();
+    assert_eq!(overloads.len(), 23);
+    let decimal = ty(DataType::Decimal128(20, 1));
+    let wide = ty(DataType::Decimal256(41, 2));
+    let signed = ty(DataType::Int64);
+    let double = ty(DataType::Float64);
+    let text = ty(DataType::Utf8);
+    let short = clock(T::Timestamp(P::MICROSECONDS));
+    let long = clock(T::Timestamp(P::NANOSECONDS));
+    let zone = clock(T::TimestampWithTimeZone(P::NANOSECONDS));
+    let time = clock(T::TimeWithTimeZone(P::WHOLE_SECONDS));
+    let large = large_type();
+    let samples = [
+        (
+            OpaqueBinary,
+            nominal(DataType::Binary, ValueLogicalType::Bitmap),
+            ty(DataType::Binary),
+        ),
+        (SignedLargeInt, signed.clone(), large.clone()),
+        (BooleanLargeInt, ty(DataType::Boolean), large.clone()),
+        (Decimal128LargeInt, decimal.clone(), large.clone()),
+        (Decimal256LargeInt, wide.clone(), large.clone()),
+        (Float32LargeInt, ty(DataType::Float32), large.clone()),
+        (Float64LargeInt, double.clone(), large.clone()),
+        (LargeIntSigned, large.clone(), signed),
+        (LargeIntDecimal, large.clone(), wide),
+        (LargeIntFloat, large.clone(), double.clone()),
+        (LargeIntText, large.clone(), text.clone()),
+        (TextLargeInt, text.clone(), large.clone()),
+        (NullLift, ty(DataType::Null), large),
+        (Temporal, text.clone(), short.clone()),
+        (TemporalWiden, short.clone(), long),
+        (TemporalZone, text.clone(), zone.clone()),
+        (TemporalClock, text.clone(), time.clone()),
+        (TryTemporal, text.clone(), short),
+        (TryTemporalZone, text.clone(), zone),
+        (TryTemporalClock, text, time),
+        (ArrayCommon, decimal.clone(), double.clone()),
+        (
+            TemporalWriteAssignment,
+            nested::map_type(T::Timestamp(P::PICOSECONDS)),
+            nested::map_type(T::Timestamp(P::MICROSECONDS)),
+        ),
+        (OperatorDecimalFloat, decimal, double),
+    ];
+    for (op, source, target) in samples {
+        let pattern = ExactPattern::Conversion(op);
+        let id = pattern.identity().unwrap();
+        let overload = overloads.iter().find(|item| item.identity == id).unwrap();
+        let effects = overload.effects.as_ref().unwrap();
+        assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+        assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+        assert_eq!(effects.environment_dependencies.as_ref(), op.dependencies());
+        let is_try = matches!(op, TryTemporal | TryTemporalZone | TryTemporalClock);
+        assert_eq!(
+            effects.failure_behavior,
+            if is_try {
+                FunctionFailureBehavior::ReturnsNull
+            } else {
+                FunctionFailureBehavior::Propagate
+            }
+        );
+        let args = argument(&source);
+        let control = CompileRecorder::new(None);
+        assert!(
+            metadata
+                .resolve_bound_user(
+                    NAME,
+                    FunctionKind::Scalar,
+                    request(&args, &target),
+                    &control
+                )
+                .is_err()
+        );
+        let automatic = metadata.resolve_bound_trusted(
+            NAME,
+            FunctionKind::Scalar,
+            request(&args, &target),
+            &control,
+        );
+        let expected = match op {
+            ArrayCommon | TemporalWriteAssignment | OperatorDecimalFloat => None,
+            TryTemporal => Some(Temporal),
+            TryTemporalZone => Some(TemporalZone),
+            TryTemporalClock => Some(TemporalClock),
+            other => Some(other),
+        };
+        assert_eq!(
+            automatic.ok().map(|binding| binding.selected.overload),
+            expected.map(|op| ExactPattern::Conversion(op).identity().unwrap()),
+            "{op:?}"
+        );
+        let mut no_target = request(&args, &target);
+        no_target.expected_result_type = None;
+        assert!(
+            pattern.resolve(metadata, no_target, &control).is_err(),
+            "{op:?}"
+        );
+        let pair = prepare(op, &source, &target, ReportError);
+        assert_eq!(pair.bound().selected.overload, id);
+    }
+}
+
+pub(super) fn reject(op: Conversion, source: &FunctionValueType, target: &FunctionValueType) {
+    let catalog = catalog();
+    let args = argument(source);
+    let pattern = ExactPattern::Conversion(op);
+    let control = CompileRecorder::new(None);
+    assert!(
+        pattern
+            .resolve(catalog.metadata(), request(&args, target), &control)
+            .is_err(),
+        "{op:?}: {source:?} -> {target:?}"
+    );
+}
+
+#[test]
+fn opaque_erasure_is_one_way_and_cannot_confuse_nominal_carriers() {
+    for (domain, carrier) in [
+        (ValueLogicalType::Hll, DataType::Binary),
+        (ValueLogicalType::Bitmap, DataType::Binary),
+        (ValueLogicalType::Object, DataType::Binary),
+        (ValueLogicalType::Percentile, DataType::Binary),
+        (ValueLogicalType::Variant, DataType::LargeBinary),
+    ] {
+        let source = nominal(carrier.clone(), domain);
+        let target = ty(carrier);
+        prepare(OpaqueBinary, &source, &target, ReportError);
+        reject(OpaqueBinary, &target, &source);
+        reject(OpaqueBinary, &source, &target.with_nullable(false).unwrap());
+        reject(OpaqueBinary, &source, &source);
+    }
+    reject(
+        OpaqueBinary,
+        &nominal(DataType::LargeBinary, ValueLogicalType::Json),
+        &ty(DataType::LargeBinary),
+    );
+    reject(LargeIntText, &large_type(), &ty(DataType::Utf8View));
+    reject(
+        TextLargeInt,
+        &ty(DataType::Utf8),
+        &large_type().with_nullable(false).unwrap(),
+    );
+    reject(
+        LargeIntSigned,
+        &ty(DataType::FixedSizeBinary(16)),
+        &ty(DataType::Int64),
+    );
+    reject(
+        SignedLargeInt,
+        &ty(DataType::Int64),
+        &nominal(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
+    );
+    reject(
+        LargeIntSigned,
+        &large_type().with_nullable(false).unwrap(),
+        &FunctionValueType::new(DataType::Int32, false),
+    );
+    reject(
+        OperatorDecimalFloat,
+        &ty(DataType::Decimal128(10, -1)),
+        &ty(DataType::Float32),
+    );
+    reject(
+        OperatorDecimalFloat,
+        &ty(DataType::Decimal256(40, 2)),
+        &ty(DataType::Float64),
+    );
+    // The common-type relation admits nullable UNKNOWN. The CAST recipe
+    // cannot execute root UNKNOWN identity on behalf of a constructor.
+    let catalog = catalog();
+    let pattern = ExactPattern::Conversion(ArrayCommon);
+    let unknown = ty(DataType::Null);
+    let function = pattern.function_id().unwrap();
+    let overload = pattern.identity().unwrap();
+    let args = argument(&unknown);
+    let mut call = CallCase::scalar(
+        NAME,
+        &catalog,
+        CallBinding::Exact {
+            function: &function,
+            overload: &overload,
+        },
+        &args,
+    );
+    call.request.expected_result_type = Some(&unknown);
+    let control = CompileRecorder::new(None);
+    let bound = call.bind(&control).unwrap();
+    let failure = call
+        .prepare_fresh(&bound, &control)
+        .expect_err("unsupported UNKNOWN identity");
+    use novarocks_functions::authoring::row::{FailureClass, FailureProjection};
+    assert_eq!(failure.failure_fact().class(), FailureClass::Unsupported);
+    reject(
+        ArrayCommon,
+        &ty(DataType::Null),
+        &FunctionValueType::new(DataType::Float64, false),
+    );
+    reject(
+        TryTemporal,
+        &FunctionValueType::new(DataType::Utf8, false),
+        &clock(T::Timestamp(P::MICROSECONDS))
+            .with_nullable(false)
+            .unwrap(),
+    );
+}
+
+#[test]
+fn frozen_selection_rejects_temporal_integral_carriers_even_with_both_ports_rewritten() {
+    let catalog = catalog();
+    let metadata = catalog.metadata();
+    for temporal in [
+        T::Time(P::WHOLE_SECONDS),
+        interval(IntervalField::Year),
+        interval(IntervalField::Day),
+    ] {
+        let original = ty(temporal.carrier());
+        let changed = clock(temporal);
+        let large = large_type();
+        for (op, source, target, from, to) in [
+            (SignedLargeInt, &original, &large, &changed, &large),
+            (LargeIntSigned, &large, &original, &large, &changed),
+        ] {
+            let control = CompileRecorder::new(None);
+            let pattern = ExactPattern::Conversion(op);
+            let valid = pattern
+                .resolve(metadata, request(&argument(source), target), &control)
+                .unwrap();
+            let args = argument(from);
+            assert!(
+                metadata
+                    .resolve_bound_trusted(NAME, FunctionKind::Scalar, request(&args, to), &control)
+                    .is_err()
+            );
+            reject(op, from, to);
+            let mut selected = valid.selected;
+            selected.argument_types =
+                FunctionArgumentTypes::from_pure_boxed(Box::new([FunctionArgumentType::Value(
+                    from.clone(),
+                )]));
+            selected.result_type = FunctionResultType::Scalar(to.clone());
+            assert!(
+                metadata
+                    .validate_frozen_selection(
+                        &valid.function_id,
+                        FunctionKind::Scalar,
+                        &selected,
+                        request(&args, to),
+                        &control
+                    )
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn frozen_selection_cannot_reselect_or_widen_a_different_target() {
+    let catalog = catalog();
+    let metadata = catalog.metadata();
+    let control = CompileRecorder::new(None);
+    let args = argument(&large_type());
+    let target = ty(DataType::Int32);
+    let valid = ExactPattern::Conversion(LargeIntSigned)
+        .resolve(metadata, request(&args, &target), &control)
+        .unwrap();
+    let validate = |selected, target| {
+        metadata.validate_frozen_selection(
+            &valid.function_id,
+            FunctionKind::Scalar,
+            selected,
+            request(&args, target),
+            &control,
+        )
+    };
+    validate(&valid.selected, &target).unwrap();
+    let wrong_target = ty(DataType::Int64);
+    assert!(validate(&valid.selected, &wrong_target).is_err());
+    let mut other = valid.selected.clone();
+    other.overload = ExactPattern::Conversion(SignedLargeInt).identity().unwrap();
+    assert!(validate(&other, &target).is_err());
+}
+
+#[test]
+fn null_lift_retains_the_whole_target_only_for_empty_active_rows() {
+    let source = ty(DataType::Null);
+    let nulls: ArrayRef = Arc::new(arrow_array::NullArray::new(2));
+    let args = [EvaluatedArgument::Column(&nulls)];
+    for target in [
+        nominal(DataType::LargeBinary, ValueLogicalType::Json),
+        nested::map_type(T::Timestamp(P::NANOSECONDS)),
+    ] {
+        let mut execution = instance(&prepare(NullLift, &source, &target, ReportError));
+        let control = EvaluationRecorder::new(false, None);
+        let result = execution
+            .evaluate(Selection::try_sparse(2, &[]).unwrap(), &args, &control)
+            .unwrap();
+        assert_eq!(result.values().data_type(), target.data_type());
+        assert!(result.values().is_empty());
+        assert!(result.errors().is_empty());
+        assert!(matches!(
+            execution.evaluate(Selection::all(2), &args, &control),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
+        reject(NullLift, &source, &target.with_nullable(false).unwrap());
+    }
+}
+
+#[test]
+fn exact_binding_and_preparation_preserve_all_compile_refusals() {
+    let catalog = catalog();
+    for (op, source, target) in [
+        (
+            ArrayCommon,
+            ty(DataType::Decimal128(20, 1)),
+            ty(DataType::Float64),
+        ),
+        (TextLargeInt, ty(DataType::Utf8View), large_type()),
+        (SignedLargeInt, ty(DataType::Int32), large_type()),
+        (LargeIntText, large_type(), ty(DataType::Utf8)),
+    ] {
+        let pattern = ExactPattern::Conversion(op);
+        let args = argument(&source);
+        let function = pattern.function_id().unwrap();
+        let id = pattern.identity().unwrap();
+        let mut call = CallCase::scalar(
+            NAME,
+            &catalog,
+            CallBinding::Exact {
+                function: &function,
+                overload: &id,
+            },
+            &args,
+        );
+        call.request.expected_result_type = Some(&target);
+        let report = check_compile(
+            |control| call.bind(control),
+            |out| out.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+        )
+        .unwrap();
+        let bound = report.outcome.unwrap();
+        let report = check_compile(
+            |control| call.prepare_fresh(&bound, control),
+            |out| out.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+        )
+        .unwrap();
+        let fresh = report.outcome.unwrap();
+        check_compile(
+            |control| call.prepare_frozen(&bound, fresh.call_contract().effects(), control),
+            |out| out.as_ref().map(|_| ()).map_err(|e| format!("{e:?}")),
+        )
+        .unwrap();
+    }
+}

@@ -316,60 +316,6 @@ mod tests {
     }
 
     #[test]
-    fn json_producers_declare_their_value_domain_before_public_output_projection() {
-        struct Control;
-        impl PureCompileControl for Control {
-            fn checkpoint(
-                &self,
-                _: CompilePhase,
-                _: u32,
-            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-                Ok(())
-            }
-        }
-        let text = FunctionValueType::new(DataType::Utf8, false);
-        let json = FunctionValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            false,
-            novarocks_scalar_types::ValueLogicalType::Json,
-        )
-        .unwrap();
-        for (name, arguments) in [
-            ("json_parse", vec![text.clone()]),
-            ("__json_object_null", vec![text.clone(), json.clone()]),
-            ("__json_array_absent", vec![json]),
-        ] {
-            let (overload, resolved) =
-                resolve_scalar_value_signature_with_overload(name, &arguments, &Control).unwrap();
-            assert_eq!(resolved.return_type.data_type(), &DataType::LargeBinary);
-            assert_eq!(
-                resolved.return_type.logical_type(),
-                novarocks_scalar_types::ValueLogicalType::Json,
-                "the installed function declaration owns its nominal result"
-            );
-            assert_eq!(
-                resolve_scalar_value_signature_at_overload(name, overload, &arguments, &Control)
-                    .unwrap(),
-                resolved,
-                "selected-overload replay preserves the same complete declaration"
-            );
-            let (_, coalesce) = resolve_scalar_value_signature_with_overload(
-                "coalesce",
-                &[
-                    resolved.return_type,
-                    FunctionValueType::new(DataType::Null, true),
-                ],
-                &Control,
-            )
-            .unwrap();
-            assert_eq!(
-                coalesce.return_type.logical_type(),
-                novarocks_scalar_types::ValueLogicalType::Json
-            );
-        }
-    }
-
-    #[test]
     fn resolve_unknown_function_returns_unknown_function_error() {
         let r = resolve_scalar_function("definitely_not_a_real_function", &[DataType::Int64]);
         assert_eq!(r, Err(ResolveError::UnknownFunction));
@@ -411,41 +357,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_now_returns_datetime_with_no_args() {
-        use crate::{FunctionBindingRequest, FunctionKind, FunctionResultType};
-        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
-
+    fn legacy_resolver_does_not_bind_now() {
         assert_eq!(
             resolve_scalar_function("now", &[]),
             Err(ResolveError::UnknownFunction)
-        );
-        let selected = super::super::catalogue::builtin_engine_function_catalog()
-            .resolve_bound_user(
-                "now",
-                FunctionKind::Scalar,
-                FunctionBindingRequest {
-                    arguments: &[],
-                    logical_argument_count: 0,
-                    expected_result_type: None,
-                },
-                crate::binding_test_control(),
-            )
-            .unwrap();
-        assert_eq!(selected.function_id.as_str(), "builtin.scalar/now/v1");
-        assert_eq!(
-            selected.selected.overload.as_str(),
-            "builtin.scalar/now/clock-v1"
-        );
-        assert!(selected.selected.argument_types.is_empty());
-        let FunctionResultType::Scalar(result) = selected.selected.result_type else {
-            panic!("now has a scalar result");
-        };
-        assert!(!result.nullable());
-        assert_eq!(
-            result.value_type().temporal(),
-            Some(TemporalType::TimestampWithTimeZone(
-                TemporalPrecision::DEFAULT
-            )),
         );
     }
 

@@ -338,7 +338,7 @@ fn temporal_arithmetic_live_time_rows_and_typed_date_errors_follow_the_same_oper
 
 #[test]
 fn temporal_date_add_keeps_month_end_and_actual_row_errors() {
-    use novarocks_function_types::kernel_failure::DATE_RESULT_OUT_OF_RANGE;
+    use novarocks_function_types::kernel_failure::NUMERIC_OUT_OF_RANGE;
 
     let functions = fixture();
     let parameters = parameters();
@@ -352,18 +352,16 @@ fn temporal_date_add_keeps_month_end_and_actual_row_errors() {
         .unwrap();
     assert_eq!(days.value(0), 19782);
 
-    let rejected = compile(
-        "TRY(date_add('day', 1, DATE '+5881580-07-11'))",
-        &[],
-        &context,
-    );
+    let rejected = compile("date_add('day', 1, DATE '+5881580-07-11')", &[], &context);
     let rows = evaluate(&rejected, &batch(&[], vec![]));
     assert_eq!(rows.batch.errors.len(), 1);
     assert_eq!(
         rows.batch.errors[0].reason(),
-        DataFailureReason::Domain(DATE_RESULT_OUT_OF_RANGE)
+        DataFailureReason::Domain(NUMERIC_OUT_OF_RANGE)
     );
 
+    let overflow = constant("TRY(date_add('day', 1, DATE '+5881580-07-11'))", &context);
+    assert!(overflow.batch.values.is_null(0));
     let caught = constant("TRY(date_add('hour', 1, DATE '2024-01-31'))", &context);
     assert!(caught.batch.values.is_null(0));
     let unselected = constant(
@@ -381,7 +379,7 @@ fn temporal_date_add_keeps_month_end_and_actual_row_errors() {
 
 #[test]
 fn calendar_difference_and_truncation_use_trino_units_and_precision() {
-    use novarocks_function_types::kernel_failure::DATE_RESULT_OUT_OF_RANGE;
+    use novarocks_function_types::kernel_failure::NUMERIC_OUT_OF_RANGE;
 
     let functions = fixture();
     let parameters = parameters();
@@ -422,15 +420,17 @@ fn calendar_difference_and_truncation_use_trino_units_and_precision() {
     assert!(rejected.batch.values.is_null(0));
 
     for sql in [
-        "TRY(date_trunc('week', DATE '-5877641-06-23'))",
-        "TRY(last_day_of_month(DATE '+5881580-07-11'))",
+        "date_trunc('week', DATE '-5877641-06-23')",
+        "last_day_of_month(DATE '+5881580-07-11')",
     ] {
+        let caught = constant(&format!("TRY({sql})"), &context);
+        assert!(caught.batch.values.is_null(0), "{sql}");
         let unit = compile(sql, &[], &context);
         let checked = evaluate(&unit, &batch(&[], vec![]));
         assert_eq!(checked.batch.errors.len(), 1, "{sql}");
         assert_eq!(
             checked.batch.errors[0].reason(),
-            DataFailureReason::Domain(DATE_RESULT_OUT_OF_RANGE),
+            DataFailureReason::Domain(NUMERIC_OUT_OF_RANGE),
             "{sql}"
         );
     }
@@ -495,7 +495,7 @@ fn extract_preserves_field_domain_binding_and_interval_capability() {
             typed.unit().definitions().iter().any(|definition| matches!(
                 &definition.kind,
                 ExprKind::FunctionCall { function, .. }
-                    if function.overload.as_str() == "builtin.scalar/hour/interval_day_time/v1"
+                    if function.overload.as_str() == "builtin.scalar/hour/(interval-dt<q>)->i64"
             )),
             "{sql}"
         );
@@ -638,7 +638,7 @@ fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
 }
 
 #[test]
-fn date_format_defaults_an_untyped_null_pattern_to_view_and_keeps_explicit_offsets() {
+fn date_format_defaults_to_view_for_null_and_offset_backed_patterns() {
     let functions = fixture();
     let parameters = parameters();
     let context = context(&functions, &parameters);
@@ -664,12 +664,12 @@ fn date_format_defaults_an_untyped_null_pattern_to_view_and_keeps_explicit_offse
         &input,
     );
     assert!(original.batch.errors.is_empty());
-    assert_eq!(original.batch.result_type.data_type(), &DataType::Utf8);
+    assert_eq!(original.batch.result_type.data_type(), &DataType::Utf8View);
     let values = original
         .batch
         .values
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),

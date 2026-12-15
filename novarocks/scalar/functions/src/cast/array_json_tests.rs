@@ -439,8 +439,7 @@ fn selected_json_structure_body_in(
     let input: arrow_array::ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from_iter(
         inputs.into_iter().map(|value| {
             value.map(|text| {
-                let mut work =
-                    crate::builtin::json_sql_selected::RowWork::new(&mut checkpoints, &charge);
+                let mut work = crate::json_sql_selected::RowWork::new(&mut checkpoints, &charge);
                 crate::json_value::parse(text, &mut work).unwrap()
             })
         }),

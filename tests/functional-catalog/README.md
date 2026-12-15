@@ -1774,6 +1774,10 @@ Date and time functions, formatting, and boundary arithmetic
 - `sql-case:project/project_date_function_semantics`
 - `sql-case:project/project_date_trunc_months_diff_boundary_semantics`
 
+**SQL secondary**
+
+- `sql-case:join/temporal_zoned_shuffle`
+
 ### `scan.parallelism`
 
 Data-split placement and scan producer execution across pipelines

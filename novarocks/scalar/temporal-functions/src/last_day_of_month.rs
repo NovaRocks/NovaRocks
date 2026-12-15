@@ -30,7 +30,7 @@ use novarocks_functions::{
         row::{
             Date, FailureClass, FailureFact, FailureProjection, RowFailure, RowFunction,
             RowKernelFactory, RowResult, RowWork, Temporal,
-            kernel_reason::{DATE_RESULT_OUT_OF_RANGE, INVALID_FUNCTION_ARGUMENT},
+            kernel_reason::{INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE},
         },
     },
     datetime_value::date32_to_gregorian,
@@ -248,7 +248,7 @@ impl FailureProjection for MonthEndError {
             FailureClass::Data,
             match self {
                 Self::Arithmetic => INVALID_FUNCTION_ARGUMENT,
-                Self::DateRange(_) => DATE_RESULT_OUT_OF_RANGE,
+                Self::DateRange(_) => NUMERIC_OUT_OF_RANGE,
             },
         )
     }

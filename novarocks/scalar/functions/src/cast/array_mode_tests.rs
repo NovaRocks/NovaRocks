@@ -1589,3 +1589,129 @@ fn narrowing_list_offsets_checks_selected_reachable_geometry_before_child_work()
     assert_eq!(extent.boundary, RepresentationBoundary::MinimumUnit);
     assert_eq!(extent.required, Some(length as u64));
 }
+
+mod common_retention {
+    use arrow_schema::DataType;
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::Arc;
+    fn common_list_type(
+        leaf: DataType,
+        leaf_nullable: bool,
+        root_nullable: bool,
+    ) -> FunctionValueType {
+        use arrow_schema::Field;
+        FunctionValueType::new(
+            DataType::List(Arc::new(Field::new(
+                "item",
+                DataType::List(Arc::new(Field::new("item", leaf, leaf_nullable))),
+                true,
+            ))),
+            root_nullable,
+        )
+    }
+
+    fn common_materialized_layout(ty: &FunctionValueType) -> FunctionValueType {
+        use novarocks_scalar_types::{
+            ExecutionValueTypeError, ValueLayout, ValueTypeStorageLifetime,
+        };
+        fn build(data: &DataType) -> ValueLayout {
+            let storage = ValueTypeStorageLifetime::pure();
+            if let DataType::List(field) = data {
+                ValueLayout::try_from_normalized_arrow_with_children_observed::<
+                    ExecutionValueTypeError,
+                >(
+                    data.clone(),
+                    vec![build(field.data_type())].into_boxed_slice(),
+                    storage.clone(),
+                    storage,
+                    |_| Ok(()),
+                )
+                .unwrap()
+            } else {
+                ValueLayout::try_from_normalized_arrow(data.clone(), storage).unwrap()
+            }
+        }
+        FunctionValueType::try_from_value(ty.value_type().clone(), build(ty.data_type())).unwrap()
+    }
+
+    #[test]
+    fn common_retained_projection_requests_match_actual_creator_in_both_cache_shapes() {
+        use novarocks_scalar_types::{ValueConstructionRequest, ValueTypeStorageLifetime};
+        use std::{alloc::Layout, convert::Infallible};
+        // Raw provider annotations are not part of canonical FVT. Keep this
+        // source declaration independent instead of asserting raw tags on FVT.
+        let raw_leaf = Arc::new(
+            arrow_schema::Field::new("provider-name", DataType::Decimal128(20, 1), true)
+                .with_metadata(std::collections::HashMap::from([(
+                    "provider".into(),
+                    "original".into(),
+                )])),
+        );
+        let raw = DataType::List(Arc::new(arrow_schema::Field::new(
+            "outer-provider",
+            DataType::List(Arc::clone(&raw_leaf)),
+            true,
+        )));
+        let canonical = FunctionValueType::new(raw, false);
+        let result = common_list_type(DataType::Float64, true, false);
+        assert_eq!(raw_leaf.name(), "provider-name");
+        assert_eq!(
+            raw_leaf.metadata().get("provider").map(String::as_str),
+            Some("original")
+        );
+        for materialized in [false, true] {
+            let source = if materialized {
+                common_materialized_layout(&canonical)
+            } else {
+                canonical.clone()
+            };
+            let target = if materialized {
+                common_materialized_layout(&result)
+            } else {
+                result.clone()
+            };
+            // Observe the real ValueLayout creator, not the method under test.
+            // Keep created holders live, as the real prepared recipe does.
+            let mut holders = Vec::new();
+            let mut requests = Vec::new();
+            for value in [&source, &target] {
+                let mut layout = value.typed_binding().layout().clone();
+                while matches!(layout.data_type(), DataType::List(_)) {
+                    let next = layout
+                        .child_projection_at_with_construction::<Infallible>(
+                            0,
+                            ValueTypeStorageLifetime::pure(),
+                            Some(&mut |request| {
+                                if let ValueConstructionRequest::Exact(layout) = request {
+                                    requests.push(layout);
+                                }
+                                Ok(())
+                            }),
+                        )
+                        .unwrap()
+                        .unwrap();
+                    holders.push(next.clone());
+                    layout = next;
+                }
+            }
+            assert_eq!(requests.len(), if materialized { 0 } else { 4 });
+            let creator_bytes: usize = requests.iter().map(Layout::size).sum();
+            // This fixed fixture has exactly two List edges and therefore two
+            // owned child recipe Boxes; the root recipe is embedded in its owner.
+            let expected = creator_bytes + 2 * Layout::new::<crate::PreparedCastRecipe>().size();
+            let recipe = crate::PreparedCastRecipe::prepare_array_common_coercion(
+                &source,
+                &target,
+                crate::binding_test_control(),
+            )
+            .unwrap();
+            assert_eq!(
+                recipe.retained_heap_bytes_observed(|| Ok(())).unwrap(),
+                expected
+            );
+            assert_eq!(source, canonical);
+            assert_eq!(target, result);
+            assert_eq!(holders.len(), 4);
+        }
+    }
+}

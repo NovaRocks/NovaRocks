@@ -816,8 +816,8 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
     let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
     let query = novarocks_sql_parser::parser::parse_query(
         "SELECT ts, CAST(ts AS timestamp(9)), CAST(ts AS timestamp(3)), \
-         TIMESTAMP '1970-01-01 00:00:00.000001', TIMESTAMP '1970-01-01 00:00:00.000001001' \
-         FROM (VALUES TIMESTAMP '1970-01-01 00:00:00.000000') AS t(ts)",
+         TIMESTAMP '1970-01-01 00:00:00.000001', TIMESTAMP '1970-01-01 00:00:00.000001001', TRY_CAST(ts AS timestamp(9)) \
+         FROM (VALUES TIMESTAMP '1970-01-01 00:00:00.000000', CAST(NULL AS timestamp(6))) AS t(ts)",
     )
     .unwrap();
     let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
@@ -842,6 +842,39 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
         },
     )]);
     assert!(lower_column(&scan, &columns, &expr(2), None).is_none());
+
+    assert!(expr(0).value_type.nullable());
+    assert_eq!(expr(1).value_type, expr(5).value_type);
+    for (index, purpose) in [
+        (
+            1,
+            novarocks_functions::value_conversion::Conversion::TemporalWiden,
+        ),
+        (
+            2,
+            novarocks_functions::value_conversion::Conversion::Temporal,
+        ),
+        (
+            5,
+            novarocks_functions::value_conversion::Conversion::TryTemporal,
+        ),
+    ] {
+        let projected = expr(index);
+        let ExprKind::FunctionCall { binding, args, .. } = &projected.kind else {
+            panic!("expected an installed temporal conversion");
+        };
+        assert_eq!(args[0].value_type, column.value_type);
+        assert_eq!(
+            binding.selected.overload,
+            novarocks_functions::authoring::ExactPattern::Conversion(purpose)
+                .identity()
+                .unwrap()
+        );
+        assert_eq!(
+            lower_column(&scan, &columns, &projected, None).is_some(),
+            index == 1
+        );
+    }
     let lower = comparison(BinOp::Ge, column, expr(3));
     let upper = comparison(BinOp::Lt, expr(1), expr(4));
     assert!(!exact_atom(&upper));

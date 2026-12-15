@@ -26,18 +26,10 @@ pub mod resolver;
 mod array_invocation_diagnostic_probe_owner;
 pub mod catalogue;
 
-mod date_field;
-mod date_pattern;
-mod date_shift;
-pub(crate) mod date_shift_owner;
-#[doc(hidden)]
-pub mod temporal_context;
-pub(crate) mod temporal_output;
-pub mod value_conversion;
-mod value_conversion_kernel;
-mod value_conversion_owner;
-mod value_conversion_temporal;
-pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
+use crate::date_shift;
+use crate::temporal_output;
+use crate::value_conversion;
+use crate::value_conversion_temporal;
 
 #[cfg(test)]
 mod binding_control_tests;
@@ -102,8 +94,6 @@ pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
-pub mod json_sql;
-pub(crate) mod json_sql_selected;
 mod map_concat;
 mod map_concat_owner;
 pub mod map_entries_core;
@@ -114,7 +104,6 @@ mod map_projection_owner;
 mod map_projection_selected;
 pub mod nullif;
 mod nullif_owner;
-mod parse_json_owner;
 mod row_owner;
 mod row_value;
 mod sleep_owner;

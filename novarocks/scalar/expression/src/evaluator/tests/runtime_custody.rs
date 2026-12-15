@@ -45,7 +45,7 @@ use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
-use novarocks_functions::builtin::json_sql::JsonFunction;
+use novarocks_functions::json_sql::JsonFunction;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, FunctionValueType,
     SemanticParameters,

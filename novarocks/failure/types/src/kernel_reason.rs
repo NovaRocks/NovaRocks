@@ -42,8 +42,7 @@ pub const JSON_OUTPUT_CONVERSION_ERROR: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(48).unwrap());
 pub const JSON_VALUE_RESULT_ERROR: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(49).unwrap());
-pub const DATE_RESULT_OUT_OF_RANGE: FailureReason =
-    FailureReason::new(domain::KERNEL, NonZeroU16::new(53).unwrap());
+// Kernel reason 53 is retired. DATE overflow uses NUMERIC_OUT_OF_RANGE.
 pub const EXCEEDED_FUNCTION_MEMORY_LIMIT: FailureReason =
     FailureReason::new(domain::KERNEL, NonZeroU16::new(55).unwrap());
 

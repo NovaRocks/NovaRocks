@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{JsonValueError as Error, MAX_DEPTH, ObservedError};
-use novarocks_json_value_format::{
+use super::frame::{
     ARRAY, INDEX_ARRAY, INDEX_OBJECT, NULL, OBJECT, PRESENTED_NUMBER, SCALAR,
     container_is_object as container_kind, exact_item, read_length, root_item, split_item,
 };
+use super::{JsonValueError as Error, MAX_DEPTH, ObservedError};
 use novarocks_scalar_types::{
     PICOS_PER_SECOND, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
 };
@@ -330,7 +330,7 @@ impl<'a> Container<'a> {
     }
 
     /// Tests adjacent original keys in the ordered object directory.
-    pub(crate) fn has_unique_keys_observed<E>(
+    pub fn has_unique_keys_observed<E>(
         self,
         observe: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<bool, ObservedError<E>> {
@@ -503,7 +503,7 @@ impl<'a> Container<'a> {
     }
 }
 
-pub(crate) fn validate_utf8<E>(
+pub fn validate_utf8<E>(
     mut bytes: &[u8],
     work: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), ObservedError<E>> {

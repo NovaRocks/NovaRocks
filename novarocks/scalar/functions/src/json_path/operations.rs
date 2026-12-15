@@ -22,7 +22,7 @@ use super::{
     PathScalar, regex::PreparedJsonRegex,
 };
 use crate::KernelFailure;
-use crate::builtin::json_sql::read_scalar;
+use crate::json_sql::read_scalar;
 use crate::json_value::{JsonWork, Scalar};
 use crate::kernel_control::internal;
 use crate::temporal_cast::Facts;
@@ -791,7 +791,7 @@ fn operation_policy(
 }
 
 fn character_type(value: &FunctionValueType) -> bool {
-    crate::builtin::json_sql::is_text(value)
+    crate::json_sql::is_text(value)
 }
 
 fn numeric_type(value: &FunctionValueType) -> bool {

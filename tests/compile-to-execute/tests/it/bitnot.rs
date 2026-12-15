@@ -398,14 +398,14 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
     use novarocks_expression::testkit::guarded_fixtures::value_conversion::{
         direct_program, largeint_type,
     };
-    use novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID;
+    use novarocks_functions::{authoring::ExactPattern, value_conversion::Conversion};
 
     let signed = [i64::MIN, -1, 0, i64::MAX];
     let wide = [i128::MIN, i128::MAX, (1_i128 << 100) + 5];
-    let cases: [(ArrayRef, &str, Vec<Option<i128>>); 3] = [
+    let cases: [(ArrayRef, Conversion, Vec<Option<i128>>); 3] = [
         (
             Arc::new(Int64Array::from(signed.to_vec())),
-            "builtin.scalar/value_domain_conversion/signed_to_largeint/v1",
+            Conversion::SignedLargeInt,
             signed
                 .into_iter()
                 .map(|value| Some(i128::from(value)))
@@ -415,12 +415,12 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
             Arc::new(StringArray::from(
                 wide.map(|value| value.to_string()).to_vec(),
             )),
-            "builtin.scalar/value_domain_conversion/utf8_to_largeint_null_invalid/v1",
+            Conversion::TextLargeInt,
             wide.into_iter().map(Some).collect(),
         ),
         (
             Arc::new(NullArray::new(1)),
-            "builtin.scalar/value_domain_conversion/null_to_typed_nullable/v1",
+            Conversion::NullLift,
             vec![None],
         ),
     ];
@@ -435,9 +435,15 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
             .get(&root.use_id)
             .unwrap()
             .call_contract();
-        assert_eq!(call.function_id().as_str(), VALUE_CONVERSION_FUNCTION_ID);
+        assert_eq!(
+            call.function_id(),
+            &ExactPattern::Conversion(overload).function_id().unwrap()
+        );
         assert_eq!(call.logical_argument_count(), 1);
-        assert_eq!(call.selected().overload.as_str(), overload);
+        assert_eq!(
+            call.selected().overload,
+            ExactPattern::Conversion(overload).identity().unwrap()
+        );
         assert_eq!(
             call.selected().argument_types.as_slice(),
             &[FunctionArgumentType::Value(source)]
@@ -480,15 +486,38 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
 #[test]
 fn typed_largeint_conversion_accepts_exact_nonnull_text_and_rejects_equal_width_aliases() {
     use novarocks_expression::testkit::guarded_fixtures::value_conversion::largeint_type;
-    use novarocks_functions::builtin::value_conversion::resolve_value_conversion;
+    use novarocks_functions::{
+        FunctionArgument, FunctionBindingRequest, FunctionKind,
+        value_conversion::VALUE_CONVERSION_NAME,
+    };
+    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let resolve = |source: &FunctionValueType, target: &FunctionValueType| {
+        catalog.resolve_bound_trusted(
+            VALUE_CONVERSION_NAME,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: &[FunctionArgument::Value {
+                    value_type: source.clone(),
+                    constant: None,
+                }],
+                logical_argument_count: 1,
+                expected_result_type: Some(target),
+            },
+            &Control,
+        )
+    };
     use novarocks_scalar_types::ValueLogicalType;
 
     let target = largeint_type();
     let text = FunctionValueType::new(DataType::Utf8, false);
-    let selected = resolve_value_conversion(&text, &target, &Control).unwrap();
+    let selected = resolve(&text, &target).unwrap().selected;
     assert_eq!(
-        selected.overload.as_str(),
-        "builtin.scalar/value_domain_conversion/utf8_to_largeint_null_invalid/v1"
+        selected.overload,
+        novarocks_functions::authoring::ExactPattern::Conversion(
+            novarocks_functions::value_conversion::Conversion::TextLargeInt
+        )
+        .identity()
+        .unwrap()
     );
     assert_eq!(
         selected.argument_types.as_slice(),
@@ -508,6 +537,6 @@ fn typed_largeint_conversion_accepts_exact_nonnull_text_and_rejects_equal_width_
         )
         .unwrap(),
     ] {
-        assert!(resolve_value_conversion(&source, &target, &Control).is_err());
+        assert!(resolve(&source, &target).is_err());
     }
 }

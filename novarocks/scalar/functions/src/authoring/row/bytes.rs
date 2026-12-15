@@ -46,6 +46,7 @@ pub(super) enum Domain {
     Text,
     Binary,
     Variant,
+    Json,
 }
 
 fn byte_layout(ty: &FunctionValueType, domain: Domain) -> Option<ByteLayout> {
@@ -62,6 +63,9 @@ pub(super) fn layout_for_binding(
             domain == Domain::Text && layout.is_utf8()
         }
         ValueKind::Binary => domain == Domain::Binary && !layout.is_utf8(),
+        ValueKind::Nominal(ValueLogicalType::Json) => {
+            domain == Domain::Json && layout == ByteLayout::LargeBinary
+        }
         ValueKind::Nominal(ValueLogicalType::Variant) => {
             domain == Domain::Variant && layout == ByteLayout::LargeBinary
         }
@@ -547,6 +551,26 @@ impl PayloadPlan {
 pub struct TextWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
+pub struct JsonWriter<'row, 'control>(ValueWriter<'row, 'control>);
+
+impl private::Output for super::Json {}
+impl RowOutput for super::Json {
+    type Value = ();
+    type Writer<'row, 'control: 'row> = JsonWriter<'row, 'control>;
+}
+
+impl JsonWriter<'_, '_> {
+    /// Publish a complete SQL JSON frame after the operation's validation.
+    pub fn append(&mut self, frame: &[u8]) -> Result<(), KernelFailure> {
+        if self.0.written != 0 {
+            return Err(invalid("JSON output requires a single complete frame"));
+        }
+        crate::json_value::Node::from_root(frame).map_err(KernelFailure::from_domain)?;
+        self.0.write(frame.len(), |row, grow, work| {
+            row.write_bytes(frame, grow, work)
+        })
+    }
+}
 
 struct ValueWriter<'row, 'control> {
     row: RowWriter<'row>,
@@ -631,8 +655,18 @@ impl ValueWriter<'_, '_> {
                 .borrow_mut()
                 .refuse(invalid("row writer exceeded its measured payload")));
         }
-        self.checked_offset(written)?;
+        // An unfinished row can still return a data error. Only a successful
+        // row consumes space in the committed prefix.
+        self.check_extent(written as u128)?;
         self.written = written;
+        // ValueBuilder checks cumulative capacity even for draft fragments.
+        // Once the draft cannot be committed, keep measuring the value without
+        // reserving more payload. A later row error can still discard it.
+        if !self.layout.is_view()
+            && self.offset as u64 > self.layout.extent_limit() - written as u64
+        {
+            return self.work.charge(bytes);
+        }
         f(
             &mut self.row,
             &mut |layout| self.charge.grow(layout),
@@ -649,8 +683,7 @@ impl ValueWriter<'_, '_> {
 
 impl ValueWriter<'_, '_> {
     fn check_extent(&self, bytes: u128) -> Result<(), KernelFailure> {
-        self.work.charge(0)?;
-        check_single_output_extent(self.layout, self.offset as u128, bytes).map_err(|error| {
+        check_single_output_extent(self.layout, 0, bytes).map_err(|error| {
             self.work
                 .checkpoints
                 .borrow_mut()
@@ -662,6 +695,7 @@ impl ValueWriter<'_, '_> {
         if self.measured || self.written != 0 || self.expected.is_none() {
             return Err(invalid("byte extent must precede a row-preflight write"));
         }
+        self.work.charge(0)?;
         let bytes = self.expected.unwrap() as u128 + additional as u128;
         self.check_extent(bytes)?;
         self.expected = Some(usize::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?);
@@ -689,6 +723,17 @@ byte_preflight!(TextWriter);
 byte_preflight!(ByteWriter);
 
 impl TextWriter<'_, '_> {
+    /// Check the complete offset after all fallible row semantics have succeeded.
+    pub fn finish_preflight(&self) -> Result<(), KernelFailure> {
+        self.0.work.charge(0)?;
+        let bytes = self
+            .0
+            .expected
+            .filter(|_| !self.0.measured && self.0.written == 0)
+            .ok_or_else(|| invalid("text extent requires an unwritten row measurement"))?;
+        self.0.checked_offset(bytes).map(|_| ())
+    }
+
     pub fn append(&mut self, value: &str) -> Result<(), KernelFailure> {
         self.0.write(value.len(), |row, grow, work| {
             row.write_str(value, grow, work)
@@ -949,8 +994,8 @@ macro_rules! byte_output {
     ($marker:ty, $writer:ident, $domain:ident) => {
         impl Output for $marker {
             type Buffer = ByteBuffer;
-            const REQUIRES_HOST: bool = matches!(Domain::$domain, Domain::Variant);
-            const BYTE_OUTPUT: bool = !matches!(Domain::$domain, Domain::Variant);
+            const REQUIRES_HOST: bool = matches!(Domain::$domain, Domain::Variant | Domain::Json);
+            const BYTE_OUTPUT: bool = matches!(Domain::$domain, Domain::Text | Domain::Binary);
 
             fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
                 byte_layout(ty, Domain::$domain)
@@ -995,6 +1040,12 @@ macro_rules! byte_output {
                     });
                     let result = run.invoke(work, &mut writer);
                     let $writer(transaction) = writer;
+                    if matches!(Domain::$domain, Domain::Json)
+                        && matches!(result, Ok(RowResult::Value(())))
+                        && transaction.written == 0
+                    {
+                        return Err(invalid("JSON output is missing its encoded frame"));
+                    }
                     complete(transaction, result, ordinal, &mut output.offset)?
                 };
                 if null {
@@ -1017,3 +1068,109 @@ macro_rules! byte_output {
 byte_output!(Text, TextWriter, Text);
 byte_output!(Bytes, ByteWriter, Binary);
 byte_output!(Variant, VariantWriter, Variant);
+byte_output!(super::Json, JsonWriter, Json);
+
+#[cfg(test)]
+mod tests {
+    // A real near-full committed prefix would require gigabytes. Exercise the
+    // private transaction cursor at the same offset without allocating it.
+    use super::*;
+    use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+
+    struct Control;
+    impl crate::KernelEvaluationControl for Control {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            Ok(())
+        }
+        fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn all_byte_layouts_distinguish_value_and_committed_prefix() {
+        use ByteLayout::*;
+        for layout in [Utf8, Binary, Utf8View, BinaryView, LargeBinary, LargeUtf8] {
+            let limit = layout.extent_limit();
+            check_column_append(layout, 0, limit as usize).unwrap();
+            let failure = check_column_append(layout, 0, limit as usize + 1).unwrap_err();
+            let facts = failure.failure_fact().representation().unwrap();
+            assert_eq!(facts.boundary, RepresentationBoundary::MinimumUnit);
+            assert_eq!(facts.required, Some(limit + 1));
+            assert_eq!(facts.extent_limit, Some(limit));
+            check_column_append(layout, limit as usize - 1, 1).unwrap();
+            let result = check_column_append(layout, limit as usize - 1, 2);
+            if layout.is_view() {
+                result.unwrap();
+            } else {
+                let facts = result.unwrap_err().failure_fact().representation().unwrap();
+                assert_eq!(facts.boundary, RepresentationBoundary::SingleOutput);
+                assert_eq!(facts.required, Some(limit + 1));
+                assert_eq!(facts.extent_limit, Some(limit));
+            }
+        }
+    }
+
+    #[test]
+    fn row_error_after_two_fragments_precedes_cumulative_offset_failure() {
+        for (fail, measured) in [(true, false), (false, false), (false, true)] {
+            // A representation refusal is terminal for its invocation.
+            let work = RowWork {
+                host: None,
+                pattern: None,
+                checkpoints: std::cell::RefCell::new(crate::EvaluationCheckpoints::new(&Control)),
+            };
+            let mut buffer = ByteBuffer::nested(ByteLayout::Utf8, &work).unwrap();
+            buffer.offset = i32::MAX as usize - 1;
+            let result = {
+                let mut writer = TextWriter(ValueWriter {
+                    layout: ByteLayout::Utf8,
+                    nested: false,
+                    offset: buffer.offset,
+                    expected: Some(0),
+                    measured: false,
+                    written: 0,
+                    row: buffer.values.begin_row(),
+                    charge: &buffer.charge,
+                    work: &work,
+                });
+                writer.preflight(1).unwrap();
+                writer.preflight(1).unwrap();
+                if measured {
+                    let failure = writer.finish_preflight().unwrap_err();
+                    let facts = failure.failure_fact().representation().unwrap();
+                    assert_eq!(facts.boundary, RepresentationBoundary::SingleOutput);
+                    assert_eq!(facts.required, Some(i32::MAX as u64 + 1));
+                    assert_eq!(writer.0.written, 0);
+                    assert_eq!(
+                        work.charge(0).unwrap_err().failure_fact(),
+                        failure.failure_fact()
+                    );
+                    continue;
+                }
+                writer.append("A").unwrap();
+                writer.append("B").unwrap();
+                let result = if fail {
+                    Err(RowFailure::Data(RowDataError::new(0, "invalid format")))
+                } else {
+                    Ok(RowResult::Value(()))
+                };
+                complete(writer.0, result, 1, &mut buffer.offset)
+            };
+            if fail {
+                let (null, error) = result.unwrap();
+                assert!(null);
+                assert_eq!(error.unwrap().message(), "invalid format");
+            } else {
+                let detail = result.unwrap_err().failure_fact().representation().unwrap();
+                assert_eq!(detail.boundary, RepresentationBoundary::SingleOutput);
+                assert_eq!(
+                    work.charge(0).unwrap_err().failure_fact().representation(),
+                    Some(detail)
+                );
+            }
+            assert_eq!(buffer.offset, i32::MAX as usize - 1);
+            assert!(buffer.values.is_empty());
+        }
+    }
+}

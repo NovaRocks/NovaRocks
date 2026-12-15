@@ -301,7 +301,10 @@ fn diagnostic_observes_wide_actual_fields_and_ordinary_date_failure_tail() {
             assert_eq!(refusal.trace(), trace[..=at]);
         }
     }
-    let p = pool(Arc::new(Date32Array::from(vec![0, i32::MAX])), false);
+    let p = pool(
+        Arc::new(arrow_array::Date64Array::from(vec![0, i64::MAX])),
+        false,
+    );
     let value = p.value(1).unwrap();
     let error = format_diagnostic_observed(&value, PHASE, &Control::good()).unwrap_err();
     assert!(
@@ -472,5 +475,40 @@ fn diagnostic_stream_preserves_mid_write_refusal_and_control() {
         assert_eq!(writer.calls, 1);
         assert_eq!(writer.text, text[..255]);
         assert_eq!(control.trace(), expected);
+    }
+}
+
+#[test]
+fn diagnostic_date32_uses_full_domain_for_labels_and_streams() {
+    let p = pool(
+        Arc::new(Date32Array::from(vec![
+            None,
+            Some(0),
+            Some(i32::MIN),
+            Some(i32::MAX),
+            Some(-719528),
+            Some(-719529),
+        ])),
+        true,
+    );
+    for (row, expected) in [
+        "NULL",
+        "1970-01-01",
+        "-5877641-06-23",
+        "+5881580-07-11",
+        "0000-01-01",
+        "-0001-12-31",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = p.value(row as u32).unwrap();
+        assert_eq!(diagnostic(&value), expected);
+        let mut text = String::new();
+        write_diagnostic_observed(&value, PHASE, &Control::good(), &mut text)
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, expected);
+        assert_all_callbacks(&value, false);
     }
 }

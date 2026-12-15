@@ -403,17 +403,6 @@ fn special_float(value: f64) -> &'static str {
     }
 }
 
-pub(super) fn write_date(out: &mut impl Write, days: i32) -> fmt::Result {
-    let (year, month, day) = crate::datetime_value::date32_to_gregorian(days);
-    if year < 0 {
-        write!(out, "-{:04}-{month:02}-{day:02}", year.unsigned_abs())
-    } else if year > 9999 {
-        write!(out, "+{year}-{month:02}-{day:02}")
-    } else {
-        write!(out, "{year:04}-{month:02}-{day:02}")
-    }
-}
-
 pub(crate) fn write_scalar_text(out: &mut impl Write, scalar: Scalar<'_>) -> fmt::Result {
     match scalar {
         Scalar::Boolean(value) => write!(out, "{value}"),
@@ -440,7 +429,7 @@ pub(crate) fn write_scalar_text(out: &mut impl Write, scalar: Scalar<'_>) -> fmt
         Scalar::Number(Number::NaN) => out.write_str("NaN"),
         Scalar::Number(Number::PositiveInfinity) => out.write_str("+Infinity"),
         Scalar::Number(Number::NegativeInfinity) => out.write_str("-Infinity"),
-        Scalar::Date(days) => write_date(out, days),
+        Scalar::Date(days) => crate::datetime_value::write_date(out, days),
         Scalar::Temporal { ty, value } => crate::temporal_value::format(
             out,
             ty,

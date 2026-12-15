@@ -17,3 +17,8 @@ wide_number	scientific_number	infinity	nan	sql_null
 -- types	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean
 nan_eq	nan_ne	nan_identical	nan_le	zero_lt_nan	negative_order	numeric_coercion	array_eq	row_identical	map_eq
 false	true	true	false	false	true	true	false	true	true
+
+-- query 5
+-- types	varchar	boolean	boolean
+_col0	_col1	_col2
+json	true	false

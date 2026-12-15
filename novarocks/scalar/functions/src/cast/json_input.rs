@@ -19,8 +19,8 @@
 //! source is stable across the sizing and encoding passes.
 
 use super::{CastPrepareError, CompileCheckpoints, FunctionValueType, KernelFailure};
-use crate::builtin::json_sql::read_scalar_value_type;
-use crate::builtin::json_sql_selected::RowWork;
+use crate::json_sql::read_scalar_value_type;
+use crate::json_sql_selected::RowWork;
 use crate::json_value::build::{Event, Scan, Source, encode_scan};
 use crate::json_value::{FixedText, JsonError, JsonWork, Node, Scalar, write_scalar_text};
 use crate::kernel_control::invalid;

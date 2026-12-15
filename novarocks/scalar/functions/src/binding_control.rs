@@ -137,6 +137,10 @@ impl<'a> ScalarTypes<'a> {
             expected: None,
         }
     }
+    pub(crate) fn with_expected(mut self, expected: &'a FunctionValueType) -> Self {
+        self.expected = Some(expected);
+        self
+    }
     pub(crate) fn expected(self) -> Option<&'a FunctionValueType> {
         self.expected
     }

@@ -449,14 +449,9 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
 #[test]
 fn json_producer_domains_follow_exact_registered_owners() {
     let catalog = builtin_engine_function_catalog();
-    for (name, arguments) in [
-        ("json_parse", vec![value(physical(DataType::Utf8))]),
-        ("json_scalar", vec![value(physical(DataType::Int64))]),
-        (
-            "json_query",
-            vec![value(json()), value(physical(DataType::Utf8))],
-        ),
-    ] {
+    {
+        let name = "json_query";
+        let arguments = [value(json()), value(physical(DataType::Utf8))];
         let binding = resolve(name, FunctionKind::Scalar, &arguments);
         assert_eq!(
             output(&binding).logical_type(),

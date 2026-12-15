@@ -184,6 +184,19 @@ fn format_value_with<R: DiagnosticRenderer>(
     // omits. This does not change their bits or the source Field/FVT.
     if let Some(selected) = value.resolve_selected_row_in(work)? {
         match selected.data_type() {
+            // Arrow display uses chrono's narrower range, even for a valid SQL DATE.
+            DataType::Date32 => {
+                let bytes = selected
+                    .primitive_bytes()?
+                    .try_into()
+                    .map_err(|_| ConstantError::Invalid("Date32 diagnostic width differs"))?;
+                let days = i32::from_ne_bytes(bytes);
+                work.step()?;
+                return renderer.render(work, |writer| {
+                    crate::datetime_value::write_date(writer, days)
+                        .map_err(|source| ArrowError::ExternalError(Box::new(source)))
+                });
+            }
             DataType::Float32 => {
                 let bytes = selected
                     .primitive_bytes()?

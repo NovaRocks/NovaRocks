@@ -183,3 +183,139 @@ fn installed_binary_operators_reject_wide_inputs_and_retired_frozen_overloads() 
         }
     }
 }
+
+#[test]
+fn subtraction_distinguishes_left_and_right_unknown_from_typed_nulls() {
+    use arrow_schema::DataType;
+    use novarocks_functions::{
+        FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionResultType,
+        FunctionValueType,
+        authoring::render_value_type,
+        testkit::{CallBinding, CallCase, CompileRecorder},
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Month, Second, Year},
+        IntervalQualifier, TemporalPrecision as P, TemporalType as T, ValueKind, ValueLayout,
+        ValueTypeRef, ValueTypeStorageLifetime,
+    };
+
+    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let op = OperatorFunction::Subtract;
+    let control = CompileRecorder::new(None);
+    let temporal = |ty: T, nullable| {
+        let storage = ValueTypeStorageLifetime::pure();
+        let value =
+            ValueTypeRef::try_new(ValueKind::Temporal(ty), nullable, storage.clone()).unwrap();
+        let layout = ValueLayout::try_new(&ty.carrier(), storage).unwrap();
+        FunctionValueType::try_from_value(value, layout).unwrap()
+    };
+    let args = |values: [FunctionValueType; 2]| {
+        values.map(|value_type| FunctionArgument::Value {
+            value_type,
+            constant: None,
+        })
+    };
+    let selected = |inputs, formals: [FunctionValueType; 2], output| {
+        let args_in = args(inputs);
+        let call = CallCase::scalar(
+            op.catalog_name(),
+            &catalog,
+            CallBinding::Operator(op),
+            &args_in,
+        );
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(bound.function_id, op.function_id());
+        assert_eq!(
+            bound.selected.argument_types.as_ref(),
+            &formals.clone().map(FunctionArgumentType::Value)
+        );
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(output)
+        );
+        let converted = args(formals);
+        let exact = CallCase::scalar(
+            op.catalog_name(),
+            &catalog,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &converted,
+        );
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        assert_eq!(fresh.call_contract(), frozen.call_contract());
+    };
+    let null = FunctionValueType::new(DataType::Null, true);
+    let difference = temporal(
+        T::Interval(IntervalQualifier::new(Day, Second, 9, P::MICROSECONDS).unwrap()),
+        true,
+    );
+    let day_interval = temporal(
+        T::Interval(IntervalQualifier::new(Day, Second, 2, P::MICROSECONDS).unwrap()),
+        true,
+    );
+    for family in [
+        T::Time as fn(P) -> T,
+        T::TimeWithTimeZone,
+        T::Timestamp,
+        T::TimestampWithTimeZone,
+    ] {
+        for p in [P::WHOLE_SECONDS, P::DEFAULT, P::MICROSECONDS] {
+            let known = temporal(family(p), false);
+            let typed = temporal(family(p), true);
+            let direct = args([known.clone(), null.clone()]);
+            let call = CallCase::scalar(
+                op.catalog_name(),
+                &catalog,
+                CallBinding::Operator(op),
+                &direct,
+            );
+            let FunctionBindingError::AmbiguousOverload {
+                arguments,
+                candidates,
+            } = call.bind(&control).unwrap_err()
+            else {
+                panic!("a difference and a shift must compete for a trailing UNKNOWN");
+            };
+            let name = render_value_type(&known);
+            assert_eq!(&*arguments, &[name.clone(), "unknown".to_owned()]);
+            assert!(
+                candidates.contains(&format!("({name}, {name}) -> interval day(9) to second(6)"))
+            );
+            let shifted = temporal(family(P::MICROSECONDS), true);
+            assert!(candidates.contains(&format!(
+                "({name}, interval day(9) to second(6)) -> {}",
+                render_value_type(&shifted)
+            )));
+            let common = p.max(P::DEFAULT);
+            selected(
+                [null.clone(), known.clone()],
+                [
+                    temporal(family(common), true),
+                    temporal(family(common), false),
+                ],
+                difference.clone(),
+            );
+            let pair = [known.clone(), typed];
+            selected(pair.clone(), pair, difference.clone());
+            let shift = [known, day_interval.clone()];
+            selected(shift.clone(), shift, shifted);
+        }
+    }
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let year_month = temporal(
+        T::Interval(IntervalQualifier::new(Year, Month, 9, P::WHOLE_SECONDS).unwrap()),
+        true,
+    );
+    selected(
+        [date.clone(), null],
+        [date, year_month],
+        FunctionValueType::new(DataType::Date32, true),
+    );
+}

@@ -4093,7 +4093,7 @@ mod tests {
             );
         }
         assert!(
-            novarocks_functions::builtin::value_conversion::conversion_intermediate_type(
+            novarocks_functions::value_conversion::conversion_intermediate_type(
                 &FunctionValueType::new(DataType::LargeBinary, true),
                 &padded,
             )

@@ -83,12 +83,19 @@ pub mod constant_diagnostic;
 pub mod control_values;
 pub mod datasketches_hll;
 pub mod datasketches_hll_failure;
+pub mod date_shift;
 pub mod datetime_value;
 pub mod decimal256_digits;
 pub mod decimal_text;
 mod effect_metadata;
 mod effect_refinement;
+pub mod json_sql;
+mod json_sql_selected;
 mod scoped_relation_effects;
+mod temporal_output;
+pub mod value_conversion;
+mod value_conversion_kernel;
+mod value_conversion_temporal;
 pub use scoped_relation_effects::*;
 mod evaluation;
 mod evaluation_failure;
@@ -1613,10 +1620,10 @@ impl EngineFunctionCatalogBuilder {
     }
 
     /// Add one builtin contributor's ordered overloads.
-    pub fn register_partial_scalar(
+    pub fn register_partial_scalar<S: Into<authoring::ScalarPattern>>(
         &mut self,
         bundle: &'static str,
-        part: authoring::ScalarPartialDefinition,
+        part: authoring::ScalarPartialDefinition<S>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());
@@ -2852,7 +2859,7 @@ pub mod decimal_float_cast;
 pub mod float_decimal128;
 
 pub mod temporal_arithmetic;
-mod temporal_cast;
+pub mod temporal_cast;
 pub mod temporal_value;
 pub mod temporal_zone_rules;
 pub mod time_text_cast;

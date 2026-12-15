@@ -28,7 +28,7 @@ use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
     FunctionArgumentType, FunctionBundleContributor, FunctionResultType, FunctionValueType,
     PureEngineFunctionCatalog,
-    authoring::{Signature, TypeSpec, row::kernel_reason::DATE_RESULT_OUT_OF_RANGE},
+    authoring::{Signature, TypeSpec, row::kernel_reason::NUMERIC_OUT_OF_RANGE},
     temporal_value::date_epoch_day,
     testkit::{
         CallBinding, CallCase, CompileRecorder,
@@ -118,7 +118,7 @@ fn dates_keep_leap_months_nulls_and_the_original_sparse_error() {
         ExpectedRow::Value,
         ExpectedRow::SqlNull,
         ExpectedRow::RowError {
-            reason: DataFailureReason::Domain(DATE_RESULT_OUT_OF_RANGE),
+            reason: DataFailureReason::Domain(NUMERIC_OUT_OF_RANGE),
             message: "Day ordinal 2147483667 exceeds the range for DATE",
             public_diagnostic: None,
         },
@@ -310,3 +310,7 @@ fn instant(
     let fraction = u32::from(precision == TemporalPrecision::PICOSECONDS);
     TemporalMicros::new(micros, fraction).unwrap()
 }
+
+mod calendar;
+mod cases;
+mod context;

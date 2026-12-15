@@ -17,7 +17,7 @@
 
 use super::{CastPrepareError, CastRowResult, PreparedCastRecipe, TrinoCastMode, trino};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view};
+use crate::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view};
 use crate::json_value::{FixedText, JsonWork};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};

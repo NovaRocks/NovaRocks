@@ -24,7 +24,7 @@ use crate::{
     scalar_construction::{
         Failure, ResolutionFailure, borrow_creator, with_binding_creation, with_resolution_creation,
     },
-    signature::{BindMode, Bindings, Signature, TypeSpec},
+    signature::{BindMode, Bindings, JsonGroups, Signature, TypeSpec},
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
@@ -156,13 +156,59 @@ impl ScalarValueSignatureDecision<'_> {
         creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
+        self.finish_candidate(actuals, result_type, creation, work)?;
+        self.apply_result_layout(actuals, work)?;
+        Ok(())
+    }
+
+    // Apply an explicit layout only after ranking. It cannot disqualify a
+    // competing candidate or change the return type used in UNKNOWN ties.
+    fn apply_result_layout(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingError> {
+        let Some(expected) = actuals
+            .expected()
+            .filter(|_| self.signature.explicit_result_layout)
+        else {
+            return Ok(());
+        };
+        work.step()?;
+        let declared = &self.checked_return_type;
+        if declared.value_type().kind() != expected.value_type().kind()
+            || declared.nullable() != expected.nullable()
+            || !matches!(
+                (declared.data_type(), expected.data_type()),
+                (DataType::Utf8View, DataType::Utf8 | DataType::Utf8View)
+                    | (
+                        DataType::BinaryView,
+                        DataType::Binary | DataType::BinaryView
+                    )
+            )
+        {
+            return Err(FunctionBindingError::InvalidBinding(
+                "requested layout differs from the declared byte result".into(),
+            ));
+        }
+        self.checked_return_type = expected.clone();
+        Ok(())
+    }
+
+    fn finish_candidate<H>(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        result_type: Option<ResultTypeHook>,
+        creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
             // Design: ADR-0330 (docs/adr/ADR-0330-commit-nested-scalar-output-at-the-parent-row.md)
             // Only direct ARRAY(T) permits retaining a required element.
             // The template still owns the result declaration. A fixed element
             // or any change below the copied root requires the chosen target.
-            if let TypeSpec::List(item) = signature_spec_at(self.signature, index)
+            if let TypeSpec::List(item) = signature_spec_at(self.signature, index, actuals.len())
                 && matches!(item.as_ref(), TypeSpec::Any(_))
                 && matches!(
                     (actual.data_type(), bound.data_type()),
@@ -251,6 +297,7 @@ pub(crate) fn select_overload_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), ResolveError> {
     select_overload_with(candidates, arguments, work, |error| error, |_, _, _| Ok(()))
+        .map(|(index, decision)| (index, decision.into_signature()))
 }
 
 pub(crate) fn select_authored_overload_observed(
@@ -258,19 +305,28 @@ pub(crate) fn select_authored_overload_observed(
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), FunctionBindingError> {
-    select_overload_with(
+    let (index, mut decision) = select_overload_with(
         candidates,
         arguments,
         work,
         binding_resolution_error,
         |candidate, decision, work| {
-            decision.finish_authored(arguments, candidate.result_type, work)
+            decision
+                .finish_candidate::<std::convert::Infallible>(
+                    arguments,
+                    candidate.result_type,
+                    None,
+                    work,
+                )
+                .map_err(FunctionBindingCreationFailure::into_pure)
         },
-    )
+    )?;
+    decision.apply_result_layout(arguments, work)?;
+    Ok((index, decision.into_signature()))
 }
 
-fn select_overload_with<E>(
-    candidates: &[OverloadCandidate<'_>],
+fn select_overload_with<'a, E>(
+    candidates: &[OverloadCandidate<'a>],
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
     map_error: impl Fn(ResolveError) -> E,
@@ -279,7 +335,7 @@ fn select_overload_with<E>(
         &mut ScalarValueSignatureDecision<'_>,
         &mut CompileCheckpoints<'_>,
     ) -> Result<(), E>,
-) -> Result<(usize, ResolvedScalarValueSignature), E> {
+) -> Result<(usize, ScalarValueSignatureDecision<'a>), E> {
     validate_value_arguments(arguments, work).map_err(&map_error)?;
     for pass in [MatchPass::Exact, MatchPass::Generic, MatchPass::Coercion] {
         let mut matches = Vec::new();
@@ -309,7 +365,7 @@ fn select_overload_with<E>(
         if let Some((index, decision)) =
             select_match(matches, arguments, pass, candidates, work).map_err(&map_error)?
         {
-            return Ok((index, decision.into_signature()));
+            return Ok((index, decision));
         }
     }
     Err(map_error(ResolveError::NoMatchingSignature {
@@ -593,6 +649,9 @@ fn value_signature_decision_with_creation<'a, H>(
         return Ok(None);
     }
     let allow_coercion = matches!(pass, MatchPass::Coercion);
+    if allow_coercion && signature.exact_inputs {
+        return Ok(None);
+    }
     let mode = if allow_coercion {
         BindMode::TrinoCoercion
     } else {
@@ -606,11 +665,24 @@ fn value_signature_decision_with_creation<'a, H>(
         if preserve_arrays {
             continue;
         }
-        let spec = signature_spec_at(signature, index);
+        let spec = signature_spec_at(signature, index, arguments.len());
+        if signature.json_groups.is_some() {
+            // Constructors consume already lowered inputs. A typed NULL
+            // stays in its own group, an untyped argument is not a JSON value.
+            let admitted = match spec {
+                TypeSpec::JsonText => crate::json_sql::is_text(actual),
+                TypeSpec::Json => crate::json_sql::is_json(actual),
+                _ => false,
+            };
+            if !admitted {
+                return Ok(None);
+            }
+            continue;
+        }
         if allow_coercion
             && index == 1
             && let (TypeSpec::Any(probe), TypeSpec::Map(key, _)) =
-                (spec, signature_spec_at(signature, 0))
+                (spec, signature_spec_at(signature, 0, arguments.len()))
             && matches!(key.as_ref(), TypeSpec::Any(map_key) if map_key == probe)
             && let Some(key) = bindings.lookup_value_borrowed(probe)
         {
@@ -647,10 +719,14 @@ fn value_signature_decision_with_creation<'a, H>(
         // Recursive realization/domain recipes retain their existing policies;
         // their opaque internal allocation work is not certified by this step.
         work.flush()?;
-        let spec = signature_spec_at(signature, index);
+        let spec = signature_spec_at(signature, index, arguments.len());
         let target = match spec {
             TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
-            TypeSpec::AnyType => actual.clone(),
+            TypeSpec::AnyType
+            | TypeSpec::JsonText
+            | TypeSpec::JsonBinary
+            | TypeSpec::JsonDocument
+            | TypeSpec::SqlDecimal => actual.clone(),
             TypeSpec::AnyDecimal128 if matches!(actual.data_type(), DataType::Decimal128(..)) => {
                 actual.clone()
             }
@@ -704,6 +780,11 @@ fn value_signature_decision_with_creation<'a, H>(
             } else {
                 target
             };
+        if signature.exact_inputs
+            && !binding_control::exact_type(actual, &target, work).map_err(binding_to_resolution)?
+        {
+            return Ok(None);
+        }
         // ARRAY(T) and each matching element probe must fit the reviewed
         // ARRAY coercion domain before the candidate enters ranking.
         let common_array = match spec {
@@ -756,6 +837,9 @@ fn value_signature_decision_with_creation<'a, H>(
 }
 
 fn check_arity(sig: &Signature, n_args: usize) -> bool {
+    if sig.json_groups == Some(JsonGroups::Pairs) {
+        return n_args.is_multiple_of(2);
+    }
     if sig.variadic {
         // At least the non-variadic prefix must be present; the last spec
         // covers all trailing positions.
@@ -767,8 +851,10 @@ fn check_arity(sig: &Signature, n_args: usize) -> bool {
     }
 }
 
-fn signature_spec_at(sig: &Signature, idx: usize) -> &super::signature::TypeSpec {
-    if sig.variadic && idx >= sig.args.len() - 1 {
+fn signature_spec_at(sig: &Signature, idx: usize, count: usize) -> &TypeSpec {
+    if sig.json_groups == Some(JsonGroups::Pairs) {
+        &sig.args[usize::from(idx >= count / 2)]
+    } else if sig.variadic && idx >= sig.args.len() - 1 {
         sig.args
             .last()
             .expect("variadic signature must have at least one spec")

@@ -38,7 +38,6 @@ use novarocks_functions::{
             RowOutput, RowResult, RowWork,
         },
     },
-    builtin::value_conversion::ARRAY_COMMON_COERCION,
     testkit::{CallBinding, CallCase},
     validate_installed_operator_functions,
 };
@@ -202,7 +201,14 @@ fn check_orders(
                     },
                 ) => unit.definition(*expr).unwrap(),
                 (0, "concat", ExprKind::FunctionCall { function, args }) => {
-                    assert_eq!(function.overload.as_str(), ARRAY_COMMON_COERCION);
+                    assert_eq!(
+                        function.overload,
+                        novarocks_functions::authoring::ExactPattern::Conversion(
+                            novarocks_functions::value_conversion::Conversion::ArrayCommon
+                        )
+                        .identity()
+                        .unwrap()
+                    );
                     assert_eq!(args.len(), 1);
                     unit.definition(args[0]).unwrap()
                 }

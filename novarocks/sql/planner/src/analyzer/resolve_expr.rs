@@ -7164,7 +7164,7 @@ mod tests {
             };
             assert_eq!(
                 binding.function_id.as_str(),
-                "builtin.scalar/value_domain_conversion/v1"
+                "builtin.scalar/__value_domain_conversion/v1"
             );
             assert!(
                 matches!(&args[0].kind, ExprKind::Literal(LiteralValue::String(text)) if text == &value.to_string())
@@ -7582,7 +7582,7 @@ mod tests {
 
     #[test]
     fn statement_clock_syntax_keeps_the_original_statement_parameters() {
-        use novarocks_functions::builtin::temporal_context::TemporalSyntax;
+        use novarocks_functions::authoring::TemporalSyntax;
         use novarocks_scalar_types::{
             SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TimeZoneKey,
         };
@@ -7620,8 +7620,10 @@ mod tests {
             };
             assert!(args.is_empty(), "{spelling}");
             assert_eq!(
-                binding.selected.overload.as_str(),
-                syntax.identity(),
+                binding.selected.overload,
+                novarocks_functions::authoring::ExactPattern::Syntax(syntax)
+                    .identity()
+                    .unwrap(),
                 "{spelling}"
             );
             assert_eq!(

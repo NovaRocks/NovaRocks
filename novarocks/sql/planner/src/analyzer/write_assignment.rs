@@ -141,7 +141,7 @@ fn bind_assignment(
     // Normal literal constructors may choose tighter non-NULL promises.
     let target = super::declaration_widening::widen_declaration(site.input(), control)
         .map_err(original_analysis_error)?;
-    use novarocks_functions::builtin::value_conversion::temporal_write_assignment_matches;
+    use novarocks_functions::value_conversion::temporal_write_assignment_matches;
     let converted = if map_target
         && source.value_type.data_type() == &arrow::datatypes::DataType::Null
     {
@@ -207,14 +207,18 @@ fn bind_nested_temporal_assignment(
     let control = finalizer.control;
     use crate::analysis::{ExprKind, function_argument};
     use novarocks_functions::FunctionBindingRequest;
-    use novarocks_functions::builtin::value_conversion as owner;
-    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
+    use novarocks_functions::value_conversion as owner;
 
     let argument = function_argument(&source, constant_policy, control)
         .map_err(AnalyzeError::function_binding)?;
-    let function = FunctionId::try_new(owner::VALUE_CONVERSION_FUNCTION_ID)
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(
+        owner::Conversion::TemporalWriteAssignment,
+    );
+    let function = pattern
+        .function_id()
         .map_err(|error| AnalyzeError::internal(error.to_string()))?;
-    let overload = FunctionOverloadId::try_new(owner::TEMPORAL_WRITE_ASSIGNMENT)
+    let overload = pattern
+        .identity()
         .map_err(|error| AnalyzeError::internal(error.to_string()))?;
     let resolved = finalizer
         .catalog
