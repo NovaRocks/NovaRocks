@@ -278,8 +278,9 @@ impl HandoffCase {
         }
         logical.probe.release_activation();
     }
-    async fn round(&mut self) {
-        self.fixture
+    async fn round(&mut self) -> bool {
+        let progress = self
+            .fixture
             .as_mut()
             .unwrap()
             .progress(
@@ -288,6 +289,7 @@ impl HandoffCase {
             )
             .await;
         tokio::task::yield_now().await;
+        progress.actors == 0 && progress.hosts == 0
     }
     async fn wait_claimed_and_actual_read(&mut self, cell: &Cell) {
         let until = Instant::now() + Duration::from_secs(5);
@@ -445,9 +447,12 @@ impl HandoffCase {
                 Instant::now() < until,
                 "same Source observer did not publish its original cut"
             );
-            self.round().await;
+            // Drain ready actor and host work before advancing synthetic time,
+            // as in drive_original_profile_source_with_trace.
+            let idle = self.round().await;
             let now = novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref());
-            if now < token.diagnostic_deadline()
+            if idle
+                && now < token.diagnostic_deadline()
                 && self
                     .fixture
                     .as_ref()
@@ -482,11 +487,27 @@ impl HandoffCase {
             if let Poll::Ready(receipt) = polled {
                 break receipt.unwrap();
             }
+            use novarocks_coordination_types::MonotonicClock;
+            let runtime = self.fixture.as_ref().unwrap().runtime();
             assert!(
                 Instant::now() < until,
-                "same handoff QA source did not actually exit"
+                "same handoff QA source did not actually exit: clock={:?}, indexed_deadline={:?}, released={}, unresolved_work={:?}",
+                self.clock.now(),
+                runtime.next_deadline(),
+                self.peer.as_ref().unwrap().single_root_release_observed(),
+                self.process.ledger().unresolved_work(),
             );
-            self.round().await;
+            // The loopback RPC still uses real time. Do not fast-forward
+            // past the release before the peer has actually received it.
+            if self.round().await
+                && self.peer.as_ref().unwrap().single_root_release_observed()
+                && let Some(at) = self.fixture.as_ref().unwrap().runtime().next_deadline()
+                && let Some(delta) =
+                    Duration::from_nanos(at.0).checked_sub(self.clock.now().since_origin())
+                && !delta.is_zero()
+            {
+                self.clock.advance(delta);
+            }
         };
         assert!(matches!(
             receipt.view().runtime_actor_result(),
