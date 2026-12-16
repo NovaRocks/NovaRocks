@@ -3728,7 +3728,6 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-observation-markers",
  "novarocks-resource-api",
- "novarocks-scalar-types",
  "novarocks-secret",
  "novarocks-test-support",
  "opendal",
