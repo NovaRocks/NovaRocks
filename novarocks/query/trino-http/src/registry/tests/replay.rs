@@ -321,9 +321,13 @@ async fn long_public_base_survives_control_data_replay_terminal_and_refusal() {
     fixture.outcome(&entry).await;
     fixture.assert_decided();
     let replay_bytes = || fixture.state.capacity.snapshot().current_bytes[3];
-    assert_eq!(replay_bytes(), bytes(&data).len() as u64);
-    drop((data, replay));
     let terminal = get(&fixture.registry, &entry, 2).await;
+    // Both pages are still live. Neither replay adds a second charge.
+    let both = (bytes(&data).len() + bytes(&terminal).len()) as u64;
+    assert_eq!(replay_bytes(), both);
+    drop(data);
+    assert_eq!(replay_bytes(), both);
+    drop(replay);
     assert_eq!(replay_bytes(), bytes(&terminal).len() as u64);
     assert!(Arc::ptr_eq(
         &terminal,

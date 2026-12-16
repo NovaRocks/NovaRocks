@@ -651,7 +651,7 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
     let registry = TrinoQueryRegistry::new(
         tokio::runtime::Handle::current(),
         Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
-        control.clone(),
+        control,
         Duration::from_secs(60),
     );
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
@@ -662,15 +662,6 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
             access,
         ))
         .layer(Extension(auth()));
-    let other = control
-        .register_client_query(
-            control.mint_client_query_id(),
-            novarocks_query::identity::StatementIdentity::declared("other").unwrap(),
-            None,
-            None,
-            ClientQueryTime::now(),
-        )
-        .unwrap();
     for (method, code, name, accepted) in [
         (
             Method::PUT,
@@ -697,21 +688,23 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
                 .body(Body::from("  stop π\n"))
                 .unwrap()
         };
+        let mut denied = request(id, "localhost", "operator");
+        denied
+            .headers_mut()
+            .insert("x-trino-original-user", "root".parse().unwrap());
+        assert_eq!(
+            local.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        // The default query policy permits cross-user management. Report
+        // the effective caller even when the target belongs to someone else.
         for (router, target, host, user, expected) in [
-            (&local, id, "localhost", "wrong", StatusCode::FORBIDDEN),
             (
                 &local,
                 "Bad_ID",
                 "localhost",
                 "root",
                 StatusCode::BAD_REQUEST,
-            ),
-            (
-                &local,
-                other.id().as_str(),
-                "localhost",
-                "root",
-                StatusCode::FORBIDDEN,
             ),
             (
                 &local,
@@ -724,7 +717,7 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
                     StatusCode::NO_CONTENT
                 },
             ),
-            (&local, id, "localhost", "root", accepted),
+            (&local, id, "localhost", "operator", accepted),
         ] {
             let response = router
                 .clone()
@@ -746,7 +739,7 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
         assert_eq!(terminal["error"]["errorCode"], code);
         assert_eq!(terminal["error"]["errorName"], name);
         let message = terminal["error"]["message"].as_str().unwrap();
-        assert!(message.contains("root"), "{message}");
+        assert!(message.contains("operator"), "{message}");
         if method == Method::PUT {
             assert!(message.ends_with("Message:   stop π\n"), "{message:?}");
         }
@@ -764,7 +757,6 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
             }
         );
     }
-    assert!(control.withdraw_client_query(&other));
     assert_eq!(opened.load(Ordering::SeqCst), 0);
     registry.finalize().await;
 }

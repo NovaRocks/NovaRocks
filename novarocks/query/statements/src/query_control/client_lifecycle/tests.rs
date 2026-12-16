@@ -220,17 +220,18 @@ fn operation_identity_belongs_to_the_original_active_statement() {
     assert_eq!(fixture.control.statement_connector_identity(token), None);
 }
 
+struct Restricted;
+impl QueryAccess for Restricted {
+    fn can_view(&self, requester: &str, owner: &str) -> bool {
+        requester == owner || requester == "monitor"
+    }
+    fn can_kill(&self, requester: &str, owner: &str) -> bool {
+        requester == owner
+    }
+}
+
 #[test]
 fn view_and_kill_decisions_are_independent_and_a_denied_target_stays_live() {
-    struct Restricted;
-    impl QueryAccess for Restricted {
-        fn can_view(&self, requester: &str, owner: &str) -> bool {
-            requester == owner || requester == "monitor"
-        }
-        fn can_kill(&self, requester: &str, owner: &str) -> bool {
-            requester == owner
-        }
-    }
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
     fixture.control.lock().client_queries.access = Box::new(Restricted);
     let target = fixture.post(None);
@@ -854,6 +855,7 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
         max_history: 0,
         min_expire_age: Duration::from_millis(9),
     }));
+    fixture.control.lock().client_queries.access = Box::new(Restricted);
     let registration = fixture.post(None);
     let claim = fixture.claim(&registration);
     let cancel = |user: &str, at| {
@@ -906,6 +908,7 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
 #[test]
 fn management_kill_checks_the_original_work_and_cannot_override_sealed_success() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    fixture.control.lock().client_queries.access = Box::new(Restricted);
     let registration = fixture.post(None);
     let lease = fixture.session(&registration);
     let statement = fixture.begin(lease.token()).unwrap();
