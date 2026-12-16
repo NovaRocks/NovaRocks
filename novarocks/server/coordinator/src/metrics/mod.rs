@@ -363,6 +363,25 @@ fn ensure_coordinator_metric_label_families() {
         let _ = BACKEND_HEARTBEAT_TOTAL.get_metric_with_label_values(&[outcome]);
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access::Authenticator> {
+    use novarocks_http_security::{PreparedAuthentication, config::*};
+    PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Insecure],
+        allow_insecure_http: allow,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![],
+        groups: None,
+    })
+    .unwrap()
+    .start(1)
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,22 +738,4 @@ mod tests {
             "Coordinator endpoint must not gather process-global collector families: {body}"
         );
     }
-}
-
-#[cfg(test)]
-pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access::Authenticator> {
-    use novarocks_http_security::{PreparedAuthentication, config::*};
-    PreparedAuthentication::prepare(AuthenticationConfig {
-        https_methods: vec![novarocks_http_access::Method::Insecure],
-        allow_insecure_http: allow,
-        management_user: None,
-        management_https: false,
-        insecure_mapping: Mapping::Identity,
-        password_mapping: Mapping::Identity,
-        passwords: vec![],
-        groups: None,
-    })
-    .unwrap()
-    .start(1)
-    .unwrap()
 }

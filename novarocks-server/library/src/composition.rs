@@ -642,7 +642,7 @@ pub(crate) fn compose_coordinator_role_config(
     >,
 ) -> anyhow::Result<CoordinatorRoleConfig> {
     let trino_settings = &config.query_settings;
-    let default_time_zone = trino_settings.process_time_zone.clone();
+    let default_time_zone = trino_settings.process_time_zone;
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| {
@@ -691,7 +691,7 @@ pub(crate) fn compose_coordinator_role_config(
                         "coordinator session defaults were not prepared by the role directory",
                     )?,
                 )?
-                .with_forced_time_zone(trino_settings.forced_time_zone.clone()),
+                .with_forced_time_zone(trino_settings.forced_time_zone),
         ),
     )
     .with_default_statement_time_zone(default_time_zone)
