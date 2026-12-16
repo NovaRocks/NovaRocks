@@ -643,17 +643,17 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Sidecar, "novarocks.public-source.http-server.https.port", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.cache.page-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
-        "Boolean";
-    Sidecar, "novarocks.runtime.cache.page-cache-evict-probability", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Percentage";
-    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
-        "Boolean";
-    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Seconds";
-    Sidecar, "novarocks.runtime.cache.parquet-page-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
-        "Boolean";
+        "Exact file range cache capacity in bytes (default 0, disabled)";
+    Sidecar, "novarocks.runtime.cache.page-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
+        "Retired worker file cache setting" => "Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled";
+    Sidecar, "novarocks.runtime.cache.page-cache-evict-probability", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
+        "Retired worker file cache setting" => "Remove this setting. Exact file ranges use byte-weighted LRU eviction";
+    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
+        "Retired worker file cache setting" => "Remove this setting. Parquet metadata is reused only within a scan";
+    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
+        "Retired worker file cache setting" => "Remove this setting. Scan-local Parquet metadata has no shared TTL";
+    Sidecar, "novarocks.runtime.cache.parquet-page-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
+        "Retired worker file cache setting" => "Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled";
     Sidecar, "novarocks.runtime.catalog-bind-failed-retention-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-bind-max-failed", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

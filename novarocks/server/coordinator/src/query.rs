@@ -2030,8 +2030,14 @@ mod tests {
         settings
             .set_runtime_filter_wait_timeout_ms(3)
             .expect("positive timeout is valid");
-        settings.set_enable_scan_datacache(true);
-        settings.set_enable_populate_datacache(true);
+        for (read, fill) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut permissions = settings.clone();
+            permissions.set_enable_scan_datacache(read);
+            permissions.set_enable_populate_datacache(fill);
+            let options = query_options_from_session_settings(&permissions);
+            assert_eq!(options.as_proto().enable_scan_datacache, read);
+            assert_eq!(options.as_proto().enable_populate_datacache, fill);
+        }
 
         let options = query_options_from_session_settings(&settings);
         let proto = options.as_proto();

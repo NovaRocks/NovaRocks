@@ -30,10 +30,10 @@ use arrow::array::{
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use novarocks_fs::{
-    CacheOptions, DataCacheManager, DataCachePageCacheOptions, FileBatch, FileErrorKind,
-    FileFormat, FileProjection, ParquetInterpretationPolicy, PreparedFileInput,
-    inspect_parquet_metadata, inspect_parquet_metadata_from_prepared, open_file_reader,
-    open_file_reader_async, open_file_reader_with_parquet_inspection, plan_parquet_input_ranges,
+    FileBatch, FileErrorKind, FileFormat, FileProjection, ParquetInterpretationPolicy,
+    PreparedFileInput, inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
+    open_file_reader, open_file_reader_async, open_file_reader_with_parquet_inspection,
+    plan_parquet_input_ranges,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
@@ -505,27 +505,12 @@ fn repeated_long_value_uses_the_dictionary_backing_at_view_decode() {
 }
 
 #[test]
-fn derived_policy_has_separate_cache_identity_and_reuses_exact_prepared_footer() {
+fn derived_policy_is_checked_and_reuses_the_exact_prepared_footer() {
     let fixture = write_fixture(
         Arc::new(StringArray::from(vec!["dictionary-backed value"; 8])),
         WriterProperties::default(),
         false,
     );
-    let _ = DataCacheManager::instance().init_page_cache(DataCachePageCacheOptions {
-        capacity: 1024 * 1024,
-        evict_probability: 100,
-    });
-    let cache = DataCacheManager::instance().external_context(CacheOptions {
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    });
     let mut request = fixture.request(
         FileFormat::Parquet(ParquetInterpretationPolicy::UseArrowHint),
         FileProjection::All,
@@ -533,22 +518,12 @@ fn derived_policy_has_separate_cache_identity_and_reuses_exact_prepared_footer()
         u64::MAX,
     );
     let inspect = |policy| {
-        inspect_parquet_metadata(
-            fixture.file.clone(),
-            Some(cache.clone()),
-            request.context.clone(),
-            policy,
-        )
-        .expect("inspect standard schema")
+        inspect_parquet_metadata(fixture.file.clone(), None, request.context.clone(), policy)
+            .expect("inspect standard schema")
     };
     let views = inspect(VIEWS);
     let dictionary = inspect(DICTIONARY);
-    assert!(Arc::ptr_eq(views.raw_metadata(), dictionary.raw_metadata()));
-    assert!(!Arc::ptr_eq(views.schema(), dictionary.schema()));
-    assert!(Arc::ptr_eq(
-        dictionary.schema(),
-        inspect(DICTIONARY).schema()
-    ));
+    assert_eq!(views.schema().field(0).data_type(), &DataType::Utf8);
     assert_eq!(dictionary.schema().field(0).data_type(), &DataType::Utf8);
     request.format = FileFormat::Parquet(DICTIONARY);
     assert_eq!(

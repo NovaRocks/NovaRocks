@@ -396,7 +396,7 @@ fn load_page_indexes_blocking(
     let mut reader = ParquetMetaDataReader::new_with_metadata(footer.metadata().as_ref().clone())
         .with_page_index_policy(page_index_policy);
     reader
-        .read_page_indexes(chunk_reader)
+        .read_page_indexes(&chunk_reader.without_cache())
         .map_err(|error| parquet_error("load Parquet page indexes", error))?;
     ArrowReaderMetadata::try_new(
         Arc::new(
@@ -428,7 +428,7 @@ async fn load_page_indexes(
     .with_page_index_policy(page_index_policy);
     let metadata = decode_metadata(
         &mut decoder,
-        chunk_reader,
+        &chunk_reader.without_cache(),
         context,
         "load Parquet page indexes",
     )
@@ -437,117 +437,43 @@ async fn load_page_indexes(
         .map_err(|error| parquet_error("bind Parquet page indexes", error))
 }
 
-/// Raw footer cache access precedes interpretation, so even a hint that cannot
-/// be interpreted cannot prevent another policy from consuming physical facts.
-struct MetadataCache<'a> {
-    enabled: bool,
-    access_domain: StorageAccessDomainId,
-    identity: &'a FileIdentity,
+fn load_metadata(
+    chunk_reader: &BoundChunkReader,
+    page_index_policy: PageIndexPolicy,
+    policy: ParquetInterpretationPolicy,
+    operation: &'static str,
+) -> FileResult<ArrowReaderMetadata> {
+    let metadata = ParquetMetaDataReader::new()
+        .with_page_index_policy(page_index_policy)
+        .parse_and_finish(chunk_reader)
+        .map_err(|error| parquet_error(operation, error))?;
+    ArrowReaderMetadata::try_new(
+        Arc::new(metadata),
+        policy
+            .arrow_options()
+            .with_page_index_policy(page_index_policy),
+    )
+    .map_err(|error| parquet_error(operation, error))
 }
 
-impl MetadataCache<'_> {
-    fn raw(&self) -> Option<Arc<ParquetMetaData>> {
-        crate::cache::parquet_cache::raw_metadata_get(
-            self.enabled,
-            self.access_domain,
-            self.identity,
-        )
-    }
-
-    fn remember_raw(&self, metadata: &Arc<ParquetMetaData>) {
-        crate::cache::parquet_cache::raw_metadata_put(
-            self.enabled,
-            self.access_domain,
-            self.identity,
-            Arc::clone(metadata),
-        );
-    }
-
-    fn load(
-        &self,
-        chunk_reader: &BoundChunkReader,
-        page_index_policy: PageIndexPolicy,
-        policy: ParquetInterpretationPolicy,
-        operation: &'static str,
-    ) -> FileResult<ArrowReaderMetadata> {
-        let metadata = match self.raw() {
-            Some(metadata) => {
-                if page_index_policy == PageIndexPolicy::Skip
-                    || metadata
-                        .page_index()
-                        .is_some_and(|index| index.is_complete())
-                {
-                    metadata
-                } else {
-                    let mut reader =
-                        ParquetMetaDataReader::new_with_metadata(metadata.as_ref().clone())
-                            .with_page_index_policy(page_index_policy);
-                    reader
-                        .read_page_indexes(chunk_reader)
-                        .map_err(|error| parquet_error(operation, error))?;
-                    Arc::new(
-                        reader
-                            .finish()
-                            .map_err(|error| parquet_error(operation, error))?,
-                    )
-                }
-            }
-            None => Arc::new(
-                ParquetMetaDataReader::new()
-                    .with_page_index_policy(page_index_policy)
-                    .parse_and_finish(chunk_reader)
-                    .map_err(|error| parquet_error(operation, error))?,
-            ),
-        };
-        self.remember_raw(&metadata);
-        ArrowReaderMetadata::try_new(
-            metadata,
-            policy
-                .arrow_options()
-                .with_page_index_policy(page_index_policy),
-        )
-        .map_err(|error| parquet_error(operation, error))
-    }
-
-    async fn load_async(
-        &self,
-        chunk_reader: &BoundChunkReader,
-        page_index_policy: PageIndexPolicy,
-        policy: ParquetInterpretationPolicy,
-        context: &FileReadContext,
-        operation: &'static str,
-    ) -> FileResult<ArrowReaderMetadata> {
-        let metadata = match self.raw() {
-            Some(metadata)
-                if page_index_policy == PageIndexPolicy::Skip
-                    || metadata
-                        .page_index()
-                        .is_some_and(|index| index.is_complete()) =>
-            {
-                metadata
-            }
-            cached => {
-                let mut decoder = match cached {
-                    Some(metadata) => ParquetMetaDataPushDecoder::try_new_with_metadata(
-                        chunk_reader.file_size(),
-                        metadata.as_ref().clone(),
-                    ),
-                    None => ParquetMetaDataPushDecoder::try_new(chunk_reader.file_size()),
-                }
-                .map_err(|error| parquet_error(operation, error))?
-                .with_page_index_policy(page_index_policy);
-                Arc::new(decode_metadata(&mut decoder, chunk_reader, context, operation).await?)
-            }
-        };
-        self.remember_raw(&metadata);
-        ArrowReaderMetadata::try_new(
-            metadata,
-            policy
-                .arrow_options()
-                .with_page_index_policy(page_index_policy),
-        )
-        .map_err(|error| parquet_error(operation, error))
-    }
+async fn load_metadata_async(
+    chunk_reader: &BoundChunkReader,
+    page_index_policy: PageIndexPolicy,
+    policy: ParquetInterpretationPolicy,
+    context: &FileReadContext,
+    operation: &'static str,
+) -> FileResult<ArrowReaderMetadata> {
+    let mut decoder = ParquetMetaDataPushDecoder::try_new(chunk_reader.file_size())
+        .map_err(|error| parquet_error(operation, error))?
+        .with_page_index_policy(page_index_policy);
+    let metadata = decode_metadata(&mut decoder, chunk_reader, context, operation).await?;
+    ArrowReaderMetadata::try_new(
+        Arc::new(metadata),
+        policy
+            .arrow_options()
+            .with_page_index_policy(page_index_policy),
+    )
+    .map_err(|error| parquet_error(operation, error))
 }
 
 async fn decode_metadata(
@@ -606,17 +532,13 @@ pub fn plan_parquet_input_ranges(
             "Parquet inspection interpretation policy does not match reader policy",
         ));
     }
-    let cache_enabled = request
-        .cache
-        .as_ref()
-        .is_some_and(crate::DataCachePolicy::datacache_requested);
     let chunk_reader = BoundChunkReader::new(
         request.file.clone(),
         request.context.clone(),
-        request.cache.clone(),
-        crate::cache::parquet_cache::page_cache_enabled(cache_enabled),
+        None,
         Arc::new(ReaderMetrics::default()),
     )
+    .with_prepared_input(request.prepared_input.clone())?
     .with_small_file_buffer(Arc::clone(&inspection.small_file));
     let automatic_page_pruning =
         request.options.enable_parquet_reader_page_index && !request.predicates.is_empty();
@@ -728,17 +650,15 @@ pub fn plan_parquet_input_ranges(
     .collect()
 }
 
-/// Read and freeze the Parquet footer through the normal authorized file and
-/// metadata-cache path. This is deliberately separate from `open_file_reader`:
-/// callers can plan bounded physical leaves without opening a decoder or
-/// reading data pages.
+/// Read and freeze the Parquet footer for this scan. Inspections bypass
+/// the shared range cache regardless of the data read policy.
 pub fn inspect_parquet_metadata(
     file: BoundFile,
-    cache: Option<DataCachePolicy>,
+    _cache: Option<DataCachePolicy>,
     context: FileReadContext,
     policy: ParquetInterpretationPolicy,
 ) -> FileResult<ParquetMetadataInspection> {
-    inspect_parquet_metadata_inner(file, cache, context, None, policy)
+    inspect_parquet_metadata_inner(file, context, None, policy)
 }
 
 /// Awaited [`inspect_parquet_metadata`] for a caller that must not block: the
@@ -746,28 +666,19 @@ pub fn inspect_parquet_metadata(
 /// the source's range service.
 pub async fn inspect_parquet_metadata_async(
     file: BoundFile,
-    cache: Option<DataCachePolicy>,
+    _cache: Option<DataCachePolicy>,
     context: FileReadContext,
     policy: ParquetInterpretationPolicy,
 ) -> FileResult<ParquetMetadataInspection> {
-    let inspection = InspectionReader::try_new(file, cache, context, None, policy)?;
-    let metadata = match inspection.cached() {
-        Some(metadata) => metadata,
-        None => {
-            let metadata = inspection
-                .metadata_cache()
-                .load_async(
-                    &inspection.chunk_reader,
-                    PageIndexPolicy::Skip,
-                    inspection.policy,
-                    &inspection.context,
-                    "inspect Parquet metadata",
-                )
-                .await?;
-            inspection.remember(&metadata);
-            metadata
-        }
-    };
+    let inspection = InspectionReader::try_new(file, context, None, policy)?;
+    let metadata = load_metadata_async(
+        &inspection.chunk_reader,
+        PageIndexPolicy::Skip,
+        policy,
+        &inspection.context,
+        "inspect Parquet metadata",
+    )
+    .await?;
     inspection.finish(metadata)
 }
 
@@ -818,8 +729,7 @@ pub fn parquet_footer_range(
     FileReadRange::bounded(file_size - suffix_length, suffix_length)
 }
 
-/// Parse already prepared footer bytes without admitting a further object
-/// request or populating a cache entry backed by untracked prepared bytes.
+/// Parse prepared footer bytes without another object request.
 pub fn inspect_parquet_metadata_from_prepared(
     file: BoundFile,
     prepared: PreparedFileInput,
@@ -837,30 +747,22 @@ pub fn inspect_parquet_metadata_from_prepared(
     }
     let mut context = context;
     context.range = None;
-    inspect_parquet_metadata_inner(file, None, context, Some(prepared), policy)
+    inspect_parquet_metadata_inner(file, context, Some(prepared), policy)
 }
 
 fn inspect_parquet_metadata_inner(
     file: BoundFile,
-    cache: Option<DataCachePolicy>,
     context: FileReadContext,
     prepared: Option<PreparedFileInput>,
     policy: ParquetInterpretationPolicy,
 ) -> FileResult<ParquetMetadataInspection> {
-    let inspection = InspectionReader::try_new(file, cache, context, prepared, policy)?;
-    let metadata = match inspection.cached() {
-        Some(metadata) => metadata,
-        None => {
-            let metadata = inspection.metadata_cache().load(
-                &inspection.chunk_reader,
-                PageIndexPolicy::Skip,
-                inspection.policy,
-                "inspect Parquet metadata",
-            )?;
-            inspection.remember(&metadata);
-            metadata
-        }
-    };
+    let inspection = InspectionReader::try_new(file, context, prepared, policy)?;
+    let metadata = load_metadata(
+        &inspection.chunk_reader,
+        PageIndexPolicy::Skip,
+        policy,
+        "inspect Parquet metadata",
+    )?;
     inspection.finish(metadata)
 }
 
@@ -869,7 +771,6 @@ fn inspect_parquet_metadata_inner(
 struct InspectionReader {
     chunk_reader: BoundChunkReader,
     context: FileReadContext,
-    cache_enabled: bool,
     access_domain: StorageAccessDomainId,
     identity: FileIdentity,
     policy: ParquetInterpretationPolicy,
@@ -878,61 +779,27 @@ struct InspectionReader {
 impl InspectionReader {
     fn try_new(
         file: BoundFile,
-        cache: Option<DataCachePolicy>,
         context: FileReadContext,
         prepared: Option<PreparedFileInput>,
         policy: ParquetInterpretationPolicy,
     ) -> FileResult<Self> {
         context.check_active()?;
-        let cache_enabled = cache
-            .as_ref()
-            .is_some_and(crate::DataCachePolicy::datacache_requested);
         let access_domain = file.access_domain();
         let identity = file.identity().clone();
         let chunk_reader = BoundChunkReader::new(
             file,
             context.clone(),
-            cache,
-            crate::cache::parquet_cache::page_cache_enabled(cache_enabled),
+            None,
             Arc::new(ReaderMetrics::default()),
         )
         .with_prepared_input(prepared)?;
         Ok(Self {
             chunk_reader,
             context,
-            cache_enabled,
             access_domain,
             identity,
             policy,
         })
-    }
-
-    fn metadata_cache(&self) -> MetadataCache<'_> {
-        MetadataCache {
-            enabled: self.cache_enabled,
-            access_domain: self.access_domain,
-            identity: &self.identity,
-        }
-    }
-
-    fn cached(&self) -> Option<ArrowReaderMetadata> {
-        crate::cache::parquet_cache::metadata_get(
-            self.cache_enabled,
-            self.access_domain,
-            &self.identity,
-            false,
-            self.policy,
-        )
-    }
-
-    fn remember(&self, metadata: &ArrowReaderMetadata) {
-        crate::cache::parquet_cache::metadata_put(
-            self.cache_enabled,
-            self.access_domain,
-            &self.identity,
-            metadata.clone(),
-            self.policy,
-        );
     }
 
     fn finish(self, metadata: ArrowReaderMetadata) -> FileResult<ParquetMetadataInspection> {
@@ -942,7 +809,6 @@ impl InspectionReader {
             access_domain,
             identity,
             policy,
-            ..
         } = self;
         finish_inspection(
             metadata,
@@ -1129,9 +995,6 @@ struct PositionSpan {
 struct ReaderOpen {
     chunk_reader: BoundChunkReader,
     metrics: Arc<ReaderMetrics>,
-    cache_enabled: bool,
-    access_domain: StorageAccessDomainId,
-    identity: FileIdentity,
     automatic_page_pruning: bool,
     page_index_policy: PageIndexPolicy,
     policy: ParquetInterpretationPolicy,
@@ -1150,17 +1013,10 @@ impl ReaderOpen {
             ));
         }
         let metrics = Arc::new(ReaderMetrics::default());
-        let cache_enabled = request
-            .cache
-            .as_ref()
-            .is_some_and(crate::DataCachePolicy::datacache_requested);
-        let access_domain = request.file.access_domain();
-        let identity = request.file.identity().clone();
         let chunk_reader = BoundChunkReader::new(
             request.file.clone(),
             request.context.clone(),
             request.cache.clone(),
-            crate::cache::parquet_cache::page_cache_enabled(cache_enabled),
             Arc::clone(&metrics),
         )
         .with_prepared_input(request.prepared_input.clone())?;
@@ -1179,41 +1035,10 @@ impl ReaderOpen {
         Ok(Self {
             chunk_reader,
             metrics,
-            cache_enabled,
-            access_domain,
-            identity,
             automatic_page_pruning,
             page_index_policy,
             policy,
         })
-    }
-
-    fn metadata_cache(&self) -> MetadataCache<'_> {
-        MetadataCache {
-            enabled: self.cache_enabled,
-            access_domain: self.access_domain,
-            identity: &self.identity,
-        }
-    }
-
-    fn cached(&self) -> Option<ArrowReaderMetadata> {
-        crate::cache::parquet_cache::metadata_get(
-            self.cache_enabled,
-            self.access_domain,
-            &self.identity,
-            self.page_index_policy != PageIndexPolicy::Skip,
-            self.policy,
-        )
-    }
-
-    fn remember(&self, metadata: &ArrowReaderMetadata) {
-        crate::cache::parquet_cache::metadata_put(
-            self.cache_enabled,
-            self.access_domain,
-            &self.identity,
-            metadata.clone(),
-            self.policy,
-        );
     }
 
     fn finish(
@@ -1343,19 +1168,12 @@ impl ParquetPhysicalReader {
                 open.page_index_policy,
                 &request.context,
             )?,
-            None => match open.cached() {
-                Some(metadata) => metadata,
-                None => {
-                    let metadata = open.metadata_cache().load(
-                        &open.chunk_reader,
-                        open.page_index_policy,
-                        open.policy,
-                        "open Parquet metadata",
-                    )?;
-                    open.remember(&metadata);
-                    metadata
-                }
-            },
+            None => load_metadata(
+                &open.chunk_reader.without_cache(),
+                open.page_index_policy,
+                open.policy,
+                "open Parquet metadata",
+            )?,
         };
         open.finish(
             request,
@@ -1383,23 +1201,16 @@ impl ParquetPhysicalReader {
                     )
                     .await?
             }
-            None => match open.cached() {
-                Some(metadata) => metadata,
-                None => {
-                    let metadata = open
-                        .metadata_cache()
-                        .load_async(
-                            &open.chunk_reader,
-                            open.page_index_policy,
-                            open.policy,
-                            &request.context,
-                            "open Parquet metadata",
-                        )
-                        .await?;
-                    open.remember(&metadata);
-                    metadata
-                }
-            },
+            None => {
+                load_metadata_async(
+                    &open.chunk_reader.without_cache(),
+                    open.page_index_policy,
+                    open.policy,
+                    &request.context,
+                    "open Parquet metadata",
+                )
+                .await?
+            }
         };
         open.finish(
             request,

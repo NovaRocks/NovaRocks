@@ -1322,12 +1322,12 @@
 | `novarocks.public-source.novarocks.internal-communication.bind-ip` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.control-port` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.port` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
-| `novarocks.runtime.cache.page-cache-capacity` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.cache.page-cache-enable` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Boolean |
-| `novarocks.runtime.cache.page-cache-evict-probability` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Percentage |
-| `novarocks.runtime.cache.parquet-meta-cache-enable` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Boolean |
-| `novarocks.runtime.cache.parquet-meta-cache-ttl-seconds` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Seconds |
-| `novarocks.runtime.cache.parquet-page-cache-enable` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Boolean |
+| `novarocks.runtime.cache.page-cache-capacity` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Exact file range cache capacity in bytes (default 0, disabled) |
+| `novarocks.runtime.cache.page-cache-enable` | `novarocks.properties` | worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled |
+| `novarocks.runtime.cache.page-cache-evict-probability` | `novarocks.properties` | worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Remove this setting. Exact file ranges use byte-weighted LRU eviction |
+| `novarocks.runtime.cache.parquet-meta-cache-enable` | `novarocks.properties` | worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Remove this setting. Parquet metadata is reused only within a scan |
+| `novarocks.runtime.cache.parquet-meta-cache-ttl-seconds` | `novarocks.properties` | worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Remove this setting. Scan-local Parquet metadata has no shared TTL |
+| `novarocks.runtime.cache.parquet-page-cache-enable` | `novarocks.properties` | worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled |
 | `novarocks.runtime.catalog-bind-failed-retention-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.catalog-bind-max-failed` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.catalog-bind-provider-max-concurrent` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
