@@ -827,7 +827,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
-        runtime.memory_authority().clone(),
+        runtime.memory_manager().clone(),
     );
     let context = context
         .with_result_identity(identity)

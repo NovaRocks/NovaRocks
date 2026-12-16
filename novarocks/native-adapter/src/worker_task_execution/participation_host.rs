@@ -683,14 +683,14 @@ impl RpcParticipationHost {
             );
         }
         #[cfg(novarocks_dev_controls)]
-        let memory = context.as_ref().and_then(|context| {
-            let query = context.memory_binding().memory_scope()?.query();
-            Some((
+        let memory = context.as_ref().map(|context| {
+            let query = context.memory_binding().memory_scope().query();
+            (
                 query.generation(),
                 query.accounted_bytes(),
                 query.peak_bytes(),
                 query.limit_bytes(),
-            ))
+            )
         });
         drop(context);
         #[cfg(novarocks_dev_controls)]
@@ -832,7 +832,7 @@ impl RpcParticipationHost {
             let sender = issuer
                 .runtime_filter_sender()
                 .map_err(participation_work_rejection)?
-                .with_memory_scope(context.memory_binding().memory_scope());
+                .with_memory_scope(Some(context.memory_binding().memory_scope()));
             let participant = (self.runtime_filter_installer)(execution_id, decoded, sender)
                 .map_err(runtime_filter_rejection)?;
             self.adopt_participant(participation, installed, participant)?;
@@ -929,14 +929,11 @@ impl RpcParticipationHost {
             decoded_contribution(participation.query_execution_id(), contribution, &creator)
         };
         let memory = context.memory_binding();
-        let Some(scope) = memory.memory_scope() else {
-            return decode();
-        };
+        let scope = memory.memory_scope();
         let contribution = scope.run(decode).map_err(|cause| {
             super::execution_host::execution_rejection(
-                novarocks_execution::runtime::task::ExecutionFailure::pooled_memory_refusal(
-                    scope,
-                    cause.into(),
+                novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                    novarocks_memory_failure::CoverageFailure(cause),
                 ),
             )
         })??;
@@ -1505,7 +1502,7 @@ impl RpcParticipationHost {
                 let sender = issuer
                     .runtime_filter_sender()
                     .map_err(participation_work_rejection)?
-                    .with_memory_scope(context.memory_binding().memory_scope());
+                    .with_memory_scope(Some(context.memory_binding().memory_scope()));
                 let participant = (self.runtime_filter_installer)(
                     participation.query_execution_id(),
                     decoded,
@@ -3217,7 +3214,7 @@ mod tests {
             .host
             .query_context(participation.query_execution_id())
             .unwrap();
-        let memory = context.memory_binding().memory_scope().unwrap();
+        let memory = context.memory_binding().memory_scope();
         fixture
             .host
             .queries
@@ -3288,7 +3285,7 @@ mod tests {
             .unwrap();
         let context = fixture.host.query_context(execution).unwrap();
         let weak = Arc::downgrade(&context);
-        let query = context.memory_binding().memory_scope().unwrap().query();
+        let query = context.memory_binding().memory_scope().query();
         let first = fixture
             .host
             .queries
@@ -3310,7 +3307,7 @@ mod tests {
             .queries
             .prepare_query_memory_typed(&later, &original)
             .unwrap();
-        let later_query = later_task.binding().memory_scope().unwrap().query();
+        let later_query = later_task.binding().memory_scope().query();
         assert!(later_query.same_query(query));
         assert_eq!(later_query.limit_bytes(), 4096);
         assert!(
@@ -3415,8 +3412,9 @@ mod tests {
             context
                 .memory_binding()
                 .memory_scope()
-                .map(|scope| scope.query().limit_bytes()),
-            Some(query_limit as u64),
+                .query()
+                .limit_bytes(),
+            query_limit as u64,
         );
         assert_eq!(
             fixture
@@ -3506,8 +3504,9 @@ mod tests {
             context
                 .memory_binding()
                 .memory_scope()
-                .map(|scope| scope.query().limit_bytes()),
-            Some(session_limit as u64),
+                .query()
+                .limit_bytes(),
+            session_limit as u64,
         );
         assert_eq!(
             fixture

@@ -670,7 +670,7 @@ fn composite_runtime_state(
                 sink_io_max_blocking_threads: 1,
             },
             function_set,
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("composite test runtime"),
     );

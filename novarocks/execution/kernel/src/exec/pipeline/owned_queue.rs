@@ -96,7 +96,7 @@ impl<T> Sender<T> {
             };
             if let Some(scope) = memory {
                 scope.run(allocate).map_err(|cause| {
-                    ExecutionFailure::pooled_memory_refusal(scope, cause.into())
+                    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
                 })??;
                 scope
                     .check_limit()

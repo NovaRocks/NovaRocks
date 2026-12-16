@@ -2441,7 +2441,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         }
         self.memory_scope = state
             .query_memory()
-            .and_then(|memory| memory.memory_scope())
+            .map(|memory| memory.memory_scope())
             .cloned();
         #[cfg(novarocks_dev_controls)]
         {

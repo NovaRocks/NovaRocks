@@ -287,7 +287,7 @@ impl ExecutionExchangeRegistry {
         };
         let scope = memory
             .as_ref()
-            .and_then(QueryMemoryBinding::memory_scope)
+            .map(QueryMemoryBinding::memory_scope)
             .cloned();
         let install = || {
             self.unit_slots.register(

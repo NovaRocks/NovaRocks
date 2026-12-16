@@ -1506,19 +1506,16 @@ mod tests {
     #[test]
     fn m03a_driver_polls_and_destroys_each_task_under_its_own_binding() {
         use crate::runtime::execution_services::test_attributed_allocation;
-        use crate::runtime::query_memory::QueryMemoryBinding;
+
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-        use novarocks_memory::{
-            AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
-        };
 
         struct ObservedSource {
-            owner: LaneShards,
+            owner: novarocks_memory::MemoryScope,
             observed: Arc<Mutex<Vec<(bool, bool)>>>,
         }
         impl ObservedSource {
             fn observe(&self, drop: bool) {
-                let expected = self.owner.explicit_owner().reference().unwrap();
+                let expected = self.owner.record_ref();
                 let actual = test_attributed_allocation();
                 self.observed
                     .lock()
@@ -1550,21 +1547,16 @@ mod tests {
             }
         }
 
-        let authority = Arc::new(
-            MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap(),
-        );
+        let manager = crate::runtime::execution_runtime::test_memory_manager();
         let executor = GlobalDriverExecutor::new(1);
         let submit = |id| {
-            let account = authority
-                .create_account(AccountKind::Work, ExternalRef::NONE)
-                .unwrap();
             let execution =
                 QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
             let binding =
-                QueryMemoryBinding::try_new(execution, authority.clone(), account).unwrap();
+                crate::runtime::query_memory::test_query_memory_binding(execution, manager.clone());
             let observed = Arc::new(Mutex::new(Vec::new()));
             let source = ObservedSource {
-                owner: binding.observation().clone(),
+                owner: binding.memory_scope().clone(),
                 observed: observed.clone(),
             };
             let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));

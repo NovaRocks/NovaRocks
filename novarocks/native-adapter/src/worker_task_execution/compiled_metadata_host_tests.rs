@@ -812,7 +812,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         {
             let _host = host;
         }
-        assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
+        assert_eq!(binding.memory_scope().query().accounted_bytes(), 0);
         drop(raw);
     }
 }

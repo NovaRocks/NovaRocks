@@ -507,12 +507,12 @@ impl RuntimeState {
             },
             |task| task.query_execution_id(),
         );
-        let authority = self.execution_runtime().map_or_else(
-            crate::runtime::execution_runtime::test_memory_authority,
-            |runtime| std::sync::Arc::clone(runtime.memory_authority()),
+        let manager = self.execution_runtime().map_or_else(
+            crate::runtime::execution_runtime::test_memory_manager,
+            |runtime| std::sync::Arc::clone(runtime.memory_manager()),
         );
         self.with_query_memory(Some(
-            crate::runtime::query_memory::test_query_memory_binding(execution, authority),
+            crate::runtime::query_memory::test_query_memory_binding(execution, manager),
         ))
     }
 
@@ -712,7 +712,7 @@ mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test runtime"),
         );

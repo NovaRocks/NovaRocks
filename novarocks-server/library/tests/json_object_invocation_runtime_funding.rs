@@ -197,7 +197,7 @@ fn publish_driver_step<T>(binding: &QueryMemoryBinding, body: impl FnOnce() -> T
 }
 
 fn close_original_task(binding: QueryMemoryBinding) -> QueryContext {
-    let query = binding.memory_scope().unwrap().query().clone();
+    let query = binding.memory_scope().query().clone();
     let retained = query.accounted_bytes();
     assert!(retained > 0);
     assert_eq!(query.pool().residual_bytes(), 0);
@@ -592,7 +592,7 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
         drop(publish_driver_step(&binding, || {
             frame.evaluate(&warm).unwrap()
         }));
-        let scope = binding.memory_scope().unwrap();
+        let scope = binding.memory_scope();
         let baseline = scope.accounted_bytes();
         assert!(scope.peak_bytes() < LOW_LIMIT);
         let process_before = novarocks_server_application::memory_observation::snapshot();
@@ -679,7 +679,7 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     )
     .unwrap();
 
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     let baseline = scope.accounted_bytes();
     let process_before = novarocks_server_application::memory_observation::snapshot();
     let output = binding

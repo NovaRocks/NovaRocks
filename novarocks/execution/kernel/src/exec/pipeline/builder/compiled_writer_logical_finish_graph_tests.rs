@@ -239,7 +239,7 @@ mod logical_finish_graph {
                     sink_io_max_blocking_threads: 1,
                 },
                 theta_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         );

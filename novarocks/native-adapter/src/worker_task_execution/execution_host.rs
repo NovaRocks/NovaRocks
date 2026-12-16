@@ -876,11 +876,8 @@ impl RpcTaskExecutionHost {
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
-        if let (Some(measurements), Some(scope)) = (
-            task_control.execution_measurements(),
-            memory.binding().memory_scope(),
-        ) {
-            measurements.bind_memory(scope.observe());
+        if let Some(measurements) = task_control.execution_measurements() {
+            measurements.bind_memory(memory.binding().memory_scope().observe());
         }
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
@@ -6047,7 +6044,8 @@ pub(crate) mod tests {
                 MemoryConsumer::Stage(1),
             )
             .unwrap();
-        let _credit = memory.try_prepaid(90).unwrap();
+        let mut _credit = memory.growth();
+        _credit.set_bytes(90).unwrap();
         let original = ExecutionFailure::task_memory_limit(
             &memory,
             ExceededMemoryLimit {

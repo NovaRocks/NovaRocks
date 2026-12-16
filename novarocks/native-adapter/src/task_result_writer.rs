@@ -9,8 +9,8 @@ use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure, ResultWriteSpec,
     TaskIoError, TaskIoErrorKind, TaskIoOperation, TaskResultSession, TaskResultWriter,
 };
-use novarocks_memory::PooledFundingError;
-use novarocks_memory_failure::PooledFundingFailure;
+
+use novarocks_memory_failure::CoverageFailure;
 use novarocks_worker::result_buffer::{
     ResultBufferKey, ResultBufferWriteError, ResultBufferWriteObligation, ResultPublication,
     ResultRetainedBudget,
@@ -69,7 +69,7 @@ impl TaskResultWriter for RpcTaskResultWriter {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultOpen,
                     TaskIoErrorKind::Unavailable,
-                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
+                    CoverageFailure(cause),
                 )
             })?),
             None => None,
@@ -152,7 +152,7 @@ impl TaskResultSession for RpcTaskResultSession {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultWrite,
                     TaskIoErrorKind::Unavailable,
-                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
+                    CoverageFailure(cause),
                 )
             })?
         } else {

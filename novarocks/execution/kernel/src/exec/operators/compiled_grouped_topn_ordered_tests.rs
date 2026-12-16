@@ -333,7 +333,9 @@ fn initialize(
 ) {
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
-    operator.bind_runtime_state(state).unwrap();
+    let binding = state.query_memory().unwrap().clone().for_operator(None);
+    let instance = state.clone().with_query_memory(Some(binding));
+    operator.bind_runtime_state(&instance).unwrap();
 }
 fn slice(
     input: &Chunk,

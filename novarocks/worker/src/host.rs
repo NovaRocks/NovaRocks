@@ -265,7 +265,7 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
-        self.memory_scope = binding.memory_scope().cloned();
+        self.memory_scope = Some(binding.memory_scope().clone());
         Ok(self)
     }
     pub fn owns_split_queues(&self, key: novarocks_execution::connector::SplitQueueKey) -> bool {

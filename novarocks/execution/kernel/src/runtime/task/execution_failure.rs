@@ -108,7 +108,6 @@ struct TaskMemoryLimitFailure {
 enum TaskMemoryLimitSource {
     Reported(novarocks_memory_failure::ExceededMemoryLimitFailure),
     Growth(novarocks_memory_failure::GrowthFailure),
-    Prepaid(novarocks_memory_failure::PooledFundingFailure),
 }
 
 impl fmt::Display for TaskMemoryLimitFailure {
@@ -116,7 +115,6 @@ impl fmt::Display for TaskMemoryLimitFailure {
         match &self.source {
             TaskMemoryLimitSource::Reported(source) => source.fmt(f),
             TaskMemoryLimitSource::Growth(source) => source.fmt(f),
-            TaskMemoryLimitSource::Prepaid(source) => source.fmt(f),
         }
     }
 }
@@ -131,9 +129,6 @@ impl novarocks_failure_types::FailureProjection for TaskMemoryLimitFailure {
                 novarocks_failure_types::FailureProjection::failure_fact(source)
             }
             TaskMemoryLimitSource::Growth(source) => {
-                novarocks_failure_types::FailureProjection::failure_fact(source)
-            }
-            TaskMemoryLimitSource::Prepaid(source) => {
                 novarocks_failure_types::FailureProjection::failure_fact(source)
             }
         }
@@ -212,42 +207,6 @@ impl ExecutionFailure {
             Ok(cause) => KernelFailure::from_domain(cause),
             Err(cause) => KernelFailure::from_domain(cause),
         }
-    }
-
-    pub fn pooled_memory_refusal(
-        scope: &novarocks_memory::MemoryScope,
-        cause: novarocks_memory::PooledFundingError,
-    ) -> Self {
-        let source = novarocks_memory_failure::PooledFundingFailure(cause);
-        if let novarocks_memory::PooledFundingError::Credit(
-            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-        ) = cause
-        {
-            return Self::from_domain(Self::memory_limit(
-                scope,
-                allocated,
-                TaskMemoryLimitSource::Prepaid(source),
-            ));
-        }
-        Self::from_domain(source)
-    }
-
-    pub(crate) fn pooled_kernel_refusal(
-        scope: &novarocks_memory::MemoryScope,
-        cause: novarocks_memory::PooledFundingError,
-    ) -> KernelFailure {
-        let source = novarocks_memory_failure::PooledFundingFailure(cause);
-        if let novarocks_memory::PooledFundingError::Credit(
-            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-        ) = cause
-        {
-            return KernelFailure::from_domain(Self::memory_limit(
-                scope,
-                allocated,
-                TaskMemoryLimitSource::Prepaid(source),
-            ));
-        }
-        KernelFailure::from_domain(source)
     }
 
     fn memory_limit(
@@ -462,15 +421,6 @@ impl ExecutionFailure {
             }
             if let Some(memory) = source.downcast_ref::<ExecutionFailure>() {
                 return memory.safe_detail_for_fact(fact);
-            }
-            if let Some(novarocks_memory_failure::PooledFundingFailure(
-                novarocks_memory::PooledFundingError::Credit(
-                    novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-                ),
-            )) = source.downcast_ref::<novarocks_memory_failure::PooledFundingFailure>()
-            {
-                return novarocks_execution_types::local_memory::LocalMemoryConsumers::encode_with_allocated(&[], *allocated)
-                    .expect("empty consumer list fits the Task failure carrier");
             }
         }
         struct Summary<'a>(&'a ExecutionFailure, novarocks_failure_types::FailureFact);

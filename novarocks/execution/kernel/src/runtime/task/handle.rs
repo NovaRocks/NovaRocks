@@ -1989,18 +1989,10 @@ mod owner_tests {
     fn original_query_resources(
         execution: novarocks_execution_types::QueryExecutionId,
     ) -> Arc<crate::runtime::participation_resources::ParticipationResources> {
-        let authority = crate::runtime::execution_runtime::test_memory_authority();
-        let query = execution.query_id();
-        let account = authority
-            .create_account(
-                novarocks_memory::AccountKind::Work,
-                novarocks_memory::ExternalRef::new(query.high() as u64, query.low() as u64),
-            )
-            .unwrap();
-        let binding = crate::runtime::query_memory::QueryMemoryBinding::try_new(
-            execution, authority, account,
-        )
-        .unwrap();
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
+            execution,
+            crate::runtime::execution_runtime::test_memory_manager(),
+        );
         Arc::new(
             crate::runtime::participation_resources::ParticipationResources::try_new(
                 execution, binding,

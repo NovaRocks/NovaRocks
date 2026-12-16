@@ -76,7 +76,7 @@ async fn ack_retires_the_delivered_prefix_before_the_next_read_reports_the_limit
     use novarocks_execution_types::failure::{FailureProjection, memory_reason};
     use std::alloc::{GlobalAlloc, Layout, System};
     let (channel, budget, binding) = governed_channel(4 << 20, 8 << 20);
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     publish(&channel, b"a", false);
     drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
@@ -106,7 +106,7 @@ async fn root_ack_accepts_send_metadata_after_its_attempt_reaches_the_limit() {
 
     let send_bytes = 512;
     let (channel, _, binding) = governed_channel_with_send(4 << 20, 512, send_bytes);
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     publish(&channel, b"a", false);
     let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
     // Offer sequence 1 without keeping a response alias.
@@ -148,7 +148,7 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
     let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
     let envelope = fixed + segment;
     let (channel, budget, binding) = governed_channel(envelope, segment);
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     // This target has no global attributing allocator. The position
     // must not manufacture a query charge for the builder or its aliases.
     assert_eq!(scope.accounted_bytes(), 0);
@@ -187,7 +187,7 @@ async fn full_pool_does_not_block_the_original_root_window() {
     let limits = first.limits;
     first.close(RootRetentionClose::ParticipationReleased);
     drop(first);
-    let task_scope = binding.memory_scope().unwrap();
+    let task_scope = binding.memory_scope();
     let pool = task_scope.query().pool();
     let mut held = task_scope.growth();
     held.set_bytes(32 << 20).unwrap();
@@ -232,7 +232,7 @@ fn governed_root_resource_refusal_leaves_the_original_credit_unpublished() {
     let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
     let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
     let (channel, budget, binding) = governed_channel(fixed + segment, segment - 1);
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     use std::alloc::{GlobalAlloc, Layout, System};
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
     let mut backing = None;
@@ -272,7 +272,7 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
 
     let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
     let (channel, budget, binding) = governed_channel(2 << 20, 128);
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_scope();
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
     let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
@@ -359,7 +359,7 @@ fn ordinary_and_send_metadata_keep_separate_positions_through_growth() {
     drop((replacement, second));
     assert_eq!(counts(), (0, 0, 0));
     assert_eq!(budget.retained_bytes_for_test(), ROOT_FIXED_BYTES as usize);
-    assert_eq!(binding.memory_scope().unwrap().accounted_bytes(), 0);
+    assert_eq!(binding.memory_scope().accounted_bytes(), 0);
 }
 
 #[test]

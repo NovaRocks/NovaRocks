@@ -28,8 +28,7 @@ use crate::exec::operators::compiled_expression::prepare_project_factory_for_tes
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
 use crate::runtime::{
-    execution_runtime::test_memory_authority,
-    query_memory::QueryMemoryBinding,
+    execution_runtime::test_memory_manager,
     runtime_state::{RuntimeErrorState, RuntimeState},
 };
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
@@ -38,7 +37,7 @@ use arrow::record_batch::RecordBatch;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
-use novarocks_memory::{AccountKind, ExternalRef};
+
 use std::sync::Arc;
 
 // Preserve each SQL source declaration through the real package extraction and
@@ -89,13 +88,10 @@ fn programs(
 }
 
 fn run_project(program: Arc<LocalProgram>, node: Option<ProgramNodeId>, input: Chunk) -> Chunk {
-    let authority = test_memory_authority();
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
     let execution =
         QueryExecutionId::new(QueryId::new(37, 307), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
+    let binding =
+        crate::runtime::query_memory::test_query_memory_binding(execution, test_memory_manager());
     let state = RuntimeState::default().with_query_memory(Some(binding));
 
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled numeric project");

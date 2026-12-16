@@ -2372,7 +2372,7 @@ pub(crate) mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test execution runtime"),
         )
@@ -2856,7 +2856,8 @@ pub(crate) mod tests {
         let memory = test_task_memory_scope(LIMIT);
         let sibling_scope = memory.open_peer(MemoryConsumer::Stage(2)).unwrap();
         // Open at the exact limit. The sibling reports its real allocation.
-        let prepaid = memory.try_prepaid(LIMIT).unwrap();
+        let mut growth = memory.growth();
+        growth.set_bytes(LIMIT).unwrap();
         let allocator = Arc::new(AttributingAllocator::new(System));
         let mut writer = PendingAppend {
             allocator: allocator.clone(),
@@ -2919,7 +2920,7 @@ pub(crate) mod tests {
         assert!(shared.result.lock().unwrap().is_none());
         drop(sibling);
         assert_eq!(query.accounted_bytes(), LIMIT as i64);
-        drop(prepaid);
+        drop(growth);
         assert_eq!(query.pool().accounted_bytes(), 0);
         assert_eq!(allocator.snapshot().live_bytes, 0);
     }

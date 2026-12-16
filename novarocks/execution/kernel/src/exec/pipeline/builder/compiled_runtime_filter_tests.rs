@@ -2449,9 +2449,8 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
 
 #[test]
 fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
-    use crate::runtime::query_memory::QueryMemoryBinding;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_memory::{AccountKind, ExternalRef};
+
     let (authored, functions) =
         crate::exec::expr::runtime_scalar_memory_actual_sql_tests::scan_shift_source();
     let (fragment_id, base) =
@@ -2584,16 +2583,10 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             Duration::from_secs(5),
             None,
         );
-        let authority = Arc::clone(state.execution_runtime().unwrap().memory_authority());
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let binding = QueryMemoryBinding::try_new(
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
             QueryExecutionId::new(QueryId::new(37, 304), AttemptId::new(1).unwrap()).unwrap(),
-            authority,
-            account,
-        )
-        .unwrap();
+            state.execution_runtime().unwrap().memory_manager().clone(),
+        );
         let task = novarocks_execution_types::TaskIdentity::new(
             binding.execution(),
             novarocks_execution_types::StageId::new(1).unwrap(),

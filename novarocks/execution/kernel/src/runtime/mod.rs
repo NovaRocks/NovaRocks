@@ -9,7 +9,7 @@ pub mod exec_env;
 pub mod execution_health;
 pub mod execution_runtime;
 pub mod execution_services;
-pub mod kernel_memory;
+
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod layout_probe;
 #[cfg(test)]

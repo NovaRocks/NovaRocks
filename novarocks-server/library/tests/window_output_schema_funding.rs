@@ -449,7 +449,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         );
         eprintln!(
             "WINDOW_GLOBAL scope={:?} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?}",
-            binding.memory_scope().unwrap().record_ref(),
+            binding.memory_scope().record_ref(),
             schema_first,
             root_field.name().as_ptr(),
             root_field.name().capacity(),
@@ -462,7 +462,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         for reference in [first, second] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
             eprintln!("WINDOW_GLOBAL live token={reference:?} snapshot={snapshot:?}");
-            assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(reference, binding.memory_scope().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         if let (DataType::Struct(original), DataType::Struct(copied)) = (
@@ -483,7 +483,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         drop(occurrence);
         drop(earlier);
         drop(bytes);
-        let query = binding.memory_scope().unwrap().query().clone();
+        let query = binding.memory_scope().query().clone();
         let retained_bytes = query.accounted_bytes();
         assert!(retained_bytes > 0);
         assert_eq!(query.pool().residual_bytes(), 0);
@@ -587,7 +587,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         for occurrence in &output.occurrences {
             eprintln!(
                 "WINDOW_GRAPH scope={:?} label_bytes={} site={:?} facts={:?}",
-                binding.memory_scope().unwrap().record_ref(),
+                binding.memory_scope().record_ref(),
                 label_bytes,
                 occurrence.site,
                 occurrence.journal.facts,
@@ -613,8 +613,8 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
                 a, b,
                 "distinct runtime schemas retain the original funded label"
             );
-            assert_eq!(a, binding.memory_scope().unwrap().record_ref());
-            assert_eq!(b, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(a, binding.memory_scope().record_ref());
+            assert_eq!(b, binding.memory_scope().record_ref());
         }
         drop(output);
     }

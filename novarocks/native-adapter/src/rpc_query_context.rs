@@ -155,10 +155,7 @@ impl RpcQueryContextRuntime {
             .node_query_bytes
             .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
             .transpose()?;
-        let scope = context
-            .memory_binding()
-            .memory_scope()
-            .ok_or(RpcTaskAdmissionError::ForeignMemoryPool)?;
+        let scope = context.memory_binding().memory_scope();
         if !self
             .manager
             .pool()

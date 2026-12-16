@@ -264,9 +264,7 @@ impl ResultWriteSpec {
         mut self,
         binding: &crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Self {
-        self.memory = binding
-            .memory_scope()
-            .map(|scope| (binding.execution(), scope.clone()));
+        self.memory = Some((binding.execution(), binding.memory_scope().clone()));
         self
     }
 

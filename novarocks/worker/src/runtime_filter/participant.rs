@@ -28,8 +28,8 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
 use novarocks_execution_types::failure::{BoundedDetail, SharedFailureCause};
-use novarocks_memory::{MemoryScope, PooledFundingError, lane::CoverageError};
-use novarocks_memory_failure::PooledFundingFailure;
+use novarocks_memory::{MemoryScope, lane::CoverageError};
+use novarocks_memory_failure::CoverageFailure;
 
 use crate::RuntimeFilterContractError;
 
@@ -125,9 +125,7 @@ impl RuntimeFilterMemoryDelivery {
     }
 
     fn record_scope_failure(&self, cause: CoverageError) -> SharedFailureCause {
-        self.record_failure(SharedFailureCause::new(PooledFundingFailure(
-            PooledFundingError::Coverage(cause),
-        )))
+        self.record_failure(SharedFailureCause::new(CoverageFailure(cause)))
     }
 
     pub fn report_scope_failure(&self, cause: CoverageError) {

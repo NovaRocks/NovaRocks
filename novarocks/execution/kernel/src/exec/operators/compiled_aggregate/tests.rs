@@ -842,7 +842,7 @@ fn compiled_aggregate_real_limit_reaches_the_original_error_before_reentry() {
     let (mut processor, input, _, _) = processor();
     let state = bound_aggregate_state(100 * 1024);
     processor.bind_runtime_state(&state).unwrap();
-    let task = state.query_memory().unwrap().memory_scope().unwrap();
+    let task = state.query_memory().unwrap().memory_scope();
     let mut held = task.growth();
     held.set_bytes(90 * 1024).unwrap();
     let allocator = AttributingAllocator::new(System);

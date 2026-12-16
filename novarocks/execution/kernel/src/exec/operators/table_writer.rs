@@ -638,9 +638,7 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
-        let scope = state
-            .query_memory()
-            .and_then(|memory| memory.memory_scope());
+        let scope = state.query_memory().map(|memory| memory.memory_scope());
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)
@@ -1624,7 +1622,7 @@ pub(crate) mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test execution runtime"),
         );

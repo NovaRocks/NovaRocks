@@ -1241,7 +1241,7 @@ impl RootResultChannel {
             return Err(RootChannelError::Identity);
         }
         let memory = binding
-            .and_then(QueryMemoryBinding::memory_scope)
+            .map(QueryMemoryBinding::memory_scope)
             .map(|scope| scope.open_child("RootResult"))
             .transpose()
             .map_err(RootChannelError::coverage)?;

@@ -38,7 +38,7 @@ mod tests {
     }
 
     fn memory(context: &ParticipationResources) -> &MemoryScope {
-        context.memory_binding().memory_scope().unwrap()
+        context.memory_binding().memory_scope()
     }
 
     #[test]
@@ -117,7 +117,7 @@ mod tests {
         let generation = memory(&context).query().generation();
         let weak = Arc::downgrade(&context);
         let (task_memory, guard) = context.prepare_task_memory(3).unwrap();
-        let task_scope = task_memory.memory_scope().unwrap().record_ref();
+        let task_scope = task_memory.memory_scope().record_ref();
         assert_ne!(task_scope, original_scope);
         assert_eq!(guard.memory_scope().unwrap().record_ref(), task_scope);
         assert_eq!(context.active_tasks(), 1);
@@ -167,7 +167,6 @@ mod tests {
                 .query_memory()
                 .unwrap()
                 .memory_scope()
-                .unwrap()
                 .same_scope(memory(&first))
         );
         assert!(!memory(&first).same_scope(memory(&second)));
@@ -197,14 +196,14 @@ mod tests {
                 .query_memory()
                 .unwrap()
                 .memory_scope()
-                .unwrap()
-                .same_scope(second.query_memory().unwrap().memory_scope().unwrap())
+                .same_scope(second.query_memory().unwrap().memory_scope())
         );
         assert_eq!(first.query_memory().unwrap().execution(), execution(id, 1));
         assert_eq!(overlapping.memory_binding().execution(), execution(id, 2));
 
-        let held = memory(&context).try_prepaid(800).unwrap();
-        assert!(memory(&overlapping).try_prepaid(225).is_err());
+        let mut held = memory(&context).growth();
+        held.set_bytes(800).unwrap();
+        assert!(memory(&overlapping).growth().set_bytes(225).is_err());
         assert!(admit(&runtime, &context, UniqueId::new(91103, 3), Some(2048)).is_err());
         assert_eq!(context.active_tasks(), 2);
         assert_eq!(overlapping.active_tasks(), 0);

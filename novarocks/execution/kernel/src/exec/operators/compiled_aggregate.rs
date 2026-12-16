@@ -773,9 +773,7 @@ impl CompiledAggregateProcessor {
     }
 
     fn state_allocator(&self) -> ExecutionResult<Arc<TrackedStateAllocator>> {
-        if let Some(binding) = self.control.query_memory()
-            && binding.memory_scope().is_some()
-        {
+        if let Some(binding) = self.control.query_memory() {
             let memory = binding.operator_memory().ok_or_else(|| {
                 KernelFailure::InvalidProgram(KernelDiagnostic::new(
                     "compiled aggregate requires an operator memory binding",

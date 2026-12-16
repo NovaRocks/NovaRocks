@@ -375,7 +375,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         assert_eq!(first.as_ref(), last.as_ref());
         for reference in [first_token, last_token] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
-            assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(reference, binding.memory_scope().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         let array = StructArray::new(
@@ -392,8 +392,8 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         for reference in [first_token, last_token] {
             assert!(global_store().snapshot_ref(reference).unwrap().outstanding > 0);
         }
-        let expected_origin = binding.memory_scope().unwrap().record_ref();
-        let query = binding.memory_scope().unwrap().query().clone();
+        let expected_origin = binding.memory_scope().record_ref();
+        let query = binding.memory_scope().query().clone();
         let retained_bytes = query.accounted_bytes();
         assert!(retained_bytes > 0);
         assert_eq!(query.pool().residual_bytes(), 0);

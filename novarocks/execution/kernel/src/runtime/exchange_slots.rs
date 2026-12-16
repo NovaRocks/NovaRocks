@@ -785,7 +785,7 @@ fn record_allocation_refused(error: &ExchangeFailure) -> bool {
 
 impl ExchangeSlotInstance {
     pub(super) fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
-        self.instance.binding.as_ref()?.memory_scope()
+        Some(self.instance.binding.as_ref()?.memory_scope())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Window> {
@@ -803,9 +803,7 @@ impl ExchangeSlotInstance {
     }
 
     pub(super) fn in_task_memory<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
-        if let Some(binding) = &self.instance.binding
-            && binding.memory_scope().is_some()
-        {
+        if let Some(binding) = &self.instance.binding {
             let value = binding.run_attributed(step)?;
             return binding
                 .check_live_limit()

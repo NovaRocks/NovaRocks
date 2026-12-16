@@ -66,10 +66,7 @@ impl ParticipationResources {
     ) -> Result<(QueryMemoryBinding, ParticipationTaskGuard), novarocks_memory::lane::CoverageError>
     {
         let binding = self.memory.clone().for_task(stage)?;
-        let owner = match binding.memory_scope() {
-            Some(scope) => ParticipationTaskMemory::Task(scope.clone()),
-            None => ParticipationTaskMemory::Participation(self.clone()),
-        };
+        let owner = ParticipationTaskMemory::Task(binding.memory_scope().clone());
         Ok((binding, self.guard(owner)))
     }
 
@@ -102,7 +99,7 @@ impl ParticipationTaskGuard {
         match self.memory.as_ref().expect("live query Task guard") {
             ParticipationTaskMemory::Task(scope) => Some(scope),
             ParticipationTaskMemory::Participation(context) => {
-                context.memory_binding().memory_scope()
+                Some(context.memory_binding().memory_scope())
             }
         }
     }
@@ -147,8 +144,8 @@ mod tests {
         let context = context();
         let (first_binding, first) = context.prepare_task_memory(1).unwrap();
         let (second_binding, second) = context.prepare_task_memory(1).unwrap();
-        let first_scope = first_binding.memory_scope().unwrap();
-        let second_scope = second_binding.memory_scope().unwrap();
+        let first_scope = first_binding.memory_scope();
+        let second_scope = second_binding.memory_scope();
         assert_ne!(first_scope.record_ref(), second_scope.record_ref());
         assert!(std::ptr::eq(
             first_scope.query().pool(),
@@ -162,7 +159,7 @@ mod tests {
         drop(second_binding);
         drop(second);
         assert_eq!(context.active_tasks(), 0);
-        let original = context.memory_binding().memory_scope().unwrap();
+        let original = context.memory_binding().memory_scope();
         original
             .run(|| ())
             .expect("the original Participation memory remains open");

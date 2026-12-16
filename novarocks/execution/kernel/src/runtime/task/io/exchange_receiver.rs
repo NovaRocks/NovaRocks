@@ -47,25 +47,14 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// Uses the exact memory binding already installed by the original Task.
     fn bind_unit_receiver_with_memory(
         &self,
-        key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
-        control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-        grantable_unit_bytes: u64,
-        memory: crate::runtime::query_memory::QueryMemoryBinding,
-        order: novarocks_execution_types::ExchangeInputOrder,
+        _key: ExchangeReceiverKey,
+        _streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
+        _control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+        _grantable_unit_bytes: u64,
+        _memory: crate::runtime::query_memory::QueryMemoryBinding,
+        _order: novarocks_execution_types::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
-        if memory.memory_scope().is_some()
-            || order != novarocks_execution_types::ExchangeInputOrder::Unordered
-        {
-            return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
-        }
-        self.bind_unit_receiver(
-            key,
-            streams,
-            control,
-            grantable_unit_bytes,
-            Some(memory.observation().clone()),
-        )
+        Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable())
     }
 
     fn register_unit_demand(

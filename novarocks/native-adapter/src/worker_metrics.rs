@@ -2603,7 +2603,7 @@ mod tests {
     #[test]
     fn worker_pool_gauges_follow_query_close_and_actual_refund() {
         let memory =
-            Arc::new(novarocks_memory::LocalMemoryManager::for_worker(1000, 300, 400).unwrap());
+            Arc::new(novarocks_memory::LocalMemoryManager::for_worker(1000, 300, 650).unwrap());
         let query = memory
             .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
             .unwrap();
@@ -2613,7 +2613,13 @@ mod tests {
                 novarocks_memory::MemoryConsumer::Stage(1),
             )
             .unwrap();
-        let charge = scope.try_prepaid(300).unwrap();
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(600 - ATTRIBUTION_TOKEN_BYTES, 8).unwrap();
+        // SAFETY: the original nonzero block is returned below with the same layout.
+        let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!block.is_null());
         let mut observation = process_memory("system", Vec::new(), PhysicalMemoryReading::default);
         observation.memory_pool = Some(memory);
         let backend = WorkerMetricsRegistry::new()
@@ -2624,21 +2630,21 @@ mod tests {
         let text = render_metrics(&backend).unwrap();
         for (name, value) in [
             ("pool_capacity_bytes", 700),
-            ("pool_accounted_bytes", 300),
+            ("pool_accounted_bytes", 600),
             ("pool_residual_bytes", 0),
             ("query_contexts", 1),
-            ("query_accounted_bytes", 300),
+            ("query_accounted_bytes", 600),
         ] {
             assert!(text.contains(&format!("novarocks_memory_{name} {value}\n")));
         }
         drop(query);
         drop(scope);
         let text = render_metrics(&backend).unwrap();
-        assert!(text.contains("novarocks_memory_pool_accounted_bytes 300\n"));
-        assert!(text.contains("novarocks_memory_pool_residual_bytes 300\n"));
+        assert!(text.contains("novarocks_memory_pool_accounted_bytes 600\n"));
+        assert!(text.contains("novarocks_memory_pool_residual_bytes 600\n"));
         assert!(text.contains("novarocks_memory_query_contexts 0\n"));
         assert!(text.contains("novarocks_memory_query_accounted_bytes 0\n"));
-        drop(charge);
+        unsafe { allocator.dealloc(block, layout) };
         let rows: serde_json::Value =
             serde_json::from_str(&render_metrics_json(&backend).unwrap()).unwrap();
         for name in ["pool_accounted_bytes", "pool_residual_bytes"] {

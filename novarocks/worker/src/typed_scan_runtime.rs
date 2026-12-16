@@ -467,9 +467,7 @@ impl TypedScanRuntime {
         if binding.execution() != self.execution_id {
             return Err(ConnectorResourceBindingError::WrongExecution);
         }
-        let scope = binding
-            .memory_scope()
-            .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
+        let scope = binding.memory_scope();
         self.connector_resource_ledger.install(scope)
     }
 

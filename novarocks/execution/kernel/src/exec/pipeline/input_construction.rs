@@ -228,7 +228,7 @@ pub struct EncodedValueOccurrence<'a> {
 /// Installed by the actual pipeline preparation owner. Implementations check
 /// their finite construction request counts/bytes and cooperative control
 /// before each operation. They retain only their constructed storage's real
-/// responsibility, never QueryContext, MemoryAuthority, or a whole input Chunk.
+/// responsibility, never a QueryContext or a whole input Chunk.
 /// Observation grants no capacity and publishes no allocator facts.
 pub trait InputConstructionOwner: Send + Sync {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime;

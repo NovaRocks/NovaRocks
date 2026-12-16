@@ -955,18 +955,18 @@ impl<'a> ActorProducerDelivery<'a> {
             scope
                 .check_limit()
                 .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
-            return scope
-                .run(produce)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+            return scope.run(produce).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            });
         }
         Ok(produce())
     }
 
     pub(super) fn cleanup<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
         if let Some(scope) = self.memory {
-            return scope
-                .run(run)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+            return scope.run(run).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            });
         }
         Ok(run())
     }
@@ -1332,7 +1332,7 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         })?;
         let memory = state
             .query_memory()
-            .and_then(|binding| binding.memory_scope())
+            .map(|binding| binding.memory_scope())
             .cloned();
         self.sender
             .as_ref()
@@ -2240,7 +2240,7 @@ mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test execution runtime"),
         );

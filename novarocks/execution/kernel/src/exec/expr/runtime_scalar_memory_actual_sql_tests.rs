@@ -23,7 +23,7 @@ use crate::{
         operators::compiled_window::CompiledWindowProcessorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
-    runtime::{layout_probe::LayoutProbe, query_memory::QueryMemoryBinding},
+    runtime::layout_probe::LayoutProbe,
 };
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
@@ -32,7 +32,6 @@ use arrow::{
 };
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_memory::{AccountKind, ExternalRef};
 
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::Arc;
@@ -83,13 +82,10 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let execution =
             QueryExecutionId::new(QueryId::new(37, 303), AttemptId::new(1).unwrap()).unwrap();
-        let account = runtime
-            .memory_authority()
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let binding =
-            QueryMemoryBinding::try_new(execution, runtime.memory_authority().clone(), account)
-                .unwrap();
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
+            execution,
+            runtime.memory_manager().clone(),
+        );
         let task = novarocks_execution_types::TaskIdentity::new(
             execution,
             novarocks_execution_types::StageId::new(1).unwrap(),
