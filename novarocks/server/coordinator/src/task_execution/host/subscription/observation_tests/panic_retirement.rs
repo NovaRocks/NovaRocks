@@ -18,7 +18,7 @@
 //! Exact opaque panic boxes and original Source responsibility during disposal.
 //! Local exit, retained cause disposal and unresolved destruction are distinct.
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::child_tests as wc;
 use crate::task_execution::host::{
     custody::{CustodyError, HostDisposal, OriginalTransportJoinObligation},
     subscriptions::{
@@ -266,19 +266,16 @@ async fn dispose_value_checked<T: Send + 'static>(
 }
 async fn source_cleanup_only() {
     let f = Fixture::new(8, 4);
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
     let source =
-        SubscriptionSource::from_cohort(f.key.participation, &scope, &cohort, f.input.clone())
-            .unwrap();
+        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(2).unwrap();
     let phase = f.phase(2);
@@ -383,12 +380,11 @@ async fn source_cleanup_only() {
         phase,
         source,
         child,
-        cohort,
         grant,
         capacity,
         scope,
     ));
-    wc::finish(control, root, driver);
+    wc::finish(control, root);
     f.finish();
 }
 #[path = "panic_retirement/direct.rs"]

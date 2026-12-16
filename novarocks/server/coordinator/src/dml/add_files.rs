@@ -55,7 +55,7 @@ impl ConnectorPayloadByteBudget for RegistrationByteAuthor {
             .map_err(|_| registration_work_error(WorkError::ArithmeticOverflow))?;
         let receipt = self
             .0
-            .reserve_payload_bytes(bytes)
+            .track_payload_bytes(bytes)
             .map_err(registration_work_error)?;
         Ok(ConnectorPayloadRetentionGuard::new(receipt))
     }

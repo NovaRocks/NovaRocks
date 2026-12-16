@@ -507,30 +507,6 @@ fn prepare_role_config(
     config.cluster.validate().map_err(anyhow::Error::msg)?;
     let logging = LoggingSettings::prepare_for_launch(&mut input, background_log)?;
     ensure_no_endpoint_overlap(&endpoints, &[])?;
-    // The frozen RPC transport geometry is refused before any startup
-    // side effect if its counts and sizes are inconsistent or overflow.
-    crate::app_config::validate_rpc_transport_geometry(
-        &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-    )
-    .with_context(|| {
-        format!(
-            "validate {} RPC transport geometry: {}",
-            role_name(expected),
-            path.display()
-        )
-    })?;
-    // Observe the operational limit before any logging/runtime/listener startup.
-    // This check neither reserves descriptors nor advertises result support.
-    novarocks_native_adapter::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-        expected,
-    )
-    .with_context(|| {
-        format!(
-            "verify {} RPC file descriptor baseline: {}",
-            role_name(expected),
-            path.display()
-        )
-    })?;
     let rpc_trust = build_directory_rpc_trust_snapshot(
         expected,
         config
@@ -783,6 +759,50 @@ mod tests {
         match result {
             Ok(_) => panic!("launch unexpectedly resolved"),
             Err(error) => format!("{error:#}"),
+        }
+    }
+
+    #[test]
+    fn coordinator_statement_limits_use_positive_trino_integers() {
+        let fixture = tempfile::tempdir().unwrap();
+        let prepare = |public: &str| {
+            write_config(
+                fixture.path(),
+                true,
+                "127.0.0.1",
+                (19081, 18041, 19082),
+                public,
+                "",
+            );
+            single(ClusterRole::Coordinator, fixture.path())
+        };
+        for (public, running, waiting) in [
+            ("", 1000, 5000),
+            (
+                "query.max-concurrent-queries=257\nquery.max-queued-queries=1\n",
+                257,
+                1,
+            ),
+            (
+                "query.max-concurrent-queries=1\nquery.max-queued-queries=2147483647\n",
+                1,
+                2147483647,
+            ),
+        ] {
+            let workload = prepare(public).unwrap().config.runtime.coordinator_workload;
+            assert_eq!(
+                (workload.concurrency_limit, workload.waiting_limit),
+                (running, waiting)
+            );
+        }
+        for key in ["query.max-concurrent-queries", "query.max-queued-queries"] {
+            for value in ["0", "-1", "2147483648", "1.5"] {
+                let error = launch_error(prepare(&format!("{key}={value}\n")));
+                assert!(
+                    error.contains(key) && error.contains("config.properties"),
+                    "{error}"
+                );
+            }
         }
     }
 

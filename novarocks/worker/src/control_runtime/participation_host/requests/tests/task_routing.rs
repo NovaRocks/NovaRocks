@@ -48,8 +48,62 @@ fn unknown_task_request_is_refused_without_a_direct_participation_request_fallba
         ParticipationRequestError::UnknownTask
     ));
     assert!(refusal.partial.is_none());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     assert_eq!(ready.registered(), 0);
+    finish(f);
+}
+
+fn open_edge() -> novarocks_execution_types::TaskDomainUpdate {
+    use novarocks_execution_types::{EdgeOpenVersion, ExchangeEdgeId, TaskDomainUpdate};
+    TaskDomainUpdate::OpenExchangeEdges {
+        version: EdgeOpenVersion::FIRST,
+        edges: vec![ExchangeEdgeId::new(1).unwrap()],
+    }
+}
+
+#[test]
+fn only_nonempty_close_updates_use_the_control_input_and_keep_their_original_operation() {
+    use crate::control_runtime::process_control::rejected_ingress::task_update_class;
+    use novarocks_execution_types::{DomainVersion, ExchangeEdgeId, TaskDomainUpdate, UpdateTask};
+    let mut f = original_participation(1);
+    let ready = ready(&f, 1);
+    let address = f.service.participation(f.identity).unwrap();
+    let producer = task(f.identity, 1);
+    let close = |id| TaskDomainUpdate::CloseExchangeDestination {
+        version: DomainVersion::FIRST,
+        edge: ExchangeEdgeId::new(1).unwrap(),
+        destination: task(f.identity, id),
+    };
+    assert_eq!(task_update_class(&[]), InputClass::Ordinary);
+    assert!(UpdateTask::try_new(operation(122), producer, vec![]).is_err());
+    let deadline = MonotonicInstant::from_origin(Duration::from_secs(5));
+    for (id, domains, expected) in [
+        (123, vec![close(2), close(3)], InputClass::Control),
+        (124, vec![close(2), open_edge()], InputClass::Ordinary),
+        (125, vec![open_edge(), close(2)], InputClass::Ordinary),
+    ] {
+        let update = UpdateTask::try_new(operation(id), producer, domains).unwrap();
+        let (work, handle) = address
+            .lock()
+            .unwrap()
+            .admit_task_update_inspection(&ready, ActorId::new(91).unwrap(), &update, deadline)
+            .unwrap();
+        let original = address.lock().unwrap().resources.requests[&work].request();
+        assert_eq!(handle.request().operation, original.operation);
+        assert_eq!(original.operation, operation(id));
+        assert_eq!(original.deadline, deadline);
+        assert_eq!(original.author, work);
+        assert_eq!(
+            f.runtime
+                .input_custody(participation_actor(), original.token)
+                .unwrap()
+                .unwrap()
+                .class,
+            expected,
+        );
+        drop(handle);
+        assert!(advance(&mut f, work));
+        assert_eq!(ready.registered(), 0);
+    }
     finish(f);
 }
 
@@ -58,8 +112,8 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
     let (mut f, task) = live_loading_task_fixture();
     let ready = ready(&f, 1);
     // Quiescing closes this actor's external intake while its actual Task
-    // remains live. Domain updates keep the ordinary causal route in this
-    // window; they must neither become terminal nor use the control lane.
+    // remains live. Opening edges still follows the ordinary causal route
+    // in this window, even though pure closes use control.
     f.runtime
         .close_actor_admission(participation_actor())
         .unwrap();
@@ -69,6 +123,9 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
             .unwrap()
             .external_open
     );
+    let update =
+        novarocks_execution_types::UpdateTask::try_new(operation(102), task, vec![open_edge()])
+            .unwrap();
     let (work, handle) = f
         .service
         .participation(f.identity)
@@ -77,12 +134,10 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
         .unwrap()
         .admit_task_domain_request(
             &ready,
-            task,
-            operation(102),
+            &update,
             MonotonicInstant::from_origin(Duration::from_secs(5)),
         )
         .unwrap();
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     assert_eq!(ready.registered(), 1);
     let host_address = f.service.participation(f.identity).unwrap();
     let mut host = host_address.lock().unwrap();
@@ -109,7 +164,6 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
         .expect("the same Task still owns the admitted request cut");
     assert!(matches!(removal, ParticipationHostError::TaskStillOwned));
     assert!(host.task(task).is_some());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     assert_eq!(ready.registered(), 1);
 
     // This exact request has never submitted a command or started
@@ -118,7 +172,6 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
     drop(host);
     drop(handle);
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     assert_eq!(ready.registered(), 0);
     assert!(
         f.service
@@ -170,14 +223,12 @@ fn closed_task_command_expires_before_read_seal(
     let address = f.service.participation(f.identity).unwrap();
     // The queued original preparation never exposed an RPC body. End its
     // actual unused holder and reap its real payment before normal retirement.
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     preparation.work.body_exited().unwrap();
     preparation.work.captures_exited().unwrap();
     let scope = address.lock().unwrap().scope().clone();
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     finish_unused_bundle(&mut preparation.capacity);
     drop(preparation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
     let (work, mut handle) = {
         let mut host = address.lock().unwrap();
         let owner = host.task(task).unwrap();
@@ -223,7 +274,6 @@ fn closed_task_command_expires_before_read_seal(
             drop(host);
             drop(handle);
             assert!(advance(&mut f, work));
-            assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
             assert_eq!(ready.registered(), 0);
             finish_task_fixture(f, task);
             panic!("a closed Task read must retain its original R until the actual seal");
@@ -234,7 +284,6 @@ fn closed_task_command_expires_before_read_seal(
     assert_eq!(original.author, work);
     assert_eq!(original.operation, operation);
     assert_eq!(original.deadline, deadline);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     assert_eq!(ready.registered(), 1);
     assert!(f.runtime.poll_one(Tick(7)).unwrap());
     complete_model_effects(&mut f, original.token);
@@ -265,7 +314,6 @@ fn closed_task_command_expires_before_read_seal(
     ));
     drop((delivered, handle));
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     assert_eq!(ready.registered(), 0);
     let host = address.lock().unwrap();
     assert!(host.resources.requests.is_empty());
@@ -355,15 +403,14 @@ fn refused_seal_continuation_keeps_owner_failure_and_original_r_until_delivery_e
             .is_some_and(|input| input.phase
                 == novarocks_control_runtime::actor_turn::InputPhase::AbandonedByOwnerFailure)
     );
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
     assert!(
         !advance(&mut f, work),
         "the actual external delivery is still held"
     );
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
     drop((delivery, handle));
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     assert_eq!(ready.registered(), 0);
     assert!(address.lock().unwrap().resources.requests.is_empty());
     failure_publications::finish_failed_fixture(f, failure_input);
@@ -457,8 +504,7 @@ fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
             .admit_task_update_inspection(
                 &ready,
                 ActorId::new(91).unwrap(),
-                missing,
-                operation,
+                &raw,
                 MonotonicInstant::from_origin(Duration::from_secs(5)),
             )
             .unwrap();
@@ -534,7 +580,7 @@ fn task_update_inspection_wakes_pending_future_before_its_original_raw_drop() {
         std::thread::yield_now();
     }
     let raw_held = entered.load(Ordering::SeqCst) && drops.load(Ordering::SeqCst) == 0;
-    let held_requests = f.ledger.used(Dimension::Requests.id());
+    let held_requests = ready.registered();
     let held_retirement = address.lock().unwrap().advance_request(work).unwrap();
 
     // Clean up even when an old ordering blocks the original wake behind Drop.

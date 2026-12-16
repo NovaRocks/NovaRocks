@@ -408,11 +408,19 @@ pub struct InputCustody {
     /// This original position belongs to the runtime's Workless forwarding port.
     pub runtime_metadata: bool,
 }
+/// A request owns one mailbox entry and the associated batch until the
+/// original input retires. It never consumes a standing or member credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputCredit {
+    Window(Option<ActorId>),
+    Owned,
+}
+
 struct InputRecord {
     source: ActorId,
     class: InputClass,
     phase: InputPhase,
-    member: Option<ActorId>,
+    credit: InputCredit,
     standing_input_id: Option<StandingInputId>,
     author: Option<InputAuthor>,
     producer: Option<InputAuthor>,
@@ -438,7 +446,7 @@ impl StandingInputId {
 struct StandingInputRecord {
     source: ActorId,
     class: InputClass,
-    member: Option<ActorId>,
+    credit: InputCredit,
     producer: Option<InputAuthor>,
     producer_header: Option<crate::obligation::WorkHeaderObligation>,
     in_flight: Option<InputId>,
@@ -648,7 +656,7 @@ impl<A: Actor> Inbox<A> {
                 source,
                 class,
                 phase: InputPhase::Filled,
-                member: None,
+                credit: InputCredit::Window(None),
                 standing_input_id: Some(input_address),
                 author,
                 producer,
@@ -698,9 +706,9 @@ impl<A: Actor> Inbox<A> {
     fn return_input_credit(
         &mut self,
         class: InputClass,
-        member: Option<ActorId>,
+        credit: InputCredit,
     ) -> Vec<ActorRegistration> {
-        if let Some(member) = member {
+        if let InputCredit::Window(Some(member)) = credit {
             let credit = self
                 .member_inputs
                 .get_mut(&member)
@@ -714,6 +722,14 @@ impl<A: Actor> Inbox<A> {
         self.counts[class.index()] = self.counts[class.index()]
             .checked_sub(1)
             .expect("original input credit");
+        if credit == InputCredit::Owned {
+            self.input_limits[class.index()] -= 1;
+            self.max_batches -= 1;
+            self.mailbox
+                .replace_limits(self.input_limits)
+                .expect("the original request has left the mailbox");
+            return Vec::new();
+        }
         self.grant_metadata_credit(class)
     }
     fn close_metadata_waiters(&mut self, budget: usize) -> (Vec<ActorRegistration>, bool) {
@@ -764,7 +780,7 @@ impl<A: Actor> Inbox<A> {
             "forwarded metadata never owns a Work or producer role"
         );
         let class = record.class;
-        let member = record.member;
+        let credit = record.credit;
         if let Some(batch) = self.batches.remove(&input) {
             let ordinal = batch.ordinal.expect("committed metadata input batch");
             assert_eq!(self.batch_order.remove(&ordinal), Some(input));
@@ -773,7 +789,7 @@ impl<A: Actor> Inbox<A> {
             .remove(&input)
             .expect("same original metadata input")
             .release_header_custody(ledger);
-        self.return_input_credit(class, member)
+        self.return_input_credit(class, credit)
     }
     fn next_batch_ordinal(&self) -> Result<BatchId, ActorTurnError> {
         let next = self
@@ -1628,7 +1644,7 @@ impl<A: Actor> ReservedInputObligation<A> {
             StandingInputRecord {
                 source,
                 class,
-                member: original.member,
+                credit: original.credit,
                 producer,
                 producer_header,
                 in_flight: None,
@@ -1723,7 +1739,7 @@ impl<A: Actor> ReservedInputObligation<A> {
         original.release_header_custody(&mut ledger);
         drop(ledger);
         self.runtime
-            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
+            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.credit));
         Ok(())
     }
     /// The caller proves that no payload or capture has ever been bound.
@@ -1752,7 +1768,7 @@ impl<A: Actor> ReservedInputObligation<A> {
         original.release_header_custody(&mut ledger);
         drop(ledger);
         self.runtime
-            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
+            .notify_metadata_credit_sources(inbox.return_input_credit(class, original.credit));
         Ok(())
     }
 }
@@ -3098,7 +3114,7 @@ impl<A: Actor> ActorRuntime<A> {
         source: ActorId,
         class: InputClass,
     ) -> Result<ReservedInputObligation<A>, ActorTurnError> {
-        self.reserve_input_position(actor, source, class, None, None)
+        self.reserve_input_position(actor, source, class, None, None, false)
     }
     /// Reserve a neutral input for an already admitted holder in this actor's
     /// exact scope. External closure cannot discard that holder's drain work.
@@ -3112,7 +3128,7 @@ impl<A: Actor> ActorRuntime<A> {
         class: InputClass,
         author: &crate::obligation::WorkObligation,
     ) -> Result<ReservedInputObligation<A>, ActorTurnError> {
-        self.reserve_input_position(actor, source, class, Some(author), None)
+        self.reserve_input_position(actor, source, class, Some(author), None, false)
     }
     /// Cross-owner input admission requires the actual destination registration,
     /// not a numeric actor address which a later incarnation could reuse.
@@ -3129,6 +3145,7 @@ impl<A: Actor> ActorRuntime<A> {
             class,
             Some(author),
             Some(registration),
+            false,
         )
     }
     /// A retained request consumes its actual current process-scope Work.
@@ -3149,8 +3166,39 @@ impl<A: Actor> ActorRuntime<A> {
             class,
             Some(author),
             Some(registration),
+            false,
         )
     }
+    /// Register the actual operation's input with its own batch storage.
+    /// A live Work in this scope is required, including during drain.
+    pub fn reserve_owned_input(
+        &self,
+        actor: ActorId,
+        source: ActorId,
+        class: InputClass,
+        author: &crate::obligation::WorkObligation,
+    ) -> Result<ReservedInputObligation<A>, ActorTurnError> {
+        self.reserve_input_position(actor, source, class, Some(author), None, true)
+    }
+
+    /// Use the exact destination incarnation for a request from another scope.
+    pub fn reserve_owned_input_for(
+        &self,
+        registration: &ActorRegistration,
+        source: ActorId,
+        class: InputClass,
+        author: &crate::obligation::WorkObligation,
+    ) -> Result<ReservedInputObligation<A>, ActorTurnError> {
+        self.reserve_input_position(
+            registration.actor,
+            source,
+            class,
+            Some(author),
+            Some(registration),
+            true,
+        )
+    }
+
     fn reserve_input_position(
         &self,
         actor: ActorId,
@@ -3158,6 +3206,7 @@ impl<A: Actor> ActorRuntime<A> {
         class: InputClass,
         author: Option<&crate::obligation::WorkObligation>,
         retained_registration: Option<&ActorRegistration>,
+        owned: bool,
     ) -> Result<ReservedInputObligation<A>, ActorTurnError> {
         if class == InputClass::Timer {
             return Err(ActorTurnError::InvalidConfig);
@@ -3246,9 +3295,22 @@ impl<A: Actor> ActorRuntime<A> {
         if inbox.sealed || author.is_none() && !inbox.external_open {
             return Err(ActorTurnError::Closed);
         }
-        if inbox.available_input_credit(class) == 0 {
-            return Err(ActorTurnError::InputCapacity);
-        }
+        let extension = if owned {
+            let mut limits = inbox.input_limits;
+            limits[class.index()] = limits[class.index()]
+                .checked_add(1)
+                .ok_or(ActorTurnError::InputCapacity)?;
+            let batches = inbox
+                .max_batches
+                .checked_add(1)
+                .ok_or(ActorTurnError::InputCapacity)?;
+            Some((limits, batches))
+        } else {
+            if inbox.available_input_credit(class) == 0 {
+                return Err(ActorTurnError::InputCapacity);
+            }
+            None
+        };
         inbox.next_input = inbox
             .next_input
             .checked_add(1)
@@ -3278,20 +3340,30 @@ impl<A: Actor> ActorRuntime<A> {
             )?],
             None => Vec::new(),
         };
-        // A cross-scope request brings its own admitted role. Keep its
-        // scheduling source for order, while accounting for it in the actor's
-        // base positions so it can outlive that member's execution.
-        let member_source = author
-            .is_none_or(|work| work.scope().same_scope(&execution_scope))
-            .then_some(source);
-        let member = inbox.take_input_credit(class, member_source);
+        // Extend and occupy in one transaction. No metadata grant or other
+        // producer can consume the request's storage in between.
+        let credit = if let Some((limits, batches)) = extension {
+            inbox
+                .mailbox
+                .replace_limits(limits)
+                .expect("only increasing mailbox storage");
+            inbox.input_limits = limits;
+            inbox.max_batches = batches;
+            inbox.take_input_credit(class, None);
+            InputCredit::Owned
+        } else {
+            let member_source = author
+                .is_none_or(|work| work.scope().same_scope(&execution_scope))
+                .then_some(source);
+            InputCredit::Window(inbox.take_input_credit(class, member_source))
+        };
         inbox.inputs.insert(
             id,
             InputRecord {
                 source,
                 class,
                 phase: InputPhase::Reserved,
-                member,
+                credit,
                 standing_input_id: None,
                 author: binding.clone(),
                 producer: binding,
@@ -3556,7 +3628,7 @@ impl<A: Actor> ActorRuntime<A> {
                     source: actor,
                     class: InputClass::Timer,
                     phase: InputPhase::Filled,
-                    member: None,
+                    credit: InputCredit::Window(None),
                     standing_input_id: None,
                     author: None,
                     producer: None,
@@ -3894,7 +3966,7 @@ impl<A: Actor> ActorRuntime<A> {
                             source: node.id,
                             class: InputClass::Lifecycle,
                             phase: InputPhase::Committed,
-                            member: None,
+                            credit: InputCredit::Window(None),
                             standing_input_id: None,
                             author: None,
                             producer: None,
@@ -5800,7 +5872,7 @@ impl<A: Actor> ActorRuntime<A> {
                 .expect("in-flight role retains its position")
                 .in_flight = None;
         } else if inbox.failure_input != Some(input) {
-            self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
+            self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.credit));
         }
         if inbox.failure_input == Some(input) {
             inbox.failure_input = None;
@@ -6149,7 +6221,7 @@ impl<A: Actor> ActorRuntime<A> {
                 .expect("original standing input header release");
             pin.release_locked(&mut ledger);
         }
-        self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.member));
+        self.notify_metadata_credit_sources(inbox.return_input_credit(class, original.credit));
         drop(inbox);
         self.shared.changed.notify();
         Ok(())
@@ -6670,14 +6742,14 @@ impl<A: Actor> ActorRuntime<A> {
             state: Arc::new(Mutex::new(MetadataConsumption::Pending)),
         };
         inbox.next_input = next;
-        let member = inbox.take_input_credit(class, Some(source.actor));
+        let credit = InputCredit::Window(inbox.take_input_credit(class, Some(source.actor)));
         inbox.inputs.insert(
             input,
             InputRecord {
                 source: source.actor,
                 class,
                 phase: InputPhase::Filled,
-                member,
+                credit,
                 standing_input_id: None,
                 author: None,
                 producer: None,

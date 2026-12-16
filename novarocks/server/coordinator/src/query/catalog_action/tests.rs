@@ -23,8 +23,8 @@ use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
 use novarocks_workload_control::{
-    ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
 };
 use std::future::Future;
 use std::sync::{
@@ -102,9 +102,7 @@ impl Fixture {
         let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
-        workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         workload.mark_ready().unwrap();
         let (root, window) = workload
             .root_admission()

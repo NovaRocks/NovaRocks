@@ -49,7 +49,6 @@ pub(crate) const PARTICIPATION_ADMISSION_CLOSE_CAPTURES: usize = 2;
 /// keeps the actual instance, credential and retained host sources separately
 /// from each call's body/report. U has not been included in this inventory.
 pub(crate) const PARTICIPATION_IO_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: PARTICIPATION_IO_CALLBACKS,
     batches: PARTICIPATION_IO_CALLBACKS,
     effects: PARTICIPATION_IO_CALLBACKS
@@ -142,7 +141,6 @@ impl ParticipationIoInventory {
                         * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
                     cuts: 0,
                     replies: 0,
-                    requests: 0,
                 }
                 .resources()
                 .expect("fixed original Participation IO role storage");

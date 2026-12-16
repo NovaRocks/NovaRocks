@@ -147,7 +147,6 @@ impl Core {
             writers,
             summary_sources,
             admission_epochs,
-            preparation_positions,
             deployment_window,
             establish_material,
             coordination,
@@ -246,16 +245,11 @@ impl Core {
             ids,
             coordination.status_subscription_error_budget,
         )?;
-        let preparing_positions = preparation_positions
-            .into_iter()
-            .map(|(process, positions)| (process, positions.get()))
-            .collect();
         let mut execution = QueryTaskExecution::new_with_split_profile_source(
             graph,
             coordination.dispatch,
             transport,
             &admission_epochs,
-            &preparing_positions,
             initial_now,
             OperationIds::new(ids),
             RequestedLeaseDurations::new(initial_lease, steady_lease),
@@ -1075,7 +1069,6 @@ mod tests {
     fn start() -> AttemptStart {
         let (graph, identity) = crate::test_support::frozen_graph_with_strict_input(false);
         let mut admission_epochs = BTreeMap::new();
-        let mut preparation_positions = BTreeMap::new();
         let mut establish_material = BTreeMap::new();
         let coordination = CoordinationBudgets::DEFAULT;
         let deployment_window = NonZeroUsize::new(coordination.dispatch.create_permits()).unwrap();
@@ -1085,7 +1078,6 @@ mod tests {
                 backend,
                 AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
             );
-            preparation_positions.insert(backend, deployment_window);
             establish_material.insert(
                 task.participation,
                 FrozenEstablish {
@@ -1113,7 +1105,6 @@ mod tests {
                 writers: Default::default(),
                 summary_sources: Default::default(),
                 admission_epochs,
-                preparation_positions,
                 deployment_window,
                 establish_material,
                 coordination,
@@ -4500,10 +4491,6 @@ mod tests {
         start
             .plan
             .admission_epochs
-            .retain(|key, _| *key == root.worker_process_id());
-        start
-            .plan
-            .preparation_positions
             .retain(|key, _| *key == root.worker_process_id());
         if replacement.is_some() {
             start.plan.authorization_limits.establish_per_participation =

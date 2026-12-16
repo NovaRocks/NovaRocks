@@ -1135,22 +1135,17 @@ impl WorkerMetricsRegistry {
         self.preparation_snapshot_available
             .set(i64::from(preparation.is_some()));
         if let Some(snapshot) = preparation {
-            for (resource, used, limit) in [
-                ("positions", snapshot.positions, snapshot.position_limit),
-                (
-                    "participation_positions",
-                    snapshot.participation_positions,
-                    snapshot.participation_position_limit,
-                ),
-                (
-                    "queued_positions",
-                    snapshot.queued_positions,
-                    snapshot.position_limit,
-                ),
-                ("workers", snapshot.workers, snapshot.worker_limit),
-                ("bytes", snapshot.bytes, snapshot.byte_limit),
+            for (resource, dimension, value) in [
+                ("positions", "used", snapshot.positions),
+                ("waiting", "used", snapshot.waiting),
+                ("queued_positions", "used", snapshot.queued_positions),
+                ("workers", "used", snapshot.workers),
+                ("workers", "limit", snapshot.worker_limit),
+                ("bytes", "used", snapshot.bytes),
+                ("withdrawn", "total", snapshot.withdrawn),
+                ("exited", "total", snapshot.exited),
             ] {
-                for (dimension, value) in [("used", used), ("limit", limit)] {
+                {
                     self.preparation_gauges
                         .with_label_values(&[resource, dimension])
                         .set(gauge_value(value));
@@ -1810,10 +1805,17 @@ pub(crate) fn initialize_rpc_ingress_class(
             .set(limit as i64);
         let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, phase, "used"]);
     }
+    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
+    initialize_rpc_activity(class, request_limit);
+}
+
+/// Count the actual running permits and response owners for methods without
+/// a queue. They have no configured slot limit or waiting phase.
+pub(crate) fn initialize_rpc_activity(class: &'static str, request_limit: usize) {
+    let _ = BACKEND_RPC_INGRESS_SLOTS.get_metric_with_label_values(&[class, "running", "used"]);
     BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES
         .with_label_values(&[class])
         .set(request_limit as i64);
-    let _ = BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE.get_metric_with_label_values(&[class]);
     let _ = BACKEND_RPC_INGRESS_LAST_PROGRESS.get_metric_with_label_values(&[class]);
     for kind in ["body", "data_backing"] {
         let _ = BACKEND_RPC_RESPONSE_BACKINGS.get_metric_with_label_values(&[class, kind]);
@@ -2309,22 +2311,17 @@ mod tests {
         assert!(rows.iter().any(|row| row["tags"]["metric"]
             == "novarocks_task_preparation_snapshot_available"
             && row["value"].as_f64() == Some(1.0)));
-        for (resource, used, limit) in [
-            ("positions", snapshot.positions, snapshot.position_limit),
-            (
-                "participation_positions",
-                snapshot.participation_positions,
-                snapshot.participation_position_limit,
-            ),
-            (
-                "queued_positions",
-                snapshot.queued_positions,
-                snapshot.position_limit,
-            ),
-            ("workers", snapshot.workers, snapshot.worker_limit),
-            ("bytes", snapshot.bytes, snapshot.byte_limit),
+        for (resource, dimension, value) in [
+            ("positions", "used", snapshot.positions),
+            ("waiting", "used", snapshot.waiting),
+            ("queued_positions", "used", snapshot.queued_positions),
+            ("workers", "used", snapshot.workers),
+            ("workers", "limit", snapshot.worker_limit),
+            ("bytes", "used", snapshot.bytes),
+            ("withdrawn", "total", snapshot.withdrawn),
+            ("exited", "total", snapshot.exited),
         ] {
-            for (dimension, value) in [("used", used), ("limit", limit)] {
+            {
                 assert!(prometheus.contains(&format!("novarocks_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}} {value}")), "{prometheus}");
                 assert!(
                     rows.iter()

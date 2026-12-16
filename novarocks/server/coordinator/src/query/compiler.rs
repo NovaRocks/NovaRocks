@@ -121,6 +121,8 @@ impl From<String> for CoordinatorQueryCompilerError {
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorQueryCompiler {
+    #[cfg(test)]
+    pub(super) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -207,6 +209,8 @@ impl CoordinatorQueryCompiler {
             mv_storage_observation,
             dispatch_executor,
             connector_blocking_io,
+            #[cfg(test)]
+            catalog_requests: None,
         }
     }
 
@@ -343,7 +347,7 @@ impl CoordinatorQueryCompiler {
     pub(super) fn completion_fact_owners(
         &self,
     ) -> crate::query_execution::completion_facts::CompletionFactOwners {
-        crate::query_execution::completion_facts::CompletionFactOwners::new(
+        let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
             Arc::new(query_catalog_service_snapshot(&self.query)),
             self.query.catalog_application().cloned(),
             Arc::clone(self.query.typed_connector_control()),
@@ -360,7 +364,14 @@ impl CoordinatorQueryCompiler {
             )),
         )
         .with_runtime_metadata(self.runtime_metadata.clone())
-        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy, None)
+        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy, None);
+        #[cfg(test)]
+        let owners = {
+            let mut observed = owners;
+            observed.catalog_requests = self.catalog_requests.clone();
+            observed
+        };
+        owners
     }
 
     /// Freeze the same per-instance driver width that request construction

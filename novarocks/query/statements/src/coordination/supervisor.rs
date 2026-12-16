@@ -357,35 +357,6 @@ where
     }
 }
 
-/// Independent facts; the bank value is moved to the failure Box, not copied.
-/// Task storage, borrowed service frame and opaque pointees are separate owners.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionRootCustodyGeometry {
-    pub supervisor: std::alloc::Layout,
-    pub failure: std::alloc::Layout,
-    pub join_output: std::alloc::Layout,
-    pub retained_bank: std::alloc::Layout,
-    pub cancellation_guard: std::alloc::Layout,
-    pub shared_retirement_packet: std::alloc::Layout,
-}
-fn root_custody_geometry<F, M>(_: &M) -> LogicalExecutionRootCustodyGeometry
-where
-    F: Future<Output = Result<(), QueryExecutionError>> + Send + 'static,
-    M: Fn(WorkOwner, LogicalRoleInput) -> F + Send + 'static,
-{
-    LogicalExecutionRootCustodyGeometry {
-        supervisor: std::alloc::Layout::new::<LogicalExecutionSupervisor>(),
-        failure: std::alloc::Layout::new::<OriginalRootPanic>(),
-        join_output: std::alloc::Layout::new::<OriginalRootOutcome>(),
-        cancellation_guard: std::alloc::Layout::new::<OriginalRootBank<F, M>>(),
-        shared_retirement_packet: std::alloc::Layout::new::<OriginalRootRetirement>(),
-        retained_bank: std::alloc::Layout::new::<(
-            RolePollBank<LogicalRoleInput, F, M, Arc<OriginalLogicalExit>>,
-            Arc<crate::session_control::StatementProgressSlot>,
-        )>(),
-    }
-}
-
 enum SupervisorRunOutcome {
     Completed,
     Failed(Box<QueryExecutionError>),
@@ -440,46 +411,11 @@ impl LogicalExecutionSupervisor {
     pub fn install_statement_control(
         &mut self,
         service: crate::session_control::QueryControlService,
-        source_slots: std::num::NonZeroUsize,
     ) -> Result<(), crate::session_control::QueryControlError> {
-        self.statements.install(service, source_slots)
-    }
-    /// Pure layout facts from this owner's actual logical-role factory.
-    /// No Work, input, task or bank is created. Composition must separately
-    /// fund independent pointees and the real health wrapper overlap before
-    /// installing a complete Backend role profile.
-    pub fn logical_role_poll_geometry()
-    -> Result<novarocks_workload_control::PollRoleGeometry, novarocks_workload_control::WorkError>
-    {
-        let geometry = novarocks_workload_control::PollRoleGeometry::for_factory_with_context::<
-            _,
-            _,
-            _,
-            Arc<OriginalLogicalExit>,
-        >(&make_logical_role)?;
-        geometry.with_source_backing(Self::logical_role_source_backing()?)
+        self.statements.install(service)
     }
 
-    pub fn background_action_source_geometry()
-    -> crate::session_control::BackgroundActionSourceGeometry {
-        crate::session_control::StatementActionSource::background_geometry()
-    }
-
-    fn logical_role_source_backing()
-    -> Result<novarocks_workload_control::PollRoleSourceBacking, WorkError> {
-        LogicalExecutionExitObserver::metadata_geometry()
-            .map_err(|_| WorkError::ArithmeticOverflow)?
-            .role_source_backing()
-    }
-
-    /// Actual factory types only; this does not construct an input or bank.
-    pub fn logical_root_custody_geometry() -> LogicalExecutionRootCustodyGeometry {
-        root_custody_geometry(&make_logical_role)
-    }
-
-    /// Installs the same factory in the original fixed inventory before Ready.
-    /// The composing owner supplies the complete profile and role index. There
-    /// is no counted or per-task fallback when installation is refused.
+    /// Register the process role before serving statements.
     pub fn try_new(
         control: &mut WorkloadControl,
         role: usize,
@@ -518,11 +454,10 @@ impl LogicalExecutionSupervisor {
     ) -> Result<(Self, QueryExecutionClient), WorkError> {
         // Finish fallible inventory registration before constructing any task
         // or Registry owner requiring asynchronous shutdown.
-        let bank = RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context_and_source_backing(
+        let bank = RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context(
             control,
             role,
             make_logical_role,
-            Self::logical_role_source_backing()?,
         )?;
         Self::start_installed_bank(
             bank,
@@ -911,7 +846,6 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         owner: &Option<WorkOwner>,
         context: &mut Option<crate::admitted_query_context::QueryExecutionContext>,
         permit: &mut Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        payload: &mut Option<novarocks_workload_control::joint_admission::RetainedPayloadGrant>,
         action: &mut Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
         destination: &mut Option<OriginalBackgroundActionInput>,
     ) -> Result<(), QueryExecutionError> {
@@ -938,7 +872,6 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
             owner,
             context.as_ref().unwrap(),
             permit.as_ref().unwrap(),
-            payload.as_ref(),
         )
         .map_err(work_error)?;
         let requester = owner.cancellation_requester();
@@ -946,7 +879,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         // remain intact. There is no callback or asynchronous work here.
         let source = StatementActionSource::empty_background();
         let original = OriginalLogicalExit::with_background(Arc::clone(&source));
-        let custody = BackgroundActionCustody::take_in(owner, context, permit, payload, timeout)
+        let custody = BackgroundActionCustody::take_in(owner, context, permit, timeout)
             .map_err(work_error)?;
         source.install_background(custody, requester, action);
         *destination = Some(OriginalBackgroundActionInput {
@@ -1692,15 +1625,6 @@ async fn run_logical_role(
         return fail_uninstalled_start(pending_owner, reply, contract_error(error));
     }
     drop(body.acceptance.take());
-    body.backend_actions = match body
-        .capacity
-        .as_ref()
-        .map(|capacity| capacity.backend_action_authority())
-        .transpose()
-    {
-        Ok(source) => source,
-        Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
-    };
     body.session
         .as_mut()
         .unwrap()

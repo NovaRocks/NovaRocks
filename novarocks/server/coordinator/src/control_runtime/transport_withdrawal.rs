@@ -54,10 +54,11 @@ impl AttemptEffectEnvelope {
 
     pub(super) fn handoff_for_dispatch(&self, stopped_business: bool) -> Option<Arc<HandoffCell>> {
         let cell = self.handoff()?;
-        if stopped_business && matches!(self.protocol.body, EffectBody::AdmitQueuedInput { .. }) {
-            // A queued admission can be stranded in the timer batch that
-            // must retire before Core's Stop cursor can reach the admission.
-            // Let that same unused admission take its original teardown path.
+        if stopped_business {
+            // The admission or its committed ordinary batch can share the
+            // timer input needed to drive Stop. Withdraw the original cell
+            // here so that its unused teardown can retire that same input.
+            // Control batches are Settlement and never enter this branch.
             cell.withdraw();
         }
         Some(cell.clone())

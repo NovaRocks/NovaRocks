@@ -256,10 +256,6 @@ impl Fixture {
             .plan
             .admission_epochs
             .retain(|process, _| *process == root.worker_process_id());
-        start
-            .plan
-            .preparation_positions
-            .retain(|process, _| *process == root.worker_process_id());
         let mut fixture = Self {
             sources: start.sources,
             activation: start.activation.identity,

@@ -16,8 +16,7 @@
 // under the License.
 
 use super::{
-    AdmissionSource, AttemptEstablishMaterial, GrantedInputs, QueueCustody, QueueWindow,
-    SendInputLoan, SendKey,
+    AdmissionSource, AttemptEstablishMaterial, GrantedInputs, QueueCustody, QueueWindow, SendKey,
 };
 use crate::{
     control_runtime::transport_withdrawal::AttemptEffectEnvelope,
@@ -41,7 +40,6 @@ use novarocks_execution_types::{
     OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
     UpdateTask,
 };
-use novarocks_resource_api::ExistingOwnerRetentionPin;
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
@@ -73,7 +71,6 @@ pub(super) struct BackendSplitPayloadStore<'a> {
 
 struct DetachedSplitPayload {
     _request: FrozenSplitPayload,
-    _pin: Option<ExistingOwnerRetentionPin>,
 }
 
 impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
@@ -87,9 +84,7 @@ impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
             .checked_add(1)
             .ok_or(SplitPayloadError::ReferenceExhausted)?;
         if !self.requests.payload_ref_is_unused(reference)
-            || !self
-                .admission
-                .install_payload(reference, original.backing_bytes)
+            || !self.admission.install_payload(reference)
         {
             return Err(SplitPayloadError::DuplicateReference);
         }
@@ -113,9 +108,9 @@ impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
         if !unaliased || claimed {
             return Ok(None);
         }
+        self.admission.release_split_payload(reference);
         Ok(Some(Box::new(DetachedSplitPayload {
             _request: self.requests.take_split_payload(reference),
-            _pin: self.admission.take_split_payload_pin(reference),
         })))
     }
 }
@@ -590,25 +585,17 @@ impl PreparedSendBatch {
                 });
             }
         };
-        let mut queued_inputs = Vec::with_capacity(self.keys.len());
-        for (index, (grant, key)) in batch.queued_inputs.iter().zip(self.keys.iter()).enumerate() {
-            let input = inputs
+        for (grant, key) in batch.queued_inputs.iter().zip(self.keys.iter()) {
+            let original = inputs
                 .take(*grant, *key)
                 .expect("preflighted original input");
-            queued_inputs.push(
-                input
-                    .bind_send(registration.clone(), index)
-                    .unwrap_or_else(|_| {
-                        panic!("new original return position must accept its exact input")
-                    }),
-            );
+            assert_eq!(original.key(), *key);
         }
         Ok((
             queue,
             ResolvedBatch {
                 effect: self.effect,
                 operations: self.operations,
-                queued_inputs,
                 keys: self.keys,
             },
         ))
@@ -642,21 +629,15 @@ pub(crate) struct SendBindingRefusal {
     pub(crate) window: QueueWindow,
 }
 
-/// The same committed batch after all original grants have become loans.
+/// The same committed batch after consuming its exact preflight records.
 pub(crate) struct ResolvedBatch {
     effect: Arc<AttemptEffectEnvelope>,
     pub(super) operations: Vec<OperationIntent>,
-    pub(super) queued_inputs: Vec<SendInputLoan>,
     pub(super) keys: Arc<[SendKey]>,
 }
 impl ResolvedBatch {
     pub(super) fn matches_effect(&self, effect: &Arc<AttemptEffectEnvelope>) -> bool {
         Arc::ptr_eq(&self.effect, effect)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn into_parts(self) -> (Arc<[SendKey]>, Vec<SendInputLoan>) {
-        (self.keys, self.queued_inputs)
     }
 }
 
@@ -956,7 +937,6 @@ mod tests {
 
     #[test]
     fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exit() {
-        use super::super::queue_input::tests::Governed;
         use novarocks_attempt::input::SplitDeliveryRef;
         use novarocks_control_runtime::transaction::RuntimeLedger;
         use novarocks_control_runtime_core::{
@@ -983,13 +963,11 @@ mod tests {
             .bind(WorkKind::Settlement)
             .unwrap();
         parent.start().unwrap();
-        let wc = Governed::new();
         let mut admission = AdmissionSource::new(
             &parent,
             &payer,
             generation,
             ConsumerId::new(1).unwrap(),
-            wc.authority(),
             Default::default(),
         )
         .unwrap_or_else(|_| panic!("original split payer"));
@@ -1013,7 +991,6 @@ mod tests {
             delivery: SplitDeliveryRef(NonZeroU64::MIN),
             task,
             assignment: SplitAssignmentIntent::new(node, SplitOffer::Seal, original.clone()),
-            backing_bytes: 256,
         };
         let mut store = BackendSplitPayloadStore {
             requests: &mut requests,
@@ -1065,7 +1042,6 @@ mod tests {
         drop(store.detach(payload).unwrap().unwrap());
         assert!(requests.is_empty() && admission.is_drained());
         drop(admission);
-        assert!(wc.finish());
         parent.body_exited().unwrap();
         parent.captures_exited().unwrap();
         payer.finish().unwrap();

@@ -35,7 +35,6 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, InputId},
 };
 use novarocks_coordination_types::QueryExecutionErrorKind;
-use novarocks_workload_control::joint_admission::JointProgressDriver;
 use std::{
     future::Future,
     sync::{Arc, Mutex, OnceLock, atomic::Ordering},
@@ -116,7 +115,6 @@ struct OriginalRun {
 type CleanupAliases = (
     crate::fixtures::recipe::ActualLogicalCase,
     crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
-    crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     novarocks_workload_control::ResultWindowGrant,
     novarocks_workload_control::WorkCancellationRequester,
     novarocks_workload_control::ResultCapacityHandle,
@@ -128,7 +126,6 @@ struct CleanupOriginals {
     fixture: crate::fixtures::CoordinatorFixture,
     process: Arc<CoordinatorAttemptRuntime>,
     clock: Arc<ManualClock>,
-    joint: JointProgressDriver,
     workload: Option<novarocks_workload_control::WorkloadControl>,
     supervisor: Option<novarocks_query::coordination::LogicalExecutionSupervisor>,
     scope: Option<novarocks_workload_control::WorkScope>,
@@ -142,14 +139,12 @@ impl CleanupOriginals {
             logical,
             process,
             clock,
-            joint,
             workload,
             supervisor,
             scope,
             business,
             capacity,
             window,
-            cohort,
             requester,
             output,
         } = original;
@@ -157,12 +152,11 @@ impl CleanupOriginals {
             fixture,
             process,
             clock,
-            joint,
             workload: Some(workload),
             supervisor: Some(supervisor),
             scope: Some(scope),
             business: Some(business),
-            aliases: Some((logical, output, cohort, window, requester, capacity)),
+            aliases: Some((logical, output, window, requester, capacity)),
         }
     }
 }
@@ -186,7 +180,6 @@ impl Drop for RetainedRun {
 async fn drive<F: Future>(
     process: &CoordinatorAttemptRuntime,
     clock: &ManualClock,
-    joint: &mut JointProgressDriver,
     actor: ActorId,
     terminals: &mut OriginalObservations,
     advance: bool,
@@ -195,7 +188,6 @@ async fn drive<F: Future>(
     let mut future = Box::pin(future);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
             process
                 .actor_runtime()
                 .advance_time(process.clock.now(), 64)
@@ -272,7 +264,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .peer
         .as_ref()
         .unwrap()
-        .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+        .descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     run.original = Some(install_original_fixture(
         &run.data,
@@ -286,7 +278,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     super::actual_logical_metrics::assert_before_attempt(original, &history).await;
     let installed = original
         .fixture
-        .activate_attempt(&original.logical, &mut original.joint, false)
+        .activate_attempt(&original.logical, (), false)
         .await;
     let actor = installed.fixture_sources.0;
     let root = original.logical.probe.root.lock().unwrap().unwrap();
@@ -319,7 +311,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     let (admission, held) = drive(
         &original.process,
         &original.clock,
-        &mut original.joint,
         installed.fixture_sources.0,
         &mut terminals,
         false,
@@ -376,7 +367,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .requester
         .request(novarocks_workload_control::CancellationReason::Requested)
         .unwrap();
-    drive(&original.process, &original.clock, &mut original.joint, installed.fixture_sources.0, &mut terminals, false, async {
+    drive(&original.process, &original.clock, installed.fixture_sources.0, &mut terminals, false, async {
         loop {
             captured.append_from(&history, usize::MAX);
             if admission.held_handoff_state() == Some(HandoffState::Withdrawn)
@@ -421,7 +412,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     let (ready, (withdrawal_target, withdrawal_input)) = drive(
         &original.process,
         &original.clock,
-        &mut original.joint,
         installed.fixture_sources.0,
         &mut terminals,
         false,
@@ -462,7 +452,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     let receipt = drive(
         &original.process,
         &original.clock,
-        &mut original.joint,
         installed.fixture_sources.0,
         &mut terminals,
         true,
@@ -677,7 +666,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     drive(
         &cleanup.process,
         &cleanup.clock,
-        &mut cleanup.joint,
         actor,
         &mut terminals,
         true,
@@ -701,9 +689,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .unwrap();
     captured.check_child_scope_removed(child, parent).unwrap();
     cleanup.business.take().unwrap().release();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-        &mut cleanup.joint,
-    );
     tokio::time::timeout(
         Duration::from_secs(5),
         cleanup.scope.as_ref().unwrap().wait_released(),
@@ -712,9 +697,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     .unwrap();
     drop(cleanup.scope.take());
     cleanup.workload.as_ref().unwrap().close_admission();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-        &mut cleanup.joint,
-    );
     let shutdown_error = match cleanup.workload.take().unwrap().shutdown() {
         Ok(_) => None,
         Err(failure) => {

@@ -92,19 +92,12 @@ pub(crate) struct WorkerService {
     control: ActorId,
     process_source_parent: WorkChildAuthority,
     directory: ParticipationDirectory,
-    request_positions: usize,
     participation_executors_started: bool,
 }
 impl WorkerService {
     pub(super) fn from_registered_control(registered: RegisteredControl) -> Self {
-        let (runtime, ledger, control, requests, process_source_parent) = registered.into_parts();
-        Self::from_inventory(
-            runtime,
-            ledger,
-            control,
-            requests.get(),
-            process_source_parent,
-        )
+        let (runtime, ledger, control, process_source_parent) = registered.into_parts();
+        Self::from_inventory(runtime, ledger, control, process_source_parent)
     }
     /// Component fixtures attach their separately paid Control inventories.
     /// Production construction requires the original registration evidence.
@@ -118,13 +111,12 @@ impl WorkerService {
         let process_source_parent = actual_root_parent
             .child_authority()
             .expect("the fixture holds the original Root baseline Work");
-        Self::from_inventory(runtime, ledger, control, 0, process_source_parent)
+        Self::from_inventory(runtime, ledger, control, process_source_parent)
     }
     fn from_inventory(
         runtime: ActorRuntime<WorkerActor>,
         ledger: RuntimeLedger,
         control: ActorId,
-        request_positions: usize,
         process_source_parent: WorkChildAuthority,
     ) -> Self {
         Self {
@@ -134,7 +126,6 @@ impl WorkerService {
             control,
             process_source_parent,
             directory: ParticipationDirectory::default(),
-            request_positions,
         }
     }
     pub(super) fn ledger(&self) -> &RuntimeLedger {
@@ -194,12 +185,11 @@ impl WorkerService {
         if directory.actors.contains_key(&binding.actor) || binding.actor == self.control {
             return Err(ServiceHostError::ActorAlreadyOwned);
         }
-        let mut host = ParticipationHostRecord::adopt_with_routes(
+        let mut host = ParticipationHostRecord::adopt(
             &self.runtime,
             &self.ledger,
             ticket,
             binding,
-            self.request_positions,
             self.process_source_parent.clone(),
         )
         .map_err(ServiceHostError::Participation)?;

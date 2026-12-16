@@ -130,7 +130,6 @@ mod tests {
             "warehouse-a",
             "build-identity",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-west").unwrap()),
         )
         .expect("descriptor");

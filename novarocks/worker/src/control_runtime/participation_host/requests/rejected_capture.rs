@@ -83,6 +83,7 @@ struct State {
 }
 struct Custody {
     work: ScopedWorkRef,
+    class: novarocks_control_runtime_core::mailbox::InputClass,
     exit_custody: ExitCustody,
     notice: ParticipationReadyNotice,
     state: Mutex<State>,
@@ -151,6 +152,7 @@ impl RejectedAdmissionPartial {
         let (exit_custody, authority) = ExitCustody::from_admitted(reported);
         let owner = Arc::new(Custody {
             work,
+            class: payload.class(),
             exit_custody,
             notice,
             state: Mutex::new(State {
@@ -224,8 +226,8 @@ impl RejectedAdmissionPartial {
             return Ok(false);
         }
         // The actual input was never published and its unused permit was
-        // revoked before capture. No input pins this header. Keep Requests1
-        // in its original bundle (or Task outer) until this exact retirement.
+        // revoked before capture. No input pins this header. Keep the
+        // original ingress until this exact retirement.
         if !self.header.is_retired()
             && !self
                 .ledger
@@ -279,7 +281,7 @@ impl RejectedAdmissionPartial {
             }
         }
         if let Some(job) = self.job.take() {
-            let Some(executor) = &ports.lifecycle else {
+            let Some(executor) = ports.request_executor(self.owner.class) else {
                 self.job = Some(job);
                 return Err(ParticipationRequestError::MissingNotificationPort);
             };

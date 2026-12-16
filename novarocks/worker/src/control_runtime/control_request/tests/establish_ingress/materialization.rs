@@ -49,7 +49,6 @@ const BRIDGE_STORAGE: StorageNeed = StorageNeed {
     effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
     work: 1,
     captures: 1,
-    requests: 0,
     cuts: 0,
     replies: 0,
     completions: 0,

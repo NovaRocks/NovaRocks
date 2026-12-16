@@ -280,7 +280,7 @@ fn sibling(base: ExchangeStreamIdentity, node: usize) -> ExchangeStreamIdentity 
     )
     .unwrap()
 }
-fn facts(c: u64, g: u64) -> ExchangeStreamFacts {
+pub(crate) fn facts(c: u64, g: u64) -> ExchangeStreamFacts {
     ExchangeStreamFacts {
         custody_through: c,
         credit_end_offset: g,
@@ -296,14 +296,14 @@ fn consumed_facts(final_sequence: u64, credit_end_offset: u64) -> ExchangeStream
         ..facts(final_sequence.get(), credit_end_offset)
     }
 }
-fn unit_range(sequence: u64, start_offset: u64, wire_bytes: u64) -> ExchangeUnitRange {
+pub(crate) fn unit_range(sequence: u64, start_offset: u64, wire_bytes: u64) -> ExchangeUnitRange {
     ExchangeUnitRange {
         sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
         start_offset,
         wire_bytes,
     }
 }
-fn backlog(range: ExchangeUnitRange) -> ExchangeBacklog {
+pub(crate) fn backlog(range: ExchangeUnitRange) -> ExchangeBacklog {
     ExchangeBacklog {
         next_sequence: range.sequence,
         start_offset: range.start_offset,
@@ -318,13 +318,13 @@ fn terminal_end(range: ExchangeUnitRange) -> ExchangeEnd {
         end_offset: range.end_offset().unwrap(),
     }
 }
-fn single_batch(range: ExchangeUnitRange) -> ExchangeBatchRange {
+pub(crate) fn single_batch(range: ExchangeUnitRange) -> ExchangeBatchRange {
     ExchangeBatchRange {
         first: range.sequence,
         last: range.sequence,
     }
 }
-fn delivery(
+pub(crate) fn delivery(
     stream: ExchangeStreamIdentity,
     range: ExchangeUnitRange,
     payload: Bytes,
@@ -339,7 +339,7 @@ fn delivery(
         backlog: None,
     }
 }
-fn subscription(
+pub(crate) fn subscription(
     stream: ExchangeStreamIdentity,
     generation: u64,
 ) -> codec::DecodedExchangeGrantSubscription {
@@ -1069,7 +1069,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -1084,7 +1083,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             Arc::new(novarocks_worker::WorkerDrainState::new()),
             Arc::new(UnusedIngress),
         ),
-    );
+    )
+    .with_exchange_demand_runtime(tokio::runtime::Handle::current());
     let mut server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
@@ -1101,7 +1101,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             ordinary_running: 1,
             ordinary_waiting: 0,
             max_blocking_threads: 1,
-            control_running: 1,
             ..Default::default()
         },
         RpcTransportAdmission::new().unwrap(),
@@ -1311,9 +1310,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
 }
 
 #[test]
-fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
+fn all_three_unit_methods_share_one_exchange_connection_identity() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
-    use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
     use novarocks_rpc_codec::rpc::RpcMethod;
     let peer = novarocks_cluster_types::testkit::worker_process_id();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
@@ -1325,23 +1323,6 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     let subscribe = identity(RpcMethod::SubscribeExchangeGrants);
     assert_eq!(deliver, register);
     assert_eq!(register, subscribe);
-    let capacity = RpcConnectionKeyCapacity::new().unwrap();
-    let first = capacity.claim(deliver).unwrap();
-    assert_eq!(
-        capacity.claim(register).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    capacity.install(first).unwrap();
-    let second = capacity.claim(subscribe).unwrap();
-    capacity.install(second).unwrap();
-    let third = capacity.claim(register).unwrap();
-    assert_eq!(
-        capacity.install(third).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    capacity.exit(third).unwrap();
-    capacity.exit(second).unwrap();
-    capacity.exit(first).unwrap();
 }
 
 /// The two rendezvous observe custody before the RPC reply and driver decode
@@ -1402,7 +1383,7 @@ impl novarocks_scalar_types::PureCompileControl for RealUnitCompileControl {
     }
 }
 #[cfg(novarocks_dev_controls)]
-fn real_unit_schema(
+pub(crate) fn real_unit_schema(
     factory: &dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
     ty: arrow::datatypes::DataType,
 ) -> novarocks_execution::exec::chunk::ChunkSchemaRef {
@@ -1422,21 +1403,21 @@ fn real_unit_schema(
 }
 
 #[cfg(novarocks_dev_controls)]
-struct RealUnitReceiverFixture {
-    stream: ExchangeStreamIdentity,
-    execution: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
+pub(crate) struct RealUnitReceiverFixture {
+    pub(crate) stream: ExchangeStreamIdentity,
+    pub(crate) execution: Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>,
     owner: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
     failure: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
-    factory: Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
-    port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
-    key: ExchangeReceiverKey,
+    pub(crate) factory: Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
+    pub(crate) port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
+    pub(crate) key: ExchangeReceiverKey,
     registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
-    descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
+    pub(crate) descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
     _preparation: crate::worker_task_execution::node_test_support::RpcNodePreparation,
 }
 
 #[cfg(novarocks_dev_controls)]
-fn real_unit_receiver_fixture(
+pub(crate) fn real_unit_receiver_fixture(
     delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 ) -> RealUnitReceiverFixture {
     use novarocks_execution::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
@@ -1554,11 +1535,13 @@ fn real_unit_receiver_fixture(
 }
 
 #[cfg(novarocks_dev_controls)]
-fn start_real_unit_receiver_service(
+pub(crate) fn start_real_unit_receiver_service(
     stream: ExchangeStreamIdentity,
     port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
     descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
+    max_blocking_threads: usize,
 ) -> (
+    crate::RpcListener,
     crate::RpcListener,
     Arc<RpcClient>,
     Arc<novarocks_worker::TaskInboundCapabilities>,
@@ -1587,7 +1570,6 @@ fn start_real_unit_receiver_service(
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -1603,10 +1585,33 @@ fn start_real_unit_receiver_service(
             Arc::new(UnusedIngress),
         ),
     );
+    let config = crate::rpc_server::RpcIngressConfig {
+        worker_threads: 2,
+        max_blocking_threads,
+        ..Default::default()
+    };
+    let admission = RpcTransportAdmission::new().unwrap();
+    let control = crate::RpcListener::start_with_admission(
+        "127.0.0.1",
+        0,
+        service.clone(),
+        receiver_trust.clone(),
+        RpcIncomingAdapter::plaintext(),
+        "real-exchange-control",
+        RpcEndpointDomain::WorkerControl,
+        "real-exchange-control",
+        || {},
+        || {},
+        config,
+        admission.clone(),
+        TransportClass::Control,
+        None,
+    )
+    .unwrap();
     let server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
-        service,
+        service.with_exchange_demand_runtime(control.runtime_handle()),
         receiver_trust,
         RpcIncomingAdapter::plaintext(),
         "real-exchange-unit-test",
@@ -1614,11 +1619,8 @@ fn start_real_unit_receiver_service(
         "real-exchange-unit-test",
         || {},
         || {},
-        crate::rpc_server::RpcIngressConfig {
-            worker_threads: 2,
-            ..Default::default()
-        },
-        RpcTransportAdmission::new().unwrap(),
+        config,
+        admission,
         TransportClass::Data,
         None,
     )
@@ -1636,7 +1638,7 @@ fn start_real_unit_receiver_service(
             .clone(),
         stream.destination().worker_process_id(),
     ));
-    (server, client, capabilities)
+    (server, control, client, capabilities)
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1696,8 +1698,8 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
     let payload = Bytes::from(payload);
     let demand = unit_range(1, 0, payload.len() as u64);
     let frame = codec::encode_delivery_request(delivery(stream, demand, payload));
-    let (mut server, client, _capabilities) =
-        start_real_unit_receiver_service(stream, port.clone(), descriptor);
+    let (mut server, mut control, client, _capabilities) =
+        start_real_unit_receiver_service(stream, port.clone(), descriptor, 2);
     let release_on_exit = ReleaseDecode(observation.hold.clone());
     let release_custody_on_exit = ReleaseDecode(observation.custody.clone());
     let result = tokio::time::timeout(Duration::from_secs(8), async {
@@ -1750,6 +1752,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
     drop(release_custody_on_exit);
     port.cancel(key);
     server.stop().unwrap();
+    control.stop().unwrap();
     result.expect("real decoder regression exceeded its failure watchdog");
 }
 
@@ -1786,8 +1789,12 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     let stream = fixture.stream;
     let registry = fixture.execution.exchange_registry();
     let receiver = fixture.port.receiver_pin(fixture.key, 1).unwrap();
-    let (mut server, client, capabilities) =
-        start_real_unit_receiver_service(stream, fixture.port.clone(), fixture.descriptor.clone());
+    let (mut server, mut control, client, capabilities) = start_real_unit_receiver_service(
+        stream,
+        fixture.port.clone(),
+        fixture.descriptor.clone(),
+        2,
+    );
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         let initial = registry.unit_sender_states(stream.source().task().worker_process_id(), None, 2);
         assert_eq!(initial.len(), 1);
@@ -1876,6 +1883,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     }).await;
     fixture.port.cancel(fixture.key);
     server.stop().unwrap();
+    control.stop().unwrap();
     result.expect("real stop-before-demand regression exceeded its failure watchdog");
 }
 
@@ -1918,7 +1926,6 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         "test",
         "test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        1,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -1933,7 +1940,8 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
             Arc::new(novarocks_worker::WorkerDrainState::new()),
             Arc::new(UnusedIngress),
         ),
-    );
+    )
+    .with_exchange_demand_runtime(tokio::runtime::Handle::current());
     let mut server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,

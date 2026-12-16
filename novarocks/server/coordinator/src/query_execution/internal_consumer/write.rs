@@ -282,23 +282,13 @@ pub(crate) fn write_computation_consumer(
     #[cfg(novarocks_dev_controls)]
     let decode = decode.with_observation(runtime.observation);
     let state = InternalDomainState::WriteComputation { decoder, decode };
-    let cpu = match runtime.computation {
-        Some(computation) => DomainCpuCustody::try_new_with_computation(
-            state,
-            runtime.binding,
-            runtime.cpu,
-            runtime.runtime,
-            runtime.cancellation.clone(),
-            computation,
-        )?,
-        None => DomainCpuCustody::try_new(
-            state,
-            runtime.binding,
-            runtime.cpu,
-            runtime.runtime,
-            runtime.cancellation.clone(),
-        )?,
-    };
+    let cpu = DomainCpuCustody::try_new(
+        state,
+        runtime.binding,
+        runtime.cpu,
+        runtime.runtime,
+        runtime.cancellation.clone(),
+    )?;
     let holder = Arc::new(Holder {
         #[cfg(all(test, novarocks_dev_controls))]
         pre_union_gate: Mutex::new(None),

@@ -338,14 +338,9 @@ pub struct RootInputAuthority {
 
 type RootCreditRelease = Box<dyn Fn(usize) + Send + Sync + 'static>;
 type RootInputPanic = Box<dyn std::any::Any + Send + 'static>;
-const ROOT_EXIT_RECORDS: usize =
-    novarocks_execution_types::result_support::ResultSupportGeometry::V1.root_shared_input_positions
-        as usize;
+const ROOT_EXIT_RECORDS: usize = 1;
 const ROOT_READINESS_CAPACITY: usize =
-    novarocks_execution_types::result_support::ResultSupportGeometry::V1.root_maximum_root_drivers
-        as usize
-        * 2
-        + 1;
+    novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize * 2 + 1;
 
 struct RootInputAuthorityInner {
     task: TaskIdentity,
@@ -1043,13 +1038,13 @@ impl RootInputAuthority {
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
         owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
     ) -> Result<Self, TaskIoError> {
-        let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        let original_backing_bytes = geometry.root_original_input_backing_capacity_bytes as usize;
+        let original_backing_bytes =
+            novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize;
         let required_bytes = original_backing_bytes
             + if spec.contract.kind() == novarocks_result_types::RootOutputKind::CountOnly {
                 0
             } else {
-                geometry.root_additional_hydrate_backing_capacity_bytes as usize
+                novarocks_execution_types::root_result::ROOT_HYDRATE_BYTES as usize
             };
         let observable = match owner {
             Some(owner) => Observable::try_bounded_retained(ROOT_READINESS_CAPACITY, owner),

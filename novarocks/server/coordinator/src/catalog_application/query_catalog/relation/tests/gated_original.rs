@@ -36,11 +36,7 @@ use novarocks_state_store::{
     StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
     StateStoreReadExecution,
 };
-use novarocks_workload_control::{
-    ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-    joint_admission::{JointProgress, ResponsibilityConfig},
-};
+use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
 use std::{
     future::Future,
     num::NonZeroUsize,
@@ -70,26 +66,10 @@ impl StatusIntakeWake for Wake {
     fn wake(&self) {}
 }
 
-async fn with_driver<F: Future>(
-    control: &WorkloadControl,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    future: F,
-) -> F::Output {
-    tokio::pin!(future);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match driver.step() {
-                JointProgress::More => tokio::task::yield_now().await,
-                JointProgress::Idle(revision) => tokio::select! {
-                    biased;
-                    result = &mut future => return result,
-                    _ = control.wait_progress(revision) => {},
-                },
-            }
-        }
-    })
-    .await
-    .expect("catalog gate fixture watchdog")
+async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(5), future)
+        .await
+        .expect("original component watchdog")
 }
 
 // This exercises the real named gate and its exact Provider preparation. It
@@ -102,25 +82,12 @@ async fn with_gate(
     ) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
     let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: 8,
-        business_limit: 8,
         query_concurrency_limit: 8,
-        scope_records_limit: 8,
         ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
-    let (_, mut driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(8, &[]))
-        .unwrap();
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     let mut cpu = InternalResultCpuOwner::try_new(
         CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
@@ -136,17 +103,13 @@ async fn with_gate(
         .unwrap();
     let scope = root.owner.scope();
     let admission = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-    with_driver(
-        &control,
-        &mut driver,
-        std::future::poll_fn(|cx| {
-            if admission.poll_progress(&root.owner, cx).unwrap() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }),
-    )
+    component_watchdog(std::future::poll_fn(|cx| {
+        if admission.poll_progress(&root.owner, cx).unwrap() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }))
     .await;
     let capacity = admission.root_capacity().unwrap();
     let window = capacity.try_window_alias().unwrap();
@@ -178,11 +141,9 @@ async fn with_gate(
         .unwrap();
     drop(gate);
     drop(context);
-    with_driver(
-        &control,
-        &mut driver,
-        std::future::poll_fn(|cx| admission.poll_actual_quiescent_continuing(cx)),
-    )
+    component_watchdog(std::future::poll_fn(|cx| {
+        admission.poll_actual_quiescent_continuing(cx)
+    }))
     .await
     .unwrap();
     drop(window);
@@ -191,7 +152,6 @@ async fn with_gate(
     drop(scope);
     root.owner.complete();
     root.business.release();
-    drop(driver);
     drop(control);
     cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
         .await

@@ -22,13 +22,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-mod control_binding;
+#[cfg(test)]
+pub(crate) mod child_tests;
 #[cfg(all(test, novarocks_dev_controls))]
 pub(crate) mod original_install_fixture;
-pub(crate) mod source_cohort;
-use control_binding::WorkerControlBinding;
-use source_cohort::BackendSourceCohortAdmission;
-pub(crate) use source_cohort::source_count as backend_source_count;
 
 use novarocks_attempt::config::CoordinationBudgets;
 #[cfg(test)]
@@ -429,10 +426,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 "logical execution result window belongs to a foreign scope",
             ));
         }
-        // Borrow the SAME positive metadata Root before moving prepared input,
-        // credentials, reservation or owner. The existing stage author checks
-        // the real authority, active direct child and retained original grant.
-        io.root_stage_source(work).map(drop).map_err(|error| {
+        let metadata = io.root_capacity().map_err(|error| {
             QueryExecutionError::from_execution(ExecutionFailureInput::new(
                 error.failure_fact(),
                 SafeDetail::truncating_display(format_args!(
@@ -441,6 +435,12 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 ExecutionFailureSite::Coordinator,
             ))
         })?;
+        if !metadata
+            .window_alias()
+            .is_for_root_scope(capacity.window_alias().root_scope())
+        {
+            return Err(refused("computation metadata belongs to another statement"));
+        }
         if original.input.is_none() && original.request.is_none() {
             let prepared = computation
                 .as_ref()
@@ -576,9 +576,6 @@ struct ProductionManifestAttemptProjection {
     statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
-    control_binding: WorkerControlBinding,
-    source_cohort: BackendSourceCohortAdmission,
-    backend_actions: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
     work_scope: novarocks_workload_control::WorkScope,
     runtime: CoordinatorBackendLogicalExecutionRuntime,
     options: Arc<ResolvedQueryOptions>,
@@ -700,12 +697,6 @@ pub(crate) trait CoordinatorDormantAttemptFactory: std::fmt::Debug + Send + 'sta
 pub(crate) trait CoordinatorManifestAttemptProjection:
     std::fmt::Debug + Send + 'static
 {
-    fn poll_bind_controls(
-        &mut self,
-        manifest: &TaskManifestBinding,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>>;
-
     fn project<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -929,7 +920,6 @@ struct DormantManifestHost {
     establish_preparation: crate::task_execution::host::transport::EstablishMaterialPreparation,
     participations: Box<[ParticipationRef]>,
     subscriptions: Option<StagedSubscriptionEndpoints>,
-    authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
     result_transport: Arc<RpcTaskResultTransport>,
     profile: Option<TaskFinalInfoCollector>,
     dynamic: Option<Arc<DynamicFilterRecords>>,
@@ -1094,7 +1084,6 @@ impl ProjectedManifestAttempt {
                 .subscriptions
                 .take()
                 .expect("same original staged WC Sources"),
-            authority: host.authority.clone(),
             results: host.result_transport.clone(),
             profile: host.profile.take(),
             dynamic: host.dynamic.take(),
@@ -1256,9 +1245,6 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
-        let backend_actions = capacity
-            .backend_action_authority()
-            .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ProductionManifestAttemptProjection {
             identity: self.identity.clone(),
             statement: self.statement.clone(),
@@ -1268,9 +1254,6 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
                 .map(|deadline| deadline.into_std()),
             logical_binding: self.logical_binding.clone(),
             metadata_io: self.metadata_io.clone(),
-            control_binding: WorkerControlBinding::default(),
-            source_cohort: BackendSourceCohortAdmission::default(),
-            backend_actions,
             runtime: self.runtime.clone(),
             work_scope: capacity.scope().clone(),
             options: Arc::clone(&self.options),
@@ -1317,14 +1300,6 @@ impl std::fmt::Debug for RegisteredManifestAttemptProjection {
     }
 }
 impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjection {
-    fn poll_bind_controls(
-        &mut self,
-        manifest: &TaskManifestBinding,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-        self.base.poll_bind_controls(manifest, cx)
-    }
-
     fn project<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -1394,44 +1369,6 @@ impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjectio
 }
 
 impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjection {
-    fn poll_bind_controls(
-        &mut self,
-        manifest: &TaskManifestBinding,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-        #[cfg(all(test, novarocks_dev_controls))]
-        if let Some(probe) = &self.runtime.original_install_probe {
-            let candidate = probe.capture_candidate(manifest);
-            if candidate.poll_released(cx).is_pending() {
-                return std::task::Poll::Pending;
-            }
-        }
-        let ProductionRootDelivery::Relayed { window, .. } = &self.delivery;
-        // This is the SAME original projection field used by activation.
-        // Internal binding derives from original positive payload/computation
-        // grants and grows their full union without moving or refunding them.
-        self.control_binding
-            .poll(
-                window,
-                &self.work_scope,
-                manifest.selected_network_origins(self.runtime.data_runtime.rpc_transport()),
-                cx,
-            )
-            .map(|result| {
-                result.map_err(|error| {
-                    AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
-                        ExecutionFailureInput::new(
-                            error.failure_fact(),
-                            SafeDetail::truncating_display(format_args!(
-                                "Control binding refused: {error}"
-                            )),
-                            ExecutionFailureSite::Coordinator,
-                        ),
-                    ))
-                })
-            })
-    }
-
     fn project<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -1454,9 +1391,6 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
 
     fn converge<'a>(&'a mut self) -> AttemptConvergenceFuture<'a> {
         Box::pin(async move {
-            // Withdraw the same unpublished binding/reply before ending its
-            // original preparation source; no Task RPC can precede this phase.
-            self.control_binding.close();
             if let Some(projected) = self.pending_projected.as_mut() {
                 projected.host.converge_unstarted().await?;
                 drop(self.pending_projected.take());
@@ -1473,7 +1407,6 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
             self.pending_initializer = None;
             self.pending_credential_source = None;
             self.credential_anchor = None;
-            self.source_cohort.close_after_sources();
             Ok(())
         })
     }
@@ -1502,27 +1435,22 @@ impl ProductionManifestAttemptProjection {
                 "the original Backend initializer still owns its source disposition",
             ));
         }
-        std::future::poll_fn(|cx| self.poll_bind_controls(manifest, cx)).await?;
-        // Full parent D was bound by the original exact manifest above. One
-        // positive cohort must precede writers, initializer, watch and every round RPC.
-        let source_count = backend_source_count(
-            prepared.typed_scans().count(),
-            manifest.participations().len(),
-        )
-        .map_err(|error| projection_message(error.to_string()))?;
-        std::future::poll_fn(|cx| self.source_cohort.poll(&self.work_scope, source_count, cx))
-            .await
-            .map_err(|error| {
-                AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
-                    ExecutionFailureInput::new(
-                        error.failure_fact(),
-                        SafeDetail::truncating_display(format_args!(
-                            "Backend Source cohort refused: {error}"
-                        )),
-                        ExecutionFailureSite::Coordinator,
-                    ),
-                ))
-            })?;
+        #[cfg(all(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.runtime.original_install_probe {
+            let candidate = probe.capture_candidate(manifest);
+            std::future::poll_fn(|cx| candidate.poll_released(cx)).await;
+        }
+        self.work_scope.check().map_err(|error| {
+            AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
+                ExecutionFailureInput::new(
+                    error.failure_fact(),
+                    SafeDetail::truncating_display(format_args!(
+                        "Attempt preparation stopped: {error}"
+                    )),
+                    ExecutionFailureSite::Coordinator,
+                ),
+            ))
+        })?;
         let execution = manifest.execution();
         let schedule = prepared
             .schedule_from_manifest(manifest)
@@ -1560,8 +1488,7 @@ impl ProductionManifestAttemptProjection {
                 .ok_or_else(|| {
                     projection_message("Backend writers have no original write production receiver")
                 })?;
-            // Original complete control D must already be bound. Registration
-            // precedes initializer effects, round stage and every Create RPC.
+            // Register every writer before initializer effects and Create RPCs.
             session
                 .register_manifest_productions(
                     manifest,
@@ -1570,7 +1497,6 @@ impl ProductionManifestAttemptProjection {
                         .rewritten_target_fact()
                         .map_err(projection_message)?,
                 )
-                .await
                 .map_err(write_production_failure)?;
             Some(session)
         } else {
@@ -1614,8 +1540,6 @@ impl ProductionManifestAttemptProjection {
             .unwrap()
             .connector_request_context(connector_context)
             .map_err(projection_message)?;
-        // Reborrow after the mutable binding/cohort awaits; initializer keeps
-        // the same original window alias and its payload/computation owners.
         let ProductionRootDelivery::Relayed { window, .. } = &self.delivery;
         let scope_scans = prepared
             .required_aggregate_scope_scans()
@@ -1629,9 +1553,6 @@ impl ProductionManifestAttemptProjection {
             execution,
             self.work_scope.clone(),
             window.clone(),
-            self.source_cohort
-                .borrowed()
-                .map_err(|error| projection_message(error.to_string()))?,
             prepared,
             schedule,
             self.runtime.task_update_retry_policy,
@@ -1871,10 +1792,6 @@ impl ProductionManifestAttemptProjection {
         }
         let root = inputs.graph.root_identity();
         let participations = inputs.graph.participations().copied().collect::<Box<[_]>>();
-        let cohort = self
-            .source_cohort
-            .borrowed()
-            .map_err(|error| projection_message(error.to_string()))?;
         let result_runtime = self.runtime.data_runtime.clone();
         #[cfg(novarocks_dev_controls)]
         let result_runtime = result_runtime.for_observation(execution);
@@ -1948,7 +1865,6 @@ impl ProductionManifestAttemptProjection {
                 backends: &inputs.backends,
                 data: &self.runtime.data_runtime,
                 scope: &self.work_scope,
-                cohort: &cohort,
                 execution,
             },
         )
@@ -1974,7 +1890,6 @@ impl ProductionManifestAttemptProjection {
                     crate::task_execution::host::transport::EstablishMaterialPreparation::new(),
                 participations,
                 subscriptions: Some(subscriptions),
-                authority: self.backend_actions.clone(),
                 result_transport,
                 profile,
                 dynamic,
@@ -2834,7 +2749,7 @@ mod tests {
         use novarocks_result_types::{
             ClientRowProfile, InternalResultDomain, RootOutputKind as K, RootProfileV1 as P,
         };
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass as W};
+        use novarocks_workload_control::ResultWindowClass as W;
         let control = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {
@@ -2844,9 +2759,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

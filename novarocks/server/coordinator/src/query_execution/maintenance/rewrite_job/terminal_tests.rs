@@ -29,8 +29,7 @@ use novarocks_table_maintenance::{
     runtime::MaintenanceJobState,
 };
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -226,9 +225,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
         },
     )
     .unwrap();
-    let mut result_config = ResultCapacityConfig::V1;
-    result_config.all_objects_bytes.fill(64);
-    control.configure_result_capacity(result_config).unwrap();
+
     control.mark_ready().unwrap();
     let root = control
         .root_admission()
@@ -278,16 +275,13 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ProviderOu
 
     // The Product terminal is already returned. The same original result
     // owner has an actual retained buffer; a refused append changes no bytes.
-    let original_bytes = capacity.window_alias().reserve_payload_bytes(64).unwrap();
+    let original_bytes = capacity.window_alias().track_payload_bytes(64).unwrap();
     let original_buffer = vec![0u8; 64];
     let refused = capacity
         .window_alias()
-        .reserve_payload_bytes(1)
+        .track_payload_bytes(u64::MAX)
         .unwrap_err();
-    assert!(matches!(
-        &refused,
-        WorkError::Capacity("retained result bytes")
-    ));
+    assert!(matches!(&refused, WorkError::ArithmeticOverflow));
     assert_eq!(original_bytes.bytes(), 64);
     assert_eq!(capacity.window_alias().retained_payload_bytes(), 64);
     let mut selected = Some(TerminalError::from_original_cause(refused));

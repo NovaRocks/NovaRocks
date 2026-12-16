@@ -59,9 +59,7 @@ impl CpuWorkControl {
             stop: context.stop().clone(),
         }
     }
-    pub(super) fn requires_original_source(&self) -> bool {
-        matches!(self, Self::ExistingMetadataObligation { .. })
-    }
+
     pub(super) fn failure(&self) -> Option<ExecutionFailureInput> {
         match self {
             Self::Statement(view) => view.reason().map(cpu_cancellation_failure),

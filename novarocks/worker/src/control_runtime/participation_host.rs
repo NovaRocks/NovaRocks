@@ -84,7 +84,6 @@ const FAILURE: usize = 2;
 /// Includes the fixed M/R/opaque-holder inventory. Jobs must bind those actual
 /// roles and both callbacks before capture; shared-domain U is still separate.
 pub(crate) const PARTICIPATION_BOOTSTRAP_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1
         + novarocks_control_runtime::actor_turn::ISOLATED_FAILURE_INPUT_POSITIONS
         + PARTICIPATION_IO_STORAGE.inputs
@@ -267,7 +266,6 @@ pub(crate) struct HostMetadataResources {
 #[must_use = "The host must retain the original Participation payer and every admitted role"]
 pub(crate) struct ParticipationHostResources {
     pub(super) observation: Option<observation::ParticipationObservation>,
-    pub(super) observation_positions: usize,
     pub(super) observation_projection: Option<observation::ObservationProjection>,
     pub(in crate::control_runtime) root_reads: root_read::RootReadState,
     teardown: teardown::ParticipationTeardownState,
@@ -346,7 +344,6 @@ pub(crate) struct ParticipationHostRecord {
     loading_storage: ReservationResources,
     live_task_counter: Option<Arc<std::sync::atomic::AtomicU64>>,
     task_input_positions: [usize; 4],
-    max_routes: usize,
     pub dispatch: EffectDispatch,
     request_inputs: BTreeMap<InputId, novarocks_control_runtime_core::identity::ScopedWorkRef>,
     task_request_cuts: BTreeMap<
@@ -362,22 +359,11 @@ impl ParticipationHostRecord {
         self.establishment.semantics.requires_task_catalogs
     }
 
-    #[cfg(test)]
     pub(crate) fn adopt(
         runtime: &ActorRuntime<WorkerActor>,
         ledger: &RuntimeLedger,
         ticket: &EffectTicket<WorkerAction>,
         binding: ParticipationHostBinding,
-        process_source_parent: WorkChildAuthority,
-    ) -> Result<Self, ParticipationHostRefusal> {
-        Self::adopt_with_routes(runtime, ledger, ticket, binding, 0, process_source_parent)
-    }
-    pub(crate) fn adopt_with_routes(
-        runtime: &ActorRuntime<WorkerActor>,
-        ledger: &RuntimeLedger,
-        ticket: &EffectTicket<WorkerAction>,
-        binding: ParticipationHostBinding,
-        max_routes: usize,
         process_source_parent: WorkChildAuthority,
     ) -> Result<Self, ParticipationHostRefusal> {
         let no_owner = |error| ParticipationHostRefusal {
@@ -429,15 +415,13 @@ impl ParticipationHostRecord {
             .map_err(|_| no_owner(ParticipationHostError::InvalidGeometry))?;
         actor_config.mailbox[InputClass::Control.index()] = actor_config.mailbox
             [InputClass::Control.index()]
-        .checked_add(max_routes)
-        .and_then(|n| n.checked_add(PARTICIPATION_IO_CALLBACKS))
+        .checked_add(PARTICIPATION_IO_CALLBACKS)
         .and_then(|n| n.checked_add(owner_control::OWNER_CONTROL_STORAGE.inputs))
         .and_then(|n| n.checked_add(internal::PARTICIPATION_INTERNAL_STORAGE.inputs))
         .ok_or_else(|| no_owner(ParticipationHostError::InvalidGeometry))?;
         actor_config.max_batches = actor_config
             .max_batches
-            .checked_add(max_routes)
-            .and_then(|n| n.checked_add(PARTICIPATION_IO_CALLBACKS))
+            .checked_add(PARTICIPATION_IO_CALLBACKS)
             .and_then(|n| n.checked_add(owner_control::OWNER_CONTROL_STORAGE.batches))
             .and_then(|n| n.checked_add(internal::PARTICIPATION_INTERNAL_STORAGE.batches))
             .ok_or_else(|| no_owner(ParticipationHostError::InvalidGeometry))?;
@@ -456,7 +440,6 @@ impl ParticipationHostRecord {
             .map_err(|error| no_owner(ParticipationHostError::AdmissionBindInvariant(error)))?;
         let mut resources = ParticipationHostResources {
             observation: None,
-            observation_positions: binding.policy.request_pool.requests,
             observation_projection: None,
             root_reads: root_read::RootReadState::new(binding.policy.ingress.root_read_holders),
             teardown: Default::default(),
@@ -617,7 +600,6 @@ impl ParticipationHostRecord {
             loading_storage: loading,
             live_task_counter: None,
             task_input_positions,
-            max_routes,
             dispatch: EffectDispatch::runtime_owned_participation(runtime.clone(), binding.actor),
             request_inputs: BTreeMap::new(),
             task_request_cuts: BTreeMap::new(),
@@ -880,9 +862,6 @@ impl ParticipationHostRecord {
         }
         if self.resources.routes.contains_key(&route.request().token) {
             return Err(EstablishRouteError::WrongPhase);
-        }
-        if self.resources.routes.len() >= self.max_routes {
-            return Err(EstablishRouteError::Capacity);
         }
         let request = route.request();
         // The jobs retain their original execution identity after actual
@@ -1251,7 +1230,6 @@ mod tests {
     #[path = "../requests/tests.rs"]
     mod requests;
     use super::*;
-    use crate::control_admission::Dimension;
     use crate::control_runtime::actors::{
         ControlActor, ControlMessage, RequestMetadata, WorkerMessage,
     };
@@ -1281,7 +1259,7 @@ mod tests {
         lease::{LeaseBounds, MonotonicInstant},
         participation::{ParticipationConfig, RequestResult},
     };
-    use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+    use std::{sync::Arc, time::Duration};
 
     fn actual_component_inventory(fixture: &Harness) -> [u64; 2] {
         let root = fixture.scope.snapshot().unwrap();
@@ -1299,14 +1277,6 @@ mod tests {
             u64::try_from(root.work + child.map_or(0, |s| s.work)).unwrap(),
             u64::try_from(root.storage + child.map_or(0, |s| s.storage)).unwrap(),
         ]
-    }
-    fn actual_admission_usage(fixture: &Harness) -> [u64; 3] {
-        [
-            Dimension::Requests,
-            Dimension::PreparingTasks,
-            Dimension::PreparingBytes,
-        ]
-        .map(|dimension| fixture.ledger.used(dimension.id()))
     }
     fn finish_unused_bundle(bundle: &mut ReservationObligation) {
         let quota = bundle.resources().unwrap().quota;
@@ -1382,27 +1352,20 @@ mod tests {
         }
         fn new_with_participation_identity(
             participation_storage: StorageNeed,
-            requests: usize,
+            _requests: usize,
             _former_task_positions: usize,
             identity: Option<ParticipationRef>,
         ) -> Self {
             let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
                 ordinary_running: 1,
                 ordinary_waiting: 0,
-                control_running: 1,
-                control_waiting: 0,
                 max_batch_items: 1,
                 root_read_holders: 1,
             })
             .unwrap();
             // Control owns its three actual roles, a timer and one sequential
             // return/request position. Only the real Participation pays separately.
-            let limits = ResourceVector::new([
-                (Dimension::Requests.id(), u64::try_from(requests).unwrap()),
-                (Dimension::PreparingTasks.id(), 1),
-                (Dimension::PreparingBytes.id(), 1024),
-            ])
-            .unwrap();
+            let limits = ResourceVector::default();
             let ledger = RuntimeLedger::new(limits);
             let scope = ledger.open_scope_next(None, generation()).unwrap();
             let mut metadata_resources = Vec::new();
@@ -1453,7 +1416,6 @@ mod tests {
             let core = ControlCore::new(
                 identity.worker_process_id(),
                 ControlConfig {
-                    max_pending_requests: requests + 4,
                     step_budget: ControlCore::MAX_STEP_WORK,
                 },
                 AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10))
@@ -1566,10 +1528,6 @@ mod tests {
                     generation(),
                     establishment,
                     ParticipationConfig {
-                        max_creation_waiters: 1,
-                        max_pending_requests: 4,
-                        max_preparing: 1,
-                        max_task_bytes: 1024,
                         step_budget: ParticipationCore::MAX_STEP_WORK,
                         lease_bounds: LeaseBounds::DEFAULT,
                         metric_publish_interval: Duration::from_millis(100),

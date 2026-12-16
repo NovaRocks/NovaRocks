@@ -120,10 +120,6 @@ impl Model {
                     },
                 },
                 ParticipationConfig {
-                    max_creation_waiters: 2,
-                    max_pending_requests: 4,
-                    max_preparing: 1,
-                    max_task_bytes: 100,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),

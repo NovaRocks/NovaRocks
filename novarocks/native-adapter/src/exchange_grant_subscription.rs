@@ -833,4 +833,4 @@ async fn run_client(
 
 #[cfg(test)]
 #[path = "exchange_grant_subscription_tests.rs"]
-mod tests;
+pub(crate) mod tests;

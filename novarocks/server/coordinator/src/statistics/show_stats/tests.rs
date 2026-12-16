@@ -232,8 +232,7 @@ fn result_has_seven_typed_columns_and_a_last_summary_row() {
     use novarocks_result_render::RenderTurnStatus;
     use novarocks_result_types::ClientPresentationFamily;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     let host = WorkloadControl::try_new(
@@ -245,8 +244,7 @@ fn result_has_seven_typed_columns_and_a_last_summary_row() {
         },
     )
     .unwrap();
-    host.configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     host.mark_ready().unwrap();
     let (root, window) = host
         .root_admission()

@@ -81,7 +81,6 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{ParticipationRef, TaskOperationId};
-use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -233,7 +232,6 @@ pub(crate) struct PreparedBackendSubscriptions {
 
 pub(crate) struct AttemptSendInputs<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
-    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) observer: ConsumerId,
     pub(crate) result_counts: [usize; 2],
@@ -790,7 +788,6 @@ impl AttemptActorRegistration {
                     scope: self.scope.clone(),
                     layout: self.transport_capacity.clone(),
                     transport: self.transport_capacity.transport_budget(),
-                    authority: inputs.authority.clone(),
                     client: endpoint.client.clone(),
                     apply: subscriptions.data.apply_send_port().clone(),
                     clock: inputs.clock.clone(),
@@ -868,7 +865,6 @@ impl AttemptActorRegistration {
         parent: &WorkObligation,
         payer: &ReservationObligation,
         observer: novarocks_control_runtime_core::identity::ConsumerId,
-        authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
         counts: [usize; 2],
     ) -> Result<super::transport::AdmissionSource, AttemptRegistrationError> {
         let binding = self
@@ -890,7 +886,6 @@ impl AttemptActorRegistration {
             payer,
             binding.generation,
             observer,
-            authority,
             positions,
         )
         .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original))))

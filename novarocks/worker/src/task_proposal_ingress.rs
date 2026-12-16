@@ -42,9 +42,7 @@ use novarocks_control_runtime_core::{
     identity::{Generation, ScopedWorkRef},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_types::{
-    RetainedTaskSource, TaskConclusionProposal, TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::{TaskConclusionProposal, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
     lease::MonotonicInstant,
     participation::{ParticipationCommand, ParticipationInput, TaskCloseIntent},
@@ -55,10 +53,8 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-type RetainedSource = RetainedTaskSource<ExecutionFailure>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum IngressError {
-    Geometry,
     WrongTask,
     Cut(CutError),
     Source(SourcePositionError),
@@ -193,7 +189,7 @@ pub(crate) struct SummaryInput {
 }
 pub(crate) enum DiscardedProposal {
     Unadmitted { _original_source: ExecutionFailure },
-    Admitted { _original_source: RetainedSource },
+    Admitted { _original_source: ExecutionFailure },
 }
 pub(crate) struct ProposalHandoff {
     pub transferred: bool,
@@ -427,26 +423,22 @@ impl State {
 impl TaskProposalIngress {
     pub(crate) fn from_admitted(
         task: TaskIdentity,
-        max_cuts: usize,
         roles: [SourceSlotAdmission; 4],
         pending: Arc<dyn TaskPendingNotice>,
         health: Arc<ExecutionHealth>,
-    ) -> Result<Self, (IngressError, [SourceSlotAdmission; 4])> {
-        let Some(limit) = max_cuts.checked_add(2).and_then(|n| n.checked_mul(2)) else {
-            return Err((IngressError::Geometry, roles));
-        };
-        let mut sources = SourcePositions::new(task, limit, pending, health);
+    ) -> Self {
+        let mut sources = SourcePositions::new(task, pending, health);
         let [a, b, c, d] = roles;
         let open = sources
             .append_pair([a, b])
-            .unwrap_or_else(|_| unreachable!("four base roles fit the checked geometry"));
+            .unwrap_or_else(|_| unreachable!("fresh source addresses start at zero"));
         let spare = sources
             .append_pair([c, d])
-            .unwrap_or_else(|_| unreachable!("four base roles fit the checked geometry"));
-        Ok(Self {
+            .unwrap_or_else(|_| unreachable!("fresh source addresses start at zero"));
+        Self {
             state: Mutex::new(State {
                 task,
-                segments: CausalSegments::new(max_cuts),
+                segments: CausalSegments::default(),
                 sources,
                 open: Some(open),
                 spare: Some(spare),
@@ -459,7 +451,7 @@ impl TaskProposalIngress {
                 failed: false,
                 source_closed: false,
             }),
-        })
+        }
     }
     pub(crate) fn submit(
         &self,
@@ -1082,7 +1074,10 @@ impl TaskProposalIngress {
             .consume(cut, consumer)
             .map_err(Into::into)
     }
-    pub(crate) fn take_source(&self, id: SourceId) -> Result<RetainedSource, SourcePositionError> {
+    pub(crate) fn take_source(
+        &self,
+        id: SourceId,
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         self.state
             .lock()
             .expect("task proposal handoff lock")
@@ -1716,7 +1711,7 @@ impl TaskProposalIngress {
         &self,
         route: PairRoute,
         ordinal: usize,
-    ) -> Result<Option<RetainedSource>, IngressError> {
+    ) -> Result<Option<ExecutionFailure>, IngressError> {
         let mut state = self.state.lock().expect("task proposal handoff lock");
         if !state.failed {
             return Err(CutError::NotReady.into());
@@ -1834,7 +1829,7 @@ mod tests {
         ingress: Arc<TaskProposalIngress>,
     }
     impl Fixture {
-        fn new(max_cuts: usize) -> Self {
+        fn new() -> Self {
             let task = task(1);
             let resources = ResourceVector::new([(DimensionId::new(1).unwrap(), 1)]).unwrap();
             let ledger = RuntimeLedger::new(resources.clone());
@@ -1856,16 +1851,12 @@ mod tests {
             let pending = Arc::new(Pending::default());
             let health = Arc::new(ExecutionHealth::default());
             let roles = std::array::from_fn(|_| slot(Self::make_role(&scope, capacity.id())));
-            let ingress = Arc::new(
-                TaskProposalIngress::from_admitted(
-                    task,
-                    max_cuts,
-                    roles,
-                    pending.clone(),
-                    health.clone(),
-                )
-                .unwrap_or_else(|_| panic!("checked original roles")),
-            );
+            let ingress = Arc::new(TaskProposalIngress::from_admitted(
+                task,
+                roles,
+                pending.clone(),
+                health.clone(),
+            ));
             Self {
                 task,
                 ledger,
@@ -2091,7 +2082,7 @@ mod tests {
 
     #[test]
     fn open_only_take_preserves_empty_pairs_and_does_not_steal_an_earlier_cut() {
-        let f = Fixture::new(1);
+        let f = Fixture::new();
         let addresses = [PairRoute::Open, PairRoute::ConsumingOpen].map(|route| {
             f.ingress
                 .pair_inventory(route)
@@ -2157,57 +2148,8 @@ mod tests {
     }
 
     #[test]
-    fn invalid_geometry_and_full_cut_return_the_same_original_paid_roles() {
-        let f = Fixture::new(1);
-        let roles = std::array::from_fn(|_| slot(Fixture::make_role(&f.scope, f.capacity.id())));
-        let ids = roles.each_ref().map(|role| role.reported().work().id());
-        let (error, returned) = match TaskProposalIngress::from_admitted(
-            f.task,
-            usize::MAX,
-            roles,
-            f.pending.clone(),
-            f.health.clone(),
-        ) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("overflow must refuse"),
-        };
-        assert_eq!(error, IngressError::Geometry);
-        assert_eq!(
-            returned.each_ref().map(|role| role.reported().work().id()),
-            ids
-        );
-        f.dispose_admissions(returned);
-        f.reserve(CutId(1));
-        let roles = f.slot_roles();
-        let ids = roles.each_ref().map(|role| role.reported().work().id());
-        let version = f.ledger.change_version();
-        let (error, admission) = f
-            .ingress
-            .reserve_cut(CutId(2), 0, CutSourceAdmission::Fresh(roles))
-            .unwrap_err();
-        assert_eq!(error, IngressError::Cut(CutError::Full));
-        assert_eq!(f.ledger.change_version(), version);
-        let CutSourceAdmission::Fresh(returned) = admission else {
-            panic!("same paid group")
-        };
-        assert_eq!(
-            returned.each_ref().map(|role| role.reported().work().id()),
-            ids
-        );
-        f.dispose_admissions(returned);
-        f.ingress.observe_cut_exit(CutId(1), true, true).unwrap();
-        f.ingress.revoke_unregistered_cut(CutId(1)).unwrap();
-        let reaped = f.reap(PairRoute::Cut(CutId(1)));
-        let retired = f
-            .ingress
-            .revoke_unused_cut(CutId(1), reaped)
-            .unwrap_or_else(|_| panic!("unused source pair reaped"));
-        f.detach_retired(retired);
-        f.finish();
-    }
-    #[test]
     fn repeated_definite_losers_never_claim_another_source_role_or_drop_under_cut() {
-        let f = Fixture::new(0);
+        let f = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
         drop_handoff(f.ingress.submit(TaskConclusionProposal::Aborted(
             novarocks_execution_types::AbortCause::PeerTaskFailed,
@@ -2244,8 +2186,8 @@ mod tests {
     }
     #[test]
     fn pending_source_sealed_before_binding_blocks_only_its_task_causal_successor() {
-        let f = Fixture::new(1);
-        let other = Fixture::new(0);
+        let f = Fixture::new();
+        let other = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
         let source = original(&f, &drops);
         let phase = TaskFailurePhase::Execution;
@@ -2331,7 +2273,7 @@ mod tests {
     #[test]
     fn accepted_alias_pins_its_open_cell_while_a_paid_later_cut_and_funding_leg_remain_independent()
     {
-        let f = Fixture::new(1);
+        let f = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
         f.reserve(CutId(1));
         let funded = f.ingress.cut_funding(CutId(1)).unwrap();
@@ -2352,7 +2294,7 @@ mod tests {
             .apply(ConclusionState::default(), Diagnostics::default());
         let retained = f.ingress.take_source(result.state.source.unwrap()).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(result.state.generation).unwrap(),
@@ -2424,7 +2366,7 @@ mod tests {
     }
     #[test]
     fn failed_owner_retains_pending_duties_and_returns_whole_late_and_ready_carriers() {
-        let f = Fixture::new(0);
+        let f = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
         drop_handoff(f.ingress.submit(failure(&f, &drops)));
         f.ingress.fail();
@@ -2445,7 +2387,7 @@ mod tests {
             .take_failed_source(PairRoute::Open, 0)
             .unwrap()
             .unwrap();
-        assert_eq!(retained.cause().failure_fact().class(), FailureClass::Data);
+        assert_eq!(retained.failure_fact().class(), FailureClass::Data);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(retained);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
@@ -2459,7 +2401,7 @@ mod tests {
     }
     #[test]
     fn mixed_unused_and_retired_base_pair_requires_actual_unused_exit_before_refill() {
-        let f = Fixture::new(0);
+        let f = Fixture::new();
         drop_handoff(f.ingress.submit(TaskConclusionProposal::Succeeded));
         f.ingress.take_next_summary().unwrap();
         f.ingress.open_summary_consumed().unwrap();
@@ -2514,7 +2456,7 @@ mod tests {
     }
     #[test]
     fn a_late_binder_after_owner_failure_returns_the_same_admitted_carrier() {
-        let f = Fixture::new(0);
+        let f = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
         let original = original(&f, &drops);
         let early = original.clone();
@@ -2554,7 +2496,7 @@ mod tests {
         else {
             panic!("same admitted carrier")
         };
-        assert_eq!(carrier.cause().cause() as *const _, pointer);
+        assert_eq!(carrier.cause() as *const _, pointer);
         assert!(
             !f.ingress
                 .state
@@ -2575,7 +2517,7 @@ mod tests {
     }
     #[test]
     fn unclaimed_open_summaries_rotate_original_permits_without_churning_work() {
-        let f = Fixture::new(0);
+        let f = Fixture::new();
         let before = f.scope.snapshot().unwrap();
         let version = f.ledger.change_version();
         let initial = [PairRoute::Open, PairRoute::ConsumingOpen].map(|route| {
@@ -2626,7 +2568,7 @@ mod tests {
     }
     #[test]
     fn unclaimed_cut_handoff_reuses_six_addresses_and_retains_original_funding_observation() {
-        let f = Fixture::new(1);
+        let f = Fixture::new();
         let mut admission = CutSourceAdmission::Fresh(f.slot_roles());
         let before = f.scope.snapshot().unwrap();
         let version = f.ledger.change_version();
@@ -2668,7 +2610,7 @@ mod tests {
     }
     #[test]
     fn an_owned_unclaimed_pair_can_really_exit_after_routing_admission_has_closed() {
-        let f = Fixture::new(1);
+        let f = Fixture::new();
         f.reserve(CutId(1));
         f.ingress.revoke_unregistered_cut(CutId(1)).unwrap();
         f.ingress.observe_cut_exit(CutId(1), true, true).unwrap();

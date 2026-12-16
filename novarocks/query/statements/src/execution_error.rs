@@ -136,6 +136,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             && self.fact().reason() == QueryFailureReason::DeadlineExceeded.failure_fact().reason()
         {
             K::DeadlineExceeded
+        } else if self.fact().class() == FailureClass::Resource
+            && self.fact().reason() == novarocks_workload_control::QUERY_QUEUE_FULL
+            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
+            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
+            K::QueryQueueFull
         } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
@@ -392,6 +397,7 @@ pub enum SqlExecutionErrorKind {
     UnsupportedCompiledShape,
     Unsupported,
     ResourceExhausted,
+    QueryQueueFull,
     ExceededLocalMemoryLimit,
     RecursionDepthExceeded,
     NumericOutOfRange,
@@ -425,6 +431,7 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            QueryQueueFull => ("query.execution.query_queue_full", 1041, "HY000"),
             ExceededLocalMemoryLimit => {
                 ("query.execution.exceeded_local_memory_limit", 1041, "HY000")
             }
@@ -481,6 +488,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededLocalMemoryLimit)
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::RecursionDepthExceeded).descriptor,
@@ -517,6 +525,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         UnsupportedCompiledShape,
         Unsupported,
         ResourceExhausted,
+        QueryQueueFull,
         ExceededLocalMemoryLimit,
         RecursionDepthExceeded,
         NumericOutOfRange,

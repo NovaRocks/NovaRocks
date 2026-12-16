@@ -72,7 +72,7 @@ fn one_original_source_loan_excludes_disposal_and_restores_on_return_or_unwind()
         let withdrawal_excluded = withdrawal.is_none();
         drop(external);
         let retired_during_loan = f.root.reap_ready_requests(32).unwrap();
-        let fee_during_loan = f.ledger.used(Dimension::Requests.id());
+        let fee_during_loan = f.root.request_ready().registered() as u64;
         let drops_during_loan = drops.load(Ordering::SeqCst);
         let source_exited_during_loan = owner.try_close().unwrap();
         gate.resume.wait();
@@ -82,7 +82,7 @@ fn one_original_source_loan_excludes_disposal_and_restores_on_return_or_unwind()
         let second_loan_refused = next_loan.is_none();
         drop(next_loan);
         let source_exited_on_return = owner.try_close().unwrap();
-        let fee_after_return = f.ledger.used(Dimension::Requests.id());
+        let fee_after_return = f.root.request_ready().registered() as u64;
         let role_after_return = f.root.resources().requests[&input].exit_custody.phase();
         let disposal = direct
             .or(withdrawal)

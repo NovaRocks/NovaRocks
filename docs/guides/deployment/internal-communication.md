@@ -59,16 +59,15 @@ deployment secret。
 
 coordinator 向登记地址发起 Heartbeat。应答只能核实返回的 Control 地址和部署一致的进程。描述符在同一进程内固定，catalog 分页及其余精确进程 RPC 继续由请求围栏验证。
 
-BE 两条 listener/runtime 独立，acquisition 资格分别为 Data 32、Control 8，同类
-accepted/dial 路径共用计数，两个类别不互借。绝对 2 秒握手期限包含 TLS、preface、
-peer 初始 SETTINGS 的校验/应用以及初始 SETTINGS/ACK 的实际 flush；完成后清除握手
-期限，正常应用 stream 不沿用它。握手失败或取消等待实际 owner 退出再归还位置。
-这使 Data 半开握手满位不会占用 Control 位置；不表示完整进程资源图已经隔离。
+Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进程、端点、方向和通信类别。
+握手和首个认证请求受原期限保护。长订阅与短观察分开拨号，同代并发拨号共享结果。
+连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
+版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
 
-启动前只查询 `getrlimit(RLIMIT_NOFILE)`，要求 BE soft limit 至少 1024、FE 至少 2048；
-不自动 `setrlimit`，也不预留 FD。BE 的 RPC 描述符预算包括 518 Data + 20 Control + 2 listeners +
-2 refusal transients = 542，留下 482 的基线算术余量，不代表 Connector、普通文件或其他
-使用者已有预留。这些入口与 trust 规则不宣称完整 bounded-root/V1 支持。
+部署者按峰值并发、长期订阅、连接换代、目录和存储文件的实际使用设置进程 `RLIMIT_NOFILE`。
+服务不提高或预留描述符，也不再按角色核对固定启动下限。监听遇到 `EMFILE` 或 `ENFILE` 后
+等待 100 ms 再尝试接受连接，关闭可以打断等待。核对进程和系统的打开文件数以及各连接的
+实际寿命，释放占用后用新连接验证恢复。已失败的发起请求仍按原期限和结果处理。
 
 ## 传输模式
 
@@ -163,7 +162,7 @@ secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per
 | automatic TLS handshake failure | 检查 advertise/peer endpoint 不是 wildcard，IP/DNS reference 与 automatic SAN 精确匹配，且所有 role 都为 `automatic`。 |
 | PEM TLS handshake failure | 检查 cert/key match、chain、显式 roots、serverAuth EKU、有效期与 exact IP/DNS SAN；不要依赖系统 roots 或 CN fallback。 |
 | Data 可达而 Heartbeat／Control 失败 | 检查 `novarocks.internal-communication.control-port`、可选 advertised Control port 和独立 NAT／防火墙路径；不要把 Control 拨号改回 Data。 |
-| 启动拒绝 RPC 文件描述符基线 | 在启动环境配置 BE soft FD limit ≥1024、FE ≥2048；查询不会提高或预留限制。 |
+| 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | 想立即拒绝已移除/泄露的节点 | Backend drain/终止只改变 future admission。轮换 deployment secret 并 homogeneous restart 才是当前完整 transport-trust revoke。 |
 
 内部 JWT 和 TLS 作用于 gRPC。FE SQL 采用主监听的客户端认证配置。见[分布式部署](distributed.md)。

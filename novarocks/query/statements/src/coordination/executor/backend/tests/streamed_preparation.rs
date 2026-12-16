@@ -25,7 +25,7 @@ use novarocks_coordination_types::ExecutionEffect;
 
 #[tokio::test]
 async fn streamed_cut_retains_original_producer_after_preparation_exits() {
-    let (control, mut driver, work, stage, payload, binding) = owned_consumer_computation();
+    let (control, work, stage, binding) = owned_consumer_computation();
     let scope = work.owner.scope();
     let cancellation = scope.cancellation().unwrap();
     let plan = crate::completed_plan_fixture::completed_noop_plan([65; 16]);
@@ -88,7 +88,7 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
     );
     let before = backend.streamed_computation_cut_handle().await.unwrap();
     assert!(before.same_source(&binding.streamed_computation_cut_handle().unwrap()));
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 1);
+    assert!(before.begin_consumer_activity().is_ok());
     assert!(matches!(
         backend.execute(BackendEffect::RetirePreparation).await,
         BackendFact::Applied
@@ -99,15 +99,14 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         .await
         .expect("the same producer must remain reachable after actual preparation retirement");
     assert!(before.same_source(&after));
-    assert_eq!(control.snapshot().result_windows.held_positions[2], 1);
+    assert!(before.begin_consumer_activity().is_ok());
 
     drop((backend, body, binding, reservation));
     registry
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
         .unwrap();
-    drop((stage, payload));
-    drive_paid_backend_fixture(&mut driver);
+    stage.complete();
     work.business.release();
     work.owner.complete();
     assert_eq!(control.snapshot().result_windows.held_positions[2], 0);

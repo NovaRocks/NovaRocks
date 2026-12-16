@@ -393,7 +393,7 @@ async fn half_open(address: SocketAddr) -> tokio::net::TcpStream {
 }
 async fn acquisition_at(factory: &RpcTransportAdmission, class: TransportClass, expected: usize) {
     bounded(async {
-        while factory.available_handshakes(class) != expected {
+        while factory.handshakes(class) != expected {
             tokio::task::yield_now().await;
         }
     })
@@ -401,7 +401,7 @@ async fn acquisition_at(factory: &RpcTransportAdmission, class: TransportClass, 
 }
 async fn positions_at(factory: &RpcTransportAdmission, class: TransportClass, expected: usize) {
     bounded(async {
-        while factory.available_positions(class) != expected {
+        while factory.connections(class) != expected {
             tokio::task::yield_now().await;
         }
     })
@@ -472,8 +472,8 @@ async fn saturated(blocked: TransportClass, expected: usize) {
             .await,
         (200, "0".into())
     );
-    acquisition_at(&factory, TransportClass::Data, 32).await;
-    acquisition_at(&factory, TransportClass::Control, 8).await;
+    acquisition_at(&factory, TransportClass::Data, 0).await;
+    acquisition_at(&factory, TransportClass::Control, 0).await;
 
     let (address, opposite, live, observation) = match blocked {
         TransportClass::Data => (
@@ -489,7 +489,6 @@ async fn saturated(blocked: TransportClass, expected: usize) {
             &data_observation,
         ),
     };
-    assert_eq!(factory.handshake_positions(blocked), expected);
     // Every position below is an actual accepted TCP socket withholding the
     // H2 preface, rather than an unpolled configuration standing in for IO.
     let mut pending = tokio::task::JoinSet::new();
@@ -500,21 +499,10 @@ async fn saturated(blocked: TransportClass, expected: usize) {
     while let Some(peer) = bounded(pending.join_next()).await {
         peers.push(peer.unwrap());
     }
-    acquisition_at(&factory, blocked, 0).await;
-    assert_eq!(
-        factory.available_handshakes(opposite),
-        factory.handshake_positions(opposite)
-    );
-    let mut refused = bounded(tokio::net::TcpStream::connect(address))
-        .await
-        .unwrap();
-    let mut first = [0; 1];
-    match bounded(refused.read(&mut first)).await {
-        Ok(read) => assert_eq!(read, 0, "saturated acquisition refusal writes no SETTINGS"),
-        Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionReset),
-    }
-    drop(refused);
-    assert_eq!(factory.available_handshakes(blocked), 0);
+    acquisition_at(&factory, blocked, expected).await;
+    assert_eq!(factory.handshakes(opposite), 0);
+    peers.push(half_open(address).await);
+    acquisition_at(&factory, blocked, expected + 1).await;
     match opposite {
         TransportClass::Control => {
             assert_eq!(
@@ -553,10 +541,10 @@ async fn saturated(blocked: TransportClass, expected: usize) {
     for peer in peers {
         peer_exited(peer).await;
     }
-    acquisition_at(&factory, TransportClass::Data, 32).await;
-    acquisition_at(&factory, TransportClass::Control, 8).await;
-    positions_at(&factory, blocked, factory.positions(blocked)).await;
-    positions_at(&factory, opposite, factory.positions(opposite)).await;
+    acquisition_at(&factory, TransportClass::Data, 0).await;
+    acquisition_at(&factory, TransportClass::Control, 0).await;
+    positions_at(&factory, blocked, 0).await;
+    positions_at(&factory, opposite, 0).await;
     assert_eq!(data_observation.heartbeat.load(Ordering::SeqCst), 0);
     assert_eq!(control_observation.data.load(Ordering::SeqCst), 0);
     data_observation.aliases.lock().unwrap().clear();
@@ -564,11 +552,11 @@ async fn saturated(blocked: TransportClass, expected: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn actual_data_32_half_open_saturation_preserves_authenticated_control_listener_progress() {
+async fn actual_data_32_half_open_and_one_more_preserve_authenticated_control_listener_progress() {
     saturated(TransportClass::Data, 32).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn actual_control_8_half_open_saturation_refuses_without_borrowing_data_listener() {
+async fn actual_control_8_half_open_and_one_more_preserve_data_listener() {
     saturated(TransportClass::Control, 8).await;
 }
 
@@ -601,12 +589,90 @@ fn mismatched_domain_and_stock_class_refuse_before_address_resolution() {
             "RPC endpoint domain and transport admission class disagree"
         );
     }
-    assert_eq!(
-        factory.available_positions(TransportClass::Data),
-        factory.positions(TransportClass::Data)
-    );
-    assert_eq!(
-        factory.available_positions(TransportClass::Control),
-        factory.positions(TransportClass::Control)
-    );
+    assert_eq!(factory.connections(TransportClass::Data), 0);
+    assert_eq!(factory.connections(TransportClass::Control), 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn descriptor_exhaustion_only_pauses_accept_and_shutdown_interrupts_backoff() {
+    use novarocks_transport_io::accept::testkit::{drive_io, exhausted};
+    use std::sync::atomic::Ordering;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::watch;
+    use tokio::time::{Duration, Instant, advance};
+
+    async fn request(socket: TcpStream) {
+        let (mut sender, connection) = h2::client::handshake::<_>(socket).await.unwrap();
+        let driver = tokio::spawn(connection);
+        let request = Request::builder()
+            .uri("http://localhost/test")
+            .method("POST")
+            .body(())
+            .unwrap();
+        let (response, stream) = sender.send_request(request, true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 200);
+        drop((response, sender, stream));
+        driver.await.unwrap().unwrap();
+    }
+    for recover in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = TcpStream::connect(address).await.unwrap();
+        let (listener, attempts) = exhausted(listener, 66);
+        let (stop, shutdown) = watch::channel(false);
+        let serving = tokio::spawn(serve_rpc_listener(
+            listener,
+            tower::service_fn(|_| async {
+                Ok::<_, std::convert::Infallible>(tonic::Status::ok("").into_http())
+            }),
+            RpcIncomingAdapter::plaintext(),
+            shutdown,
+            Arc::new(|| {}),
+            "test",
+            None,
+            None,
+        ));
+        drive_io(request(first)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        if recover {
+            let second = drive_io(TcpStream::connect(address)).await.unwrap();
+            for expected in 1..=66 {
+                advance(Duration::from_millis(99)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(attempts.load(Ordering::SeqCst), expected);
+                advance(Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+            }
+            drive_io(request(second)).await;
+        }
+        let now = Instant::now();
+        stop.send(true).unwrap();
+        drive_io(serving).await.unwrap().unwrap();
+        assert_eq!(Instant::now(), now);
+        TcpListener::bind(address).await.unwrap();
+    }
+}
+#[cfg(novarocks_dev_controls)]
+#[tokio::test(start_paused = true)]
+async fn ordinary_accept_error_retains_listener_policy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = novarocks_transport_io::accept::testkit::broken(listener);
+    let (_stop, shutdown) = tokio::sync::watch::channel(false);
+    let error = serve_rpc_listener(
+        listener,
+        tower::service_fn(|_| async {
+            Ok::<_, std::convert::Infallible>(tonic::Status::ok("").into_http())
+        }),
+        RpcIncomingAdapter::plaintext(),
+        shutdown,
+        Arc::new(|| {}),
+        "test",
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("64 times in a row"));
 }

@@ -65,7 +65,6 @@ pub mod root_write_commit_codec;
 mod rpc_channel_cache;
 mod rpc_channel_identity;
 pub mod rpc_client;
-mod rpc_connection_key_capacity;
 pub mod rpc_fd_capacity;
 mod rpc_incoming_key_capacity;
 pub mod rpc_lane;
@@ -90,7 +89,6 @@ pub mod rpc_query_context;
 mod rpc_query_context_tests;
 pub mod rpc_server;
 pub mod rpc_transport_admission;
-pub mod rpc_transport_geometry;
 pub(crate) mod type_construction;
 pub(crate) mod type_decode;
 pub use rpc_server::RpcListener;
@@ -262,8 +260,7 @@ impl WorkerDataRuntime {
             native_trust,
             rpc_transport,
             message_limits,
-            channels: rpc_channel_cache::RpcChannelCache::bounded()
-                .expect("frozen RPC channel-cache geometry is finite"),
+            channels: rpc_channel_cache::RpcChannelCache::default(),
             transport_admission: None,
             transport_memory_observation: None,
         }
@@ -279,7 +276,7 @@ impl WorkerDataRuntime {
             native_trust: Arc::clone(&self.native_trust),
             rpc_transport: self.rpc_transport.clone(),
             message_limits: self.message_limits,
-            channels: rpc_channel_cache::RpcChannelCache::bounded()?,
+            channels: rpc_channel_cache::RpcChannelCache::default(),
             transport_admission: Some(admission),
             transport_memory_observation: self.transport_memory_observation.clone(),
         })

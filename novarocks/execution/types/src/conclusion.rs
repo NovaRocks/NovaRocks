@@ -132,35 +132,12 @@ pub enum TaskConclusionProposal<C> {
 // wrapper. The neutral marker lives with those nodes, below role contracts.
 pub use novarocks_failure_types::SourceRetentionCapability;
 
-/// One original local source and its inseparable, already funded custody.
-/// This is deliberately not Clone and cannot yield a bare owned cause.
-///
-/// Field order is part of the exit contract: destroy the original carrier
-/// before its custody marker. If carrier destruction unwinds, the issuer's
-/// marker observes that unresolved exit during its own destruction; this
-/// contract layer neither samples the environment nor manufactures an exit.
-#[derive(Debug)]
-pub struct RetainedTaskSource<C> {
-    cause: C,
-    custody: Box<dyn SourceRetentionCapability>,
-}
-impl<C> RetainedTaskSource<C> {
-    pub fn new(cause: C, custody: Box<dyn SourceRetentionCapability>) -> Self {
-        Self { cause, custody }
-    }
-    pub const fn cause(&self) -> &C {
-        &self.cause
-    }
-}
-
 /// Immutable local receipt. Only `neutral` crosses a role boundary. Sharing
 /// this value never clones a rich source or the bounded wire diagnostic.
 #[derive(Debug)]
 pub struct AcceptedTaskConclusion<C> {
     neutral: AcceptedConclusion,
     originating_failure: Option<C>,
-    // Keep last: the original source carrier must finish destruction first.
-    _source_custody: Option<Box<dyn SourceRetentionCapability>>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConclusionSourceError {
@@ -196,26 +173,22 @@ impl<C> AcceptedTaskConclusion<C> {
         Ok(Self {
             neutral,
             originating_failure,
-            _source_custody: None,
         })
     }
-    /// Transfer the same original source and its marker together. Validation
-    /// borrows both; every refusal returns their unchanged original custody.
-    pub fn from_retained_source(
+    /// Preserve the exact caller-owned failure on validation errors.
+    pub fn with_original_failure(
         neutral: AcceptedConclusion,
-        source: RetainedTaskSource<C>,
-    ) -> Result<Self, (ConclusionSourceError, RetainedTaskSource<C>)>
+        source: C,
+    ) -> Result<Self, (ConclusionSourceError, C)>
     where
         C: std::error::Error + crate::failure::FailureProjection + Send + Sync + 'static,
     {
-        if let Err(error) = Self::validate_source(&neutral, Some(source.cause())) {
+        if let Err(error) = Self::validate_source(&neutral, Some(&source)) {
             return Err((error, source));
         }
-        let RetainedTaskSource { cause, custody } = source;
         Ok(Self {
             neutral,
-            originating_failure: Some(cause),
-            _source_custody: Some(custody),
+            originating_failure: Some(source),
         })
     }
     fn validate_source(
@@ -559,60 +532,31 @@ mod source_ownership_tests {
             assert!(!self.panic_on_drop, "controlled original source Drop panic");
         }
     }
-    /// This probe observes Rust field destruction only. It signs no Work,
-    /// capacity, Task conclusion, exit report or production authority.
-    #[derive(Debug)]
-    struct RetentionProbe(DropEvents);
-    impl SourceRetentionCapability for RetentionProbe {}
-    impl Drop for RetentionProbe {
-        fn drop(&mut self) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(("custody", std::thread::panicking()));
-        }
-    }
     fn retained_source(
         events: &DropEvents,
         observed_stop: bool,
         panic_on_drop: bool,
-    ) -> RetainedTaskSource<RetainedOrigin> {
-        RetainedTaskSource::new(
-            RetainedOrigin {
-                identity: Arc::new(()),
-                events: events.clone(),
-                observed_stop,
-                panic_on_drop,
-            },
-            Box::new(RetentionProbe(events.clone())),
-        )
+    ) -> RetainedOrigin {
+        RetainedOrigin {
+            identity: Arc::new(()),
+            events: events.clone(),
+            observed_stop,
+            panic_on_drop,
+        }
     }
     #[test]
-    fn retained_carrier_disposes_the_original_cause_before_its_custody() {
-        let events = DropEvents::default();
-        let source = retained_source(&events, false, false);
-        assert!(std::ptr::eq(source.cause(), &source.cause));
-        assert!(events.lock().unwrap().is_empty());
-        drop(source);
-        assert_eq!(
-            *events.lock().unwrap(),
-            [("cause", false), ("custody", false)]
-        );
-    }
-    #[test]
-    fn retained_source_refusal_returns_the_same_cause_and_marker_without_disposal() {
+    fn refusal_returns_the_same_cause_without_disposal() {
         for observed_stop in [false, true] {
             let events = DropEvents::default();
             let source = retained_source(&events, observed_stop, false);
-            let cause_identity = Arc::as_ptr(&source.cause().identity);
-            let marker_address = &*source.custody as *const dyn SourceRetentionCapability;
+            let cause_identity = Arc::as_ptr(&source.identity);
             let neutral = receipt(if observed_stop {
                 failed()
             } else {
                 TaskConclusion::Succeeded
             });
             let (error, returned) =
-                AcceptedTaskConclusion::from_retained_source(neutral, source).unwrap_err();
+                AcceptedTaskConclusion::with_original_failure(neutral, source).unwrap_err();
             assert_eq!(
                 error,
                 if observed_stop {
@@ -621,38 +565,29 @@ mod source_ownership_tests {
                     ConclusionSourceError::UnexpectedOriginatingFailure
                 }
             );
-            assert_eq!(Arc::as_ptr(&returned.cause().identity), cause_identity);
-            assert!(std::ptr::eq(&*returned.custody, marker_address));
+            assert_eq!(Arc::as_ptr(&returned.identity), cause_identity);
             assert!(
                 events.lock().unwrap().is_empty(),
                 "refusal transfers original custody back"
             );
             drop(returned);
-            assert_eq!(
-                *events.lock().unwrap(),
-                [("cause", false), ("custody", false)]
-            );
+            assert_eq!(*events.lock().unwrap(), [("cause", false)]);
         }
     }
     #[test]
     fn accepted_receipt_aliases_keep_the_original_retained_source_until_the_last_drop() {
         let events = DropEvents::default();
         let source = retained_source(&events, false, false);
-        let cause_identity = Arc::as_ptr(&source.cause().identity);
-        let marker_address = &*source.custody as *const dyn SourceRetentionCapability;
+        let cause_identity = Arc::as_ptr(&source.identity);
         let neutral = receipt(failed());
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(neutral.clone(), source).unwrap(),
+            AcceptedTaskConclusion::with_original_failure(neutral.clone(), source).unwrap(),
         );
         assert_eq!(accepted.neutral(), &neutral);
         assert_eq!(
             Arc::as_ptr(&accepted.originating_failure().unwrap().identity),
             cause_identity
         );
-        assert!(std::ptr::eq(
-            &**accepted._source_custody.as_ref().unwrap(),
-            marker_address
-        ));
         let alias = accepted.clone();
         assert!(std::ptr::eq(
             accepted.originating_failure().unwrap(),
@@ -661,20 +596,17 @@ mod source_ownership_tests {
         drop(accepted);
         assert!(events.lock().unwrap().is_empty());
         drop(alias);
-        assert_eq!(
-            *events.lock().unwrap(),
-            [("cause", false), ("custody", false)]
-        );
+        assert_eq!(*events.lock().unwrap(), [("cause", false)]);
     }
     #[test]
-    fn custody_observes_unwind_when_the_original_carrier_drop_panics() {
+    fn accepted_and_unaccepted_causes_each_drop_once_even_on_unwind() {
         for accepted in [false, true] {
             let events = DropEvents::default();
             let source = retained_source(&events, false, true);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if accepted {
                     drop(
-                        AcceptedTaskConclusion::from_retained_source(receipt(failed()), source)
+                        AcceptedTaskConclusion::with_original_failure(receipt(failed()), source)
                             .unwrap(),
                     );
                 } else {
@@ -682,11 +614,7 @@ mod source_ownership_tests {
                 }
             }));
             assert!(result.is_err());
-            assert_eq!(
-                *events.lock().unwrap(),
-                [("cause", false), ("custody", true)],
-                "unwinding marker destruction is unresolved, never positive source exit"
-            );
+            assert_eq!(*events.lock().unwrap(), [("cause", false)]);
         }
     }
     struct CapabilityProbe {

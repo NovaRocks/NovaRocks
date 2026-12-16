@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Test-only wire fixtures retain actual encoded operations until drop.
+//! Test-only wire fixtures hold the original inputs through actual exit.
 //! The method selects a codec maximum. No control capacity is reserved.
 //! Production control delivery is exercised through the actor host.
 
@@ -66,25 +66,7 @@ pub(crate) struct RpcTransportSupervisorBudget {
     // One target across all attempts, including accepted sends. Ordinary work
     max_target_items: usize,
     max_target_retained_bytes: usize,
-    batch_target_encoded_bytes: usize,
-    ordinary_request_max_bytes: usize,
-    control_request_max_bytes: usize,
     ordinary_queued_max_bytes: usize,
-    quoted_waiter_records: usize,
-}
-
-/// Limits read from the original legacy fixture supervisor.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RpcTaskOperationCapacityFacts {
-    pub(crate) process_items: usize,
-    pub(crate) process_retained_bytes: usize,
-    pub(crate) target_items: usize,
-    pub(crate) target_retained_bytes: usize,
-    pub(crate) batch_target_encoded_bytes: usize,
-    pub(crate) ordinary_request_max_bytes: usize,
-    pub(crate) control_request_max_bytes: usize,
-    pub(crate) waiter_records: usize,
 }
 
 impl RpcTransportSupervisorBudget {
@@ -95,21 +77,14 @@ impl RpcTransportSupervisorBudget {
             max_encoded_bytes: transport.max_backend_queued_bytes(),
             max_target_items: transport.max_query_backend_queued_operations(),
             max_target_retained_bytes: transport.max_query_backend_queued_bytes(),
-            batch_target_encoded_bytes: transport.batch_target_encoded_bytes(),
-            ordinary_request_max_bytes: windows.ordinary_request_max_bytes,
-            control_request_max_bytes: windows.control_request_max_bytes,
             ordinary_queued_max_bytes: windows.ordinary_queued_max_bytes,
-            quoted_waiter_records: transport.max_backend_queued_operations(),
         };
         budget.validate()?;
         Ok(budget)
     }
 
     fn validate(self) -> Result<(), String> {
-        let ordinary = self
-            .ordinary_queued_max_bytes
-            .checked_add(self.ordinary_request_max_bytes)
-            .ok_or_else(|| "task transport retained-byte windows overflowed".to_owned())?;
+        let ordinary = self.ordinary_queued_max_bytes;
         if ordinary > self.max_encoded_bytes || ordinary > self.max_target_retained_bytes {
             return Err(
                 "task transport process bounds must fit one maximum ordinary batch".to_owned(),
@@ -124,25 +99,19 @@ impl RpcTransportSupervisorBudget {
         max_encoded_bytes: usize,
         batch_items: usize,
         request_window: usize,
-        quoted_waiter_records: usize,
     ) -> Option<Self> {
         let budget = Self {
             max_items,
             max_encoded_bytes,
             max_target_items: max_items,
             max_target_retained_bytes: max_encoded_bytes,
-            batch_target_encoded_bytes: request_window / 2,
-            ordinary_request_max_bytes: request_window / 2,
-            control_request_max_bytes: request_window / 2,
-            ordinary_queued_max_bytes: request_window / 2,
-            quoted_waiter_records,
+            ordinary_queued_max_bytes: request_window,
         };
         if max_items == 0
             || max_encoded_bytes == 0
             || batch_items == 0
             || batch_items > max_items
             || request_window == 0
-            || quoted_waiter_records == 0
             || budget.validate().is_err()
         {
             return None;
@@ -166,18 +135,18 @@ pub(crate) trait RpcTransportReadyWake: fmt::Debug + Send + Sync {
 #[cfg(test)]
 pub(crate) struct RpcTransportSnapshot {
     pub(crate) retained_items: usize,
-    pub(crate) retained_queued_and_encoded_bytes: usize,
+    pub(crate) retained_input_bytes: usize,
     pub(crate) ordinary_items: usize,
-    pub(crate) ordinary_queued_and_encoded_bytes: usize,
+    pub(crate) ordinary_input_bytes: usize,
     pub(crate) waiting_attempts: usize,
 }
 
 #[derive(Debug, Default)]
 struct SupervisorState {
     retained_items: usize,
-    retained_queued_and_encoded_bytes: usize,
+    retained_input_bytes: usize,
     ordinary_items: usize,
-    ordinary_queued_and_encoded_bytes: usize,
+    ordinary_input_bytes: usize,
     ordinary_queue_bytes: usize,
     control_queue_bytes: usize,
     by_target: BTreeMap<WorkerProcessId, TargetRetained>,
@@ -215,28 +184,6 @@ pub(crate) struct RpcTransportSupervisor {
 }
 
 impl RpcTransportSupervisor {
-    /// Test fixtures quote proposal waits against the process queue window.
-    pub(crate) fn source_waiter_records_for_transport(
-        transport: TransportBudget,
-    ) -> Result<usize, String> {
-        Ok(RpcTransportSupervisorBudget::from_transport(transport)?.quoted_waiter_records)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn capacity_sources(&self) -> RpcTaskOperationCapacityFacts {
-        let budget = self.inner.budget;
-        RpcTaskOperationCapacityFacts {
-            process_items: budget.max_items,
-            process_retained_bytes: budget.max_encoded_bytes,
-            target_items: budget.max_target_items,
-            target_retained_bytes: budget.max_target_retained_bytes,
-            batch_target_encoded_bytes: budget.batch_target_encoded_bytes,
-            ordinary_request_max_bytes: budget.ordinary_request_max_bytes,
-            control_request_max_bytes: budget.control_request_max_bytes,
-            waiter_records: budget.quoted_waiter_records,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn from_transport(transport: TransportBudget) -> Result<Self, String> {
         Ok(Self {
@@ -296,9 +243,7 @@ impl RpcTransportSupervisor {
         let total_fits = items > 0
             && queued_bytes > 0
             && state.retained_items.saturating_add(items) <= self.inner.budget.max_items
-            && state
-                .retained_queued_and_encoded_bytes
-                .saturating_add(queued_bytes)
+            && state.retained_input_bytes.saturating_add(queued_bytes)
                 <= self.inner.budget.max_encoded_bytes;
         let target_state = state.by_target.get(&target);
         let target_items = target_state.map_or(0, |entry| entry.items);
@@ -309,20 +254,12 @@ impl RpcTransportSupervisor {
             && target_state
                 .map_or(0, |entry| entry.ordinary_queue_bytes)
                 .saturating_add(queued_bytes)
-                <= self
-                    .inner
-                    .budget
-                    .max_target_retained_bytes
-                    .saturating_sub(self.inner.budget.ordinary_request_max_bytes);
+                <= self.inner.budget.max_target_retained_bytes;
         let queue_fits = state
             .ordinary_queue_bytes
             .saturating_add(state.control_queue_bytes)
             .saturating_add(queued_bytes)
-            <= self
-                .inner
-                .budget
-                .max_encoded_bytes
-                .saturating_sub(self.inner.budget.ordinary_request_max_bytes);
+            <= self.inner.budget.max_encoded_bytes;
         // A process-wide shortfall wins over a target one: when both bounds
         // refuse, no other target could be admitted either.
         let refused = if !total_fits || !queue_fits {
@@ -344,10 +281,10 @@ impl RpcTransportSupervisor {
         // -- may wake it; clearing it here would let that release pass with
         // nobody to wake.
         state.retained_items += items;
-        state.retained_queued_and_encoded_bytes += queued_bytes;
+        state.retained_input_bytes += queued_bytes;
         if lane == RpcTransportLane::Ordinary {
             state.ordinary_items += items;
-            state.ordinary_queued_and_encoded_bytes += queued_bytes;
+            state.ordinary_input_bytes += queued_bytes;
             state.ordinary_queue_bytes += queued_bytes;
         } else {
             state.control_queue_bytes += queued_bytes;
@@ -370,115 +307,17 @@ impl RpcTransportSupervisor {
         })
     }
 
-    /// Reserves the encoded request before the codec allocates it.
-    ///
-    /// Queue admission keeps one maximum encoded batch free in each lane's
-    /// process window, so a retained head batch can always make this transition.
-    /// Reserve the original run's exact protobuf bytes before its first DTO
-    /// clone/encoding. Invalid input is permanent; physical saturation alone
-    /// registers the same waiter and returns typed backpressure.
-    #[cfg(test)]
-    pub(crate) fn try_reserve_original_encoding(
-        &self,
-        waiter: &RpcTransportWaiter,
-        target: WorkerProcessId,
-        lane: RpcTransportLane,
-        encoded_bytes: usize,
-    ) -> Result<RpcTransportEncodingPermit, EncodingReservationFailure> {
-        let request_max = match lane {
-            RpcTransportLane::Ordinary => self.inner.budget.ordinary_request_max_bytes,
-            RpcTransportLane::Control => self.inner.budget.control_request_max_bytes,
-        };
-        if encoded_bytes == 0 || encoded_bytes > request_max {
-            return Err(EncodingReservationFailure::InvalidBytes);
-        }
-        let mut state = self.inner.state.lock().expect("RPC transport supervisor");
-        let total_fits = state
-            .retained_queued_and_encoded_bytes
-            .saturating_add(encoded_bytes)
-            <= self.inner.budget.max_encoded_bytes;
-        let target_state = state
-            .by_target
-            .get(&target)
-            .expect("encoding must follow the same target's queue permit");
-        let target_bytes = target_state.bytes;
-        let target_fits = target_bytes.saturating_add(encoded_bytes)
-            <= self.inner.budget.max_target_retained_bytes;
-        let refused = if !total_fits {
-            Some(RpcTransportBackpressure::Process)
-        } else if !target_fits {
-            Some(RpcTransportBackpressure::Target)
-        } else {
-            None
-        };
-        if let Some(refused) = refused {
-            if state.waiters.contains_key(&waiter.id) {
-                state.waiting.insert(waiter.id);
-            }
-            return Err(EncodingReservationFailure::Backpressured(refused));
-        }
-        // As for queue admission, a success never clears a subscription an
-        // earlier refusal registered.
-        state.retained_queued_and_encoded_bytes += encoded_bytes;
-        if lane == RpcTransportLane::Ordinary {
-            state.ordinary_queued_and_encoded_bytes += encoded_bytes;
-        }
-        let target_state = state.by_target.entry(target).or_default();
-        target_state.bytes += encoded_bytes;
-        if lane == RpcTransportLane::Ordinary {
-            target_state.ordinary_bytes += encoded_bytes;
-        }
-        Ok(RpcTransportEncodingPermit {
-            inner: Arc::clone(&self.inner),
-            target,
-            lane,
-            retained_bytes: encoded_bytes,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn try_reserve_encoding(
-        &self,
-        waiter: &RpcTransportWaiter,
-        target: WorkerProcessId,
-        lane: RpcTransportLane,
-    ) -> Result<RpcTransportEncodingPermit, RpcTransportBackpressure> {
-        match self.try_reserve_original_encoding(
-            waiter,
-            target,
-            lane,
-            match lane {
-                RpcTransportLane::Ordinary => self.inner.budget.ordinary_request_max_bytes,
-                RpcTransportLane::Control => self.inner.budget.control_request_max_bytes,
-            },
-        ) {
-            Ok(permit) => Ok(permit),
-            Err(EncodingReservationFailure::Backpressured(reason)) => Err(reason),
-            Err(EncodingReservationFailure::InvalidBytes) => {
-                unreachable!("original configured maximum is valid")
-            }
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn snapshot(&self) -> RpcTransportSnapshot {
         let state = self.inner.state.lock().expect("RPC transport supervisor");
         RpcTransportSnapshot {
             retained_items: state.retained_items,
-            retained_queued_and_encoded_bytes: state.retained_queued_and_encoded_bytes,
+            retained_input_bytes: state.retained_input_bytes,
             ordinary_items: state.ordinary_items,
-            ordinary_queued_and_encoded_bytes: state.ordinary_queued_and_encoded_bytes,
+            ordinary_input_bytes: state.ordinary_input_bytes,
             waiting_attempts: state.waiting.len(),
         }
     }
-}
-
-/// The original encoder never turns a malformed invoice into a capacity wait.
-#[cfg(test)]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum EncodingReservationFailure {
-    InvalidBytes,
-    Backpressured(RpcTransportBackpressure),
 }
 
 /// Why process transport refused a reservation.
@@ -566,8 +405,8 @@ impl Drop for RpcTransportQueuePermit {
                 .retained_items
                 .checked_sub(self.items)
                 .expect("RPC transport permit item accounting is exact");
-            state.retained_queued_and_encoded_bytes = state
-                .retained_queued_and_encoded_bytes
+            state.retained_input_bytes = state
+                .retained_input_bytes
                 .checked_sub(self.queued_bytes)
                 .expect("RPC transport permit byte accounting is exact");
             if !self.in_flight {
@@ -584,8 +423,8 @@ impl Drop for RpcTransportQueuePermit {
                     .ordinary_items
                     .checked_sub(self.items)
                     .expect("RPC ordinary transport item accounting is exact");
-                state.ordinary_queued_and_encoded_bytes = state
-                    .ordinary_queued_and_encoded_bytes
+                state.ordinary_input_bytes = state
+                    .ordinary_input_bytes
                     .checked_sub(self.queued_bytes)
                     .expect("RPC ordinary transport byte accounting is exact");
             }
@@ -616,97 +455,6 @@ impl Drop for RpcTransportQueuePermit {
                         .checked_sub(self.queued_bytes)
                         .expect("target queue accounting is exact");
                 }
-            }
-            if target_state.empty() {
-                state.by_target.remove(&self.target);
-            }
-            take_waiter_wakes(&mut state)
-        };
-        wake_all(wakes);
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct RpcTransportEncodingPermit {
-    inner: Arc<SupervisorInner>,
-    target: WorkerProcessId,
-    lane: RpcTransportLane,
-    retained_bytes: usize,
-}
-
-#[cfg(test)]
-impl RpcTransportEncodingPermit {
-    pub(crate) fn shrink_to(&mut self, actual: usize) {
-        assert!(
-            actual <= self.retained_bytes,
-            "encoded Request exceeded its reserved maximum"
-        );
-        let released = self.retained_bytes - actual;
-        if released == 0 {
-            return;
-        }
-        let wakes = {
-            let mut state = self.inner.state.lock().expect("RPC transport supervisor");
-            state.retained_queued_and_encoded_bytes = state
-                .retained_queued_and_encoded_bytes
-                .checked_sub(released)
-                .expect("encoding reservation is exact");
-            if self.lane == RpcTransportLane::Ordinary {
-                state.ordinary_queued_and_encoded_bytes = state
-                    .ordinary_queued_and_encoded_bytes
-                    .checked_sub(released)
-                    .expect("RPC ordinary encoding reservation is exact");
-            }
-            let target_state = state
-                .by_target
-                .get_mut(&self.target)
-                .expect("target encoding permit exists");
-            target_state.bytes = target_state
-                .bytes
-                .checked_sub(released)
-                .expect("target encoding reservation is exact");
-            if self.lane == RpcTransportLane::Ordinary {
-                target_state.ordinary_bytes = target_state
-                    .ordinary_bytes
-                    .checked_sub(released)
-                    .expect("target ordinary encoding reservation is exact");
-            }
-            self.retained_bytes = actual;
-            take_waiter_wakes(&mut state)
-        };
-        wake_all(wakes);
-    }
-}
-
-#[cfg(test)]
-impl Drop for RpcTransportEncodingPermit {
-    fn drop(&mut self) {
-        let wakes = {
-            let mut state = self.inner.state.lock().expect("RPC transport supervisor");
-            state.retained_queued_and_encoded_bytes = state
-                .retained_queued_and_encoded_bytes
-                .checked_sub(self.retained_bytes)
-                .expect("encoding reservation is exact");
-            if self.lane == RpcTransportLane::Ordinary {
-                state.ordinary_queued_and_encoded_bytes = state
-                    .ordinary_queued_and_encoded_bytes
-                    .checked_sub(self.retained_bytes)
-                    .expect("RPC ordinary encoding reservation is exact");
-            }
-            let target_state = state
-                .by_target
-                .get_mut(&self.target)
-                .expect("target encoding permit exists");
-            target_state.bytes = target_state
-                .bytes
-                .checked_sub(self.retained_bytes)
-                .expect("target encoding reservation is exact");
-            if self.lane == RpcTransportLane::Ordinary {
-                target_state.ordinary_bytes = target_state
-                    .ordinary_bytes
-                    .checked_sub(self.retained_bytes)
-                    .expect("target ordinary encoding reservation is exact");
             }
             if target_state.empty() {
                 state.by_target.remove(&self.target);
@@ -748,7 +496,7 @@ mod tests {
 
     fn supervisor() -> RpcTransportSupervisor {
         RpcTransportSupervisor::new(
-            RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("valid test budget"),
+            RpcTransportSupervisorBudget::new(4, 100, 1, 20).expect("valid test budget"),
         )
     }
 
@@ -759,102 +507,12 @@ mod tests {
         lane: RpcTransportLane,
         items: usize,
         queued_bytes: usize,
-        encoded_bytes: usize,
-    ) -> (RpcTransportQueuePermit, RpcTransportEncodingPermit) {
+    ) -> RpcTransportQueuePermit {
         let mut queued = supervisor
             .try_reserve_queue(waiter, target, lane, items, queued_bytes)
             .expect("queue capacity");
-        let mut encoded = supervisor
-            .try_reserve_encoding(waiter, target, lane)
-            .expect("encoding capacity reserved before allocation");
-        encoded.shrink_to(encoded_bytes);
         queued.mark_in_flight();
-        (queued, encoded)
-    }
-
-    #[test]
-    fn actual_small_encoding_invoices_are_reserved_before_allocation_and_live_until_actual_drop() {
-        use novarocks_proto::novarocks as wire;
-        use prost::Message;
-        let supervisor = RpcTransportSupervisor::new(
-            RpcTransportSupervisorBudget::new(16, 1000, 1, 200, 4).unwrap(),
-        );
-        let target = novarocks_cluster_types::testkit::worker_process_id();
-        let wake = Arc::new(CountingWake::default());
-        let waiter = supervisor.register_waiter(wake.clone()).unwrap();
-        let actual = wire::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![wire::TaskOperation {
-                envelope: Some(wire::TaskOperationEnvelope {
-                    operation_id: Some(wire::TaskOperationId {
-                        value: vec![0x71; 16],
-                    }),
-                    max_wait_millis: 1000,
-                }),
-                operation: Some(wire::task_operation::Operation::CreateTask(
-                    wire::CreateTaskRequest {
-                        frozen_fragment: bytes::Bytes::from_static(b"f"),
-                        creation_metadata: bytes::Bytes::from_static(b"m"),
-                    },
-                )),
-            }],
-        };
-        let plan = novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
-            actual.encoded_len(),
-        )
-        .unwrap();
-        let bytes = plan.protobuf_bytes();
-        assert_eq!(plan.retained_bytes(), bytes + 5);
-        assert!(bytes < supervisor.inner.budget.batch_target_encoded_bytes);
-        let unchanged = supervisor.snapshot();
-        for invalid in [0, supervisor.inner.budget.ordinary_request_max_bytes + 1] {
-            assert_eq!(
-                supervisor
-                    .try_reserve_original_encoding(
-                        &waiter,
-                        target,
-                        RpcTransportLane::Ordinary,
-                        invalid
-                    )
-                    .unwrap_err(),
-                EncodingReservationFailure::InvalidBytes
-            );
-            assert_eq!(supervisor.snapshot(), unchanged);
-        }
-        assert_eq!(wake.0.load(Ordering::SeqCst), 0);
-        let mut queues = Vec::new();
-        let mut encodings = Vec::new();
-        for _ in 0..8 {
-            let mut queued = supervisor
-                .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 1, bytes)
-                .unwrap();
-            let encoding = supervisor
-                .try_reserve_original_encoding(&waiter, target, RpcTransportLane::Ordinary, bytes)
-                .unwrap();
-            assert_eq!(encoding.retained_bytes, bytes);
-            queued.mark_in_flight();
-            queues.push(queued);
-            encodings.push(encoding);
-        }
-        assert_eq!(supervisor.snapshot().retained_items, 8);
-        assert_eq!(
-            supervisor.snapshot().retained_queued_and_encoded_bytes,
-            16 * bytes
-        );
-        // The old maximum reservation would not admit these same held inputs.
-        assert!(
-            8 * (bytes + supervisor.inner.budget.batch_target_encoded_bytes)
-                > supervisor.inner.budget.max_encoded_bytes
-        );
-        drop(queues);
-        assert_eq!(supervisor.snapshot().retained_items, 0);
-        assert_eq!(
-            supervisor.snapshot().retained_queued_and_encoded_bytes,
-            8 * bytes,
-            "queue exit does not fabricate encoding exit"
-        );
-        drop(encodings);
-        assert_eq!(supervisor.snapshot(), RpcTransportSnapshot::default());
+        queued
     }
 
     #[test]
@@ -866,7 +524,7 @@ mod tests {
             .register_waiter(wake.clone())
             .expect("register waiter");
         let permit = supervisor
-            .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 3, 90)
+            .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 3, 100)
             .expect("ordinary capacity");
         assert!(
             supervisor
@@ -888,7 +546,7 @@ mod tests {
     /// wins when both refuse: no other target could have been admitted then.
     #[test]
     fn a_refusal_reports_whether_the_target_or_the_process_was_full() {
-        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
+        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20).expect("budget");
         budget.max_target_items = 1;
         let supervisor = RpcTransportSupervisor::new(budget);
         let slow = novarocks_cluster_types::testkit::worker_process_id();
@@ -906,9 +564,7 @@ mod tests {
             RpcTransportBackpressure::Target
         );
         let ordinary = supervisor
-            // Exactly fills the ordinary queue window: 1 + 89 bytes of the 90
-            // an ordinary lane may queue once one encoded batch is kept free.
-            .try_reserve_queue(&waiter, healthy, RpcTransportLane::Ordinary, 1, 89)
+            .try_reserve_queue(&waiter, healthy, RpcTransportLane::Ordinary, 1, 99)
             .expect("the healthy target is admitted beside it");
         assert_eq!(
             supervisor
@@ -928,7 +584,7 @@ mod tests {
     /// nobody to wake.
     #[test]
     fn a_later_success_keeps_an_earlier_refusal_subscribed() {
-        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
+        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20).expect("budget");
         budget.max_target_items = 1;
         let supervisor = RpcTransportSupervisor::new(budget);
         let slow = novarocks_cluster_types::testkit::worker_process_id();
@@ -957,14 +613,6 @@ mod tests {
             1,
             "admitting another target keeps the refusal subscribed"
         );
-        let mut encoding = supervisor
-            .try_reserve_encoding(&attempt, healthy, RpcTransportLane::Ordinary)
-            .expect("its send is encoded");
-        assert_eq!(
-            supervisor.snapshot().waiting_attempts,
-            1,
-            "encoding another target's send keeps the refusal subscribed"
-        );
         assert_eq!(wake.0.load(Ordering::SeqCst), 0, "nothing was released yet");
         drop(held);
         assert_eq!(
@@ -973,8 +621,6 @@ mod tests {
             "freeing the slow target wakes the attempt it refused"
         );
         assert_eq!(supervisor.snapshot().waiting_attempts, 0);
-        encoding.shrink_to(1);
-        drop(encoding);
         drop(admitted);
         assert_eq!(supervisor.snapshot(), RpcTransportSnapshot::default());
     }
@@ -982,7 +628,7 @@ mod tests {
     #[test]
     fn waiter_registration_is_independent_of_the_process_queue_window() {
         let supervisor = RpcTransportSupervisor::new(
-            RpcTransportSupervisorBudget::new(4, 100, 1, 20, 1).expect("valid test budget"),
+            RpcTransportSupervisorBudget::new(4, 100, 1, 20).expect("valid test budget"),
         );
         let first = supervisor
             .register_waiter(Arc::new(CountingWake::default()))
@@ -1018,8 +664,8 @@ mod tests {
 
     #[test]
     fn process_budget_must_fit_the_ordinary_window() {
-        assert!(RpcTransportSupervisorBudget::new(2, 19, 1, 20, 2).is_none());
-        assert!(RpcTransportSupervisorBudget::new(1, 40, 2, 20, 2).is_none());
+        assert!(RpcTransportSupervisorBudget::new(2, 19, 1, 20,).is_none());
+        assert!(RpcTransportSupervisorBudget::new(1, 40, 2, 20,).is_none());
     }
 
     #[test]
@@ -1045,7 +691,6 @@ mod tests {
         let windows =
             crate::task_execution::intent::RequestWindows::for_transport(transport).unwrap();
         let queued = windows.empty_queue_capacity();
-        let encoded = windows.ordinary_request_max_bytes;
         let permit = reserve_for_send(
             &supervisor,
             &waiter,
@@ -1053,15 +698,14 @@ mod tests {
             RpcTransportLane::Ordinary,
             transport.max_batch_items(),
             queued,
-            encoded,
         );
         assert_eq!(
             supervisor.snapshot(),
             RpcTransportSnapshot {
                 retained_items: 2,
-                retained_queued_and_encoded_bytes: queued + encoded,
+                retained_input_bytes: queued,
                 ordinary_items: 2,
-                ordinary_queued_and_encoded_bytes: queued + encoded,
+                ordinary_input_bytes: queued,
                 waiting_attempts: 0,
             }
         );
@@ -1072,7 +716,7 @@ mod tests {
     #[test]
     fn one_slow_target_across_attempts_cannot_exhaust_a_healthy_targets_window() {
         // Isolate shared-target backpressure from production quote arithmetic.
-        let mut budget = RpcTransportSupervisorBudget::new(8, 100, 2, 20, 8).unwrap();
+        let mut budget = RpcTransportSupervisorBudget::new(8, 100, 2, 20).unwrap();
         budget.max_target_items = 4;
         budget.max_target_retained_bytes = 40;
         let supervisor = RpcTransportSupervisor::new(budget);
@@ -1095,10 +739,9 @@ mod tests {
             RpcTransportLane::Ordinary,
             1,
             20,
-            10,
         );
         let second = supervisor
-            .try_reserve_queue(&slow_second, slow, RpcTransportLane::Ordinary, 1, 10)
+            .try_reserve_queue(&slow_second, slow, RpcTransportLane::Ordinary, 1, 20)
             .expect("another attempt can use the remaining target window");
         assert!(
             supervisor
@@ -1113,9 +756,8 @@ mod tests {
             RpcTransportLane::Ordinary,
             1,
             20,
-            10,
         );
-        assert_eq!(supervisor.snapshot().retained_queued_and_encoded_bytes, 70);
+        assert_eq!(supervisor.snapshot().retained_input_bytes, 60);
         drop(normal);
         drop(second);
         drop(first);
@@ -1133,7 +775,7 @@ mod tests {
 
     #[test]
     fn target_item_window_spans_attempts_without_consuming_healthy_capacity() {
-        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20, 4).expect("budget");
+        let mut budget = RpcTransportSupervisorBudget::new(4, 100, 1, 20).expect("budget");
         budget.max_target_items = 2;
         let supervisor = RpcTransportSupervisor::new(budget);
         let slow = novarocks_cluster_types::testkit::worker_process_id();

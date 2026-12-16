@@ -112,12 +112,15 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 | `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
 | `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
 | `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |
-| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 6，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
+| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 7，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
 | `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 4，使用 `workers[]` 和 `conflicts[]` |
 | `/v1/memory/authority` | `/novarocks/v1/memory/authority`，schema 2 |
 | `/v1/catalogs/activity` | `/novarocks/v1/catalogs/activity`，schema 1 |
 
-集群管理 schema 6 删除 `workload.governance.old_attempts`。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
+coordinator 默认允许 `global` 组同时运行 1000 条语句，另有 5000 条可排队。两项只在
+`config.properties` 设置。升级时先按[旧配置迁移表](distributed.md#从旧配置升级)删除失效的
+结果、准备、控制和账本设置。集群管理 schema 7 使用 `workload.governance.queued_queries`
+观察实际排队。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
 
 catalog 活动响应使用 schema 2。Exchange 发送指标和 DML 发布阶段同步改名，四个 Task 许可配置键保持不变。未结的 Iceberg 数据变更留在原进程核验，V4 证据不跨版本移交。详见[发送与发布观测](metrics-migration.md#发送与发布观测)。
 

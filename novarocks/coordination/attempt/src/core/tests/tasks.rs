@@ -49,21 +49,14 @@ use novarocks_execution_types::{
 use std::num::NonZeroU16;
 
 #[test]
-fn original_backend_preparation_capacity_must_cover_the_configured_deployment_window() {
+fn admission_epochs_must_cover_every_original_process() {
     let mut start = start();
-    let window = start.plan.deployment_window.get();
-    let positions = start
-        .plan
-        .preparation_positions
-        .values_mut()
-        .next()
-        .unwrap();
-    *positions = std::num::NonZeroUsize::new(window - 1).unwrap();
+    start.plan.admission_epochs.pop_first().unwrap();
     assert!(matches!(
         Core::new(start),
         Err(AttemptFailure::TaskProtocol(error))
             if matches!(error.as_ref(), TaskExecutionError::Schedule(message)
-                if message == "frozen backend preparation capacities must cover the configured deployment window for every exact participant")
+                if message == "admission epochs must match the exact participants")
     ));
 }
 
@@ -917,10 +910,6 @@ fn wide_create_sweep_yields_to_its_exact_admission_without_restarting() {
         .retain(|part, _| *part == participation);
     start
         .plan
-        .preparation_positions
-        .retain(|target, _| *target == backend);
-    start
-        .plan
         .admission_epochs
         .retain(|target, _| *target == backend);
     let mut core = Core::new(start).unwrap();
@@ -1153,10 +1142,6 @@ impl DrainTrace {
             start
                 .plan
                 .admission_epochs
-                .remove(&root_part.worker_process_id());
-            start
-                .plan
-                .preparation_positions
                 .remove(&root_part.worker_process_id());
             graph
                 .tasks

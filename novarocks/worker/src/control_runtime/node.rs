@@ -260,6 +260,7 @@ pub(crate) struct WorkerNodeHost {
     root_registration: ActorRegistration,
     control: ControlHostCell,
     metrics_ledger: novarocks_control_runtime::transaction::RuntimeLedger,
+    preparation_usage: Arc<super::node_metrics::PreparationUsage>,
     poller_observation: OnceLock<PollerObservation>,
     root_ready_scan: AtomicUsize,
     serving: Arc<WorkerDrainState>,
@@ -537,6 +538,10 @@ impl WorkerNodeHost {
             Ok(()) => Ok(()),
             Err(original) => Err(NodeHostRefusal::new(operation, (admission, original))),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn registered_requests_for_test(&self) -> usize {
+        self.requests.registered()
     }
     #[cfg(test)]
     pub(crate) fn original_request_inventory_for_test(
@@ -897,8 +902,7 @@ impl WorkerNodeHost {
             let (work, handle) = match host.admit_task_update_inspection(
                 &self.requests,
                 self.next_source(),
-                task,
-                original.envelope().operation_id(),
+                &original,
                 deadline,
             ) {
                 Ok(admitted) => admitted,
@@ -960,53 +964,49 @@ impl WorkerNodeHost {
                 .into()),
             };
         }
-        let (work, handle) = match host.admit_task_domain_request(
-            &self.requests,
-            original.identity(),
-            original.envelope().operation_id(),
-            deadline,
-        ) {
-            Ok(admitted) => admitted,
-            Err(error)
-                if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
-            {
-                drop(host);
-                return Err(self.reject_failed_ingress(
-                    participation,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error) if error.partial.is_some() => {
-                return Err(Self::reject_failed_admission_partial(
-                    &mut host,
-                    error,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error)
-                if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
-            {
-                drop(host);
-                return Err(self.refuse_closed_ingress(
-                    participation,
-                    "Task domain original R admission",
-                    error,
-                    RejectedIngressPayload::TaskDomain(original),
-                    ingress,
-                ));
-            }
-            Err(error) => {
-                return Err(NodeHostRefusal::new(
-                    "Task domain original R admission",
-                    (error, original, ingress),
-                )
-                .into());
-            }
-        };
+        let (work, handle) =
+            match host.admit_task_domain_request(&self.requests, &original, deadline) {
+                Ok(admitted) => admitted,
+                Err(error)
+                    if error.partial.is_none()
+                        && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                {
+                    drop(host);
+                    return Err(self.reject_failed_ingress(
+                        participation,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error) if error.partial.is_some() => {
+                    return Err(Self::reject_failed_admission_partial(
+                        &mut host,
+                        error,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error)
+                    if error.partial.is_none()
+                        && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
+                {
+                    drop(host);
+                    return Err(self.refuse_closed_ingress(
+                        participation,
+                        "Task domain original R admission",
+                        error,
+                        RejectedIngressPayload::TaskDomain(original),
+                        ingress,
+                    ));
+                }
+                Err(error) => {
+                    return Err(NodeHostRefusal::new(
+                        "Task domain original R admission",
+                        (error, original, ingress),
+                    )
+                    .into());
+                }
+            };
         match host.capture_task_domain(
             work,
             original,
@@ -1325,7 +1325,7 @@ impl WorkerNodeHost {
     pub(crate) fn from_started(
         mut root: ProcessControlOwner,
         participations: ParticipationExecutorHandles,
-        tasks: TaskIoPorts,
+        mut tasks: TaskIoPorts,
         establish: EstablishExecutorHandles,
         factory: Arc<dyn ParticipationHostFactory>,
         config: NodeParticipationConfig,
@@ -1407,6 +1407,9 @@ impl WorkerNodeHost {
                 ),
             ));
         }
+        // The original Participation cleanup workers share the validated
+        // capacity signal, independently of the Task disposal pool.
+        tasks.control = Some(participations.clone());
         Ok(Self {
             clock,
             runtime: root.runtime().clone(),
@@ -1414,6 +1417,11 @@ impl WorkerNodeHost {
             directory: root.service().directory(),
             requests: root.request_ready().clone(),
             metrics_ledger: root.ledger().clone(),
+            preparation_usage: tasks
+                .preparation
+                .as_ref()
+                .map(|pool| pool.usage().clone())
+                .unwrap_or_default(),
             poller_observation: OnceLock::new(),
             control: ControlHostCell::new(root),
             root_ready_scan: AtomicUsize::new(0),
@@ -1810,7 +1818,6 @@ impl WorkerNodeHost {
             registration: host.registration().clone(),
             task_source: self.actor_ids.next(),
             protocol_generation,
-            max_cuts: self.config.policy.max_task_cuts,
             pending: Arc::new(NodeTaskNotice(host.ready_notice().clone())),
             health: self
                 .tasks
@@ -1862,7 +1869,10 @@ impl WorkerNodeHost {
             }
         };
         match host.submit_task_create(work, payload, binding) {
-            Ok(()) => Ok(NodeCreateHandle::Participation(handle)),
+            Ok(()) => {
+                host.retain_pending_create_ingress(work, ingress);
+                Ok(NodeCreateHandle::Participation(handle))
+            }
             Err(original) => {
                 if original.originals.is_none() {
                     match host.retains_refused_create_input(work) {
@@ -2778,19 +2788,16 @@ impl WorkerNodeHost {
             self.tasks.preparation.as_ref().ok_or(
                 super::node_metrics::WorkerPreparationObservationError::MissingPhysicalOwner,
             )?;
-        super::node_metrics::WorkerPreparationSnapshot::sample(
-            &self.metrics_ledger,
-            original,
-            self.config.core.max_preparing,
-        )
+        super::node_metrics::WorkerPreparationSnapshot::sample(original)
     }
     pub(crate) fn metrics_snapshot(&self) -> super::node_metrics::WorkerNodeMetricsSnapshot {
         // Resource units and the metadata row count come from their original
         // owners; neither observation grants capacity or proves actual exit.
         super::node_metrics::WorkerNodeMetricsSnapshot::sample(
-            &self.metrics_ledger,
+            &self.preparation_usage,
             self.directory.len(),
             self.directory.live_tasks(),
+            self.requests.registered(),
         )
     }
 }
@@ -2873,7 +2880,8 @@ impl WorkerNodeHost {
             roots.try_add(root)?;
         }
         let sample = super::node_metrics::WorkerExecutionQuiescenceSnapshot::sample(
-            &self.metrics_ledger,
+            &self.preparation_usage,
+            self.requests.try_registered()?,
             active_participations,
             addresses.len(),
             self.directory.live_tasks(),

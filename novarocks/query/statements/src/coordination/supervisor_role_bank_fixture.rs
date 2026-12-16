@@ -17,21 +17,14 @@
 
 // Included only inside the original supervisor unit-test module. This is an
 // explicit neutral test policy, never a complete production profile.
-use novarocks_resource_api::SharedDependency;
-use novarocks_workload_control::joint_admission::{
-    JointAdmissionHandle, JointProgress, JointProgressDriver, ResponsibilityConfig,
-};
-use novarocks_workload_control::{ControlStorageConfig, PollRoleGeometry};
 
 type TestRoleFactory<F> = fn(WorkOwner, LogicalRoleInput) -> F;
 type TestRoleBank<F> =
     RolePollBank<LogicalRoleInput, F, TestRoleFactory<F>, Arc<OriginalLogicalExit>>;
 struct TestGovernance<F: Future> {
     control: Option<WorkloadControl>,
-    statement_source_slots: NonZeroUsize,
     // A metadata-only Option move transfers this SAME bank into the root.
     bank: std::sync::Mutex<Option<TestRoleBank<F>>>,
-    admission: JointAdmissionHandle,
     progress: Option<TestProgressOwner>,
     finished: bool,
 }
@@ -47,29 +40,7 @@ impl<F: Future> TestGovernance<F> {
             .await
     }
     async fn begin_root_request(&self, request: WorkRequest) -> RootWork {
-        let root = self.try_begin_root(request).unwrap();
-        let mut proposal = self.admission.begin_paid_proposal(&root.owner).unwrap();
-        proposal
-            .begin_first_bind(root.owner.control_claim_view().unwrap())
-            .unwrap();
-        // Every Backend port used here is an in-process fake. A production
-        // Network action must retain its actual Provider/network dependency.
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        let mut request = proposal.submit().unwrap();
-        let batch = tokio::time::timeout(Duration::from_secs(5), &mut request)
-            .await
-            .expect("original test FirstBind did not complete")
-            .unwrap();
-        assert!(batch.new_claims.is_empty());
-        batch
-            .adjustment
-            .unwrap()
-            .install_control(&root.owner, &[])
-            .unwrap();
-        root
+        self.try_begin_root(request).unwrap()
     }
 
     async fn finish_for_process_exit(&mut self) {
@@ -108,13 +79,6 @@ impl<F: Future> TestGovernance<F> {
             ) {
                 break;
             }
-            assert!(
-                !matches!(
-                    progress,
-                    novarocks_workload_control::WorkloadProgress::ControlReady(_)
-                ),
-                "test must acknowledge its real controls before fixture finish"
-            );
         }
         self.progress.as_mut().unwrap().finish().await;
         drop(self.progress.take());
@@ -153,38 +117,11 @@ fn governance_with_query_limit(
     client: bool,
     query_limit: Option<usize>,
 ) -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send> {
-    governance_with_result_positions(client, query_limit, None)
-}
-fn governance_with_result_positions(
-    client: bool,
-    query_limit: Option<usize>,
-    internal_positions: Option<usize>,
-) -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send> {
-    // This function pointer names the SAME actual opaque async factory. Quote
-    // its real M too (a pointer here, not the production zero-sized item).
     let factory: TestRoleFactory<_> = make_logical_role;
-    let source_backing = LogicalExecutionSupervisor::logical_role_source_backing().unwrap();
-    let roles = [
-        PollRoleGeometry::for_factory_with_context::<_, _, _, Arc<OriginalLogicalExit>>(&factory)
-            .unwrap()
-            .with_source_backing(source_backing)
-            .unwrap(),
-    ];
-    // The same original global scope inventory and actual role factory.
-    // Work classes identify owners; they do not partition these records.
-    let count = 20;
-    let storage = ControlStorageConfig::new(count, &roles);
-    let config = ResponsibilityConfig {
-        work_per_turn: NonZeroUsize::new(7).unwrap(),
-    };
-    // Client cut tests deliberately have one real computation position.
     let query_concurrency_limit = query_limit.unwrap_or(if client { 1 } else { 8 });
     let mut control = WorkloadControl::try_new(
         WorkloadConfig {
-            root_limit: count,
-            business_limit: count,
             query_concurrency_limit,
-            scope_records_limit: count,
             ..WorkloadConfig::default()
         },
         ResourceConfig {
@@ -194,31 +131,18 @@ fn governance_with_result_positions(
         },
     )
     .unwrap();
-    let mut result = novarocks_workload_control::ResultCapacityConfig::V1;
-    if client {
-        result.client_compute_positions = 1;
-    }
-    if let Some(positions) = internal_positions {
-        result.positions[2] = positions;
-    }
-    control.configure_result_capacity(result).unwrap();
-    let (admission, driver) = control.configure_responsibility(config).unwrap();
-    control.configure_control_storage(storage).unwrap();
     let bank =
-        RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context_and_source_backing(
+        RolePollBank::<_, _, _, Arc<OriginalLogicalExit>>::install_with_context(
             &mut control,
             0,
             factory,
-            source_backing,
         )
         .unwrap();
     control.mark_ready().unwrap();
-    let progress = TestProgressOwner::start(driver, control.deadline_expiry_handle());
+    let progress = TestProgressOwner::start(control.deadline_expiry_handle());
     TestGovernance {
         control: Some(control),
-        statement_source_slots: NonZeroUsize::new(count).unwrap(),
         bank: std::sync::Mutex::new(Some(bank)),
-        admission,
         progress: Some(progress),
         finished: false,
     }
@@ -285,23 +209,7 @@ where
     )
 }
 
-struct TestDriverCustody(std::sync::Mutex<Option<Box<JointProgressDriver>>>);
-struct TestDriverLoan<'a>(&'a TestDriverCustody, Option<Box<JointProgressDriver>>);
-impl Drop for TestDriverLoan<'_> {
-    fn drop(&mut self) {
-        let previous = self.0.0.lock().unwrap().replace(self.1.take().unwrap());
-        assert!(previous.is_none());
-    }
-}
-impl TestDriverCustody {
-    fn with<R>(&self, f: impl FnOnce(&mut JointProgressDriver) -> R) -> R {
-        let driver = self.0.lock().unwrap().take().unwrap();
-        let mut lease = TestDriverLoan(self, Some(driver));
-        f(lease.1.as_deref_mut().unwrap())
-    }
-}
 struct TestProgressOwner {
-    custody: Option<Arc<TestDriverCustody>>,
     stop: Option<watch::Sender<bool>>,
     join: Option<JoinHandle<()>>,
     failure: Option<tokio::task::JoinError>,
@@ -309,15 +217,10 @@ struct TestProgressOwner {
 }
 impl TestProgressOwner {
     fn start(
-        driver: JointProgressDriver,
         deadlines: novarocks_workload_control::DeadlineExpiryHandle,
     ) -> Self {
-        let custody = Arc::new(TestDriverCustody(std::sync::Mutex::new(Some(Box::new(
-            driver,
-        )))));
         let (stop, mut stopped) = watch::channel(false);
         let mut owner = Self {
-            custody: Some(Arc::clone(&custody)),
             stop: Some(stop),
             join: None,
             failure: None,
@@ -328,33 +231,20 @@ impl TestProgressOwner {
             reason = "This fixture retains the supervisor service JoinHandle and observes its actual shutdown or join failure."
         )]
         let join = Handle::current().spawn(async move {
-            let interval = Duration::from_millis(1);
-            let mut recheck = tokio::time::Instant::now() + interval;
-            let mut timer = Box::pin(tokio::time::sleep_until(recheck));
             loop {
-                if *stopped.borrow() {
-                    return;
-                }
+                if *stopped.borrow() { return; }
                 deadlines.expire_deadlines();
-                let now = tokio::time::Instant::now();
-                if now >= recheck {
-                    custody.with(JointProgressDriver::recheck_retired_backing);
-                    recheck = now + interval;
-                }
-                match custody.with(JointProgressDriver::step) {
-                    JointProgress::More => tokio::task::yield_now().await,
-                    JointProgress::Idle(marker) => {
-                        timer.as_mut().reset(
-                            deadlines
-                                .next_deadline()
-                                .map_or(recheck, |d| d.min(recheck)),
-                        );
-                        tokio::select! {
-                            _ = stopped.changed() => {},
-                            _ = deadlines.wait_state_change(marker) => {},
-                            _ = timer.as_mut() => {},
+                let revision = deadlines.progress_revision();
+                let next = deadlines.next_deadline();
+                tokio::select! {
+                    _ = stopped.changed() => {},
+                    _ = deadlines.wait_state_change(revision) => {},
+                    _ = async {
+                        match next {
+                            Some(when) => tokio::time::sleep_until(when).await,
+                            None => std::future::pending().await,
                         }
-                    }
+                    } => {},
                 }
             }
         });
@@ -378,7 +268,6 @@ impl Drop for TestProgressOwner {
     fn drop(&mut self) {
         if !self.joined {
             std::mem::forget(self.join.take());
-            std::mem::forget(self.custody.take());
             std::mem::forget(self.failure.take());
             std::mem::forget(self.stop.take());
         }

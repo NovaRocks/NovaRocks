@@ -171,7 +171,7 @@ impl DeleteChoice {
             .result_window_alias()
             .ok_or_else(|| internal_error("metadata DELETE has no original result window"))?;
         // Loading the original table has already bound the Root's metadata
-        // dependencies. Only its paid child receipt can carry them into the
+        // dependencies. Only its child can carry them into the
         // blocking publication.
         self.commit_admission = Some(
             ConnectorBlockingIoResponsibility::request(owner.scope(), &window)
@@ -192,7 +192,7 @@ impl DeleteChoice {
 
     fn poll_commit(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if let Some(admission) = self.commit_admission.as_mut() {
-            let responsibility = ready!(admission.poll_ready(cx));
+            let responsibility = admission.take();
             self.commit_admission = None;
             let prepared =
                 responsibility
@@ -203,7 +203,7 @@ impl DeleteChoice {
                             &self.dispatcher,
                             self.responsibility
                                 .as_ref()
-                                .expect("installed paid DELETE child"),
+                                .expect("installed DELETE child"),
                             &mut self.commit_input,
                             DeleteCommitInput::run,
                             &mut self.job,

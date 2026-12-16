@@ -607,7 +607,7 @@ impl ShowRowsBuilder {
             .capacity
             .try_window_alias()
             .and_then(|window| {
-                window.reserve_payload_bytes(
+                window.track_payload_bytes(
                     u64::try_from(layout.size()).map_err(|_| WorkError::ArithmeticOverflow)?,
                 )
             })
@@ -952,7 +952,7 @@ mod tests {
             kind: StatementSystemRelation::ShowCatalogs,
             rows: Vec::with_capacity(2),
             widths: [0; 6],
-            bytes: window.reserve_payload_bytes(0).unwrap(),
+            bytes: window.track_payload_bytes(0).unwrap(),
         };
         builder.text_row(&["👩‍💻é"]).unwrap();
         builder.text_row(&["a"]).unwrap();

@@ -347,6 +347,7 @@ impl ConnectorWriteSession {
     /// An aborted, never-accepted formation owns no decoded payload in this
     /// session. Unknown production records and original Provider/credential
     /// custody remain intact; this grants neither deletion nor cleanup Complete.
+    #[cfg(test)]
     pub(crate) fn has_no_accepted_formation(&self) -> Result<bool, ConnectorError> {
         let terminal = self.lock_terminal()?;
         if *terminal != Some(TerminalDecision::Aborted) {

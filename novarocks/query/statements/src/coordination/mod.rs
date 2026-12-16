@@ -26,9 +26,9 @@ mod supervisor;
 pub(crate) use backend_active_custody::*;
 pub use clock::ProcessMonotonicClock;
 pub use original_exit::{
-    LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitGeometry,
-    LogicalExecutionExitObserver, LogicalExecutionExitReceipt, LogicalExecutionExitView,
-    LogicalOwnerFailureObservation, RemoteExecutionDisposition,
+    LocalExecutionDisposition, LogicalActorExitPhase, LogicalExecutionExitObserver,
+    LogicalExecutionExitReceipt, LogicalExecutionExitView, LogicalOwnerFailureObservation,
+    RemoteExecutionDisposition,
 };
 pub use root_relay::*;
 pub use runtime_registry::*;

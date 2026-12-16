@@ -498,8 +498,7 @@ impl GovernedStatementResidual for DirectResidual {
 mod tests {
     use super::*;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
+        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     #[test]
@@ -510,25 +509,14 @@ mod tests {
         use novarocks_connector_types::ConnectorError;
         use novarocks_resource_api::SharedDependency;
         use novarocks_table_maintenance::activity::TableMaintenanceActivity;
-        use novarocks_workload_control::{
-            CancellationReason, ControlStorageConfig, ResponsibilityConfig,
-            joint_admission::{JointProgress, JointProgressDriver},
-        };
+        use novarocks_workload_control::CancellationReason;
         use std::{
             future::Future,
-            num::NonZeroUsize,
             pin::Pin,
             sync::atomic::{AtomicBool, AtomicUsize, Ordering},
             task::Waker,
         };
-        fn drive(driver: &mut JointProgressDriver) {
-            for _ in 0..100000 {
-                if matches!(driver.step(), JointProgress::Idle(_)) {
-                    return;
-                }
-            }
-            panic!("original responsibility driver must quiesce");
-        }
+
         struct ActualCleanup {
             released: Arc<AtomicBool>,
             exits: Arc<AtomicUsize>,
@@ -550,25 +538,12 @@ mod tests {
         }
         let count = 8;
         let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: count,
-            business_limit: count,
             query_concurrency_limit: count,
-            scope_records_limit: count,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(count, &[]))
-            .unwrap();
+
         control.mark_ready().unwrap();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -585,13 +560,11 @@ mod tests {
             if ready {
                 break;
             }
-            drive(&mut driver);
         }
         assert!(ready);
         let mut request = Box::pin(io.request(SharedDependency::LocalHost).unwrap().admitted());
         let mut permit = None;
         for _ in 0..256 {
-            drive(&mut driver);
             io.poll_progress(&root.owner, &mut cx).unwrap();
             if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
                 permit = Some(result.unwrap());
@@ -680,7 +653,6 @@ mod tests {
         root.business.release();
         root.owner.complete_after_terminal_cancel_settled();
         control.close_admission();
-        drive(&mut driver);
         assert!(control.shutdown().is_ok());
     }
 
@@ -741,9 +713,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         // Match the actual Internal SQL admission: one registered Query Root,
         // a byte-retention owner and the original warehouse queue permit.
@@ -760,14 +730,6 @@ mod tests {
             .unwrap();
         let query_permit = scope.admit_query().unwrap().await.unwrap();
         assert!(internal.is_root_backed_internal());
-        assert!(
-            internal
-                .try_window_alias()
-                .unwrap()
-                .internal_manifest_binding()
-                .unwrap()
-                .is_none()
-        );
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         let local = capacity
             .try_acquire(&scope, ResultWindowClass::Local)

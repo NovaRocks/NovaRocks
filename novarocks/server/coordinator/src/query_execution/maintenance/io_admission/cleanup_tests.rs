@@ -18,6 +18,7 @@
 //! Same original Cell/Source completion path. No Work grant or network claim
 //! is fabricated by this component fixture; real OpenDAL abort is tested in FS.
 use super::*;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct OriginalCause {
@@ -68,7 +69,6 @@ pub(in crate::query_execution::maintenance) fn two_failures(
         original: Mutex::new(None),
         body_returned: BodyReturn::default(),
         requests: Mutex::new(RequestIngress::default()),
-        payload_retention: OnceLock::new(),
         backing_budget: OnceLock::new(),
         owned_metadata_inventory: Arc::new(ConnectorOwnedMetadataInventory::new(NonZeroU64::MIN)),
         settlement: AtomicBool::new(false),

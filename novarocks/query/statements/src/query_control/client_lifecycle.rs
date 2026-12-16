@@ -23,7 +23,7 @@ use crate::session_control::{
     ClientQueryId, QueryCancelOutcome, QueryControlError, SessionIdentity, SessionToken,
     StatementToken,
 };
-use novarocks_workload_control::WorkError;
+use novarocks_workload_control::{QueryConcurrencyPermit, WorkError};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -198,7 +198,7 @@ fn protocol_cancellation_error(reason: &QueryCancellationReason) -> Option<Clien
 pub enum ClientQueryConclusion {
     Finished,
     Failed(ClientQueryFailure),
-    AdministrativelyKilled(Arc<ManagementCancellationReceipt>),
+    ManagementCancellation(Arc<ManagementCancellationReceipt>),
 }
 
 impl ClientQueryConclusion {
@@ -206,7 +206,11 @@ impl ClientQueryConclusion {
         match self {
             Self::Finished => None,
             Self::Failed(error) => Some(*error),
-            Self::AdministrativelyKilled(_) => Some(ADMINISTRATIVELY_KILLED),
+            Self::ManagementCancellation(receipt) => Some(if receipt.is_user_cancel() {
+                USER_CANCELED
+            } else {
+                ADMINISTRATIVELY_KILLED
+            }),
         }
     }
 }
@@ -220,12 +224,28 @@ pub enum ManagementCancellationCut {
     Statement(StatementToken),
 }
 
+/// SQL callers supply a live session. An independent management caller supplies
+/// its authenticated identity and cannot borrow the target's session.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ManagementCancellationRequest {
+    SqlKill {
+        requester: SessionToken,
+        message: Option<Box<str>>,
+    },
+    Cancel {
+        user: Arc<str>,
+    },
+    Kill {
+        user: Arc<str>,
+        message: Box<str>,
+    },
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct ManagementCancellationReceipt {
     query: ClientQueryId,
-    requester: SessionToken,
+    request: ManagementCancellationRequest,
     user: Arc<str>,
-    message: Option<Box<str>>,
     cut: ManagementCancellationCut,
 }
 
@@ -234,8 +254,15 @@ impl ManagementCancellationReceipt {
         &self.query
     }
 
-    pub fn requester(&self) -> SessionToken {
-        self.requester
+    pub fn requester(&self) -> Option<SessionToken> {
+        match &self.request {
+            ManagementCancellationRequest::SqlKill { requester, .. } => Some(*requester),
+            _ => None,
+        }
+    }
+
+    pub fn is_user_cancel(&self) -> bool {
+        matches!(self.request, ManagementCancellationRequest::Cancel { .. })
     }
 
     pub fn user(&self) -> &str {
@@ -243,7 +270,11 @@ impl ManagementCancellationReceipt {
     }
 
     pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
+        match &self.request {
+            ManagementCancellationRequest::SqlKill { message, .. } => message.as_deref(),
+            ManagementCancellationRequest::Cancel { .. } => None,
+            ManagementCancellationRequest::Kill { message, .. } => Some(message),
+        }
     }
 
     pub fn cut(&self) -> ManagementCancellationCut {
@@ -263,6 +294,7 @@ pub enum ClientQueryCancellation {
 pub struct ClientQueryRegistration(Arc<ClientRegistration>);
 
 struct ClientRegistration {
+    admission: OnceLock<novarocks_workload_control::StatementAdmission>,
     statement: Arc<crate::identity::StatementIdentity>,
     brand: Weak<()>,
     id: ClientQueryId,
@@ -281,6 +313,7 @@ impl ClientQueryRegistration {
     ) -> Self {
         let execution = Arc::<StatementExecutionInfo>::default();
         Self(Arc::new(ClientRegistration {
+            admission: OnceLock::new(),
             statement,
             brand: Arc::downgrade(brand),
             id,
@@ -298,6 +331,10 @@ impl ClientQueryRegistration {
 
     pub fn id(&self) -> &ClientQueryId {
         &self.0.id
+    }
+
+    pub fn admission(&self) -> Option<&novarocks_workload_control::StatementAdmission> {
+        self.0.admission.get()
     }
 
     /// Take the current execution facts, or the snapshot frozen by settlement.
@@ -420,7 +457,11 @@ pub struct ClientQueryObservation {
     pub user: Option<ClientQueryText>,
     pub source: Option<ClientQueryText>,
     pub query: Option<ClientQueryText>,
+    pub admission: Option<novarocks_workload_control::StatementAdmission>,
+    /// Legacy protocol interval from registration to admission or settlement.
     pub queued: Duration,
+    pub resource_group_wait: Duration,
+    registered_at: Instant,
     pub analysis: Option<Duration>,
     pub planning: Option<Duration>,
     pub created: SystemTime,
@@ -429,6 +470,16 @@ pub struct ClientQueryObservation {
     pub last_heartbeat: Option<SystemTime>,
     pub end: Option<SystemTime>,
     pub error: Option<ClientQueryFailure>,
+}
+
+impl ClientQueryObservation {
+    pub fn group_event_time(&self, event: tokio::time::Instant) -> Option<SystemTime> {
+        self.created.checked_add(
+            event
+                .into_std()
+                .checked_duration_since(self.registered_at)?,
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -536,25 +587,30 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         &self,
         registration: &ClientQueryRegistration,
     ) -> Option<ClientQueryCancellation>;
+    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit);
     fn settle_client_query(
         &self,
         registration: &ClientQueryRegistration,
         proposed: ClientQueryConclusion,
         time: ClientQueryTime,
     ) -> Option<ClientQueryConclusion>;
+    fn record_admission(
+        &self,
+        statement: StatementToken,
+        admission: novarocks_workload_control::StatementAdmission,
+    ) -> bool;
     fn record_client_query_event(
         &self,
         statement: StatementToken,
         event: ClientQueryEvent,
         time: ClientQueryTime,
     ) -> bool;
-    fn kill_client_query(
+    fn request_query_cancellation(
         &self,
-        requester: SessionToken,
         target: &str,
-        message: Option<&str>,
+        request: ManagementCancellationRequest,
         now: ClientQueryTime,
-    ) -> Result<Arc<ManagementCancellationReceipt>, KillClientQueryError>;
+    ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError>;
     fn observe_client_query(
         &self,
         principal: &str,
@@ -614,8 +670,10 @@ impl EventTimes {
     }
 }
 
-#[derive(Clone, Copy)]
 struct ObservationTimes {
+    registered_at: Instant,
+    resource_group_wait: Duration,
+    admission: Option<novarocks_workload_control::StatementAdmission>,
     queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
@@ -634,7 +692,15 @@ impl ObservationTimes {
                 .saturating_duration_since(start.monotonic)
         };
         Self {
+            admission: query.registration.admission().cloned(),
+            registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
+            resource_group_wait: query
+                .registration
+                .admission()
+                .map_or(Duration::ZERO, |admission| {
+                    admission.wait_duration(now.monotonic.into())
+                }),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -652,7 +718,7 @@ impl ObservationTimes {
     }
 
     fn observation(
-        self,
+        &self,
         query_id: ClientQueryText,
         state: ClientQueryState,
         user: Option<ClientQueryText>,
@@ -669,7 +735,10 @@ impl ObservationTimes {
             query,
             end,
             error,
+            admission: self.admission.clone(),
+            registered_at: self.registered_at,
             queued: self.queued,
+            resource_group_wait: self.resource_group_wait,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -690,6 +759,9 @@ struct LiveQuery {
     claimed: Option<ClientQueryTime>,
     session: Option<SessionToken>,
     statement: Option<StatementToken>,
+    // A protocol command or unwind can close the statement before its original
+    // conclusion reaches history. Keep that same running place until then.
+    terminal_permit: Option<QueryConcurrencyPermit>,
     success_sealed: bool,
     last_heartbeat: Option<ClientQueryTime>,
     events: EventTimes,
@@ -699,7 +771,12 @@ impl LiveQuery {
     fn observe(&self, columns: ClientQueryColumns, now: ClientQueryTime) -> ClientQueryObservation {
         let state = if self.success_sealed {
             ClientQueryState::Finishing
-        } else if self.events.admitted.is_some() {
+        } else if self.events.admitted.is_some()
+            || self
+                .registration
+                .admission()
+                .is_some_and(|a| a.granted_at().is_some())
+        {
             ClientQueryState::Running
         } else {
             ClientQueryState::Queued
@@ -840,6 +917,30 @@ impl ClientQueries {
         Ok(())
     }
 
+    // A withdrawn queue entry has no execution owner to carry the original
+    // disconnect through settlement. Once granted, the executor may already
+    // have selected a failure that a later protocol command must not replace.
+    pub(super) fn record_queued_protocol_cancellation(
+        &self,
+        query: &ClientQueryId,
+        session: SessionToken,
+        reason: QueryCancellationReason,
+    ) {
+        if let Some(live) = self.active.get(query)
+            && live.session == Some(session)
+            && live.statement.is_some()
+            && live
+                .registration
+                .admission()
+                .is_some_and(|entry| entry.queued_at().is_some() && entry.granted_at().is_none())
+            && live.registration.0.cancellation.get().is_none()
+            && protocol_cancellation_error(&reason).is_some()
+        {
+            live.registration
+                .publish_cancellation(ClientQueryCancellation::Protocol(reason));
+        }
+    }
+
     pub(super) fn seal(&mut self, query: &ClientQueryId, statement: StatementToken) {
         if let Some(live) = self.active.get_mut(query)
             && live.statement == Some(statement)
@@ -877,6 +978,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             claimed: None,
             session: None,
             statement: None,
+            terminal_permit: None,
             success_sealed: false,
             last_heartbeat: Some(time),
             events: EventTimes::default(),
@@ -986,6 +1088,24 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         }
     }
 
+    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let Some(session) = state.sessions.get(&statement.session().key()) else {
+            return;
+        };
+        let crate::session_control::SessionOrigin::ClientStatement(id) = &session.origin;
+        if let Some(query) = state.client_queries.active.get_mut(id)
+            && query.statement == Some(statement)
+        {
+            assert!(
+                query.terminal_permit.is_none(),
+                "one original statement permit"
+            );
+            query.terminal_permit = Some(permit);
+        }
+    }
+
     fn settle_client_query(
         &self,
         registration: &ClientQueryRegistration,
@@ -1004,18 +1124,17 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
 
         let conclusion = match registration.0.cancellation.get() {
             Some(ClientQueryCancellation::Management(receipt)) => {
-                ClientQueryConclusion::AdministrativelyKilled(Arc::clone(receipt))
+                ClientQueryConclusion::ManagementCancellation(Arc::clone(receipt))
             }
             Some(ClientQueryCancellation::Protocol(reason)) => ClientQueryConclusion::Failed(
-                protocol_cancellation_error(reason)
-                    .expect("original unstarted protocol cancellation"),
+                protocol_cancellation_error(reason).expect("original protocol cancellation"),
             ),
-            _ if matches!(proposed, ClientQueryConclusion::AdministrativelyKilled(_)) => {
+            _ if matches!(proposed, ClientQueryConclusion::ManagementCancellation(_)) => {
                 return None;
             }
             _ => proposed,
         };
-        let live = queries
+        let mut live = queries
             .active
             .remove(registration.id())
             .expect("verified original registration");
@@ -1030,12 +1149,30 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .conclusion
             .set(conclusion.clone())
             .expect("single protocol conclusion");
+        let permit = live.terminal_permit.take();
         let released = queries
             .history
             .retain(live, conclusion.failure(), time, execution);
         drop(state);
+        drop(permit);
         drop(released);
         Some(conclusion)
+    }
+
+    fn record_admission(
+        &self,
+        statement: StatementToken,
+        admission: novarocks_workload_control::StatementAdmission,
+    ) -> bool {
+        let state = self.lock();
+        let Some(session) = state.sessions.get(&statement.session().key()) else {
+            return false;
+        };
+        let crate::session_control::SessionOrigin::ClientStatement(query) = &session.origin;
+        let Some(query) = state.client_queries.active.get(query) else {
+            return false;
+        };
+        query.statement == Some(statement) && query.registration.0.admission.set(admission).is_ok()
     }
 
     fn record_client_query_event(
@@ -1063,13 +1200,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         query.statement == Some(statement) && query.events.record(event, time)
     }
 
-    fn kill_client_query(
+    fn request_query_cancellation(
         &self,
-        requester: SessionToken,
         target: &str,
-        message: Option<&str>,
+        request: ManagementCancellationRequest,
         now: ClientQueryTime,
-    ) -> Result<Arc<ManagementCancellationReceipt>, KillClientQueryError> {
+    ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
         if target.is_empty()
             || !target
                 .bytes()
@@ -1078,13 +1214,33 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return Err(KillClientQueryError::InvalidId);
         }
         let state = self.lock();
-        let Some(requester_entry) = state.sessions.get(&requester.key()) else {
-            return Err(KillClientQueryError::UnknownRequester);
+        let (user, reason) = match &request {
+            ManagementCancellationRequest::SqlKill { requester, .. } => {
+                let requester_entry = state
+                    .sessions
+                    .get(&requester.key())
+                    .filter(|entry| !entry.unregister_pending && entry.active.is_some())
+                    .ok_or(KillClientQueryError::UnknownRequester)?;
+                (
+                    Arc::clone(requester_entry.identity.user()),
+                    QueryCancellationReason::ExplicitKill {
+                        requester_session: requester.key(),
+                    },
+                )
+            }
+            ManagementCancellationRequest::Cancel { user } => (
+                Arc::clone(user),
+                QueryCancellationReason::ClientCancelRequested,
+            ),
+            ManagementCancellationRequest::Kill { user, .. } => {
+                // The Work stop is session-independent. The original receipt
+                // below owns the administrative cause and full message.
+                (
+                    Arc::clone(user),
+                    QueryCancellationReason::ExecutionCancellationRequested,
+                )
+            }
         };
-        if requester_entry.unregister_pending || requester_entry.active.is_none() {
-            return Err(KillClientQueryError::UnknownRequester);
-        }
-        let user = Arc::clone(requester_entry.identity.user());
         let queries = &state.client_queries;
         let Some(live) = queries.active.get(target) else {
             let historical = queries
@@ -1100,32 +1256,33 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if !queries.access.can_kill(&user, live.user.as_str()) {
             return Err(KillClientQueryError::PermissionDenied);
         }
+        // A live target may already have a winner. A management request is
+        // still accepted, but only the winner can publish a receipt. The SQL
+        // procedure requires a winning receipt to report success.
         if live.success_sealed || live.registration.0.cancellation.get().is_some() {
-            return Err(KillClientQueryError::NotRunning);
+            return Ok(None);
         }
         let cut = if let Some(statement) = live.statement {
-            let active = state
+            let Some(active) = state
                 .sessions
                 .get(&statement.session().key())
                 .and_then(|session| session.active.as_ref())
                 .filter(|active| {
                     active.generation == statement.generation() && !active.success_visibility_sealed
                 })
-                .ok_or(KillClientQueryError::NotRunning)?;
+            else {
+                return Ok(None);
+            };
             if !matches!(
                 active.cancellation,
                 ActiveStatementCancellation::Governed(_)
             ) {
-                return Err(KillClientQueryError::NotRunning);
+                return Ok(None);
             }
-            match active
-                .cancellation
-                .request(QueryCancellationReason::ExplicitKill {
-                    requester_session: requester.key(),
-                }) {
+            match active.cancellation.request(reason) {
                 QueryCancelOutcome::Requested => {}
                 QueryCancelOutcome::Failed(error) => return Err(KillClientQueryError::Work(error)),
-                _ => return Err(KillClientQueryError::NotRunning),
+                _ => return Ok(None),
             }
             ManagementCancellationCut::Statement(statement)
         } else if live.claimed.is_some() {
@@ -1134,15 +1291,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             ManagementCancellationCut::Registered
         };
         let receipt = Arc::new(ManagementCancellationReceipt {
-            requester,
+            request,
             user,
             query: live.registration.id().clone(),
-            message: message.map(Box::from),
             cut,
         });
         live.registration
             .publish_cancellation(ClientQueryCancellation::Management(Arc::clone(&receipt)));
-        Ok(receipt)
+        Ok(Some(receipt))
     }
 
     fn observe_client_query(

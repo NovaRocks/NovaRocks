@@ -182,7 +182,7 @@ impl WorkerSnapshot {
         let held = capacity
             .try_window_alias()
             .map_err(work_error)?
-            .reserve_payload_bytes(0)
+            .track_snapshot_bytes(0)
             .map_err(work_error)?;
         Ok(Self {
             rows: Vec::new(),
@@ -298,6 +298,11 @@ async fn emit_query(
     request: &SystemTableRequest<'_>,
     row: &ClientQueryObservation,
 ) -> Result<(), SystemTableError> {
+    let group = row
+        .admission
+        .as_ref()
+        .filter(|_| request.requires(5))
+        .map(|admission| [admission.group().as_str().to_owned()]);
     batches
         .push_values(&[
             V::Utf8(row.query_id.as_str()),
@@ -305,7 +310,7 @@ async fn emit_query(
             row.user.as_ref().map(|value| value.as_str()).into(),
             row.source.as_ref().map(|value| value.as_str()).into(),
             row.query.as_ref().map(|value| value.as_str()).into(),
-            V::Null,
+            group.as_ref().map_or(V::Null, |path| V::Utf8List(path)),
             selected(request, 6, Some(row.queued), millis)?,
             selected(request, 7, row.analysis, millis)?,
             selected(request, 8, row.planning, millis)?,

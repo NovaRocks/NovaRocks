@@ -743,8 +743,8 @@ pub(crate) mod tests {
     fn statement_freeze_preserves_result_windows_and_observes_last_byte_alias() {
         use crate::metrics::task_creation::retained_static_fragments;
         use novarocks_workload_control::{
-            ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-            WorkloadConfig, WorkloadControl,
+            ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
+            WorkloadControl,
         };
 
         let package = statement_package();
@@ -762,9 +762,7 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        let _capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let _capacity = workload.result_handles();
         workload.mark_ready().unwrap();
 
         for class in [ResultWindowClass::Client, ResultWindowClass::Internal] {
@@ -773,9 +771,7 @@ pub(crate) mod tests {
                 .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
                 .unwrap();
             let window = window.retain_alias();
-            let _occupied = window
-                .reserve_payload_bytes(window.payload_capacity_bytes())
-                .unwrap();
+            let _occupied = window.track_payload_bytes(1 << 30).unwrap();
             let before = window.retained_payload_bytes();
             let (before_count, before_bytes) = retained_static_fragments();
             let artifact = FragmentArtifact::freeze_statement_package(

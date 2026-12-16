@@ -52,7 +52,6 @@ fn descriptor_with_node_id(
         deployment,
         "test-build",
         NodeVersion::try_new(version).unwrap(),
-        4096,
         node_id.map(|id| InstallationNodeId::try_new(id).unwrap()),
     )
     .unwrap()

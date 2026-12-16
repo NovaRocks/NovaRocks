@@ -45,11 +45,6 @@
 //! admission().mark_ready();
 //! ```
 //! ```compile_fail
-//! use novarocks_workload_control::RootAdmissionHandle;
-//! fn admission() -> RootAdmissionHandle { unimplemented!() }
-//! let _ = admission().next_control();
-//! ```
-//! ```compile_fail
 //! use novarocks_workload_control::{RootAdmissionHandle, WorkloadProgressRevision};
 //! fn admission() -> RootAdmissionHandle { unimplemented!() }
 //! fn revision() -> WorkloadProgressRevision { unimplemented!() }
@@ -68,44 +63,41 @@
 
 mod admission;
 mod cancellation;
-pub mod joint_admission;
 mod observation;
-mod queue;
 mod resource;
 mod result_window;
 mod scope;
 
 pub use admission::{
-    QueryAdmission, ResultQueryAdmission, Stage, StageAdmission, StagePermit, StageRequest,
+    QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StagePermit, StatementAdmission,
+    StatementResultBytes,
 };
 pub use cancellation::{CancellationReason, CancellationView};
-pub use joint_admission::ResponsibilityConfig;
 pub use observation::{
-    ControlIntent, ControlIntents, ControlPermit, Obligation, ObligationEndSnapshot, ObligationKey,
-    ObligationKind, ObligationSnapshot, OwnerState, RootLifecycleSnapshot, ScopeSnapshot,
-    UsageObservation, WorkClassTotals, WorkloadObservationHandle, WorkloadSnapshot,
+    Obligation, ObligationEndSnapshot, ObligationKey, ObligationKind, ObligationSnapshot,
+    OwnerState, RootLifecycleSnapshot, ScopeSnapshot, UsageObservation, WorkClassTotals,
+    WorkloadObservationHandle, WorkloadSnapshot,
 };
 pub use resource::{
     AllocationCharge, LocalResourceAuthority, Reservation, ResourceClass, ResourceConfig,
     ResourceSnapshot,
 };
 pub use result_window::{
-    ResultCapacityConfig, ResultCapacityHandle, ResultCapacitySnapshot, ResultClosingCut,
-    ResultPayloadBytes, ResultReplayBudget, ResultReplayBytes, ResultWindowAlias,
-    ResultWindowClass, ResultWindowGrant,
+    ResponseBytes, ResultCapacityHandle, ResultCapacitySnapshot, ResultClosingCut,
+    ResultPayloadBytes, ResultReplayBytes, ResultReplayUsage, ResultWindowAlias, ResultWindowClass,
+    ResultWindowGrant,
 };
-pub use role_poll::{PollRoleGeometry, PollRoleSourceBacking};
 pub use scope::{
     BusinessPermit, CountedWorkloadControlParts, DeadlineExpiryHandle, PendingQueryRoot,
     QueryConcurrencyPermit, RootAdmissionHandle, RootWork, ServingState,
     WorkCancellationRequestOutcome, WorkCancellationRequester, WorkClass, WorkId, WorkOwner,
     WorkRequest, WorkRetirementObserver, WorkScope, WorkSuccessSealOutcome, WorkSuccessSealer,
     WorkloadConfig, WorkloadControl, WorkloadControlParts, WorkloadProgress,
-    WorkloadProgressNotification, WorkloadProgressRevision, WorkloadShutdown,
-    WorkloadShutdownError, WorkloadShutdownFailure,
+    WorkloadProgressRevision, WorkloadShutdown, WorkloadShutdownError, WorkloadShutdownFailure,
 };
 
 mod failure_projection;
+pub use failure_projection::QUERY_QUEUE_FULL;
 
 /// Admission failures never imply cancellation, physical stop, or release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,12 +109,11 @@ pub enum WorkError {
     ForeignAuthority,
     Cancelled(CancellationReason),
     Capacity(&'static str),
+    QueryQueueFull(ResourceGroup),
     /// Only this capacity wait expired; the logical work remains active.
     CapacityWaitTimeout,
     AlreadyAdmitted,
     AlreadyWaitingForResource(ResourceClass),
-    /// Both RPC sources are intact, but a control binding is being adjusted.
-    RpcAdmissionConflict,
     Conflict,
     OwnerStillPresent,
     ArithmeticOverflow,
@@ -138,13 +129,15 @@ impl std::fmt::Display for WorkError {
             Self::ForeignAuthority => f.write_str("Scope belongs to a different local authority"),
             Self::Cancelled(reason) => write!(f, "Work is cancelled: {reason:?}"),
             Self::Capacity(resource) => write!(f, "Work capacity exhausted: {resource}"),
+            Self::QueryQueueFull(group) => write!(
+                f,
+                "Too many queued queries for resource group '{}'",
+                group.as_str()
+            ),
             Self::CapacityWaitTimeout => f.write_str("Capacity wait deadline exceeded"),
             Self::AlreadyAdmitted => f.write_str("Work already holds or awaits this stage"),
             Self::AlreadyWaitingForResource(class) => {
                 write!(f, "Work already has a {class:?} resource capacity wait")
-            }
-            Self::RpcAdmissionConflict => {
-                f.write_str("RPC admission conflicts with a control binding adjustment")
             }
             Self::Conflict => f.write_str("Work identity has conflicting facts"),
             Self::OwnerStillPresent => f.write_str("Work still has an active owner"),
@@ -158,7 +151,6 @@ impl std::error::Error for WorkError {}
 mod control_storage;
 mod role_poll;
 
-pub use control_storage::ControlStorageConfig;
 pub use role_poll::ingress::{MountAttempt, RoleIngress};
 pub use role_poll::{
     PollCompletion, PollFailure, PollOutput, PollTurnCompletion, RoleBackingRetirementObserver,

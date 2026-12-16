@@ -436,7 +436,7 @@ class ReferenceInputTests(unittest.TestCase):
                                          [named_id, immediate_id])
                         self.assertEqual([entry[0][0].name for entry in write.call_args_list],
                                          ["idle.json", "before-true.json", "waiting-true.json", "after-true.json",
-                                          "before-false.json", "waiting-false.json", "after-false.json", "holder-delete.json"])
+                                          "before-false.json", "waiting-false.json", "after-false.json", "holder-delete.json", "released.json"])
                     else:
                         with self.assertRaisesRegex(probe.ProbeFailure, "observed waiter|EXCEEDED_TIME_LIMIT"):
                             value.jdbc_queued_timeouts()
@@ -450,7 +450,7 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"schema_version":6,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+            return 200, b"", b'{"schema_version":7,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"queued_queries":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
@@ -460,15 +460,15 @@ class ReferenceInputTests(unittest.TestCase):
     def test_jdbc_queue_observer_requires_the_current_cluster_schema(self):
         value = self.probe(metrics="http://127.0.0.1:9090/metrics?type=json")
         value.budget = Mock()
-        data = {"schema_version": 6, "workload": {
+        data = {"schema_version": 7, "workload": {
             "active": {"statement": 2},
-            "governance": {"admitted_queries": 1, "waiting_records": 1},
+            "governance": {"admitted_queries": 1, "queued_queries": 1},
         }}
         value.request = Mock(return_value=(200, b"", json.dumps(data).encode()))
         self.assertEqual(value.wait_jdbc_workload((2, 1, 1)), data)
-        data["schema_version"] = 5
+        data["schema_version"] = 6
         value.request.return_value = (200, b"", json.dumps(data).encode())
-        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*5"):
+        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*6"):
             value.wait_jdbc_workload((2, 1, 1))
 
     def test_entry_image_argument_is_forwarded_unchanged(self):

@@ -22,7 +22,6 @@ use crate::control_runtime_policy::StorageNeed;
 use novarocks_control_runtime::reported_work::{ReportedWork, ReportedWorkBindingError};
 
 pub(crate) const SOURCE_SLOT_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 0,
     batches: 0,
     effects: 0,

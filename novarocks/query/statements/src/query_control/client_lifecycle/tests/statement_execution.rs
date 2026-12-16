@@ -71,7 +71,7 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
 #[test]
 fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey};
-    use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+    use novarocks_workload_control::ResultWindowClass;
 
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
@@ -82,9 +82,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    workload
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     workload.mark_ready().unwrap();
     let statement = fixture
         .service
@@ -126,7 +124,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
             ],
             true,
             None,
-            window.reserve_payload_bytes(bytes).unwrap(),
+            window.track_payload_bytes(bytes).unwrap(),
         )
         .unwrap();
     let final_counters = counters(4, 20);
@@ -971,7 +969,7 @@ async fn administrator_can_win_before_client_success_and_read_the_original_error
             ClientQueryConclusion::Finished,
             fixture.at(4)
         ),
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt))
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
     );
     assert!(registration.finished_execution_snapshot().await.is_none());
     let page = registration.execution_snapshot();

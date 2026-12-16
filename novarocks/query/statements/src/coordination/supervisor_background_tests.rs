@@ -119,7 +119,6 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
             assert_eq!(control.snapshot().admitted_queries, 1);
             let mut context = Some(background_host_context(&scope, &window));
             let mut permit = Some(permit);
-            let mut payload = None; // Existing admitted jobs may bootstrap without a Root payload.
             let signals = Arc::new(BackgroundHostSignals::default());
             let mut action: Option<Box<dyn crate::session_control::GovernedBackgroundAction>> =
                 Some(Box::new(BackgroundHostAction {
@@ -141,7 +140,6 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                     &owner,
                     &mut context,
                     &mut permit,
-                    &mut payload,
                     &mut action,
                     &mut input,
                 )
@@ -265,10 +263,8 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                 .shutdown_until(Instant::now() + Duration::from_secs(1))
                 .await
                 .unwrap();
-            acknowledge_all_control(&control);
             control
         };
-        acknowledge_all_control(&control);
         control.finish().await;
     }
 }
@@ -288,7 +284,6 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
         .unwrap();
         let mut context = Some(background_host_context(&scope, &window));
         let mut query = Some(query);
-        let mut payload = None;
         let signals = Arc::new(BackgroundHostSignals::default());
         let mut action: Option<Box<dyn crate::session_control::GovernedBackgroundAction>> =
             Some(Box::new(BackgroundHostAction {
@@ -309,7 +304,6 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
                     &foreign_owner,
                     &mut context,
                     &mut query,
-                    &mut payload,
                     &mut action,
                     &mut input
                 )
@@ -329,7 +323,6 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
                 &owner,
                 &mut context,
                 &mut query,
-                &mut payload,
                 &mut action,
                 &mut input,
             )
@@ -371,9 +364,7 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }

@@ -70,7 +70,7 @@ pub enum CoveredSubscriptionError {
     InvalidGeneration,
     MismatchedParticipation,
     FutureResumeRevision,
-    SubscriberLimitExceeded,
+    DuplicateSubscription,
     FrameTooLarge { bytes: usize, limit: usize },
     WrongDelivery,
     SourceRegression,
@@ -216,17 +216,12 @@ pub struct ObservationSource {
     status_tasks: u64,
     quiesce_fence: Option<NonZeroU64>,
     subscribers: BTreeMap<SubscriptionId, CoveredSubscriberState>,
-    max_subscribers: usize,
     max_frame_bytes: usize,
     publication: Option<Publication>,
 }
 
 impl ObservationSource {
-    pub fn new(
-        participation: ParticipationRef,
-        max_subscribers: usize,
-        max_frame_bytes: usize,
-    ) -> Self {
+    pub fn new(participation: ParticipationRef, max_frame_bytes: usize) -> Self {
         Self {
             participation,
             revision: 0,
@@ -235,7 +230,6 @@ impl ObservationSource {
             status_tasks: 0,
             quiesce_fence: None,
             subscribers: BTreeMap::new(),
-            max_subscribers,
             max_frame_bytes,
             publication: None,
         }
@@ -418,8 +412,8 @@ impl ObservationSource {
         if resume_revision > initial_cut {
             return Err(CoveredSubscriptionError::FutureResumeRevision);
         }
-        if self.subscribers.contains_key(&id) || self.subscribers.len() >= self.max_subscribers {
-            return Err(CoveredSubscriptionError::SubscriberLimitExceeded);
+        if self.subscribers.contains_key(&id) {
+            return Err(CoveredSubscriptionError::DuplicateSubscription);
         }
         self.subscribers.insert(
             id,

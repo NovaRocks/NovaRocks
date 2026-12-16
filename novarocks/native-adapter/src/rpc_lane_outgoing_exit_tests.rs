@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::rpc_transport_admission::{AdmissionDimensions, CoordinatorOutgoingSnapshot};
+use crate::rpc_transport_admission::CoordinatorOutgoingSnapshot;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -29,17 +29,7 @@ type Frames = mpsc::Sender<Result<Bytes, std::io::Error>>;
 type HeadReply = oneshot::Sender<hyper::http::Response<PeerBody>>;
 
 fn small_coordinator() -> RpcTransportAdmission {
-    RpcTransportAdmission::with_parts(
-        TransportRole::Coordinator,
-        AdmissionDimensions {
-            data_positions: 2,
-            control_positions: 1,
-            data_handshakes: 1,
-            control_handshakes: 1,
-        },
-        None,
-    )
-    .unwrap()
+    RpcTransportAdmission::coordinator(None).unwrap()
 }
 
 async fn bounded<F: Future>(future: F) -> FixtureResult<F::Output> {
@@ -737,17 +727,13 @@ fn queue_error_class(error: &StdError) -> &'static str {
     }
 }
 async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
-    let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-    if geometry.transport_streams_per_connection != 128
-        || geometry.transport_tonic_pending_per_connection != 8
-        || geometry.transport_connect_deadline_ms != 2000
-    {
-        return Err("queue recipe frozen public geometry differs".into());
-    }
+    assert_eq!(crate::rpc_lane::STREAMS_PER_CONNECTION, 128);
+    assert_eq!(crate::rpc_lane::TONIC_PENDING_PER_CONNECTION, 8);
+    assert_eq!(crate::rpc_lane::CONNECT_DEADLINE_MS, 2000);
     // One absolute clock, established before bind/Channel/firstpoll. Endpoint's
     // original 2s timeout remains; T is conservatively earlier, never reset.
     let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(geometry.transport_connect_deadline_ms);
+        tokio::time::Instant::now() + Duration::from_millis(crate::rpc_lane::CONNECT_DEADLINE_MS);
     let admission = RpcTransportAdmission::coordinator(None)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;

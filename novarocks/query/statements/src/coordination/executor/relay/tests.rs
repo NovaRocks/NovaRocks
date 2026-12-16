@@ -138,8 +138,8 @@ use novarocks_execution_types::{
 };
 use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileId, RootProfileV1};
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
+    ResourceConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig,
+    WorkloadControl,
 };
 use std::{collections::VecDeque, time::Duration};
 
@@ -158,9 +158,7 @@ fn original_window(kind: RootOutputKind) -> OriginalWindow {
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))

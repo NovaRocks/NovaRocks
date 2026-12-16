@@ -624,9 +624,6 @@ mod execution_handoff_tests {
                 }
             );
             drop(cancellation);
-            while let Some(permit) = workload.next_control() {
-                permit.acknowledge();
-            }
             scope.wait_released().await;
             assert_eq!(workload.snapshot().admitted_queries, 0);
             assert_eq!(workload.snapshot().root_responsibilities, 0);
@@ -707,9 +704,6 @@ mod execution_handoff_tests {
             );
             assert_eq!(workload.snapshot().root_responsibilities, 1);
             owner.complete();
-            while let Some(permit) = workload.next_control() {
-                permit.acknowledge();
-            }
             scope.wait_released().await;
             assert_eq!(workload.snapshot().root_responsibilities, 0);
         }

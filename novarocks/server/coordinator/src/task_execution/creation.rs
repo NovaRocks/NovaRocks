@@ -48,7 +48,6 @@ use novarocks_execution::task_execution::{
     ExchangeTopology, FrozenBytes, OperationEnvelope, ParticipationRef, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
-use novarocks_execution_types::task_execution::descriptor::InboundExchangeIndex;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::creation::{create_task_operation_encoded_len, encode_creation_metadata};
 use novarocks_rpc_codec::lifecycle::ScanRangeParams;
@@ -380,9 +379,6 @@ pub(crate) struct CreationSizing {
     pub(crate) lengths: CreationLengths,
     #[cfg(test)]
     pub(crate) descriptor_encoded_bytes: usize,
-    /// All newly requested descriptor/projection buffers plus the final
-    /// encoded metadata buffer; original borrowed source backing is excluded.
-    pub(crate) new_backing_bytes: usize,
 }
 
 /// The move-only inputs of one task's creation.
@@ -522,40 +518,9 @@ impl TaskCreationSeed {
     pub(crate) fn size_without_projection(&self) -> Result<CreationSizing, TaskExecutionError> {
         use novarocks_rpc_codec::creation::size as wire_size;
         use prost::encoding::encoded_len_varint;
-        use std::alloc::Layout;
         let failure = || TaskExecutionError::Schedule("creation sizing overflow".into());
         let add = |a: usize, b: usize| a.checked_add(b).ok_or_else(failure);
         let mut topology_bytes = 0usize;
-        let mut requested = 0usize;
-        let mut add_array =
-            |size: usize, align: usize, count: usize| -> Result<(), TaskExecutionError> {
-                let element = Layout::from_size_align(size, align).map_err(|_| failure())?;
-                let bytes = element.size().checked_mul(count).ok_or_else(failure)?;
-                requested = add(requested, bytes)?;
-                Ok(())
-            };
-        macro_rules! array {
-            ($ty:ty,$count:expr) => {
-                add_array(
-                    std::mem::size_of::<$ty>(),
-                    std::mem::align_of::<$ty>(),
-                    $count,
-                )?
-            };
-        }
-        array!(ExchangeEdge, self.view.outbound.len());
-        array!(proto::TaskExchangeEdge, self.view.outbound.len());
-        array!(ExchangeInbound, self.view.inbound.len());
-        array!(proto::TaskExchangeInbound, self.view.inbound.len());
-        array!(PlanNodeId, self.split_plan_nodes.len());
-        array!(i32, self.split_plan_nodes.len());
-        // The original descriptor and generated descriptor coexist during
-        // projection. Source ranges move into the final assignment; no deep
-        // range clone is needed by pricing or freezing.
-        let mut destination_count = 0usize;
-        let mut source_count = 0usize;
-        let mut source_dop_count = 0usize;
-        let mut host_bytes = 0usize;
         for edge_id in self.view.outbound.iter() {
             let edge = self.topology.edge(*edge_id)?;
             let ordinal = edge.producer_ordinal(self.identity)?;
@@ -566,9 +531,7 @@ impl TaskCreationSeed {
                 ordinal,
                 edge.sender_count.get(),
             );
-            destination_count = add(destination_count, edge.destinations.len())?;
             for destination in edge.destinations.iter() {
-                host_bytes = add(host_bytes, destination.endpoint.host().len())?;
                 let destination = wire_size::destination(
                     destination.task,
                     destination.task_key,
@@ -599,7 +562,6 @@ impl TaskCreationSeed {
                     ));
                 }
                 delivery = Some(edge.delivery);
-                source_count = add(source_count, edge.producers.len())?;
                 for producer in edge.producers.iter() {
                     let source = wire_size::source(
                         producer.task,
@@ -609,7 +571,6 @@ impl TaskCreationSeed {
                     .map_err(|_| failure())?;
                     bytes = add(bytes, wire_size::message(2, source).map_err(|_| failure())?)?;
                     if let Some(dop) = producer.position_shard_dop {
-                        source_dop_count = add(source_dop_count, 1)?;
                         source_dop_bytes =
                             add(source_dop_bytes, encoded_len_varint(u64::from(dop.get())))?;
                     }
@@ -628,36 +589,6 @@ impl TaskCreationSeed {
                 wire_size::message(2, bytes).map_err(|_| failure())?,
             )?;
         }
-        array!(ExchangeDestination, destination_count);
-        array!(proto::TaskExchangeDestination, destination_count);
-        array!(ExchangeSource, source_count);
-        array!(proto::TaskExchangeSource, source_count);
-        // The ordinal sort's scratch roster, the frozen descriptor's widths,
-        // and the protobuf packed field each have their own element layout.
-        array!((u32, NonZeroU32), source_dop_count);
-        array!(NonZeroU32, source_dop_count);
-        array!(u32, source_dop_count);
-        // Every projected task identity has one original 16-byte process ID.
-        // Three more belong to descriptor/participation headers; only the actual
-        // generated creation constructors allocate these original Vec values.
-        array!(
-            u8,
-            add(add(destination_count, source_count)?, 3)?
-                .checked_mul(16)
-                .ok_or_else(failure)?
-        );
-        if let Some(handles) = self.catalog_handles.as_deref() {
-            array!(novarocks_proto::catalog::CatalogHandle, handles.len());
-            for handle in handles {
-                array!(
-                    u8,
-                    add(
-                        handle.catalog_name().as_str().len(),
-                        handle.version().as_bytes().len()
-                    )?
-                );
-            }
-        }
         let split_bytes = self
             .split_plan_nodes
             .iter()
@@ -674,9 +605,7 @@ impl TaskCreationSeed {
         )
         .map_err(|_| failure())?;
         let mut assignment = wire_size::uint(1, self.instance_ordinal as u64);
-        let mut range_count = 0usize;
         for (&node, ranges) in &self.initial_scan_ranges {
-            range_count = add(range_count, ranges.len())?;
             let mut bytes = wire_size::int(1, node as i64);
             for range in ranges {
                 bytes = add(
@@ -698,14 +627,6 @@ impl TaskCreationSeed {
         )?;
         let metadata = wire_size::metadata(self.participation, descriptor, assignment)
             .map_err(|_| failure())?;
-        array!(proto::TaskScanRanges, self.initial_scan_ranges.len());
-        array!(proto::ScanRangeParams, range_count);
-        array!(u32, self.sink_edges.len());
-        // The transient descriptor owns the inbound header. Its deferred
-        // lookup tables are prepared by the installed receiver.
-        requested = add(requested, arc_layout_bytes::<InboundExchangeIndex>()?)?;
-        requested = add(requested, host_bytes.checked_mul(2).ok_or_else(failure)?)?;
-        requested = add(requested, metadata)?;
         Ok(CreationSizing {
             lengths: CreationLengths {
                 metadata,
@@ -713,7 +634,6 @@ impl TaskCreationSeed {
             },
             #[cfg(test)]
             descriptor_encoded_bytes: descriptor,
-            new_backing_bytes: requested,
         })
     }
 
@@ -862,33 +782,16 @@ struct CreateTaskBody {
     identity: TaskIdentity,
     parts: Arc<FrozenCreationParts>,
 }
-/// The by-value handle drops the actual shared body/header before its paid
-/// input lease. No grant is embedded in the allocation whose header it pays.
-#[derive(Debug)]
+/// Replays share the same frozen operation and its original metadata.
+#[derive(Debug, Clone)]
 pub struct CreateTaskIntent {
     original: Arc<CreateTaskBody>,
-    retention: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
-}
-impl Clone for CreateTaskIntent {
-    fn clone(&self) -> Self {
-        // Checked retain happens first; failure leaves the original unchanged.
-        let retention = self.retention.as_ref().map(|lease| {
-            lease
-                .try_clone()
-                .expect("original Input alias count remains representable")
-        });
-        Self {
-            original: Arc::clone(&self.original),
-            retention,
-        }
-    }
 }
 impl CreateTaskIntent {
     pub(crate) fn new(
         envelope: OperationEnvelope,
         identity: TaskIdentity,
         parts: Arc<FrozenCreationParts>,
-        retention: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     ) -> Self {
         Self {
             original: Arc::new(CreateTaskBody {
@@ -896,7 +799,6 @@ impl CreateTaskIntent {
                 identity,
                 parts,
             }),
-            retention,
         }
     }
     pub(crate) fn envelope(&self) -> OperationEnvelope {
@@ -915,14 +817,7 @@ impl CreateTaskIntent {
             self.original.parts.lengths(),
         )
     }
-    #[cfg(test)]
-    pub(crate) fn retained_payload_bytes_for_test(&self) -> u64 {
-        self.retention
-            .as_ref()
-            .expect("original Create has its actual WC payload pin")
-            .capacity_bytes()
-            .unwrap()
-    }
+
     #[cfg(test)]
     pub(crate) fn same_original(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.original, &other.original)
@@ -940,24 +835,6 @@ impl CreateTaskIntent {
         let parts: Arc<dyn std::any::Any + Send + Sync> = Arc::clone(&self.original.parts) as _;
         (Arc::downgrade(&original), Arc::downgrade(&parts))
     }
-}
-fn arc_layout_bytes<T>() -> Result<usize, TaskExecutionError> {
-    std::alloc::Layout::new::<[usize; 2]>()
-        .extend(std::alloc::Layout::new::<T>())
-        .map(|(layout, _)| layout.pad_to_align().size())
-        .map_err(|_| {
-            TaskExecutionError::Workload(novarocks_workload_control::WorkError::ArithmeticOverflow)
-        })
-}
-
-/// The actual two Arc requested layouts created by freeze/replay ownership.
-/// Their original borrowed source pointees are not cloned or charged here.
-pub(crate) fn creation_owner_header_bytes() -> Result<usize, TaskExecutionError> {
-    arc_layout_bytes::<CreateTaskBody>()?
-        .checked_add(arc_layout_bytes::<FrozenCreationParts>()?)
-        .ok_or(TaskExecutionError::Workload(
-            novarocks_workload_control::WorkError::ArithmeticOverflow,
-        ))
 }
 
 #[cfg(test)]
@@ -1197,13 +1074,6 @@ pub(crate) mod tests {
             novarocks_rpc_codec::creation::size::message(4, roster.encoded_len()).unwrap();
         let metadata_delta = priced.lengths.metadata - ordinary.lengths.metadata;
         assert!(metadata_delta >= roster_wire);
-        assert_eq!(
-            priced.new_backing_bytes - ordinary.new_backing_bytes,
-            metadata_delta
-                + 2 * (std::mem::size_of::<(u32, NonZeroU32)>()
-                    + std::mem::size_of::<NonZeroU32>()
-                    + std::mem::size_of::<u32>()),
-        );
         let parts = shards.freeze(priced.lengths).unwrap();
         assert_eq!(parts.lengths(), priced.lengths);
         let metadata = proto::CreationMetadata::decode(parts.metadata().bytes().clone()).unwrap();

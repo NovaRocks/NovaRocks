@@ -220,10 +220,6 @@ fn original_two_producer_trace() -> (DrainTrace, TaskIdentity) {
         .plan
         .admission_epochs
         .remove(&original_root_participation.worker_process_id());
-    start
-        .plan
-        .preparation_positions
-        .remove(&original_root_participation.worker_process_id());
     let tasks = graph.tasks.values().map(|task| task.identity).collect();
     let mut trace = DrainTrace {
         core: Core::new(start).unwrap(),

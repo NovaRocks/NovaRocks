@@ -34,11 +34,6 @@ impl std::task::Wake for SealAnother {
         *self.outcome.lock().unwrap() = Some(self.sealer.seal().unwrap());
     }
 }
-fn acknowledge(control: &WorkloadControl) {
-    while let Some(intent) = control.next_control() {
-        intent.acknowledge();
-    }
-}
 #[tokio::test]
 async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
     let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
@@ -115,7 +110,6 @@ async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
         (1, 1, 0)
     );
     drop(cancelled);
-    acknowledge(&control);
     child.complete();
     for root in [first, second, sealed, existing] {
         root.business.release();
@@ -134,7 +128,10 @@ impl std::task::Wake for PanicOnce {
 }
 #[tokio::test]
 async fn whole_recorded_batch_survives_post_state_unwind_and_terminal_completion() {
-    let (control, _, mut driver) = fixed_control_storage_tests::prototype_profile(2, 1, 1, 1);
+    let control = WorkloadControl::try_new_counted(Default::default())
+        .unwrap()
+        .owner;
+    control.mark_ready().unwrap();
     let first = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -187,10 +184,6 @@ async fn whole_recorded_batch_survives_post_state_unwind_and_terminal_completion
     // The original expiry owner also drives already-recorded completed tails.
     control.deadline_expiry_handle().expire_deadlines();
     assert!(control.inner.state.lock().unwrap().nodes.is_empty());
-    assert!(
-        control.next_control().is_none(),
-        "retry cannot recreate terminal-settled Cancel"
-    );
     assert_eq!(
         control.cancel_active_roots(CancellationReason::ServerShutdown),
         0
@@ -200,14 +193,6 @@ async fn whole_recorded_batch_survives_post_state_unwind_and_terminal_completion
     }
     drop(views);
     control.close_admission();
-    for _ in 0..10000 {
-        if matches!(
-            driver.step(),
-            crate::joint_admission::JointProgress::Idle(_)
-        ) {
-            break;
-        }
-    }
     for observer in &observers {
         assert_eq!(observer.is_reclaimed(), Ok(true));
     }
@@ -262,7 +247,10 @@ impl std::task::Wake for CountWake {
 }
 #[tokio::test(start_paused = true)]
 async fn batch_record_while_deadline_delivery_is_claimed_still_notifies_the_original_root() {
-    let (control, _, mut driver) = fixed_control_storage_tests::prototype_profile(2, 1, 1, 1);
+    let control = WorkloadControl::try_new_counted(Default::default())
+        .unwrap()
+        .owner;
+    control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest {
             class: WorkClass::Query,
@@ -338,18 +326,9 @@ async fn batch_record_while_deadline_delivery_is_claimed_still_notifies_the_orig
         1
     );
     drop((cancelled, progress, subscription));
-    acknowledge(&control);
     root.business.release();
     root.owner.complete();
     drop(view);
     control.close_admission();
-    for _ in 0..10000 {
-        if matches!(
-            driver.step(),
-            crate::joint_admission::JointProgress::Idle(_)
-        ) {
-            break;
-        }
-    }
     assert!(control.inner.state.lock().unwrap().is_drained());
 }

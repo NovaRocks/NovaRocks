@@ -204,18 +204,22 @@ fn unix_time_seconds() -> i64 {
 }
 
 struct RunningPermit {
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
     class: &'static str,
     metrics: bool,
 }
 
 impl RunningPermit {
-    fn new(permit: OwnedSemaphorePermit, class: &'static str, metrics: bool) -> Self {
+    fn new(
+        permit: impl Into<Option<OwnedSemaphorePermit>>,
+        class: &'static str,
+        metrics: bool,
+    ) -> Self {
         if metrics {
             worker_metrics::rpc_ingress_slot_change(class, "running", 1);
         }
         Self {
-            _permit: permit,
+            _permit: permit.into(),
             class,
             metrics,
         }
@@ -277,6 +281,7 @@ impl Drop for WaitingPermit {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MethodClass {
     Ordinary,
+    Observation,
     RootResult,
     Control,
     ControlStream,
@@ -301,8 +306,6 @@ impl MethodClass {
 pub struct RpcIngressService<S> {
     inner: S,
     ordinary: Gate,
-    root_result: Gate,
-    control: Gate,
     config: RpcIngressConfig,
     domain: RpcEndpointDomain,
     worker_metrics: bool,
@@ -320,6 +323,23 @@ impl<S> RpcIngressService<S> {
         worker_metrics: bool,
         domain: RpcEndpointDomain,
     ) -> Self {
+        if worker_metrics {
+            if domain == RpcEndpointDomain::WorkerControl {
+                worker_metrics::initialize_rpc_activity(
+                    "control",
+                    config.control_request_max_bytes,
+                );
+            } else if domain == RpcEndpointDomain::WorkerData {
+                worker_metrics::initialize_rpc_activity(
+                    "root_result",
+                    novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
+                );
+                worker_metrics::initialize_rpc_activity(
+                    "exchange_control",
+                    config.control_request_max_bytes,
+                );
+            }
+        }
         Self {
             inner,
             ordinary: Gate::new(
@@ -337,31 +357,6 @@ impl<S> RpcIngressService<S> {
                 worker_metrics && domain == RpcEndpointDomain::WorkerData,
                 config.ordinary_request_max_bytes,
             ),
-            root_result: Gate::new(
-                if domain == RpcEndpointDomain::WorkerData {
-                    crate::rpc_transport_admission::root_result_ingress_owner_limit(
-                        crate::rpc_transport_admission::TransportRole::Worker,
-                        &novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-                    )
-                    .expect("frozen root ingress geometry fits the target")
-                } else {
-                    0
-                },
-                0,
-                "root_result",
-                worker_metrics && domain == RpcEndpointDomain::WorkerData,
-                novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
-            ),
-            control: Gate::new(
-                config.control_running,
-                config.control_waiting,
-                match domain {
-                    RpcEndpointDomain::WorkerData => "exchange_control",
-                    RpcEndpointDomain::WorkerControl => "control",
-                },
-                worker_metrics,
-                config.control_request_max_bytes,
-            ),
             config,
             domain,
             worker_metrics,
@@ -371,17 +366,6 @@ impl<S> RpcIngressService<S> {
 
     /// Retain the response holder from `admission` until body exit.
     pub fn with_lane_streams(mut self, admission: Option<RpcTransportAdmission>) -> Self {
-        if self.domain == RpcEndpointDomain::WorkerData
-            && let Some(admission) = &admission
-        {
-            self.root_result = Gate::new(
-                admission.root_result_ingress_owner_limit(),
-                0,
-                "root_result",
-                self.worker_metrics,
-                novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
-            );
-        }
         self.lane_streams = admission;
         self
     }
@@ -398,6 +382,13 @@ impl<S> RpcIngressService<S> {
             MethodClass::RootResult
         } else if method.contract().body == RpcBodyKind::ServerStream {
             MethodClass::Stream
+        } else if matches!(
+            method.contract().traffic,
+            novarocks_rpc_codec::rpc::RpcTrafficClass::Coordinator(
+                novarocks_rpc_codec::rpc::CoordinatorRpcLane::Observation
+            )
+        ) {
+            MethodClass::Observation
         } else {
             MethodClass::Ordinary
         }
@@ -438,55 +429,55 @@ where
         // returned future immediately, and that delay consumes the request's
         // original ingress deadline, including response capacity preparation.
         let arrival = Instant::now();
-        // Acquire any local stream position before the execution gate
-        // and decoder. A refusal holds nothing.
-        let stream = match &self.lane_streams {
-            Some(admission) => match admission.try_incoming_stream(method) {
-                Some(stream) => stream,
-                None => {
-                    match self.classify(method) {
-                        MethodClass::Control | MethodClass::ControlStream => {
-                            self.control.reject("lane_streams")
-                        }
-                        MethodClass::RootResult => self.root_result.reject("lane_streams"),
-                        MethodClass::Ordinary | MethodClass::Stream => {
-                            self.ordinary.reject("lane_streams")
-                        }
-                    }
-                    drop(request);
-                    let response = IngressFailure::capacity(
-                        "RPC lane stream positions exhausted",
-                        "lane_streams",
-                    )
-                    .into_http();
-                    return Box::pin(async move { Ok(response) });
-                }
-            },
-            None => None,
-        };
         let class = self.classify(method);
-        let gate = match class {
-            MethodClass::Control | MethodClass::ControlStream => self.control.clone(),
-            MethodClass::RootResult => self.root_result.clone(),
-            MethodClass::Ordinary | MethodClass::Stream => self.ordinary.clone(),
+        let label = match class {
+            MethodClass::Control | MethodClass::ControlStream
+                if self.domain == RpcEndpointDomain::WorkerData =>
+            {
+                "exchange_control"
+            }
+            MethodClass::Control | MethodClass::ControlStream => "control",
+            MethodClass::RootResult => "root_result",
+            MethodClass::Stream | MethodClass::Observation => "observation",
+            MethodClass::Ordinary => "ordinary",
         };
+        let stream = self
+            .lane_streams
+            .as_ref()
+            .and_then(|role| role.incoming_stream(method));
+        let gate = (class == MethodClass::Ordinary).then(|| self.ordinary.clone());
         let config = self.config;
         let worker_metrics = self.worker_metrics;
         let mut inner = self.inner.clone();
         let admitted = async move {
+            let reject = |reason| {
+                if worker_metrics {
+                    worker_metrics::rpc_ingress_rejected(label, reason);
+                }
+            };
             if worker_metrics {
-                worker_metrics::rpc_async_first_poll_lag(gate.class, arrival.elapsed());
+                worker_metrics::rpc_async_first_poll_lag(label, arrival.elapsed());
             }
             let deadline = match entry_deadline(request.headers(), arrival) {
                 Ok(deadline) => deadline,
                 Err(status) => {
-                    gate.reject("invalid_deadline");
+                    reject("invalid_deadline");
                     return Ok(status.into_http());
                 }
             };
-            let permit = match gate.acquire(deadline).await {
-                Ok(permit) => permit,
-                Err(failure) => return Ok(failure.into_http()),
+            let permit = match gate {
+                Some(gate) => match gate.acquire(deadline).await {
+                    Ok(permit) => permit,
+                    Err(failure) => return Ok(failure.into_http()),
+                },
+                None if Instant::now() >= deadline => {
+                    reject("running_deadline");
+                    return Ok(
+                        Status::new(Code::DeadlineExceeded, "RPC ingress deadline elapsed")
+                            .into_http(),
+                    );
+                }
+                None => RunningPermit::new(None, label, worker_metrics),
             };
             let ownership = Arc::new(RpcIngressOwnership {
                 _permit: permit,
@@ -507,7 +498,9 @@ where
                 MethodClass::RootResult => {
                     Some(novarocks_result_types::RootProfileV1::ENVELOPE_BYTES)
                 }
-                MethodClass::Ordinary => Some(config.ordinary_request_max_bytes),
+                MethodClass::Ordinary | MethodClass::Observation => {
+                    Some(config.ordinary_request_max_bytes)
+                }
                 MethodClass::Stream => None,
             };
             let mut request = request;
@@ -524,7 +517,7 @@ where
                     .and_then(|value| value.parse::<usize>().ok())
                     .is_some_and(|length| length > total_limit)
                 {
-                    gate.reject("body_limit");
+                    reject("body_limit");
                     return Ok(IngressFailure::capacity(
                         "RPC request body exceeds method limit",
                         "body_limit",
@@ -537,7 +530,7 @@ where
                     Body::new(LimitedRequestBody::new(
                         body,
                         total_limit,
-                        gate.class,
+                        label,
                         worker_metrics,
                     )),
                 );
@@ -552,7 +545,7 @@ where
             {
                 Ok(result) => result?,
                 Err(_) => {
-                    gate.reject("running_deadline");
+                    reject("running_deadline");
                     return Ok(
                         Status::new(Code::DeadlineExceeded, "RPC ingress deadline elapsed")
                             .into_http(),
@@ -568,7 +561,7 @@ where
                 tonic::body::boxed(OwnedResponseBody::new(
                     body,
                     ownership,
-                    gate.class,
+                    label,
                     worker_metrics,
                 ))
             }))
@@ -937,7 +930,6 @@ mod tests {
         let ingress = RpcIngressService::new(
             service,
             RpcIngressConfig {
-                control_running: 1,
                 ..RpcIngressConfig::default()
             },
             "exchange",
@@ -950,7 +942,6 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let mut body = ingress.clone().oneshot(request).await.unwrap().into_body();
-        assert_eq!(ingress.control.running.available_permits(), 1);
         assert_eq!(positions.0.load(Ordering::Acquire), 1);
         let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
             .await
@@ -969,12 +960,22 @@ mod tests {
 
     #[tokio::test]
     async fn root_ingress_progresses_past_200_without_borrowing_ordinary_or_control() {
-        use crate::rpc_lane::RpcLane;
         let admission = RpcTransportAdmission::new().unwrap();
-        let service = tower::service_fn(|_request: Request<Body>| async {
-            Ok::<_, Infallible>(Response::new(tonic::body::boxed(OneDataFrame(Some(
-                Bytes::from_static(b"payload"),
-            )))))
+        let holders = Arc::new(Mutex::new(Vec::new()));
+        let observed = holders.clone();
+        let service = tower::service_fn(move |request: Request<Body>| {
+            if request.uri().path() == RpcMethod::FetchRootResult.contract().path {
+                let owner = request
+                    .extensions()
+                    .get::<Arc<RpcIngressOwnership>>()
+                    .unwrap();
+                observed.lock().unwrap().push(Arc::downgrade(owner));
+            }
+            async {
+                Ok::<_, Infallible>(Response::new(tonic::body::boxed(OneDataFrame(Some(
+                    Bytes::from_static(b"payload"),
+                )))))
+            }
         });
         let config = RpcIngressConfig {
             ordinary_running: 1,
@@ -982,7 +983,7 @@ mod tests {
             ..Default::default()
         };
         let data = RpcIngressService::new(
-            service,
+            service.clone(),
             config,
             "test",
             false,
@@ -1001,8 +1002,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(data.ordinary.running.available_permits(), 0);
-        let root_limit = data.root_result.running.available_permits();
-        let stream_limit = admission.incoming_streams(RpcLane::ResultData).limit();
+        for method in [
+            RpcMethod::SubscribeTaskStatus,
+            RpcMethod::FetchTaskDynamicFilters,
+            RpcMethod::GetFinalTaskInfo,
+        ] {
+            let response = data.clone().oneshot(request(method)).await.unwrap();
+            assert!(response.headers().get("grpc-status").is_none());
+        }
         let mut bodies = Vec::new();
         for _ in 0..256 {
             let response = data
@@ -1014,14 +1021,6 @@ mod tests {
             assert!(response.headers().get("grpc-status").is_none());
             bodies.push(response.into_body());
         }
-        assert_eq!(
-            data.root_result.running.available_permits(),
-            root_limit - 256
-        );
-        assert_eq!(
-            admission.incoming_streams(RpcLane::ResultData).available(),
-            stream_limit - 256
-        );
         let control = RpcIngressService::new(
             service,
             config,
@@ -1036,10 +1035,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert_eq!(
-            control.control.running.available_permits(),
-            config.control_running - 1
-        );
         let mut data_frames = Vec::new();
         for mut body in bodies {
             let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
@@ -1054,25 +1049,26 @@ mod tests {
             );
             drop(body);
         }
-        assert_eq!(
-            admission.incoming_streams(RpcLane::ResultData).available(),
-            stream_limit
-        );
-        assert_eq!(
-            data.root_result.running.available_permits(),
-            root_limit - 256,
-            "h2 DATA aliases still own the ingress positions after public stream EOF"
-        );
         assert_eq!(data.ordinary.running.available_permits(), 0);
+        assert_eq!(holders.lock().unwrap().len(), 256);
+        assert!(
+            holders
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|h| h.upgrade().is_some())
+        );
         drop(data_frames);
-        assert_eq!(data.root_result.running.available_permits(), root_limit);
+        assert!(
+            holders
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|h| h.upgrade().is_none())
+        );
         drop(ordinary);
         drop(response);
         assert_eq!(data.ordinary.running.available_permits(), 1);
-        assert_eq!(
-            control.control.running.available_permits(),
-            config.control_running
-        );
     }
 
     #[tokio::test]
@@ -1093,7 +1089,6 @@ mod tests {
             false,
             RpcEndpointDomain::WorkerData,
         );
-        let available = ingress.root_result.running.available_permits();
         let response = ingress
             .clone()
             .oneshot(
@@ -1113,7 +1108,6 @@ mod tests {
         assert_eq!(response.headers().get("grpc-status").unwrap(), "8");
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         drop(response);
-        assert_eq!(ingress.root_result.running.available_permits(), available);
     }
 
     #[test]
@@ -1166,8 +1160,6 @@ mod tests {
             false,
             RpcEndpointDomain::WorkerData,
         );
-        let capacity = ingress.root_result.running.available_permits();
-        let running = Arc::clone(&ingress.root_result.running);
         let service = hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
             let ingress = ingress.clone();
             async move { ingress.oneshot(request.map(Body::new)).await }
@@ -1209,11 +1201,6 @@ mod tests {
             "empty gRPC refusal lost HEADERS END_STREAM through the owner wrapper"
         );
         assert!(data.is_none(), "empty gRPC refusal emitted a DATA frame");
-        assert_eq!(
-            running.available_permits(),
-            capacity,
-            "actual empty response exit must release its ingress permit"
-        );
     }
 
     #[tokio::test]

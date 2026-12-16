@@ -97,7 +97,6 @@ async fn accepted_start_returns_on_cancellation_before_supervisor_verdict() {
         root.business.release();
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -113,14 +112,9 @@ async fn uninstalled_failure_settles_its_known_cancel_control() {
 
         scope.wait_released().await;
         assert_eq!(control.snapshot().root_responsibilities, 0);
-        assert!(
-            control.next_control().is_none(),
-            "a failure before actor installation has no effect owner left to acknowledge"
-        );
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -185,7 +179,6 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -243,9 +236,7 @@ async fn foreign_runtime_capacity_is_rejected_before_backend_open() {
 
         (control, foreign_control)
     };
-    acknowledge_all_control(&control);
     control.finish().await;
-    acknowledge_all_control(&foreign_control);
     foreign_control.finish().await;
 }
 
@@ -270,11 +261,9 @@ async fn cancelled_rejected_start_settles_uninstalled_control() {
         );
         root.business.release();
         assert_eq!(control.snapshot().root_responsibilities, 0);
-        assert!(control.next_control().is_none());
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -313,7 +302,6 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -366,10 +354,6 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
         let closed_cancellation = closed_scope.cancellation().unwrap();
         let first_start = client.start(drop_tracked_request(&seed_drops), first.owner);
         let second_start = client.start(drop_tracked_request(&seed_drops), second.owner);
-        assert!(
-            control.next_control().is_none(),
-            "handoff must not manufacture cancellation work"
-        );
         assert_eq!(second_cancellation.reason(), None);
         assert!(
             opened.lock().unwrap().is_empty(),
@@ -415,10 +399,6 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
             .err()
             .expect("a closed supervisor must reject new work");
         assert_eq!(closed_error.kind(), QueryExecutionErrorKind::Rejected);
-        assert!(
-            control.next_control().is_none(),
-            "closed admission rejection must not manufacture cancellation work"
-        );
         assert_eq!(closed_cancellation.reason(), None);
         assert_eq!(seed_drops.load(Ordering::SeqCst), 3);
         closed.business.release();
@@ -430,7 +410,6 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
             .unwrap();
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -481,7 +460,6 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
     supervisor.abandon_for_process_exit();
     drop(client);
     drop(supervisor);
-    acknowledge_all_control(&control);
     control.finish().await;
     assert!(observed && still_live && retained);
     assert_eq!(roots, 0);
@@ -526,13 +504,11 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
             "the real whole health packet still retains its original footer"
         );
         supervisor.abandon_for_process_exit();
-        acknowledge_all_control(&control);
         scope.wait_released().await;
         assert_eq!(control.snapshot().root_responsibilities, 0);
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -601,14 +577,9 @@ async fn deadline_before_actor_install_settles_its_cancel_control() {
             .unwrap();
         scope.wait_released().await;
         assert_eq!(control.snapshot().root_responsibilities, 0);
-        assert!(
-            control.next_control().is_none(),
-            "the terminal pre-install failure must settle its cancellation control"
-        );
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -648,12 +619,10 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         scope.wait_released().await;
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -761,12 +730,10 @@ async fn reserved_identity_reaches_backend_open_without_reallocation() {
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         scope.wait_released().await;
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -806,12 +773,10 @@ async fn foreign_reservation_is_refused_before_backend_side_effects() {
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         scope.wait_released().await;
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -869,7 +834,6 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
 
         _control
     };
-    acknowledge_all_control(&_control);
     _control.finish().await;
 }
 
@@ -914,7 +878,6 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
         .await
         .unwrap();
     drop(client);
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -956,11 +919,9 @@ async fn internal_registration_errors_refuse_before_backend_open() {
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         scope.wait_released().await;
 
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }

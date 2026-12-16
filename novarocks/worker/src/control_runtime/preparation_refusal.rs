@@ -388,7 +388,6 @@ impl Drop for HostPreparationRefusal {
 mod tests {
     use super::*;
     use crate::{
-        control_admission::Dimension,
         control_runtime::preparation::{
             PREPARATION_CORE_CONSUMER, PREPARATION_OBSERVER_CONSUMER, PreparationBinding,
             PreparationCustody, PreparationOutcome,
@@ -446,13 +445,9 @@ mod tests {
         }
     }
     #[test]
-    fn returned_refusal_keeps_original_preparation_bytes_until_its_input_source_really_exits() {
+    fn returned_refusal_keeps_original_storage_until_its_input_source_really_exits() {
         let generation = Generation::new(1).unwrap();
-        let resources = ResourceVector::new([
-            (Dimension::PreparingTasks.id(), 1),
-            (Dimension::PreparingBytes.id(), 100),
-        ])
-        .unwrap();
+        let resources = ResourceVector::default();
         let ledger = RuntimeLedger::new(resources.clone());
         let scope = ledger.open_scope_next(None, generation).unwrap();
         let (work, mut capacity) = scope
@@ -546,8 +541,6 @@ mod tests {
             "a returned error still holds the original input child"
         );
         assert!(custody.take_after_exit().unwrap().is_none());
-        assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 1);
-        assert_eq!(ledger.used(Dimension::PreparingBytes.id()), 100);
         assert!(refused.dispose());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         ledger.reap_scope_ready(scope.id(), 4).unwrap();
@@ -561,11 +554,9 @@ mod tests {
             .consume(PREPARATION_OBSERVER_CONSUMER)
             .unwrap();
         let mut remainder = custody.take_after_exit().unwrap().unwrap();
-        assert_eq!(ledger.used(Dimension::PreparingTasks.id()), 0);
-        assert_eq!(ledger.used(Dimension::PreparingBytes.id()), 0);
         assert!(
             !remainder.is_released(),
-            "returning preparation quota does not retire original reservation storage"
+            "preparation exit does not retire original reservation storage"
         );
         remainder.finish().unwrap();
         assert!(remainder.is_released());

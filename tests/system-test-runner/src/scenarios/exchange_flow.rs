@@ -72,6 +72,8 @@ const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 // three-destination shuffle, above its share of the 8 KiB budget.
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
+const RECEIVER_HOLD: &str =
+    novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliveryReceiverHold.as_str();
 const REPLAY_SEND_HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
 const HOLD: Duration = Duration::from_millis(2500);
@@ -889,7 +891,8 @@ impl ExchangeFlow {
                 gather_sql(),
                 gather_sql(),
             ],
-            Case::CrossQuery | Case::Control => vec![join_sql(), join_sql()],
+            Case::Control => vec![join_sql(), join_sql(), join_sql(), join_sql()],
+            Case::CrossQuery => vec![join_sql(), join_sql()],
             Case::LongWait => vec![join_sql(), join_sql()],
             Case::Replay | Case::Rebuild => vec![gather_sql()],
         }
@@ -972,7 +975,18 @@ impl Scenario for ExchangeFlow {
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        exchange_launch_config(self.receive_window_bytes())
+        let mut config = exchange_launch_config(self.receive_window_bytes())?;
+        if matches!(self.case, Case::Control) {
+            for key in [
+                "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
+                "novarocks.runtime.internal-communication-ingress.ordinary-running",
+            ] {
+                config
+                    .config_overlay
+                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "1");
+            }
+        }
+        Ok(config)
     }
 
     fn test_session_plan(
@@ -989,14 +1003,17 @@ impl Scenario for ExchangeFlow {
         let specs = self
             .sqls()
             .into_iter()
-            .map(|sql| StatementSpec {
+            .enumerate()
+            .map(|(ordinal, sql)| StatementSpec {
                 sql,
-                faults: if matches!(self.case, Case::Replay) {
-                    (0..cluster_size)
+                faults: match (self.case, ordinal) {
+                    (Case::Replay, _) | (Case::Control, 2) => (0..cluster_size)
                         .map(|index| (index, REPLAY_SEND_HOLD))
-                        .collect()
-                } else {
-                    vec![]
+                        .collect(),
+                    (Case::Control, 3) => (0..cluster_size)
+                        .map(|index| (index, RECEIVER_HOLD))
+                        .collect(),
+                    _ => vec![],
                 },
                 observations: (0..cluster_size)
                     .flat_map(|index| {
@@ -2272,18 +2289,22 @@ fn await_replay_backlog(
 }
 
 fn end_replay_holds(context: &mut ScenarioContext, token: &str) -> Result<()> {
+    end_holds(context, token, REPLAY_SEND_HOLD)
+}
+
+fn end_holds(context: &mut ScenarioContext, token: &str, kind: &'static str) -> Result<()> {
     let mut ended = Ok(());
     for backend in 0..context.handle().be_count() {
         let result = match context
             .handle()
-            .armed_query_lifecycle_fault_token(backend, REPLAY_SEND_HOLD)
+            .armed_query_lifecycle_fault_token(backend, kind)
         {
             Ok(Some(original)) if original == token => context
                 .handle()
-                .end_selected_query_lifecycle_fault(backend, REPLAY_SEND_HOLD, token),
+                .end_selected_query_lifecycle_fault(backend, kind, token),
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(anyhow::anyhow!(
-                "replay cleanup encountered another statement's hold"
+                "Exchange cleanup encountered another statement's hold"
             )),
             Err(error) => Err(error),
         };
@@ -2769,7 +2790,150 @@ impl ExchangeFlow {
             json!({"candidate":candidate,"receiver_window":receiver_window,"actual_park":park,"short_query_before_release":true,
             "healthy_query":other,"client_cancel_query_owner":cancelled,"actual_rpc_exits_before_rule_release":exited}),
         );
-        Ok(())
+        await_flow_idle(context)?;
+        self.blocked_data(context, jobs, evidence)
+    }
+
+    fn blocked_data(
+        &self,
+        context: &mut ScenarioContext,
+        jobs: &mut Vec<QueryJob>,
+        evidence: &mut Value,
+    ) -> Result<()> {
+        // Install both queries before filling Data. Ordinary Create shares the Data
+        // listener, so issuing a new Create after saturation would test another path.
+        let waiting = self.intent.take(2)?;
+        let blocker = self.intent.take(3)?;
+        let pending_token = waiting.token.clone();
+        let busy_token = blocker.token.clone();
+        let held = (|| -> Result<_> {
+            jobs.push(QueryJob::start(context, waiting, settings(true, 120))?);
+            loop {
+                context.remaining("bind the pending Exchange senders before occupying Data")?;
+                ensure!(jobs[2].is_in_flight(), "pending sender query exited early");
+                let mut ready = true;
+                for index in 0..context.handle().be_count() {
+                    ready &= context.handle().selected_query_lifecycle_fault_hit(
+                        index,
+                        REPLAY_SEND_HOLD,
+                        &pending_token,
+                    )?;
+                }
+                if ready {
+                    break;
+                }
+                thread::park_timeout(POLL);
+            }
+            jobs.push(QueryJob::start(context, blocker, settings(true, 120))?);
+            let backend = 'outer: loop {
+                context.remaining("occupy a real Data blocking thread")?;
+                ensure!(
+                    jobs[3].is_in_flight(),
+                    "blocking query exited before receiver hit"
+                );
+                for index in 0..context.handle().be_count() {
+                    if context.handle().selected_query_lifecycle_fault_hit(
+                        index,
+                        RECEIVER_HOLD,
+                        &busy_token,
+                    )? {
+                        break 'outer index;
+                    }
+                }
+                thread::park_timeout(POLL);
+            };
+            let binding = context
+                .handle()
+                .selected_execution_observation_binding(
+                    backend,
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                    &pending_token,
+                    Some(1),
+                )?
+                .context("pending receiver binding missing")?;
+            let execution = binding.execution()?;
+            let id = format!(
+                "{}:{}:{}",
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+            ensure!(
+                binding.process()? == context.handle().worker_process_id(backend)?,
+                "receiver process changed"
+            );
+            end_replay_holds(context, &pending_token)?;
+            loop {
+                context.remaining("receive an original demand and grant credit with Data held")?;
+                ensure!(
+                    jobs[2].is_in_flight() && jobs[3].is_in_flight(),
+                    "query exited during blocking probe"
+                );
+                let log = context.handle().be_current_log_contents(backend)?;
+                for line in log.lines().filter(|line| {
+                    line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+                        && line.contains(novarocks_observation_markers::EXCHANGE_DEMAND_GRANTED)
+                }) {
+                    if scalar::<String>(line, "execution_id")? != id {
+                        continue;
+                    }
+                    ensure!(
+                        scalar::<u64>(line, "credit_end_offset")? > 0
+                            && scalar::<u64>(line, "wire_bytes")? > 0,
+                        "grant without usable credit"
+                    );
+                    let snapshots =
+                        flow_snapshots(context)?.context("missing live flow observation")?;
+                    ensure!(
+                        context
+                            .handle()
+                            .armed_query_lifecycle_fault_token(backend, RECEIVER_HOLD)?
+                            .as_deref()
+                            == Some(busy_token.as_str()),
+                        "Data thread was released before the grant"
+                    );
+                    phase(
+                        evidence,
+                        json!({"held_data_backend":backend,"demand_granted":line,"while_held":snapshots}),
+                    );
+                    return Ok((backend, line.to_owned()));
+                }
+                thread::park_timeout(POLL);
+            }
+        })();
+        let cleanup = combine(
+            end_holds(context, &busy_token, RECEIVER_HOLD),
+            end_replay_holds(context, &pending_token),
+        );
+        let (backend, grant) = combine(held, cleanup)?;
+        let pending = jobs[2].finish(context, Outcome::Rows)?;
+        let blocker = jobs[3].finish(context, Outcome::Rows)?;
+        let log = context.handle().be_current_log_contents(backend)?;
+        for line in log.lines().filter(|line| {
+            line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+                && line.contains(novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED)
+        }) {
+            let mut same = true;
+            for key in [
+                "execution_id",
+                "node_id",
+                "source_task_key",
+                "sender_ordinal",
+                "destination_task_key",
+                "sequence",
+                "wire_bytes",
+            ] {
+                same &= scalar::<String>(line, key)? == scalar::<String>(&grant, key)?;
+            }
+            if same {
+                phase(
+                    evidence,
+                    json!({"after_release":line,"pending_query":pending,"blocking_query":blocker}),
+                );
+                return Ok(());
+            }
+        }
+        bail!("granted Unit did not reach the original receiver after release: {grant}")
     }
 }
 

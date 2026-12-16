@@ -103,8 +103,6 @@ fn config(domain: RpcEndpointDomain) -> RpcIngressConfig {
     RpcIngressConfig {
         ordinary_running: usize::from(domain == RpcEndpointDomain::WorkerData),
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         ordinary_response_max_bytes: 2048,
         control_response_max_bytes: CONTROL_RESPONSE_CAP,
         ..RpcIngressConfig::default()
@@ -152,10 +150,7 @@ async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_an
                 header::CONTENT_LENGTH,
                 HeaderValue::from_static("18446744073709551615"),
             );
-            let capacities = (
-                ingress.ordinary.running.available_permits(),
-                ingress.control.running.available_permits(),
-            );
+            let capacities = (ingress.ordinary.running.available_permits(),);
             let response = ingress.call(input);
             assert_eq!(
                 observed.exits.load(Ordering::SeqCst),
@@ -163,13 +158,7 @@ async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_an
                 "body exits synchronously at refusal"
             );
             assert_eq!(observed.clones.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                capacities,
-                (
-                    ingress.ordinary.running.available_permits(),
-                    ingress.control.running.available_permits()
-                )
-            );
+            assert_eq!(capacities, (ingress.ordinary.running.available_permits(),));
             assert_eq!(response.await.unwrap().headers()["grpc-status"], "12");
             assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
             assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
@@ -219,6 +208,13 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                         RpcEndpointDomain::WorkerData => {
                             Some(if contract.method == RpcMethod::FetchRootResult {
                                 "root_result"
+                            } else if matches!(
+                                contract.method,
+                                RpcMethod::SubscribeTaskStatus
+                                    | RpcMethod::FetchTaskDynamicFilters
+                                    | RpcMethod::GetFinalTaskInfo
+                            ) {
+                                "observation"
                             } else if contract.method.is_exchange_control() {
                                 "exchange_control"
                             } else {
@@ -250,10 +246,6 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                 ingress.ordinary.running.available_permits(),
                 config(domain).ordinary_running
             );
-            assert_eq!(
-                ingress.control.running.available_permits(),
-                config(domain).control_running
-            );
         }
     }
 }
@@ -284,5 +276,4 @@ async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
     assert_eq!(response.headers()["grpc-status"], "8");
     assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
     assert_eq!(observed.polls.load(Ordering::SeqCst), 0);
-    assert_eq!(ingress.control.running.available_permits(), 1);
 }

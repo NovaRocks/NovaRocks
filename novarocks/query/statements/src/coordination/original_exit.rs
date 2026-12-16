@@ -21,7 +21,6 @@ use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_workload_control::PollCompletion;
 use std::{
-    alloc::Layout,
     fmt,
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll},
@@ -585,8 +584,6 @@ pub(super) struct OriginalBackendPreparation {
     pub(super) capacity: Option<crate::admitted_query_context::QueryResultCapacityBinding>,
     pub(super) streamed_computation:
         Option<crate::admitted_query_context::StreamedComputationProducer>,
-    pub(super) backend_actions:
-        Option<novarocks_workload_control::joint_admission::RpcAsyncActionAuthority>,
     pub(super) exiting: bool,
 }
 impl OriginalBackendPreparation {
@@ -600,7 +597,6 @@ impl OriginalBackendPreparation {
         drop(self.seed.take());
         drop(self.acceptance.take());
         drop(self.session.take());
-        drop(self.backend_actions.take());
         drop(self.capacity.take());
         drop(self.consumer.take());
         drop(self.description.take());
@@ -844,84 +840,6 @@ impl LogicalExecutionExitReceipt {
         LogicalExecutionExitView {
             state: self.source.lock(),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LogicalExecutionExitGeometry {
-    pub source: Layout,
-    pub backend_body: Layout,
-    pub observer: Layout,
-    pub receipt: Layout,
-    pub input_header: Layout,
-    pub publication_tail: Layout,
-    pub health_wrapper: Layout,
-}
-impl LogicalExecutionExitGeometry {
-    /// These independent original allocations coexist for one mounted role.
-    /// The whole Ready/Panicked packet is inline in Source.State.role; its
-    /// footer is already inside self.source. The raw geometry separately
-    /// covers Position, the constructed F frame and retained outer completion.
-    /// Do not charge another fictional Box for either inline packet.
-    pub(super) fn role_source_backing(
-        self,
-    ) -> Result<
-        novarocks_workload_control::PollRoleSourceBacking,
-        novarocks_workload_control::WorkError,
-    > {
-        // Same pinned std 1.98.1 model as the existing original platform
-        // authors: Darwin pthread_mutex_t is (c_long, [u8; 56]); Linux's
-        // futex storage is inline. Unknown targets cannot silently quote zero.
-        let mutex_backing = if cfg!(all(target_os = "macos", target_pointer_width = "64")) {
-            Layout::new::<(isize, [u8; 56])>()
-        } else if cfg!(target_os = "linux") {
-            Layout::new::<()>()
-        } else {
-            return Err(novarocks_workload_control::WorkError::InvalidConfig(
-                "unsupported logical Source Mutex backing",
-            ));
-        };
-        let background = crate::session_control::StatementActionSource::background_geometry();
-        novarocks_workload_control::PollRoleSourceBacking::from_layouts(
-            &[
-                self.source,
-                self.backend_body,
-                self.health_wrapper,
-                mutex_backing,
-                background.source,
-                background.wake,
-                background.failure,
-                background.failure,
-                background.summary,
-                // Common source State plus its two possible raw-cause mutexes.
-                mutex_backing,
-                mutex_backing,
-                mutex_backing,
-            ],
-            &[],
-        )
-    }
-}
-impl LogicalExecutionExitObserver {
-    /// Source header includes the whole original packet inline. Task/opaque
-    /// pointees, platform Mutex and waker internals remain original-owner facts.
-    pub fn metadata_geometry() -> Result<
-        LogicalExecutionExitGeometry,
-        novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
-    > {
-        Ok(LogicalExecutionExitGeometry {
-            source: novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
-                OriginalLogicalExit,
-            >())?,
-            backend_body: novarocks_scalar_types::owned_resources::layout::arc_layout(
-                Layout::new::<tokio::sync::Mutex<OriginalBackendPreparation>>(),
-            )?,
-            observer: Layout::new::<Self>(),
-            receipt: Layout::new::<LogicalExecutionExitReceipt>(),
-            input_header: Layout::new::<super::supervisor::OriginalStartHeader>(),
-            publication_tail: Layout::new::<super::supervisor::LogicalExecutionStartAttempt>(),
-            health_wrapper: Layout::new::<LogicalExitHealthCustody>(),
-        })
     }
 }
 

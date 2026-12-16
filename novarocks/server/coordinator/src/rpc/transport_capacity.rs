@@ -15,16 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordinary Apply retains queue and encoding bytes on the process and
-//! the exact backend. Each window leaves room for one maximum encoding.
-//! Control and observation requests never enter this ledger.
-//!
-//! `process_limits` and `keyed_families` configure the original ledger once.
-//! `queue_resources`/`encoding_resources` describe one original reservation;
-//! `in_flight_release` and `encoding_shrink_release` describe partial refunds
-//! from that same reservation. Queued bytes already include the frozen carrier
-//! overhead (256 bytes); this layout never guesses payload size or double-adds it.
-//! No counters, grants, waiter limits, or private capacity wallet live here.
+//! Ordinary Apply retains queued or in-flight inputs against the configured
+//! process and backend windows. In-flight bytes leave the queue observation,
+//! and remain in the total until the original send and its captures exit.
+//! The codec separately validates the actual method size.
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::transaction::{
@@ -50,8 +44,6 @@ const TARGET_DIMENSIONS: [DimensionId; 3] =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TransportCapacityError {
     InvalidQueue,
-    InvalidEncodingBytes,
-    InvalidShrink,
     Arithmetic,
     ForeignDimension,
     InvalidBackendKey,
@@ -102,15 +94,8 @@ impl RpcTransportCapacity {
         let ordinary_request_bytes = windows.ordinary_request_max_bytes;
         let control_request_bytes = windows.control_request_max_bytes;
         let target_bytes = windows.target_retained_bytes;
-        let process = [items, bytes, bytes - ordinary_request_bytes];
-        let target = [
-            target_items,
-            target_bytes,
-            target_bytes - ordinary_request_bytes,
-        ];
-        // TransportBudget and the original queue author validate the complete
-        // queued+encoded request windows. Every derived limit is positive;
-        // ResourceVector must never erase a configured zero-limit dimension.
+        let process = [items, bytes, bytes];
+        let target = [target_items, target_bytes, target_bytes];
         assert!(process.into_iter().chain(target).all(|limit| limit > 0));
         let process_limits = limits(PROCESS_DIMENSIONS, process)?;
         let target_limits = limits(TARGET_DIMENSIONS, target)?;
@@ -177,35 +162,7 @@ impl RpcTransportCapacity {
         ])?;
         Ok(ReservationResources::for_work(process).with_keyed(Self::keyed(backend, target)))
     }
-    pub(crate) fn encoding_resources(
-        &self,
-        backend: WorkerProcessId,
-        bytes: usize,
-    ) -> Result<ReservationResources, TransportCapacityError> {
-        if bytes == 0 || bytes > self.source.message_limits().request_max_bytes(false) {
-            return Err(TransportCapacityError::InvalidEncodingBytes);
-        }
-        self.byte_resources(backend, bytes, true)
-    }
-    fn byte_resources(
-        &self,
-        backend: WorkerProcessId,
-        bytes: usize,
-        work: bool,
-    ) -> Result<ReservationResources, TransportCapacityError> {
-        let bytes = amount(bytes)?;
-        let process = ResourceVector::new([(TOTAL_BYTES, bytes)])?;
-        let target = ResourceVector::new([(TARGET_BYTES, bytes)])?;
-        Ok(ReservationResources::new(
-            process,
-            if work {
-                novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::work_only()
-            } else {
-                Default::default()
-            },
-        )
-        .with_keyed(Self::keyed(backend, target)))
-    }
+
     pub(crate) fn in_flight_release(
         &self,
         backend: WorkerProcessId,
@@ -217,23 +174,7 @@ impl RpcTransportCapacity {
         Ok(ReservationResources::new(process, Default::default())
             .with_keyed(Self::keyed(backend, target)))
     }
-    pub(crate) fn encoding_shrink_release(
-        &self,
-        backend: WorkerProcessId,
-        reserved: usize,
-        actual: usize,
-    ) -> Result<ReservationResources, TransportCapacityError> {
-        if reserved == 0 || reserved > self.source.message_limits().request_max_bytes(false) {
-            return Err(TransportCapacityError::InvalidEncodingBytes);
-        }
-        self.byte_resources(
-            backend,
-            reserved
-                .checked_sub(actual)
-                .ok_or(TransportCapacityError::InvalidShrink)?,
-            false,
-        )
-    }
+
     pub(crate) fn classify_denial(
         denial: CapacityDenial,
     ) -> Result<TransportCapacityRefusal, TransportCapacityError> {
@@ -278,7 +219,9 @@ impl RpcTransportCapacity {
             .collect();
         Ok(Some(TransportCapacitySnapshot {
             used: process.used,
-            limits: process.limits,
+            limits: process
+                .limits
+                .map(|limit| limit.expect("configured transport queue dimension")),
             targets,
         }))
     }
@@ -384,11 +327,11 @@ mod tests {
         let layout = RpcTransportCapacity::from_transport(source).unwrap();
         assert_eq!(
             layout.process_limits.get(ORDINARY_QUEUE_BYTES),
-            (windows.process_retained_bytes - windows.ordinary_request_max_bytes) as u64
+            (windows.process_retained_bytes) as u64
         );
         assert_eq!(
             layout.target_limits.get(TARGET_ORDINARY_QUEUE_BYTES),
-            (windows.target_retained_bytes - windows.ordinary_request_max_bytes) as u64
+            (windows.target_retained_bytes) as u64
         );
         assert_eq!(
             layout.facts.batch_target_encoded_bytes,
@@ -401,17 +344,6 @@ mod tests {
         assert_eq!(
             layout.facts.control_request_max_bytes,
             windows.control_request_max_bytes
-        );
-        let backend = backend(1);
-        let above_target = source.batch_target_encoded_bytes() + 1;
-        assert!(layout.encoding_resources(backend, above_target).is_ok());
-        assert!(
-            layout
-                .encoding_resources(
-                    backend,
-                    source.message_limits().ordinary_request_max_bytes + 1
-                )
-                .is_err()
         );
         assert!(RpcTransportCapacity::from_transport(transport(4, 100, 4, 100, 1)).is_err());
     }
@@ -443,23 +375,7 @@ mod tests {
             .bind(WorkKind::Business)?;
         Ok(Held { work, quota })
     }
-    fn encoding(
-        layout: &RpcTransportCapacity,
-        scope: &ScopeHandle,
-        parent: &Held,
-        target: WorkerProcessId,
-        bytes: usize,
-    ) -> Result<Held, RuntimeError> {
-        let (work, quota) = scope
-            .reserve_child_next(
-                generation(),
-                parent.quota.id(),
-                layout.encoding_resources(target, bytes).unwrap(),
-                WorkKind::Business,
-            )?
-            .bind(WorkKind::Business)?;
-        Ok(Held { work, quota })
-    }
+
     fn partial(held: &mut Held, release: ReservationResources) {
         held.quota
             .release_quota_with_keyed(&release.quota, release.keyed.as_ref())
@@ -492,7 +408,7 @@ mod tests {
                 .iter()
                 .map(|(_, limit)| limit)
                 .collect::<Vec<_>>(),
-            [4, 100, 90]
+            [4, 100, 100]
         );
         assert_eq!(
             layout
@@ -500,7 +416,7 @@ mod tests {
                 .iter()
                 .map(|(_, limit)| limit)
                 .collect::<Vec<_>>(),
-            [4, 100, 90]
+            [4, 100, 100]
         );
         assert!(layout.accepts_transport_budget(transport(4, 100, 4, 100, 1)));
         let huge =
@@ -520,15 +436,16 @@ mod tests {
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let target = backend(1);
-        let mut ordinary = queue(&layout, &scope, target, 4, 90).unwrap();
-        let ordinary_encoding = encoding(&layout, &scope, &ordinary, target, 10).unwrap();
-        partial(&mut ordinary, layout.in_flight_release(target, 90).unwrap());
+        let mut ordinary = queue(&layout, &scope, target, 4, 100).unwrap();
+        partial(
+            &mut ordinary,
+            layout.in_flight_release(target, 100).unwrap(),
+        );
         assert_eq!(
             refused(queue(&layout, &scope, target, 1, 1).err().unwrap()),
             TransportCapacityRefusal::ProcessFull
         );
         assert_eq!(sample(&layout, &ledger).used, [4, 100, 0]);
-        release(&ledger, ordinary_encoding);
         release(&ledger, ordinary);
         assert!(sample(&layout, &ledger).targets.is_empty());
     }
@@ -555,30 +472,26 @@ mod tests {
         release(&ledger, first);
     }
     #[test]
-    fn queue_window_keeps_one_encoded_batch_available() {
+    fn queue_to_inflight_retains_original_until_exit() {
         let layout = layout();
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let target = backend(1);
-        let mut queued = queue(&layout, &scope, target, 1, 90).unwrap();
+        let mut queued = queue(&layout, &scope, target, 1, 100).unwrap();
         assert_eq!(
             refused(queue(&layout, &scope, target, 1, 1).err().unwrap()),
             TransportCapacityRefusal::ProcessFull
         );
-        let mut encoded = encoding(&layout, &scope, &queued, target, 10).unwrap();
         let before = sample(&layout, &ledger);
-        partial(&mut queued, layout.in_flight_release(target, 90).unwrap());
+        partial(&mut queued, layout.in_flight_release(target, 100).unwrap());
         let after = sample(&layout, &ledger);
         assert_eq!(before.used[0..2], after.used[0..2]);
         assert_eq!(after.used[2], 0);
         assert_eq!(after.targets[0].used[2], 0);
-        partial(
-            &mut encoded,
-            layout.encoding_shrink_release(target, 10, 5).unwrap(),
+        assert_eq!(
+            refused(queue(&layout, &scope, target, 1, 1).err().unwrap()),
+            TransportCapacityRefusal::ProcessFull
         );
-        let extra = queue(&layout, &scope, target, 1, 5).unwrap();
-        release(&ledger, extra);
-        release(&ledger, encoded);
         release(&ledger, queued);
     }
     #[test]
@@ -589,55 +502,33 @@ mod tests {
         let second_scope = ledger.open_scope_next(None, generation()).unwrap();
         let slow = backend(1);
         let healthy = backend(2);
-        let mut first = queue(&layout, &first_scope, slow, 1, 20).unwrap();
-        let first_encoding = encoding(&layout, &first_scope, &first, slow, 10).unwrap();
-        partial(&mut first, layout.in_flight_release(slow, 20).unwrap());
+        let mut first = queue(&layout, &first_scope, slow, 1, 30).unwrap();
+        partial(&mut first, layout.in_flight_release(slow, 30).unwrap());
         let second = queue(&layout, &second_scope, slow, 1, 10).unwrap();
         assert_eq!(
             refused(queue(&layout, &second_scope, slow, 1, 1).err().unwrap()),
             TransportCapacityRefusal::TargetFull(slow)
         );
-        let mut normal = queue(&layout, &second_scope, healthy, 1, 20).unwrap();
-        let normal_encoding = encoding(&layout, &second_scope, &normal, healthy, 10).unwrap();
-        partial(&mut normal, layout.in_flight_release(healthy, 20).unwrap());
+        let mut normal = queue(&layout, &second_scope, healthy, 1, 30).unwrap();
+        partial(&mut normal, layout.in_flight_release(healthy, 30).unwrap());
         assert_eq!(sample(&layout, &ledger).used[1], 70);
-        release(&ledger, normal_encoding);
         release(&ledger, normal);
         release(&ledger, second);
-        release(&ledger, first_encoding);
         release(&ledger, first);
         assert!(sample(&layout, &ledger).targets.is_empty());
     }
     #[test]
-    fn encoding_checks_target_bytes_and_invalid_quotes_remain_permanent_errors() {
-        let layout = fixture_windows(transport(16, 200, 8, 40, 2)).unwrap();
-        let ledger = ledger(&layout);
-        let scope = ledger.open_scope_next(None, generation()).unwrap();
+    fn invalid_queue_size_is_a_permanent_error() {
+        let layout = layout();
         let target = backend(1);
-        let mut queued = queue(&layout, &scope, target, 1, 30).unwrap();
-        let encoded = encoding(&layout, &scope, &queued, target, 10).unwrap();
-        partial(&mut queued, layout.in_flight_release(target, 30).unwrap());
         assert_eq!(
-            refused(encoding(&layout, &scope, &queued, target, 1).err().unwrap()),
-            TransportCapacityRefusal::TargetFull(target)
-        );
-        for invalid in [0, 11] {
-            assert_eq!(
-                layout.encoding_resources(target, invalid),
-                Err(TransportCapacityError::InvalidEncodingBytes)
-            );
-        }
-        assert_eq!(
-            layout.encoding_shrink_release(target, 5, 6),
-            Err(TransportCapacityError::InvalidShrink)
+            layout.queue_resources(target, 1, 0),
+            Err(TransportCapacityError::InvalidQueue)
         );
         assert_eq!(
             layout.queue_resources(target, 0, 1),
             Err(TransportCapacityError::InvalidQueue)
         );
-        assert_eq!(sample(&layout, &ledger).targets[0].used[1], 40);
-        release(&ledger, encoded);
-        release(&ledger, queued);
     }
     #[test]
     fn backend_keys_round_trip_and_foreign_denials_never_become_full() {

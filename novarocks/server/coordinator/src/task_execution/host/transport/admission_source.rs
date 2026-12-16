@@ -20,8 +20,7 @@
 use super::queued_job::{CreationAdmission, CreationSeed};
 use super::{
     ActorTransportWork, BodyOutcome, BoundQueue, FrozenSendRequests, GrantedInputs,
-    OriginalQueuedInput, SendKey, SourceLayouts, actor_transport_layouts, prepare_actor_transport,
-    queued_input_quote,
+    OriginalQueuedInput, SendKey, prepare_actor_transport,
 };
 use crate::{
     control_runtime::{
@@ -30,8 +29,7 @@ use crate::{
         transport_withdrawal::AttemptEffectEnvelope,
     },
     task_execution::{
-        creation::{PricedTaskCreation, creation_owner_header_bytes},
-        error::TaskExecutionError,
+        creation::PricedTaskCreation, error::TaskExecutionError,
         host::custody::ReturnedActorTransportResult,
     },
 };
@@ -62,8 +60,6 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::TaskIdentity;
-use novarocks_resource_api::{ExistingOwnerRetentionPin, RetentionPinError};
-use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -73,9 +69,7 @@ use std::{
 type Position = CausalInputObligation<CoordinatorActor>;
 pub(super) type FailureRecords = Arc<Mutex<BTreeMap<HostFailureRef, TaskExecutionError>>>;
 
-struct PayloadCharge {
-    backing_bytes: usize,
-    pin: Option<ExistingOwnerRetentionPin>,
+struct PendingPayload {
     claimed: Option<AttemptActionId>,
     creation: Option<(TaskIdentity, CreationSeed)>,
     price_reported: bool,
@@ -116,13 +110,12 @@ pub(crate) enum AdmissionResultError {
     MissingPayload,
     DuplicateGrant,
     DuplicateCreation,
-    PayloadRetention(RetentionPinError),
     Fill(CausalFillFailure<CoordinatorInput>),
 }
 
 #[cfg(test)]
 type CreateGrantObserver =
-    Box<dyn FnMut(SendKey, u64, &crate::task_execution::creation::CreateTaskIntent) + Send>;
+    Box<dyn FnMut(SendKey, &crate::task_execution::creation::CreateTaskIntent) + Send>;
 
 /// Uses pre-paid result positions per purpose. Each physical generation
 /// derives its own Work from the original attempt payer and submits to WC
@@ -132,12 +125,11 @@ pub(crate) struct AdmissionSource {
     parent: ReservationId,
     generation: Generation,
     observer: ConsumerId,
-    authority: RpcAsyncActionAuthority,
     idle: [VecDeque<Position>; 2],
     results: VecDeque<(usize, ReturnedActorTransportResult)>,
     pending: Option<Pending>,
     headers: BTreeMap<AttemptActionId, AdmissionHeader>,
-    payloads: BTreeMap<PayloadRef, PayloadCharge>,
+    payloads: BTreeMap<PayloadRef, PendingPayload>,
     grants: GrantedInputs,
     failures: FailureRecords,
     #[cfg(test)]
@@ -153,7 +145,6 @@ impl AdmissionSource {
         payer: &ReservationObligation,
         generation: Generation,
         observer: ConsumerId,
-        authority: RpcAsyncActionAuthority,
         idle: [VecDeque<Position>; 2],
     ) -> Result<Self, [VecDeque<Position>; 2]> {
         let scope = original_parent.scope();
@@ -166,7 +157,6 @@ impl AdmissionSource {
             parent: payer.id(),
             generation,
             observer,
-            authority,
             idle,
             results: VecDeque::with_capacity(positions),
             pending: None,
@@ -184,7 +174,7 @@ impl AdmissionSource {
     #[cfg(test)]
     pub(crate) fn observe_create_grants_for_test(
         &mut self,
-        observer: impl FnMut(SendKey, u64, &crate::task_execution::creation::CreateTaskIntent)
+        observer: impl FnMut(SendKey, &crate::task_execution::creation::CreateTaskIntent)
         + Send
         + 'static,
     ) {
@@ -195,16 +185,12 @@ impl AdmissionSource {
         );
     }
 
-    /// Supplied by the same owner that retains the frozen request. The
-    /// allocation invoice cannot be reconstructed from its protocol size.
-    pub(crate) fn install_payload(&mut self, payload: PayloadRef, backing_bytes: usize) -> bool {
+    pub(crate) fn install_payload(&mut self, payload: PayloadRef) -> bool {
         use std::collections::btree_map::Entry;
         let Entry::Vacant(record) = self.payloads.entry(payload) else {
             return false;
         };
-        record.insert(PayloadCharge {
-            backing_bytes,
-            pin: None,
+        record.insert(PendingPayload {
             claimed: None,
             creation: None,
             price_reported: false,
@@ -217,13 +203,7 @@ impl AdmissionSource {
         payload: PayloadRef,
         original: PricedTaskCreation,
     ) -> Result<(), PricedTaskCreation> {
-        let Some(backing_bytes) = creation_owner_header_bytes()
-            .ok()
-            .and_then(|headers| headers.checked_add(original.sizing.new_backing_bytes))
-        else {
-            return Err(original);
-        };
-        if !self.install_payload(payload, backing_bytes) {
+        if !self.install_payload(payload) {
             return Err(original);
         }
         let task = original.seed.identity();
@@ -245,15 +225,11 @@ impl AdmissionSource {
             .map(|row| row.claimed.is_some())
     }
 
-    pub(super) fn take_split_payload_pin(
-        &mut self,
-        payload: PayloadRef,
-    ) -> Option<ExistingOwnerRetentionPin> {
+    pub(super) fn release_split_payload(&mut self, payload: PayloadRef) {
         assert_eq!(self.split_payload_claimed(payload), Some(false));
         self.payloads
             .remove(&payload)
-            .expect("original split admission payload")
-            .pin
+            .expect("original split admission payload");
     }
 
     pub(crate) fn take_creation(
@@ -478,7 +454,6 @@ impl AdmissionSource {
         let withdrawn = effect.handoff().unwrap().state() == HandoffState::Withdrawn;
         let payload_ref = (!withdrawn).then(|| Self::payload_ref(*payload)).flatten();
         let mut creation = None;
-        let mut payload_bytes = 0;
         if let Some(payload_ref) = payload_ref {
             let Some(original) = self.payloads.get(&payload_ref) else {
                 // Cleanup can overtake an unclaimed Create admission. The
@@ -487,8 +462,8 @@ impl AdmissionSource {
                 return Ok(None);
             };
             assert!(
-                original.pin.is_none() && original.claimed.is_none(),
-                "one original physical generation may price new payload backing"
+                original.claimed.is_none(),
+                "one original physical generation may claim this payload"
             );
             if let OperationIntent::CreateTask {
                 envelope,
@@ -504,7 +479,6 @@ impl AdmissionSource {
                     seed: seed.clone(),
                 });
             }
-            payload_bytes = original.backing_bytes;
         }
         let preflight = if withdrawn {
             Ok(0)
@@ -527,29 +501,6 @@ impl AdmissionSource {
             Self::validate_request(operation, encoded, transport)
         };
         let encoded_bytes = preflight.as_ref().ok().copied();
-        let quote = if control {
-            None
-        } else {
-            let [effect_layout, gate, bound, result, retirement, queue] =
-                actor_transport_layouts(false).expect("original admission layout");
-            let custody = crate::task_execution::host::custody::storage_layouts()
-                .expect("original admission custody layout");
-            let layouts = [
-                effect_layout,
-                gate,
-                bound,
-                result,
-                retirement,
-                queue,
-                custody.transport_record,
-                custody.transport_registration,
-                custody.exit_custody,
-                custody.panic_sink,
-            ];
-            let quote = queued_input_quote(payload_bytes, SourceLayouts { original: &layouts })
-                .expect("original queued input has a valid invoice");
-            Some(quote)
-        };
         let kind = if effect.handoff().unwrap().state() == HandoffState::Withdrawn {
             WorkKind::Cleanup
         } else if control {
@@ -603,9 +554,7 @@ impl AdmissionSource {
             },
             scope_generation: self.generation,
             control,
-            quote,
             preflight,
-            authority: self.authority.clone(),
             creation,
         };
         self.pending = Some(Pending {
@@ -646,14 +595,9 @@ impl AdmissionSource {
                 .insert(pending.effect.protocol.id, header)
                 .is_none()
         );
-        prepare_actor_transport(
-            pending.effect,
-            result,
-            pending.work,
-            VecDeque::new(),
-            self.observer,
-            |_| ActorTransportWork::Admit(Box::new(pending.bound)),
-        )
+        prepare_actor_transport(pending.effect, result, pending.work, self.observer, |_| {
+            ActorTransportWork::Admit(Box::new(pending.bound))
+        })
         .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
     }
 
@@ -862,16 +806,11 @@ impl AdmissionSource {
                 }
             }
             QueuedInputPayload::NewTaskUpdate(reference) => {
-                let row = self
-                    .payloads
-                    .get_mut(&reference)
-                    .filter(|row| row.pin.is_none())
-                    .ok_or(AdmissionResultError::MissingPayload)?;
-                row.pin = Some(
-                    input
-                        .retain_payload()
-                        .map_err(AdmissionResultError::PayloadRetention)?,
-                );
+                if self.payloads.get(&reference).is_none_or(|row| {
+                    row.creation.is_some() || row.claimed != Some(result.effect.protocol.id)
+                }) {
+                    return Err(AdmissionResultError::MissingPayload);
+                }
             }
             QueuedInputPayload::AlreadyRetained => {}
         }
@@ -882,8 +821,7 @@ impl AdmissionSource {
             let original = requests
                 .creation_for_test(key.operation)
                 .expect("the paid original is installed before publication");
-            let bytes = input.retain_payload().unwrap().capacity_bytes().unwrap();
-            observer(key, bytes, &original);
+            observer(key, &original);
         }
         let Some(BodyOutcome::InputAdmitted {
             input,

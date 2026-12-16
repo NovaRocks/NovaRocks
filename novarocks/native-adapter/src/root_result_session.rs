@@ -39,7 +39,6 @@ use novarocks_execution::runtime::task::io::{
     RootProducerState, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
     TaskIoErrorKind, TaskIoOperation,
 };
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
 use novarocks_result_render::{
@@ -801,7 +800,7 @@ impl RpcRootResultSession {
                 })
             })?
             + novarocks_execution::exec::operators::RootResultSinkFactory::metadata_capacity_bytes(
-                ResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+                novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize,
             )
             .map_err(io_error)?
             + RootInputAuthority::initial_backing_bytes()
@@ -844,7 +843,7 @@ impl RpcRootResultSession {
             }
             let exit_observable = Arc::new(
                 Observable::try_bounded_retained(
-                    ResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+                    novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize,
                     Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
                 )
                 .map_err(io_error)?,
@@ -1228,7 +1227,7 @@ impl RootSessionState {
                 return Ok(RootProducerTurn::Yielded);
             }
             if input.encoder.is_none() {
-                let capacity = ResultSupportGeometry::V1.root_scratch_capacity_bytes as usize;
+                let capacity = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES as usize;
                 let credit = match self.channel.try_reserve(capacity) {
                     Ok(ResultWriteAdmission::Granted(credit)) => credit,
                     Ok(ResultWriteAdmission::Blocked) => return Ok(RootProducerTurn::Blocked),

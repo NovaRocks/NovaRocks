@@ -268,7 +268,7 @@ fn quiesce(
     // External delivery still owns this exact R. In the queued case this
     // is the derived peak A Establish + B Establish + B control = three.
     assert_eq!(
-        scene.ledger.used(Dimension::Requests.id()),
+        scene.node.registered_requests_for_test() as u64,
         expected_requests
     );
     drop(delivery);
@@ -325,14 +325,15 @@ pub(super) fn accepted_creator_retains_only_participation_custody() {
         12,
         AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
     );
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 0
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 0));
     let mut original = establish(&scene, operation(), raw);
     settle_establish(&mut original, OperationOutcome::Accepted);
     drop(original);
     let original_rpc_exited = wait_until(|| {
-        scene.ledger.used(Dimension::Requests.id()) == 0 && source_drops.load(Ordering::SeqCst) == 3
+        scene.node.registered_requests_for_test() as u64 == 0
+            && source_drops.load(Ordering::SeqCst) == 3
     });
     let active_route = scene
         .node
@@ -385,16 +386,16 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
         12,
         AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
     );
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 0
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 0));
     let mut original = establish(&scene, operation(), raw);
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
     let before_quiesce = boundary.sample_control();
     quiesce(&scene, participation, 13, false, 2);
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 1
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 1));
     let after_quiesce = boundary.sample_control();
     let expected = if lease_expired {
         expire(&scene);
@@ -420,14 +421,14 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
             matches!(delivery.body(), ParticipationReplyBody::Participation(ack)
             if ack.outcome == OperationOutcome::Accepted)
         );
-        assert_eq!(scene.ledger.used(Dimension::Requests.id()), 2);
+        assert_eq!(scene.node.registered_requests_for_test() as u64, 2);
         drop(delivery);
         drop(abort);
         OperationOutcome::ParticipationTerminalReceipt
     };
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 1
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 1));
     let after_stop = boundary.sample_control();
     let repeated_stop = boundary.sample_control();
     let original_still_pending = original.try_take().is_none();
@@ -505,9 +506,9 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
         12,
         AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
     );
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 0
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 0));
     let mut blocking = establish(&scene, operation(), raw);
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
     let target = ParticipationRef::new(
@@ -518,9 +519,9 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     *boundary.forbidden.lock().unwrap() = Some(target);
     let ticket = AdmissionTicketId::try_from_bytes([10; 16]).unwrap();
     acquire(&scene, target, capability, 15, ticket);
-    assert!(wait_until(
-        || scene.ledger.used(Dimension::Requests.id()) == 1
-    ));
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
+        == 1));
     let operation = operation_number(16);
     let (raw, target_getters, target_drops) = second_raw(target, operation, ticket);
     let mut queued = establish(&scene, operation, raw);
@@ -535,7 +536,8 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     quiesce(&scene, target, 17, true, 3);
     settle_establish(&mut queued, OperationOutcome::LeaseExpired);
     drop(queued);
-    assert!(wait_until(|| scene.ledger.used(Dimension::Requests.id())
+    assert!(wait_until(|| scene.node.registered_requests_for_test()
+        as u64
         == 1
         && target_drops.load(Ordering::SeqCst) == 4));
     assert_eq!(scene.calls.factories.load(Ordering::SeqCst), 1);
@@ -834,15 +836,15 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             12,
             AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
         );
-        assert!(wait_until(
-            || scene.ledger.used(Dimension::Requests.id()) == 0
-        ));
+        assert!(wait_until(|| scene.node.registered_requests_for_test()
+            as u64
+            == 0));
         let mut original = establish(&scene, operation(), raw);
         settle_establish(&mut original, OperationOutcome::Accepted);
         drop(original);
         if !wait_until(|| {
             boundary.polled.load(Ordering::Acquire)
-                && scene.ledger.used(Dimension::Requests.id()) == 0
+                && scene.node.registered_requests_for_test() as u64 == 0
         }) {
             scene.fail("the original RF sender did not actually start", ());
         }
@@ -851,9 +853,9 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             .original_participation_scope_for_test(participation)
             .expect("original Participation scope is still attached");
         quiesce(&scene, participation, 13, false, 1);
-        assert!(wait_until(
-            || scene.ledger.used(Dimension::Requests.id()) == 0
-        ));
+        assert!(wait_until(|| scene.node.registered_requests_for_test()
+            as u64
+            == 0));
         let expires = Instant::now() + Duration::from_secs(5);
         loop {
             if Instant::now() >= expires {
@@ -884,10 +886,10 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             };
             drop(delivery);
             drop(release);
-            assert!(wait_until_deadline(expires, || scene
-                .ledger
-                .used(Dimension::Requests.id())
-                == 0));
+            assert!(wait_until_deadline(
+                expires,
+                || scene.node.registered_requests_for_test() as u64 == 0
+            ));
             if released {
                 break;
             }

@@ -211,8 +211,6 @@ impl RouteFixture {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: positions - 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })
@@ -347,10 +345,6 @@ impl RouteFixture {
                 generation(),
                 establishment,
                 ParticipationConfig {
-                    max_creation_waiters: positions,
-                    max_pending_requests: positions,
-                    max_preparing: 1,
-                    max_task_bytes: 1024,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),
@@ -653,14 +647,14 @@ impl RouteFixture {
         assert!(original.protocol_observation.has_pending());
         assert!(!original.protocol_observation.is_idle());
         assert!(original.endpoint.external_ended());
-        let paid = self.f.ledger.used(Dimension::Requests.id());
+        let paid = self.f.root.request_ready().registered() as u64;
         assert!(paid > 0);
         assert_eq!(
             self.f.root.reap_ready_requests(32).unwrap(),
             0,
             "raw disposal and external reply exit do not finish the real observer"
         );
-        assert_eq!(self.f.ledger.used(Dimension::Requests.id()), paid);
+        assert_eq!(self.f.root.request_ready().registered() as u64, paid);
         assert!(self.f.root.resources().requests.contains_key(&input));
         let observed = Arc::new(ConflictObservation {
             participation: self.f.participation,
@@ -681,7 +675,7 @@ impl RouteFixture {
             .expect("the same original R's already staged physical observation");
         let original = &self.f.root.resources().requests[&input];
         assert!(!original.protocol_observation.is_idle());
-        assert_eq!(self.f.ledger.used(Dimension::Requests.id()), paid);
+        assert_eq!(self.f.root.request_ready().registered() as u64, paid);
         thread::spawn(move || original_job.run()).join().unwrap();
         assert_eq!(observed.calls.load(Ordering::SeqCst), 1);
         assert!(
@@ -905,7 +899,7 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
     f.dispose_participation_metadata();
     assert!(f.f.runtime.snapshot(participation_actor()).is_err());
     assert!(f.f.root.resources().requests.contains_key(&input));
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert!(
         handle.try_take().is_none(),
         "the original Root return has not run"
@@ -926,11 +920,11 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
     drop(delivery);
     drop(handle);
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert!(thread::spawn(move || disposal.run()).join().unwrap());
     f.finish_conflict_observation(input);
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 1);
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
     f.finish_model_refusal();
@@ -981,7 +975,7 @@ fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanu
     let cleanup = thread::spawn(move || disposal.run());
     gate.entered.wait();
     let retained = f.f.root.reap_ready_requests(32);
-    let paid = f.f.ledger.used(Dimension::Requests.id()) == 2;
+    let paid = f.f.root.request_ready().registered() as u64 == 2;
     let present = f.f.root.resources().requests.contains_key(&input);
     gate.resume.wait();
     let exited = cleanup.join().unwrap();
@@ -994,6 +988,6 @@ fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanu
     assert_eq!(retired, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 1);
     f.finish_model_refusal();
 }

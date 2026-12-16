@@ -76,7 +76,6 @@ impl futures::task::ArcWake for LocalCloseWake {
 
 struct State {
     value: Option<InternalResultValue<InternalDomainSlot>>,
-    computation: Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
     job: Option<Job>,
     busy: bool,
     closing: bool,
@@ -107,49 +106,12 @@ impl DomainCpuCustody {
         runtime: CoordinatorDataRuntime,
         cancellation: QueryCancellationView,
     ) -> Result<Arc<Self>, QueryExecutionError> {
-        Self::try_new_stage(domain, binding, cpu, runtime, cancellation, None)
-    }
-
-    pub(crate) fn try_new_with_computation(
-        domain: InternalDomainState,
-        binding: QueryResultCapacityBinding,
-        cpu: InternalResultCpu,
-        runtime: CoordinatorDataRuntime,
-        cancellation: QueryCancellationView,
-        computation: novarocks_workload_control::joint_admission::InternalComputationGrant,
-    ) -> Result<Arc<Self>, QueryExecutionError> {
-        Self::try_new_stage(
-            domain,
-            binding,
-            cpu,
-            runtime,
-            cancellation,
-            Some(computation),
-        )
-    }
-
-    fn try_new_stage(
-        domain: InternalDomainState,
-        binding: QueryResultCapacityBinding,
-        cpu: InternalResultCpu,
-        runtime: CoordinatorDataRuntime,
-        cancellation: QueryCancellationView,
-        computation: Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-    ) -> Result<Arc<Self>, QueryExecutionError> {
-        if binding.is_root_backed_internal() != computation.is_some() {
+        if binding.is_root_backed_internal()
+            && binding.window_alias().is_for_scope(binding.root_scope())
+        {
             return Err(domain_error(
-                "Root payload requires its exact independent stage computation",
+                "internal CPU work requires a live execution stage",
             ));
-        }
-        if let Some(grant) = &computation {
-            let alias = grant
-                .retain_alias()
-                .map_err(|_| domain_error("stage computation pin is unavailable"))?;
-            if !alias.is_for_scope(binding.scope()) {
-                return Err(domain_error(
-                    "stage computation belongs to a foreign execution",
-                ));
-            }
         }
         let window = binding
             .try_window_alias()
@@ -165,7 +127,6 @@ impl DomainCpuCustody {
         Ok(Arc::new(Self {
             state: Mutex::new(State {
                 value: Some(value),
-                computation,
                 job: None,
                 busy: false,
                 closing: false,
@@ -227,7 +188,7 @@ impl DomainCpuCustody {
         operation: Operation,
         #[cfg(test)] after_capture: Option<&dyn Fn()>,
     ) -> Result<(), QueryExecutionError> {
-        let (input, computation, source) = {
+        let (input, source) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.closing
                 || state.busy
@@ -238,12 +199,10 @@ impl DomainCpuCustody {
                     "internal decoder already has an active or closed CPU job",
                 ));
             }
-            // Checked retain is a callback-free original State transaction.
-            // The stable grant remains here until the complete receiving cut.
-            let source = match state
-                .computation
-                .as_ref()
-                .map(|grant| self.cpu.capture_action_source(grant, self.binding.scope()))
+            let source = match self
+                .binding
+                .is_root_backed_internal()
+                .then(|| self.cpu.provider_creator_source(self.binding.scope()))
                 .transpose()
             {
                 Ok(source) => source,
@@ -258,28 +217,19 @@ impl DomainCpuCustody {
                     return Err(projected);
                 }
             };
-            let computation = state
-                .computation
-                .as_ref()
-                .map(|grant| grant.retain_alias())
-                .transpose()
-                .map_err(|_| domain_error("stage computation pin count overflow"))?;
             let input = state
                 .value
                 .take()
                 .ok_or_else(|| domain_error("internal decoder has no serial input"))?;
             state.busy = true;
             state.receipt = None;
-            (input, computation, source)
+            (input, source)
         };
         #[cfg(test)]
         if let Some(after_capture) = after_capture {
             after_capture();
         }
-        let tracked = match computation {
-            Some(computation) => input.track_computation_exit(&self.binding, computation),
-            None => input.track_actual_exit(&self.binding),
-        };
+        let tracked = input.track_actual_exit(&self.binding);
         let input = match tracked {
             Ok(input) => input,
             Err(_) => {
@@ -303,8 +253,6 @@ impl DomainCpuCustody {
                 wake,
                 operation,
             ),
-            // Explicit old non-Root path. It grants no joint/finite-source
-            // qualification; all Root-backed domains above require the source.
             None => self.cpu.submit_operation(
                 input,
                 self.cancellation.clone(),
@@ -416,7 +364,7 @@ impl DomainCpuCustody {
     }
 
     pub(crate) fn finish_computation_after_handoff(&self) -> Result<(), QueryExecutionError> {
-        let computation = {
+        {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.closing
                 || state.busy
@@ -430,9 +378,7 @@ impl DomainCpuCustody {
                 ));
             }
             state.local_close = LocalClosePhase::Retiring;
-            state.computation.take()
         };
-        drop(computation);
         self.finish_retirement(LocalClosePhase::Open);
         Ok(())
     }
@@ -535,11 +481,9 @@ impl DomainCpuCustody {
         }
         let Some(job) = state.job.as_mut() else {
             let value = state.value.take();
-            let computation = state.computation.take();
             state.local_close = LocalClosePhase::Retiring;
             drop(state);
             drop(value);
-            drop(computation);
             self.finish_retirement(LocalClosePhase::Closed);
             return Poll::Ready(Ok(()));
         };
@@ -550,19 +494,14 @@ impl DomainCpuCustody {
         let result = job.poll_forwarder_closed(&mut Context::from_waker(&original_wake));
         let succeeded = matches!(result, Poll::Ready(Ok(())));
         let failed = matches!(result, Poll::Ready(Err(_)));
-        let (original_job, late, value, computation) = if succeeded {
+        let (original_job, late, value) = if succeeded {
             let late = state
                 .job
                 .as_mut()
                 .and_then(|job| job.take_retired_outcome());
-            (
-                state.job.take(),
-                late,
-                state.value.take(),
-                state.computation.take(),
-            )
+            (state.job.take(), late, state.value.take())
         } else {
-            (None, None, None, None)
+            (None, None, None)
         };
         let retiring = succeeded || failed || retired.is_some();
         if retiring {
@@ -575,7 +514,6 @@ impl DomainCpuCustody {
         drop(late);
         drop(value);
         drop(original_job);
-        drop(computation);
         if retiring {
             self.finish_retirement(if succeeded {
                 LocalClosePhase::Closed
@@ -958,144 +896,32 @@ pub(crate) mod root_action_tests {
     use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
     use crate::query_execution::statistics::StatisticsRootResultDecoder;
     use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_resource_api::SharedDependency;
-    use novarocks_workload_control::joint_admission::*;
-    use novarocks_workload_control::{
-        ControlStorageConfig, WorkClass, WorkOwner, WorkRequest, WorkScope, WorkloadConfig,
-        WorkloadControl,
-    };
+    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         future::Future,
         num::NonZeroU64,
-        pin::Pin,
         task::Waker,
         time::{Duration, Instant},
     };
-    pub(crate) fn root_control(
-        cpu_owner: &mut InternalResultCpuOwner,
-    ) -> (WorkloadControl, JointAdmissionHandle, JointProgressDriver) {
+    pub(crate) fn root_control(cpu_owner: &mut InternalResultCpuOwner) -> WorkloadControl {
         let count = 8;
-        let storage = ControlStorageConfig::new(count, &[]);
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: count,
-            business_limit: count,
             query_concurrency_limit: count,
-            scope_records_limit: count,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let (handle, driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control.configure_control_storage(storage).unwrap();
-        control
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
         cpu_owner.bind_for_test_before_ready(&mut control).unwrap();
         control.mark_ready().unwrap();
-        (control, handle, driver)
+        control
     }
-    pub(crate) fn drive(driver: &mut JointProgressDriver) {
-        for _ in 0..10000 {
-            if matches!(driver.step(), JointProgress::Idle(_)) {
-                return;
-            }
-        }
-        panic!("original proof driver failed to reach idle");
-    }
-    fn receive(request: &mut JointAdmission) -> JointGrantedBatch {
-        match Pin::new(request).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok(reply)) => reply,
-            _ => panic!("expected the original paid reply"),
-        }
-    }
-    pub(crate) fn bind(scope: &WorkScope, driver: &mut JointProgressDriver) {
-        let mut proposal = scope.begin_control_binding().unwrap();
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        let mut request = proposal.submit().unwrap();
-        drive(driver);
-        let mut reply = receive(&mut request);
-        reply
-            .adjustment
-            .as_mut()
+    async fn within_timeout<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
             .unwrap()
-            .install_control_scope_in(scope)
-            .unwrap()
-            .notify();
-        drop(reply);
-        drive(driver);
-    }
-    pub(crate) fn paid_claim(
-        handle: &JointAdmissionHandle,
-        owner: &WorkOwner,
-        lane: JointLane,
-        resource: JointResource,
-        amount: u64,
-        driver: &mut JointProgressDriver,
-    ) -> JointClaim {
-        let mut proposal = handle.begin_paid_proposal(owner).unwrap();
-        proposal
-            .begin_new(
-                lane,
-                JointResources::ZERO
-                    .with(JointResource::ClaimRecords, 1)
-                    .with(resource, amount),
-            )
-            .unwrap();
-        proposal
-            .push_dependency(&SharedDependency::LocalHost)
-            .unwrap();
-        proposal.end_change().unwrap();
-        let mut request = proposal.submit().unwrap();
-        drive(driver);
-        let mut reply = receive(&mut request);
-        reply.new_claims.pop().unwrap()
-    }
-    fn child(scope: &WorkScope, driver: &mut JointProgressDriver) -> WorkOwner {
-        let mut request = scope.request_joint_child().unwrap();
-        drive(driver);
-        let mut reply = receive(&mut request);
-        let mut target = None;
-        reply
-            .adjustment
-            .as_mut()
-            .unwrap()
-            .install_child_in(scope, &mut target)
-            .unwrap()
-            .notify();
-        drop(reply);
-        drive(driver);
-        target.unwrap()
-    }
-    async fn with_driver<F: Future>(
-        control: &WorkloadControl,
-        driver: &mut JointProgressDriver,
-        future: F,
-    ) -> F::Output {
-        tokio::pin!(future);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                match driver.step() {
-                    JointProgress::More => tokio::task::yield_now().await,
-                    JointProgress::Idle(revision) => tokio::select! {
-                        biased;
-                        result = &mut future => return result,
-                        _ = control.wait_progress(revision) => {},
-                    },
-                }
-            }
-        })
-        .await
-        .unwrap()
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn root_eof_and_statistics_reuse_one_compute_through_the_real_joint_cpu_source() {
+    async fn root_eof_and_statistics_reuse_the_same_stage_on_the_physical_pool() {
         root_case(false).await;
     }
     #[tokio::test(flavor = "current_thread")]
@@ -1146,49 +972,18 @@ pub(crate) mod root_action_tests {
     ) {
         let mut competing_supervisor_wake = None;
         let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
-        let (control, handle, mut driver) = root_control(&mut cpu_owner);
+        let control = root_control(&mut cpu_owner);
         let cpu = cpu_owner.runtime();
-        let quote = cpu.operation_action_quote().unwrap();
-        assert!(quote.metadata_bytes.get() > 0 && quote.physical_queue_bytes.get() > 0);
         let work = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let root_scope = work.owner.scope();
-        bind(&root_scope, &mut driver);
-        let mut raw = Some(paid_claim(
-            &handle,
-            &work.owner,
-            JointLane::Custody,
-            JointResource::PayloadBytes,
-            TEST_PAYLOAD_BYTES,
-            &mut driver,
-        ));
-        let mut payload = None;
-        RetainedPayloadGrant::adopt_in(&root_scope, &mut raw, &mut payload)
-            .unwrap()
-            .notify();
-        let stage = child(&root_scope, &mut driver);
+        let stage = root_scope.child_inherited().unwrap();
         let stage_scope = stage.scope();
-        let mut raw = Some(paid_claim(
-            &handle,
-            &stage,
-            JointLane::Foreground,
-            JointResource::Computations,
-            1,
-            &mut driver,
-        ));
-        let mut computation = None;
-        InternalComputationGrant::adopt_in(&stage_scope, &mut raw, &mut computation)
-            .unwrap()
-            .notify();
-        let binding = QueryResultCapacityBinding::from_internal_payload(
-            &root_scope,
-            &stage_scope,
-            payload.as_ref().unwrap(),
-        )
-        .unwrap();
+        let binding =
+            QueryResultCapacityBinding::from_internal_computation(&root_scope, &stage).unwrap();
         let cancellation = QueryCancellationSource::new();
-        let custody = DomainCpuCustody::try_new_with_computation(
+        let custody = DomainCpuCustody::try_new(
             InternalDomainState::Statistics(StatisticsRootResultDecoder::for_test_with_capacity(
                 [],
                 &binding,
@@ -1197,7 +992,6 @@ pub(crate) mod root_action_tests {
             cpu,
             CoordinatorDataRuntime::new(tokio::runtime::Handle::current()),
             cancellation.view(),
-            computation.unwrap(),
         )
         .unwrap();
         let end = RootResultEnd {
@@ -1229,7 +1023,7 @@ pub(crate) mod root_action_tests {
                     let waker = Waker::from(Arc::clone(&wake));
                     let mut context = Context::from_waker(&waker);
                     assert!(custody.poll_join_closed(&mut context).is_pending());
-                    assert!(custody.state.lock().unwrap().computation.is_some());
+                    assert!(custody.state.lock().unwrap().value.is_some());
                     assert!(!wake.woken.load(Ordering::Acquire));
                     custody.begin_close();
                     assert!(wake.woken.load(Ordering::Acquire));
@@ -1265,34 +1059,22 @@ pub(crate) mod root_action_tests {
                             let state = custody.state.lock().unwrap();
                             assert!(state.busy);
                             assert!(state.job.is_none());
-                            assert!(state.computation.is_some());
                         }
                         release.send(()).unwrap();
                         starter.join().unwrap().unwrap();
                     });
                     assert!(custody.state.lock().unwrap().job.is_some());
-                    with_driver(
-                        &control,
-                        &mut driver,
-                        std::future::poll_fn(|cx| custody.poll_join_closed(cx)),
-                    )
-                    .await
-                    .unwrap();
+                    within_timeout(std::future::poll_fn(|cx| custody.poll_join_closed(cx)))
+                        .await
+                        .unwrap();
                 }
                 LocalCloseCase::EarlyResultWhileWorkerRuns
                 | LocalCloseCase::TwoCloseObservers
                 | LocalCloseCase::SupervisorAndStatement => {
                     // This existing test-only injection uses the original
                     // real worker/forwarder and original computation activity.
-                    // It does not certify arbitrary FnOnce as finite or joint.
-                    let (input, computation) = {
-                        let mut state = custody.state.lock().unwrap();
-                        (
-                            state.value.take().unwrap(),
-                            state.computation.as_ref().unwrap().retain_alias().unwrap(),
-                        )
-                    };
-                    let input = input.track_computation_exit(&binding, computation).unwrap();
+                    let input = custody.state.lock().unwrap().value.take().unwrap();
+                    let input = input.track_actual_exit(&binding).unwrap();
                     let (release, gate) = std::sync::mpsc::channel();
                     let (entered, entry) = tokio::sync::oneshot::channel();
                     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -1335,7 +1117,6 @@ pub(crate) mod root_action_tests {
                     {
                         let state = custody.state.lock().unwrap();
                         assert!(state.job.is_some());
-                        assert!(state.computation.is_some());
                     }
                     let input_exit = binding.result_activities_exited();
                     tokio::pin!(input_exit);
@@ -1392,19 +1173,15 @@ pub(crate) mod root_action_tests {
                         // Let Statement win the actual forwarder join and
                         // publish Closed. It now proceeds to Exit and
                         // stops polling this CPU, exactly as the governed path.
-                        with_driver(
-                            &control,
-                            &mut driver,
-                            std::future::poll_fn(|cx| {
-                                let original_statement = Waker::from(Arc::new(CountWake {
-                                    count: Arc::clone(&statement_count),
-                                    forward: Some(cx.waker().clone()),
-                                }));
-                                custody.poll_statement_closed(&mut Context::from_waker(
-                                    &original_statement,
-                                ))
-                            }),
-                        )
+                        within_timeout(std::future::poll_fn(|cx| {
+                            let original_statement = Waker::from(Arc::new(CountWake {
+                                count: Arc::clone(&statement_count),
+                                forward: Some(cx.waker().clone()),
+                            }));
+                            custody.poll_statement_closed(&mut Context::from_waker(
+                                &original_statement,
+                            ))
+                        }))
                         .await
                         .unwrap();
                         assert!(matches!(
@@ -1469,13 +1246,9 @@ pub(crate) mod root_action_tests {
                             .as_mut()
                             .poll(&mut Context::from_waker(&consumer_waker));
                         let before_take = consumer.0.load(Ordering::Acquire);
-                        with_driver(
-                            &control,
-                            &mut driver,
-                            std::future::poll_fn(|cx| custody.poll_join_closed(cx)),
-                        )
-                        .await
-                        .unwrap();
+                        within_timeout(std::future::poll_fn(|cx| custody.poll_join_closed(cx)))
+                            .await
+                            .unwrap();
                         if first.is_pending() {
                             assert!(consumer.0.load(Ordering::Acquire) > before_take);
                             assert!(matches!(
@@ -1489,13 +1262,9 @@ pub(crate) mod root_action_tests {
                         }
                     } else {
                         release.send(()).unwrap();
-                        with_driver(
-                            &control,
-                            &mut driver,
-                            std::future::poll_fn(|cx| custody.poll_join_closed(cx)),
-                        )
-                        .await
-                        .unwrap();
+                        within_timeout(std::future::poll_fn(|cx| custody.poll_join_closed(cx)))
+                            .await
+                            .unwrap();
                     }
                     tokio::time::timeout(Duration::from_secs(5), input_exit)
                         .await
@@ -1507,30 +1276,18 @@ pub(crate) mod root_action_tests {
                 }
             }
             assert!(custody.state.lock().unwrap().job.is_none());
-            assert!(custody.state.lock().unwrap().computation.is_none());
             assert!(custody.start(Operation::End(end)).is_err());
             // This is only local compute closure: both real Work owners and
             // the old Root payload remain live. No receipt is forged.
             stage_scope.check().unwrap();
             root_scope.check().unwrap();
-            let original_payload = payload.as_ref().unwrap().retain_alias().unwrap();
-            assert!(original_payload.is_for_scope(&root_scope));
-            // The same configured result owner supplies bytes; the retained
-            // responsibility quantity is not a new resource authorization.
-            binding
-                .window_alias()
-                .check_backing_total(TEST_PAYLOAD_BYTES)
-                .unwrap();
-            drop(original_payload);
-            let next = paid_claim(
-                &handle,
-                &stage,
-                JointLane::Foreground,
-                JointResource::Computations,
-                1,
-                &mut driver,
+            assert!(binding.window_alias().is_for_root_scope(&root_scope));
+            drop(
+                binding
+                    .window_alias()
+                    .track_payload_bytes(TEST_PAYLOAD_BYTES)
+                    .unwrap(),
             );
-            drop(next);
         } else if cancel_before_proof {
             custody.start(Operation::End(end)).unwrap();
             let mut input_exit = Box::pin(binding.result_activities_exited());
@@ -1541,24 +1298,18 @@ pub(crate) mod root_action_tests {
                     .is_pending()
             );
             cancellation.request(QueryCancellationReason::ExecutionCancellationRequested);
-            with_driver(&control, &mut driver, custody.join_closed())
-                .await
-                .unwrap();
+            within_timeout(custody.join_closed()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), input_exit)
                 .await
                 .unwrap();
             assert!(custody.take().is_err());
         } else {
-            with_driver(&control, &mut driver, custody.finish_eof(end))
-                .await
-                .unwrap();
+            within_timeout(custody.finish_eof(end)).await.unwrap();
             assert!(
                 custody.state.lock().unwrap().job.is_none(),
                 "the original forwarder joins before serial reuse"
             );
-            with_driver(&control, &mut driver, custody.finish_statistics())
-                .await
-                .unwrap();
+            within_timeout(custody.finish_statistics()).await.unwrap();
             assert!(custody.state.lock().unwrap().job.is_none());
             let output = custody.take().unwrap();
             assert!(
@@ -1568,17 +1319,13 @@ pub(crate) mod root_action_tests {
                     .is_empty()
             );
             custody.finish_computation_after_handoff().unwrap();
-            with_driver(&control, &mut driver, custody.join_closed())
-                .await
-                .unwrap();
+            within_timeout(custody.join_closed()).await.unwrap();
         }
         drop(custody);
         drop(binding);
-        drop(payload);
         stage.complete();
         work.owner.complete();
         work.business.release();
-        drive(&mut driver);
         cpu_owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

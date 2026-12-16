@@ -20,7 +20,6 @@
 
 use super::*;
 use crate::control_runtime::establish_route::EstablishRouteError;
-use crate::control_runtime::participation_io::PARTICIPATION_IO_CALLBACKS;
 use novarocks_control_runtime::{
     obligation::{ReservationObligation, WorkObligation, WorkRetirementObserver},
     transaction::ScopeHandle,
@@ -92,11 +91,9 @@ fn header_storage() -> StorageNeed {
 }
 
 #[test]
-fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repeated_retirement() {
-    // Participation policy contributes two Control positions, the two actual Root R
-    // positions contribute two more, and M/R have their independent positions.
-    // Every position occupied by this fixture has its own actual payment.
-    let control_positions = 4 + PARTICIPATION_IO_CALLBACKS;
+fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirement() {
+    // Hold an independent base position throughout the original partial route.
+    let control_positions = 1;
     let occupier_need = StorageNeed {
         inputs: control_positions,
         batches: control_positions,
@@ -136,6 +133,7 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
     let all_control_positions_occupied =
         f.f.runtime.snapshot(participation_actor()).unwrap().inputs == control_positions;
     backlog.exit();
+    crate::control_runtime::establish_route::REFUSE_NEXT_ROUTE_INPUT.set(true);
     let RouteStarted {
         input,
         mut handle,
@@ -143,10 +141,10 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
         drops,
         refusal,
     } = f.start_route(op(11), 10, None);
-    let input_capacity_refusal = matches!(
+    let input_refusal = matches!(
         refusal,
         Some(ControlRequestError::Route(EstablishRouteError::ActorTurn(
-            ActorTurnError::InputCapacity
+            ActorTurnError::ActorFailed
         )))
     );
     // Root holds both the newly admitted R report and its actual route-leg
@@ -202,12 +200,6 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
     let partial_report_retired = scope.snapshot().unwrap().storage == baseline.storage + 1;
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
-    let dimensions = [
-        Dimension::PreparingTasks,
-        Dimension::PreparingBytes,
-        Dimension::Requests,
-    ];
-    let quota_after_first = dimensions.map(|dimension| f.f.ledger.used(dimension.id()));
     let (second, removed_address_refused) = if first {
         // A true first retirement removed this exact directory entry. The
         // retained original Arc still observes its own completed retirement;
@@ -227,8 +219,7 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
             false,
         )
     };
-    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first
-        && dimensions.map(|dimension| f.f.ledger.used(dimension.id())) == quota_after_first;
+    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first;
     assert!(
         f.f.ledger
             .reap_observed_header(&backlog.retirement)
@@ -245,7 +236,7 @@ fn a_paid_full_participation_input_returns_its_partial_report_and_survives_repea
     f.finish_model_refusal();
 
     assert!(all_control_positions_occupied);
-    assert!(input_capacity_refusal);
+    assert!(input_refusal);
     assert!(partial_has_report);
     assert_eq!(timer_count, 1);
     assert!(cancelled_original);
@@ -288,12 +279,6 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
             .unwrap();
     let independent_backlog_still_held = !backlog.retirement.is_retired();
     let after_first = scope.snapshot().unwrap();
-    let dimensions = [
-        Dimension::PreparingTasks,
-        Dimension::PreparingBytes,
-        Dimension::Requests,
-    ];
-    let quota_after_first = dimensions.map(|dimension| f.f.ledger.used(dimension.id()));
     let (second, removed_address_refused) = if first {
         // A true first retirement removed this exact directory entry. The
         // retained original Arc still observes its own completed retirement;
@@ -313,8 +298,7 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
             false,
         )
     };
-    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first
-        && dimensions.map(|dimension| f.f.ledger.used(dimension.id())) == quota_after_first;
+    let repeated_observation_kept_inventory = scope.snapshot().unwrap() == after_first;
     let exact_refund = route.participation_retired();
     let root_return_still_filled =
         f.f.runtime

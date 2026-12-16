@@ -763,9 +763,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
-    use std::os::unix::process::CommandExt;
-
+fn both_roles_respect_deployment_fd_limits_below_the_old_thresholds() {
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
     pair.release_all();
@@ -777,39 +775,53 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
     );
     // SAFETY: the successful call initialized both members.
     let parent_limits = unsafe { parent_limits.assume_init() };
-    for (config, threshold) in [
-        (pair.be_config.path(), 1024_u64),
-        (pair.fe_config.path(), 2048_u64),
+    for (role, config, threshold) in [
+        ("worker", pair.be_config.path(), 1024_u64),
+        ("coordinator", pair.fe_config.path(), 2048_u64),
     ] {
-        let child_limits = libc::rlimit {
-            rlim_cur: (threshold - 1).min(parent_limits.rlim_cur),
-            rlim_max: parent_limits.rlim_max,
+        let soft = (threshold - 1)
+            .min(parent_limits.rlim_cur)
+            .min(parent_limits.rlim_max - 1);
+        let mut command = ManagedCommand::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"ulimit -S -n "$1" || exit 1
+shift
+exec "$@""#,
+                "fd-test",
+            ])
+            .arg(soft.to_string())
+            .arg(env!("CARGO_BIN_EXE_novarocks"))
+            .args(["run", "--etc-dir"])
+            .arg(config)
+            .env("NO_PROXY", "127.0.0.1,localhost");
+        let mut child = ManagedProcess::spawn(
+            format!("limited {role}"),
+            command,
+            ReadyMarker::StdoutContains(format!("{READY} role={role} ")),
+            PROCESS_READY_TIMEOUT,
+            config.with_extension(format!("{role}.process.log")),
+        )
+        .unwrap();
+        child.interrupt_and_wait(Duration::from_secs(10)).unwrap();
+        let log = std::fs::read_to_string(pair.runtime.path().join("logs/server.log")).unwrap();
+        let observed = log
+            .lines()
+            .rev()
+            .find(|line| line.contains("Process file descriptor limits"))
+            .expect("process limits");
+        let hard = if parent_limits.rlim_max == libc::RLIM_INFINITY {
+            u64::MAX
+        } else {
+            parent_limits.rlim_max
         };
-        let mut command = Command::new(env!("CARGO_BIN_EXE_novarocks"));
-        command.args(["run", "--etc-dir"]).arg(config);
-        // SAFETY: the child-only callback performs a single async-signal-safe
-        // syscall. It neither allocates nor reads process-shared locks/state.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::setrlimit(libc::RLIMIT_NOFILE, &child_limits) == 0 {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::last_os_error())
-                }
-            });
-        }
-        let output = command
-            .output()
-            .expect("run child with a deliberately short FD baseline");
-        assert!(!output.status.success());
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(
-            diagnostic.contains("RPC file descriptor baseline"),
-            "{diagnostic}"
+            observed.contains(&format!("soft={soft} "))
+                && observed.contains(&format!("hard={hard} ")),
+            "{observed}"
         );
-        assert!(!String::from_utf8_lossy(&output.stdout).contains(READY));
-        assert!(!pair.runtime.path().join("logs").exists());
-        assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
+        child.release_diagnostics().unwrap();
         for port in [
             pair.fe_http_port,
             pair.be_grpc_port,

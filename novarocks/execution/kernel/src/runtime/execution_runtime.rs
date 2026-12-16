@@ -249,11 +249,9 @@ impl ExecutionRuntime {
             config.driver_threads,
             Some(memory.create_service_observation()),
         ));
-        let peer_calls = usize::try_from(
-            novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                .transport_exchange_inflight_per_peer,
-        )
-        .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
+        // Scheduler concurrency per actual peer, independent of the control stream partition.
+        const EXCHANGE_IN_FLIGHT_PER_PEER: usize = 32;
+        let peer_calls = EXCHANGE_IN_FLIGHT_PER_PEER;
         let exchange_scheduler_observation = memory.create_service_observation();
         let exchange_unit_scheduler = exchange_scheduler_observation
             .run(|| {

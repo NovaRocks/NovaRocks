@@ -59,6 +59,7 @@ pub trait BoundedRootReadPort: Send + Sync + 'static {
 pub struct RetainedRootReply {
     response: RootReadResponse,
     physical_guard: ResultWindowAlias,
+    _data: novarocks_workload_control::ResultReplayBytes,
 }
 impl RetainedRootReply {
     pub fn try_new(
@@ -88,14 +89,20 @@ impl RetainedRootReply {
         let checked = if !valid_class || response.validate().is_err() || !covers_visible_body {
             Err(WorkError::Conflict)
         } else {
-            physical_guard.check_backing_total(simultaneously_live_backing_bytes)
+            physical_guard
+                .replay_usage()
+                .track(simultaneously_live_backing_bytes)
         };
-        if let Err(error) = checked {
-            drop(response);
-            drop(physical_guard);
-            return Err(error);
-        }
+        let data = match checked {
+            Ok(data) => data,
+            Err(error) => {
+                drop(response);
+                drop(physical_guard);
+                return Err(error);
+            }
+        };
         Ok(Self {
+            _data: data,
             response,
             physical_guard,
         })

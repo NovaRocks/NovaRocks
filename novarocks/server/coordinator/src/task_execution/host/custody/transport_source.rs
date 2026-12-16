@@ -24,7 +24,6 @@ use super::{
 };
 use crate::{
     control_runtime::{actor::CoordinatorActor, transport_withdrawal::AttemptEffectEnvelope},
-    rpc::apply_send_owner::RegistrationFailure,
     task_execution::host::{RetirementScan, transport::SendReportReturn},
 };
 use novarocks_control_runtime::actor_turn::{ActorHostTurn, ActorRegistration, ActorRuntime};
@@ -65,7 +64,6 @@ pub(crate) enum TransportSourceEvent {
         dead_code,
         reason = "The original failure owner retains the typed attachment refusal."
     )]
-    RejectedAttachment(RegistrationFailure),
     #[allow(
         dead_code,
         reason = "The original failure owner retains the unresolved result and its exit custody."
@@ -250,9 +248,6 @@ impl Row {
                 return Advanced(Some(Event::RefusedResult(result)));
             }
             Ok(None) => {}
-        }
-        if let Some(refused) = self.retirement.take_rejected_attachment() {
-            return Advanced(Some(Event::RejectedAttachment(refused)));
         }
         match self.retirement.poll_step(executor, cx) {
             Poll::Pending => RowStep::Pending,
