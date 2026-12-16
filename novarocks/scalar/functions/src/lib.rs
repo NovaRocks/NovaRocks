@@ -1713,9 +1713,15 @@ impl EngineFunctionCatalogBuilder {
         Ok(())
     }
 
-    pub fn register(&mut self, definition: FunctionDefinition) -> Result<(), FunctionCatalogError> {
+    pub fn register(
+        &mut self,
+        mut definition: FunctionDefinition,
+    ) -> Result<(), FunctionCatalogError> {
         let key = self.registration_key(&definition)?;
-        if let Some(binding) = &definition.binding {
+        if let Some(binding) = &mut definition.binding {
+            if let Some(attachment) = &mut binding.pure {
+                attachment.reset_installation();
+            }
             self.identities
                 .insert(binding.declaration.function_id().clone());
         }

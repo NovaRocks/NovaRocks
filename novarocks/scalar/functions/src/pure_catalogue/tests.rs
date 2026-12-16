@@ -272,10 +272,11 @@ impl FunctionEffectOwner for Owner {
         Ok(self.frozen(input.selected))
     }
 }
-impl PureScalarImplementation for Owner {
+impl ScalarRegistration for Owner {
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        _: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
@@ -451,17 +452,13 @@ fn higher_options() -> PureCallPreparation {
 }
 fn definition(owner: Arc<Owner>, mixed: bool) -> Result<FunctionDefinition, PureCatalogError> {
     if mixed {
-        FunctionDefinition::try_new_pure_scalar_higher_order(
+        FunctionDefinition::attach_scalar_higher_order(
             "catalogue_fixture",
             FunctionVisibility::Public,
             owner,
         )
     } else {
-        FunctionDefinition::try_new_pure_scalar(
-            "catalogue_fixture",
-            FunctionVisibility::Public,
-            owner,
-        )
+        FunctionDefinition::attach_scalar("catalogue_fixture", FunctionVisibility::Public, owner)
     }
 }
 // Independent installation inventory for this test's real CPU owners. It is

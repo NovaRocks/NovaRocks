@@ -664,14 +664,6 @@ impl<F> CheckedPureRoute<F> {
 /// Bind the actual checked owner method to the typed preparation entry.
 #[macro_export]
 macro_rules! register_checked_pure_preparation {
-    (scalar, $version:literal) => {
-        fn checked_scalar_preparation(
-            &self,
-            _overload: &$crate::FunctionOverloadId,
-        ) -> Option<$crate::CheckedPureRoute<$crate::CheckedScalarPreparation<Self>>> {
-            Some($crate::CheckedPureRoute::new($version, Self::prepare_scalar_checked))
-        }
-    };
     (invocation_scalar, $version:literal) => {
         fn checked_invocation_scalar_preparation(
             &self,
@@ -999,6 +991,12 @@ pub(crate) struct PureFunctionAttachment {
     checked_seal: bool,
 }
 impl PureFunctionAttachment {
+    /// A definition may have come from an installed catalogue. Only the new
+    /// builder's checked seal can authorize dispatch through those entries.
+    pub(super) fn reset_installation(&mut self) {
+        self.checked_seal = false;
+    }
+
     fn checked_entry(&self, index: usize) -> Option<&CheckedPureInstallation> {
         self.checked_seal.then(|| &self.checked_entries[index])
     }
@@ -1253,40 +1251,27 @@ macro_rules! forward_preparation {
         }
     };
 }
-impl<O: PureFunctionMetadataOwner + PureScalarImplementation> PureScalarImplementation
-    for RegisteredOwner<O>
-{
+impl<O: PureFunctionMetadataOwner + ScalarRegistration> ScalarRegistration for RegisteredOwner<O> {
     fn may_raise_invocation_data(&self, overload: &FunctionOverloadId) -> bool {
         self.owner.may_raise_invocation_data(overload)
     }
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        checked: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        self.owner.prepare_scalar(input, contract, control)
-    }
-    fn prepare_scalar_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
-        checked
-            .require_registered(self.declaration.as_ref(), input)
-            .map_err(|_| {
-                crate::CheckedOwnerFailure::Original(crate::kernel_control::invalid(
-                    "scalar preparation borrows a different registered checked owner",
-                ))
-            })?;
-        let prepare = self
-            .owner
-            .checked_scalar_preparation(&input.selected.overload)
-            .map(|route| route.prepare)
-            .unwrap_or(O::prepare_scalar_checked);
-        prepare(self.owner.as_ref(), input, checked, contract, control)
+        if let Some(checked) = checked {
+            checked
+                .require_registered(self.declaration.as_ref(), input)
+                .map_err(|_| {
+                    crate::kernel_control::invalid(
+                        "scalar preparation borrows a different registered checked owner",
+                    )
+                })?;
+        }
+        self.owner.prepare_scalar(input, checked, contract, control)
     }
 }
 forward_preparation!(
@@ -1549,21 +1534,20 @@ fn wrong_options() -> FunctionSpecializationFailure {
     )
 }
 
-impl<O: PureFunctionMetadataOwner + PureScalarImplementation> InstalledPureOwner
-    for ScalarOwner<O>
-{
+impl<O: PureFunctionMetadataOwner + ScalarRegistration> InstalledPureOwner for ScalarOwner<O> {
     fn checked_installation(
         &self,
         implementation: &PureImplementationDeclaration,
     ) -> Option<CheckedInstallationProfile> {
-        self.0.checked_installation(
-            &implementation.overload,
-            PureKernelAbi::ScalarV1,
-            self.0
+        self.0.owner.checked_effect_refinement()?;
+        Some(CheckedInstallationProfile {
+            implementation: implementation.clone(),
+            support_version: self
+                .0
                 .owner
-                .checked_scalar_preparation(&implementation.overload),
-            None,
-        )
+                .scalar_support_version(&implementation.overload)?,
+            state_format: None,
+        })
     }
 
     fn overload_profile(
@@ -1799,7 +1783,7 @@ impl<O: PureFunctionMetadataOwner + PureHigherOrderImplementation> InstalledPure
         })
     }
 }
-impl<O: PureFunctionMetadataOwner + PureScalarImplementation + PureHigherOrderImplementation>
+impl<O: PureFunctionMetadataOwner + ScalarRegistration + PureHigherOrderImplementation>
     InstalledPureOwner for ScalarHigherOrderOwner<O>
 {
     fn checked_installation(
@@ -2538,12 +2522,32 @@ macro_rules! ordinary_registration {
         }
     };
 }
-ordinary_registration!(
-    try_new_pure_scalar,
-    PureScalarImplementation,
-    ScalarOwner,
-    ScalarV1
-);
+impl FunctionDefinition {
+    pub(crate) fn registered_scalar(
+        name: impl AsRef<str>,
+        visibility: FunctionVisibility,
+        owner: Arc<crate::authoring::registration::AuthoredScalar>,
+    ) -> Result<Self, PureCatalogError> {
+        Self::attach_scalar(name, visibility, owner)
+    }
+
+    fn attach_scalar<O: PureFunctionMetadataOwner + ScalarRegistration + 'static>(
+        name: impl AsRef<str>,
+        visibility: FunctionVisibility,
+        owner: Arc<O>,
+    ) -> Result<Self, PureCatalogError> {
+        let (registered, implementations) = register_owner(owner, &[PureKernelAbi::ScalarV1])?;
+        attach_definition(
+            name,
+            visibility,
+            registered.clone(),
+            implementations,
+            Arc::new(ScalarOwner(registered)),
+            None,
+            &[],
+        )
+    }
+}
 ordinary_registration!(
     try_new_pure_invocation_scalar,
     PureInvocationScalarImplementation,
@@ -2598,11 +2602,16 @@ impl FunctionDefinition {
         attachment.declared_only.contains(overload)
     }
 
-    pub fn try_new_pure_scalar_higher_order<
-        O: PureFunctionMetadataOwner
-            + PureScalarImplementation
-            + PureHigherOrderImplementation
-            + 'static,
+    pub(crate) fn registered_scalar_higher_order(
+        name: impl AsRef<str>,
+        visibility: FunctionVisibility,
+        owner: Arc<crate::authoring::registration::AuthoredScalar>,
+    ) -> Result<Self, PureCatalogError> {
+        Self::attach_scalar_higher_order(name, visibility, owner)
+    }
+
+    fn attach_scalar_higher_order<
+        O: PureFunctionMetadataOwner + ScalarRegistration + PureHigherOrderImplementation + 'static,
     >(
         name: impl AsRef<str>,
         visibility: FunctionVisibility,

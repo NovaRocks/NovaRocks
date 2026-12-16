@@ -2184,3 +2184,58 @@ fn mv_sum_finish_declares_invocation_data_and_does_not_publish_a_prefix() {
         }
     }
 }
+
+#[test]
+fn resealing_mv_definitions_with_raw_records_does_not_retain_checked_dependencies() {
+    use novarocks_functions::testkit::{CallBinding, CallCase};
+    let checked = sealed();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in checked.metadata().definitions() {
+        builder.register(definition.clone()).unwrap();
+    }
+    let raw = builder
+        .seal_pure(
+            checked
+                .metadata()
+                .checked_pure_installations()
+                .map(|entry| entry.identity().clone()),
+        )
+        .unwrap();
+    let arguments = [
+        value(DataType::FixedSizeBinary(32), false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        value(DataType::Decimal128(38, 2), true),
+    ];
+    let id = FunctionId::try_new(MvNumericKernel::SumFinalize.function_id()).unwrap();
+    let case = |catalog| {
+        CallCase::scalar(
+            "__mv_sum_finish",
+            catalog,
+            CallBinding::Trusted(&id),
+            &arguments,
+        )
+    };
+    let original = case(&checked);
+    let selected = original.bind(&Control).unwrap();
+    original.prepare_fresh(&selected, &Control).unwrap();
+    let repeated = case(&raw);
+    let selected_again = repeated.bind(&Control).unwrap();
+    assert_eq!(selected.selected, selected_again.selected);
+    assert!(
+        raw.installed_overload_observed(
+            &id,
+            FunctionKind::Scalar,
+            &selected.selected.overload,
+            &Control
+        )
+        .unwrap()
+        .checked_installation()
+        .is_none()
+    );
+    assert!(matches!(
+        repeated.prepare_fresh(&selected_again, &Control),
+        Err(FunctionSpecializationFailure::MissingPureImplementation(key)) if key == selected.selected.overload
+    ));
+    original.prepare_fresh(&selected, &Control).unwrap();
+}

@@ -544,10 +544,11 @@ fn specialization_uses_one_exact_owner_and_preserves_checked_signature_backing()
             })
         }
     }
-    impl PureScalarImplementation for Owner {
+    impl ScalarRegistration for Owner {
         fn prepare_scalar(
             &self,
             _: CallEffectInput<'_>,
+            _: Option<&crate::CheckedCallEffectInput<'_>>,
             contract: Arc<ScalarCallContract>,
             _: &dyn PureCompileControl,
         ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {

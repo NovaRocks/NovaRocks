@@ -210,52 +210,28 @@ pub trait PreparedScalarKernel: Send + Sync + fmt::Debug {
     }
 }
 
-pub type CheckedScalarPreparation<O> = for<'a, 'b> fn(
-    &O,
-    CallEffectInput<'a>,
-    &crate::CheckedCallEffectInput<'b>,
-    Arc<ScalarCallContract>,
-    &dyn PureCompileControl,
-) -> Result<
-    Arc<dyn PreparedScalarKernel>,
-    crate::CheckedOwnerFailure<KernelFailure>,
->;
-
 /// One exact immutable owner supplies binding validation, effect refinement
 /// and pure preparation. Invalid constant row data remains a delayed recipe;
 /// cancellation, resource and internal failures are immediate outer failures.
-pub trait PureScalarImplementation:
+pub(crate) trait ScalarRegistration:
     FunctionBindingResolver + FunctionEffectOwner<Error = FunctionBindingError>
 {
     fn may_raise_invocation_data(&self, _overload: &crate::FunctionOverloadId) -> bool {
         false
     }
+    fn scalar_support_version(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<&'static str> {
+        None
+    }
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        checked: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>;
-    /// Registered production entry point for this exact overload.
-    fn checked_scalar_preparation(
-        &self,
-        _overload: &crate::FunctionOverloadId,
-    ) -> Option<crate::CheckedPureRoute<CheckedScalarPreparation<Self>>>
-    where
-        Self: Sized,
-    {
-        None
-    }
-
-    fn prepare_scalar_checked(
-        &self,
-        _input: CallEffectInput<'_>,
-        _checked: &crate::CheckedCallEffectInput<'_>,
-        _contract: Arc<ScalarCallContract>,
-        _control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
-        Err(crate::CheckedOwnerFailure::UnconvertedOwner)
-    }
 }
 
 /// One exact-owner preparation and complete use effects. The temporary
@@ -280,7 +256,7 @@ impl ScalarSpecialization {
 /// FE's fresh exact-owner entry. Supplied child effects must already include
 /// every required child/domain; a function's own no-error fact cannot erase
 /// an argument's failure, state or observable effect.
-pub fn specialize_scalar<O: PureScalarImplementation + ?Sized>(
+pub(crate) fn specialize_scalar<O: ScalarRegistration + ?Sized>(
     owner: &O,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
@@ -293,7 +269,7 @@ pub fn specialize_scalar<O: PureScalarImplementation + ?Sized>(
 /// BE's frozen exact-owner entry. Refine once, compare every frozen fact,
 /// compose children in this use's scope, and prepare through that same owner.
 /// Inaccurate facts or scopes fail before invoking the implementation prepare.
-pub fn specialize_frozen_scalar<O: PureScalarImplementation + ?Sized>(
+pub(crate) fn specialize_frozen_scalar<O: ScalarRegistration + ?Sized>(
     owner: &O,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
@@ -304,7 +280,7 @@ pub fn specialize_frozen_scalar<O: PureScalarImplementation + ?Sized>(
     specialize_scalar_once(owner, input, selected, Some(frozen), arguments, control)
 }
 
-fn specialize_scalar_once<O: PureScalarImplementation + ?Sized>(
+fn specialize_scalar_once<O: ScalarRegistration + ?Sized>(
     owner: &O,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
@@ -322,7 +298,7 @@ fn specialize_scalar_once<O: PureScalarImplementation + ?Sized>(
     };
     finish_scalar_specialization(input, selected, receipt, effects, control, |contract| {
         owner
-            .prepare_scalar(input, contract, control)
+            .prepare_scalar(input, None, contract, control)
             .map_err(FunctionSpecializationFailure::from)
     })
 }
@@ -360,7 +336,7 @@ impl From<FunctionSpecializationFailure>
     }
 }
 
-pub(crate) fn specialize_scalar_checked<O: PureScalarImplementation + ?Sized>(
+pub(crate) fn specialize_scalar_checked<O: ScalarRegistration + ?Sized>(
     owner: &O,
     checked: &crate::CheckedCallEffectInput<'_>,
     input: CallEffectInput<'_>,
@@ -369,19 +345,9 @@ pub(crate) fn specialize_scalar_checked<O: PureScalarImplementation + ?Sized>(
     arguments: ScopedExpressionEffects,
     control: &dyn PureCompileControl,
 ) -> Result<ScalarSpecialization, crate::CheckedOwnerFailure<FunctionSpecializationFailure>> {
-    // Same original specialization entry, and ONE original refinement parser.
-    control
-        .checkpoint(CompilePhase::FunctionSpecialization, 0)
-        .map_err(FunctionSpecializationFailure::Control)?;
-    let owner_adapter = crate::specialization::CheckedEffectAdapter { owner, checked };
-    let receipt = match frozen {
-        Some(frozen) => crate::validate_frozen_call_effects(&owner_adapter, input, frozen, control),
-        None => crate::refine_call_effects(&owner_adapter, input, control),
-    }
-    .map_err(crate::specialization::checked_refinement_failure)?;
-    let effects = receipt
-        .compose_for_use(input, arguments)
-        .map_err(FunctionSpecializationFailure::Effects)?;
+    let (receipt, effects) = crate::specialization::refine_once_checked(
+        owner, checked, input, frozen, arguments, control,
+    )?;
     let effects = if owner.may_raise_invocation_data(&selected.overload) {
         effects.with_invocation_data_capability()
     } else {
@@ -389,15 +355,9 @@ pub(crate) fn specialize_scalar_checked<O: PureScalarImplementation + ?Sized>(
     };
     finish_scalar_specialization(input, selected, receipt, effects, control, |contract| {
         owner
-            .prepare_scalar_checked(input, checked, contract, control)
-            .map_err(|error| match error {
-                crate::CheckedOwnerFailure::Original(error) => {
-                    crate::CheckedOwnerFailure::Original(FunctionSpecializationFailure::from(error))
-                }
-                crate::CheckedOwnerFailure::UnconvertedOwner => {
-                    crate::CheckedOwnerFailure::UnconvertedOwner
-                }
-            })
+            .prepare_scalar(input, Some(checked), contract, control)
+            .map_err(FunctionSpecializationFailure::from)
+            .map_err(crate::CheckedOwnerFailure::Original)
     })
 }
 

@@ -40,14 +40,14 @@ use crate::overload_selection::{
 };
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, CheckedPureRoute,
-    CheckedScalarPreparation, FunctionArgument, FunctionArgumentType,
-    FunctionBindingCreationFailure, FunctionBindingDeclaration, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingResolver, FunctionBindingResolverOwner,
-    FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
-    FunctionEffectOwnerError, FunctionId, FunctionIntrinsicRowError, FunctionKind,
-    FunctionOverloadDeclaration, FunctionOverloadId, FunctionResultType, FunctionVisibility,
-    KernelFailure, PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
-    PureKernelAbi, PureScalarImplementation, ScalarCallContract,
+    FunctionArgument, FunctionArgumentType, FunctionBindingCreationFailure,
+    FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
+    FunctionBindingResolver, FunctionBindingResolverOwner, FunctionBindingSelection,
+    FunctionCatalogError, FunctionDefinition, FunctionEffectOwner, FunctionEffectOwnerError,
+    FunctionId, FunctionIntrinsicRowError, FunctionKind, FunctionOverloadDeclaration,
+    FunctionOverloadId, FunctionResultType, FunctionVisibility, KernelFailure,
+    PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration, PureKernelAbi,
+    ScalarCallContract, ScalarRegistration,
 };
 use crate::{
     CheckedHigherOrderPreparation, HigherOrderBindingShape, HigherOrderCallContract,
@@ -235,9 +235,9 @@ impl MergedPart {
         let visibility = self.facts.visibility;
         let author = Arc::new(self.into_author()?);
         if author.lambda.is_some() {
-            FunctionDefinition::try_new_pure_scalar_higher_order(name, visibility, author)
+            FunctionDefinition::registered_scalar_higher_order(name, visibility, author)
         } else {
-            FunctionDefinition::try_new_pure_scalar(name, visibility, author)
+            FunctionDefinition::registered_scalar(name, visibility, author)
         }
         .map_err(|error| catalogue_error("authored scalar implementation", error))
     }
@@ -370,7 +370,7 @@ impl AuthoredScalar {
         registry.register("fixture", part).unwrap();
         let mut owner = registry.parts.remove(name).unwrap().into_author().unwrap();
         owner.refuse_preparation = refuse_preparation;
-        FunctionDefinition::try_new_pure_scalar(name, visibility, Arc::new(owner)).unwrap()
+        FunctionDefinition::registered_scalar(name, visibility, Arc::new(owner)).unwrap()
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
@@ -1149,49 +1149,31 @@ impl FunctionEffectOwner for AuthoredScalar {
     }
 }
 
-impl PureScalarImplementation for AuthoredScalar {
+impl ScalarRegistration for AuthoredScalar {
     fn may_raise_invocation_data(&self, key: &FunctionOverloadId) -> bool {
         self.overloads
             .iter()
             .any(|o| &o.identity == key && o.definition.may_raise_invocation_data)
     }
 
-    fn checked_scalar_preparation(
-        &self,
-        overload: &FunctionOverloadId,
-    ) -> Option<CheckedPureRoute<CheckedScalarPreparation<Self>>> {
-        let authored = self
-            .overloads
+    fn scalar_support_version(&self, overload: &FunctionOverloadId) -> Option<&'static str> {
+        self.overloads
             .iter()
-            .find(|entry| &entry.identity == overload)?;
-        Some(CheckedPureRoute::new(
-            authored.definition.support_version,
-            Self::prepare_scalar_checked,
-        ))
+            .find(|entry| &entry.identity == overload)
+            .map(|entry| entry.definition.support_version)
     }
 
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        checked: Option<&CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        self.prepare_with(None, input, contract, control, || {
-            self.validate_selected(input.selected, input.request, control)
+        self.prepare_with(checked, input, contract, control, || match checked {
+            Some(checked) => checked.require_binding_author(self, input),
+            None => self.validate_selected(input.selected, input.request, control),
         })
-    }
-
-    fn prepare_scalar_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &CheckedCallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_with(Some(checked), input, contract, control, || {
-            checked.require_binding_author(self, input)
-        })
-        .map_err(CheckedOwnerFailure::Original)
     }
 }
 
