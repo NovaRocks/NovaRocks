@@ -482,3 +482,6 @@ mod root_unknown_test;
 
 #[cfg(novarocks_dev_controls)]
 mod join_build_test_control;
+
+#[cfg(test)]
+mod test_catalogue;

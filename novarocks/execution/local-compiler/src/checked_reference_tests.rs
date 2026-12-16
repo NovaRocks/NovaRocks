@@ -107,7 +107,7 @@ fn integer_pool() -> ConstantPool {
     pool(Arc::new(Int64Array::from(vec![9, 42, -7])))
 }
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 
 trait UnitFixture {

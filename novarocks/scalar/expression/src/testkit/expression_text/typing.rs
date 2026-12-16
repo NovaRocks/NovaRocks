@@ -1362,6 +1362,7 @@ fn construct_name(expr: &ast::Expr) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_catalogue::{Temporal, installed};
     use crate::testkit::{HarnessControl, constant_policy};
     use novarocks_scalar_types::{
         CompilePhase, DecimalOverflowPolicy, SemanticParameters, TemporalPrecision, TemporalType,
@@ -1369,8 +1370,7 @@ mod tests {
 
     #[test]
     fn temporal_text_literals_emit_a_typed_constant_before_call_authorship() {
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = installed(&[&Temporal]);
         let parameters = SemanticParameters::default();
         let context = TextContext {
             functions: &functions,

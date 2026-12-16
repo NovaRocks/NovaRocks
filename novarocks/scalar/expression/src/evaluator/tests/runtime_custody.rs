@@ -17,6 +17,7 @@
 
 //! Observe private call instances independently of execution's funding implementation.
 use super::super::scalar_invocation::CallInstance;
+use crate::test_catalogue::{Json, Numeric, installed};
 use crate::testkit::{
     ClaimAuthor, HarnessControl as Control, PassThroughCallHost, add_call, compile_fixture_unit,
     declare_call_controls, finish_unit, fixture_scope,
@@ -33,7 +34,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootScope, ValueId,
@@ -164,7 +165,7 @@ impl ScalarCallHost for RejectScalarHost {
 
 #[test]
 fn runtime_scalar_memory_required_helper_missing_binding_fails_root_without_scalar_call() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Numeric]);
     let (port, schema) = nullable_port(&[
         ("local_1_0", DataType::Int64),
         ("local_1_1", DataType::Int32),
@@ -232,7 +233,7 @@ fn runtime_scalar_memory_required_helper_missing_binding_fails_root_without_scal
 
 #[test]
 fn runtime_json_parse_empty_demand_constructs_no_call_instance() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Json]);
     let (port, schema) = nullable_port(&[("v", DataType::Utf8)]);
     let mut builder = unit_draft();
     let value = input(&mut builder, &port.values[0]);
@@ -276,7 +277,7 @@ fn runtime_json_parse_empty_demand_constructs_no_call_instance() {
 
 #[test]
 fn runtime_json_parse_ordered_filter_suppresses_unused_call_before_instance_creation() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Json]);
     let (port, schema) = nullable_port(&[("flag", DataType::Boolean), ("v", DataType::Utf8)]);
     let mut builder = unit_draft();
     let flag = input(&mut builder, &port.values[0]);

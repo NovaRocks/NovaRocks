@@ -35,58 +35,13 @@ mod cast_float_date_oracle_tests;
 mod cast_binary_text_oracle_tests;
 
 #[cfg(test)]
-mod sql_test_source;
-
-#[cfg(test)]
-mod f3_json_object_sql_boundary_tests;
-
-#[cfg(test)]
-mod f3_concat_trim_sql_boundary_tests;
-
-#[cfg(test)]
 mod cast_decimal_float_oracle_tests;
-
-#[cfg(test)]
-mod numeric_unary_owned_transaction_tests;
 
 #[cfg(test)]
 mod cast_decimal_float32_oracle_tests;
 
 #[cfg(test)]
-mod numeric_unary_writer_dml_source_tests;
-
-#[cfg(test)]
-mod numeric_unary_state_union_sql_source_tests;
-
-#[cfg(test)]
-mod numeric_unary_exact_state_union_baseline_tests;
-
-#[cfg(test)]
-mod numeric_unary_state_author_tests;
-
-#[cfg(test)]
-mod numeric_unary_writer_source_author_tests;
-
-#[cfg(test)]
-mod numeric_unary_own_constant_state_tests;
-
-#[cfg(test)]
-mod numeric_unary_state_compile_control_tests;
-
-#[cfg(test)]
-mod numeric_unary_ordered_sql_source_tests;
-
-#[cfg(test)]
-mod numeric_unary_typed_ordered_tests;
-
-#[cfg(test)]
-mod sql_published_source_observation_tests;
-
-#[cfg(test)]
 mod sql_dependency_context_tests;
-
-#[cfg(test)]
-mod sql_scalar_presence_candidate_tests;
 
 #[cfg(test)]
 mod sql_dependency_artifact_storage_tests;
@@ -104,91 +59,16 @@ mod sql_dependency_constant_host_abort_tests;
 mod cast_text_time_oracle_tests;
 
 #[cfg(test)]
-mod ndv_filter_actual_sql_source_tests;
-
-#[cfg(test)]
 mod cast_calendar_time_oracle_tests;
-
-#[cfg(test)]
-mod filter_conjunction_actual_sql_compiler_tests;
-
-#[cfg(test)]
-mod filter_conjunction_frame_tests;
-
-#[cfg(test)]
-mod approx_percentile_actual_sql_source_tests;
-
-#[cfg(test)]
-mod between_actual_sql_compiler_tests;
-
-#[cfg(test)]
-mod inlist_required_actual_sql_tests;
-
-#[cfg(test)]
-mod inlist_signed_actual_after_tests;
-
-#[cfg(test)]
-mod scan_ordered_required_actual_tests;
-
-#[cfg(test)]
-mod like_required_actual_sql_tests;
-
-#[cfg(test)]
-mod map_agg_actual_sql_source_tests;
-
-#[cfg(test)]
-mod like_shared_actual_after_tests;
-
-#[cfg(test)]
-mod by_window_required_actual_sql_tests;
 
 #[cfg(test)]
 mod cast_float64_decimal128_oracle_tests;
 
 #[cfg(test)]
-mod join_probe_filter_actual_sql_tests;
-
-#[cfg(test)]
-mod array_struct_subfield_actual_sql_source_tests;
-
-#[cfg(test)]
 mod float_arithmetic_required_oracle_tests;
 
 #[cfg(test)]
-mod float_arithmetic_statistics_actual_sql_tests;
-
-#[cfg(test)]
 mod float_arithmetic_conversion_author_tests;
-
-#[cfg(test)]
-mod grouping_sets_actual_sql_placement_tests;
-
-#[cfg(test)]
-mod e08s1_owned_lifecycle_tests;
-
-#[cfg(test)]
-mod late_call_sql_source_tests;
-
-#[cfg(test)]
-mod environment_sql_source_tests;
-
-#[cfg(test)]
-mod e08s1_environment_tests;
-
-#[cfg(test)]
-mod string_batch_sql_source_tests;
-
-#[cfg(test)]
-mod e08s1_string_batch_static_tests;
-
-#[cfg(test)]
-mod split_part_actual_sql_source_tests;
-
-#[cfg(test)]
-mod approx_top_k_actual_sql_source_tests;
-
-#[cfg(test)]
-mod parse_json_actual_sql_source_tests;
 
 #[cfg(test)]
 pub(crate) mod runtime_scalar_memory_actual_sql_tests;

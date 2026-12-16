@@ -27,7 +27,7 @@ pub use control::*;
 pub use counting_allocator::CountingAllocator;
 
 #[cfg(test)]
-use crate::{EngineFunctionCatalogBuilder, PureEngineFunctionCatalog};
+use crate::PureEngineFunctionCatalog;
 
 #[cfg(test)]
 // Only the definitions contributed by this package are present.
@@ -41,15 +41,53 @@ pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFu
 
 #[cfg(test)]
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
-    let metadata = crate::builtin::catalogue::builtin_engine_function_catalog();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        if definition.pure_definition_exclusion().is_none() {
-            builder.register(definition.clone()).unwrap();
-        }
+    install_pure_definitions(crate::builtin::catalogue::builtin_engine_function_catalog())
+}
+
+/// Construct the binding metadata for only the families used by a test.
+pub fn bundle_metadata(
+    bundles: &[&dyn crate::FunctionBundleContributor],
+) -> crate::EngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    for bundle in bundles {
+        bundle.contribute(&mut builder).unwrap();
+    }
+    builder.seal_bound().unwrap()
+}
+
+/// Use the checked pure part of the supplied families for test compilation.
+pub fn installed_bundles(
+    bundles: &[&dyn crate::FunctionBundleContributor],
+) -> std::sync::Arc<crate::PureEngineFunctionCatalog> {
+    std::sync::Arc::new(install_pure_definitions(&bundle_metadata(bundles)))
+}
+
+/// Install the requested scalars using the checks of the original authors.
+pub fn scalar_subset(
+    metadata: &crate::EngineFunctionCatalog,
+    names: &[&str],
+) -> crate::PureEngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    let mut ids = Vec::new();
+    for name in names {
+        let definition = metadata
+            .definition(name, crate::FunctionKind::Scalar)
+            .unwrap();
+        ids.push(
+            definition
+                .binding_declaration()
+                .unwrap()
+                .function_id()
+                .clone(),
+        );
+        builder.register(definition.clone()).unwrap();
     }
     builder
-        .seal_checked_pure(metadata.checked_pure_installations())
+        .seal_checked_pure(
+            metadata
+                .checked_pure_installations()
+                .filter(|entry| ids.contains(&entry.identity().function)),
+        )
         .unwrap()
 }
 
@@ -62,10 +100,17 @@ pub fn installed_functions(
 ) -> crate::PureEngineFunctionCatalog {
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     contribute(&mut builder).unwrap();
-    let metadata = builder.seal_bound().unwrap();
+    install_pure_definitions(&builder.seal_bound().unwrap())
+}
+
+fn install_pure_definitions(
+    metadata: &crate::EngineFunctionCatalog,
+) -> crate::PureEngineFunctionCatalog {
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     for definition in metadata.definitions() {
-        builder.register(definition.clone()).unwrap();
+        if definition.pure_definition_exclusion().is_none() {
+            builder.register(definition.clone()).unwrap();
+        }
     }
     builder
         .seal_checked_pure(metadata.checked_pure_installations())

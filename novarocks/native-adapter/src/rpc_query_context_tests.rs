@@ -7,9 +7,6 @@ mod tests {
     use novarocks_execution::runtime::execution_runtime::{
         ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
-    use novarocks_execution::runtime::function_set::{
-        ExecutionFunctionSetBuilder, SealedExecutionFunctionSet,
-    };
     use novarocks_execution::runtime::mem_tracker::{self, MemTracker};
     use novarocks_execution::runtime::participation_resources::ParticipationResources;
     use novarocks_execution::runtime::query_options::QueryOptions;
@@ -64,11 +61,7 @@ mod tests {
             sink_io_worker_threads: 1,
             sink_io_max_blocking_threads: 1,
         };
-        let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-            .expect("builtin function metadata");
-        let function_set: Arc<SealedExecutionFunctionSet> =
-            Arc::new(builder.seal().expect("builtin execution function set"));
+        let function_set = crate::test_catalogue::execution_function_set();
         Arc::new(
             ExecutionRuntime::new_worker(
                 config,

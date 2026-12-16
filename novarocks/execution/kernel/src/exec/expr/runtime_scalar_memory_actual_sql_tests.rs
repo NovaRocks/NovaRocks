@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL-authored Window input roots at the runtime funding boundary.
-use super::filter_conjunction_actual_sql_compiler_tests::compiler_results;
-use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
 use crate::{
     exec::{
         chunk::{Chunk, ChunkSchema},
@@ -30,21 +28,26 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, ExternalRef};
+use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::Arc;
 
 #[test]
 fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
-    let source = sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         "SELECT first_value(bitwise_left_shift(v,c)) OVER () AS r FROM fixture.ndv_null_contract",
         &[("v", DataType::Int64), ("c", DataType::Int32)],
     );
     let mut found = None;
-    for program in compiler_results(&source, &installed_builtin_owner_catalogue()).into_values() {
+    for program in compiler_results(&source, &functions).into_values() {
         let program = Arc::new(program.unwrap());
         for (index, node) in program.graph().nodes().iter().enumerate() {
             if matches!(node.kind(), ProgramNodeKind::Analytic { .. }) {
@@ -164,13 +167,17 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
 /// The RF fixture separately authors a new complete checked occurrence.
 pub(crate) fn scan_shift_source() -> (
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
-    novarocks_functions::PureEngineFunctionCatalog,
+    Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) {
-    let source = sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         "SELECT bitwise_left_shift(v,c) AS r FROM fixture.ndv_null_contract",
         &[("v", DataType::Int64), ("c", DataType::Int32)],
     );
-    let functions = installed_builtin_owner_catalogue();
     (source, functions)
 }
 

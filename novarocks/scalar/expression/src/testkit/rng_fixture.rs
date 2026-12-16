@@ -23,7 +23,6 @@ use super::{
 };
 use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
@@ -173,8 +172,12 @@ fn source_columns(
     columns
 }
 
-pub fn rng_unit(mode: BoundMode, twin: bool, dictionary: bool) -> Arc<CompiledExprSet> {
-    let functions = rng_subset();
+pub fn rng_unit(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
+    mode: BoundMode,
+    twin: bool,
+    dictionary: bool,
+) -> Arc<CompiledExprSet> {
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let constant = mode.bound_constant(&mut constants);
@@ -266,7 +269,7 @@ pub fn rng_unit(mode: BoundMode, twin: bool, dictionary: bool) -> Arc<CompiledEx
 
 #[cfg(test)]
 pub(crate) fn source_unit() -> Arc<CompiledExprSet> {
-    let functions = rng_subset();
+    let functions = crate::test_catalogue::random();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let mode = BoundMode::DirectConstant;

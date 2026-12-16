@@ -46,6 +46,7 @@ fn temporal_cast_actual_compiler_sparse_date_profiles_and_constant_producers() {
             ] {
                 for allow in [false, true] {
                     let program = compiled(
+                        crate::catalogue::numeric(),
                         FunctionValueType::new(DataType::Date32, nullable),
                         FunctionValueType::new(target.clone(), nullable),
                         Source::Column,
@@ -108,6 +109,7 @@ fn temporal_cast_actual_compiler_sparse_date_profiles_and_constant_producers() {
                     assert_eq!(result.values().to_data(), expected.to_data());
                     assert!(result.errors().is_empty());
                     let constant = compiled(
+                        crate::catalogue::numeric(),
                         FunctionValueType::new(DataType::Date32, false),
                         FunctionValueType::new(target.clone(), false),
                         Source::Constant,
@@ -171,6 +173,7 @@ fn temporal_cast_actual_timestamp_date_profiles_skip_unselected_error_and_keep_s
         ] {
             for allow in [false, true] {
                 let program = compiled(
+                    crate::catalogue::numeric(),
                     FunctionValueType::new(DataType::Timestamp(unit, None), true),
                     FunctionValueType::new(DataType::Date32, true),
                     Source::Column,

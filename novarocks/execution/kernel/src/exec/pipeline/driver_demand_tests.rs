@@ -488,7 +488,12 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
     use novarocks_failure_types::FailureProjection;
     use novarocks_local_program::ProgramNodeKind;
     use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-    let source = novarocks_sql_testkit::sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_conversion_functions::ConversionFunctions,
+        &novarocks_value_functions::ValueFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         "SELECT raw FROM fixture.ndv_null_contract WHERE CAST(raw AS BIGINT) > 0",
         &[("raw", DataType::Utf8)],
     );
@@ -496,7 +501,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
     for program in compiler_results_with_declared_read_fields(
         &source,
         &[Field::new("raw", DataType::Utf8, true)],
-        &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
+        &functions,
     )
     .into_values()
     {

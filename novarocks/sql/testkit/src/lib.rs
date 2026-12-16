@@ -20,9 +20,10 @@ mod support;
 
 #[cfg(novarocks_dev_controls)]
 pub use source::{
-    sql_source, sql_source_with_declared_fields, sql_source_with_folding,
-    sql_source_with_folding_and_semantics, sql_source_with_semantics, sql_source_with_single_field,
-    sql_source_with_single_field_and_core_residuals, try_sql_source_with_declared_fields,
+    sql_source, sql_source_with_declared_fields, sql_source_with_declared_fields_in,
+    sql_source_with_folding, sql_source_with_folding_and_semantics, sql_source_with_semantics,
+    sql_source_with_single_field, sql_source_with_single_field_and_core_residuals,
+    try_sql_source_with_declared_fields,
 };
 pub use support::{parse_query, sql_fixture_constant_policy};
 
@@ -34,4 +35,6 @@ pub use expression_sources::{
     inspect_inlist_source, inspect_like_source, inspect_ordered_scan_source, ordered_scan_source,
     signed_inlist_source, unit_definitions,
 };
-pub use ndv_source::{ndv_sql_source, provider_contract, sql_source_with_columns};
+pub use ndv_source::{
+    ndv_sql_source, provider_contract, sql_source_with_columns, sql_source_with_columns_in,
+};

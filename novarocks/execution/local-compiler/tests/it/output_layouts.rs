@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::fragment_fixture::rng_subset;
 use super::fragment_fixture::{compile, install_claims, options, package};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
-use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, add_call, checked_constants, register_constant,
@@ -268,12 +268,15 @@ fn literal_project_outputs_keep_declared_carrier_nullability_and_nominal_type() 
 }
 
 fn conversion_catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(&[
-        "if",
-        "coalesce",
-        "round",
-        VALUE_CONVERSION_NAME,
-    ])
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+        &novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions,
+    ]);
+    novarocks_functions::testkit::scalar_subset(
+        &metadata,
+        &["if", "coalesce", "round", VALUE_CONVERSION_NAME],
+    )
 }
 
 #[test]

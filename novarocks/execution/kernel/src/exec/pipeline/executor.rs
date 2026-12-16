@@ -686,6 +686,7 @@ pub fn run_compiled_component_for_test(
 #[doc(hidden)]
 pub fn run_compiled_write_layout_component_for_test(
     program: Arc<novarocks_local_program::LocalProgram>,
+    functions: Arc<crate::runtime::function_set::SealedExecutionFunctionSet>,
     evaluate: impl Fn(
         &arrow::record_batch::RecordBatch,
     )
@@ -696,7 +697,6 @@ pub fn run_compiled_write_layout_component_for_test(
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
     use crate::runtime::execution_runtime::component_worker_runtime;
-    use crate::runtime::function_set::ExecutionFunctionSetBuilder;
     use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::CompiledWriterBindings;
     use crate::runtime::task::instance::TaskSinkAssignment;
@@ -742,16 +742,7 @@ pub fn run_compiled_write_layout_component_for_test(
         Arc::new(Evaluator(evaluate)),
         &assignment,
     )?;
-    let catalogue = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let definition = catalogue
-        .definition("rand", novarocks_functions::FunctionKind::Scalar)
-        .unwrap();
-    let mut functions = ExecutionFunctionSetBuilder::new();
-    functions
-        .catalog_builder_mut()
-        .register(definition.clone())
-        .unwrap();
-    let (runtime, _memory, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
+    let (runtime, _memory, _pump) = component_worker_runtime(functions);
     let result = run_compiled_component_with_writers(
         program,
         Arc::clone(&runtime),

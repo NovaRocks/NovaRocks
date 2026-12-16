@@ -52,7 +52,7 @@ impl PureCompileControl for Control {
 }
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(&["if", "coalesce", "rand"])
+    crate::test_catalogue::controls(&["if", "coalesce", "rand"])
 }
 
 fn options() -> LocalCompileOptions {

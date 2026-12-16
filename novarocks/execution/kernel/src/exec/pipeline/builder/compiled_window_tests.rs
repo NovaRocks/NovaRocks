@@ -1120,7 +1120,7 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
             ),
         ],
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),
@@ -1160,7 +1160,10 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
         order: vec![key(O, true, false)],
         calls,
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),

@@ -27,7 +27,6 @@ use arrow::{
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput, StaticExprKind,
     evaluator_view::{UnitStateTemplate, state_template},
@@ -40,7 +39,6 @@ use novarocks_functions::{
     json_value::{JsonWork, format},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::sync::Arc;
 
@@ -63,8 +61,15 @@ fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
         Field::new("n", DataType::Int64, true),
         Field::new("flag", DataType::Boolean, true),
     ];
-    let source = sql_source_with_declared_fields(sql, &fields);
-    compiler_results(&source, &installed_builtin_owner_catalogue())
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_json_functions::JsonFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+        &novarocks_value_functions::ValueFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source =
+        novarocks_sql_testkit::sql_source_with_declared_fields_in(functions.clone(), sql, &fields);
+    compiler_results(&source, &functions)
         .into_values()
         .map(|p| Arc::new(p.expect("actual SQL package compiles")))
         .collect()

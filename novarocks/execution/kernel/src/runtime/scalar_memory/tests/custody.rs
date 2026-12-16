@@ -35,10 +35,7 @@ use novarocks_expression::{EvaluationInput, testkit::PassThroughCallHost};
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
-    ScalarInvocationActivation as Activation,
-};
+use novarocks_functions::{PureEngineFunctionCatalog, ScalarInvocationActivation as Activation};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_physical_plan::{
@@ -57,42 +54,26 @@ enum Shape {
     Filter,
 }
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = vec![];
-    for name in [
-        "bitwise_left_shift",
-        "bitwise_right_shift_arithmetic",
-        "bitwise_right_shift",
-        "if",
-        "bitwise_and",
-        "bitwise_or",
-        "bitwise_xor",
-        "bitwise_not",
-        "slice",
-        "__operator_greater_than",
-    ] {
-        let definition = actual.definition(name, FunctionKind::Scalar).unwrap();
-        builder.register(definition.clone()).unwrap();
-        let binding = definition.binding_declaration().unwrap();
-        for overload in binding.overloads() {
-            let declaration = actual
-                .pure_overload_declaration_observed(
-                    binding.function_id(),
-                    definition.kind(),
-                    &overload.identity,
-                    &Control,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: binding.function_id().clone(),
-                kind: definition.kind(),
-                implementation: declaration.implementation().clone(),
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(installed).unwrap()
+    crate::test_catalogue::scalars(
+        &[
+            &novarocks_numeric_functions::NumericFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+            &novarocks_value_functions::ValueFunctions,
+            &crate::test_catalogue::LegacyBuiltinFunctions,
+        ],
+        &[
+            "bitwise_left_shift",
+            "bitwise_right_shift_arithmetic",
+            "bitwise_right_shift",
+            "if",
+            "bitwise_and",
+            "bitwise_or",
+            "bitwise_xor",
+            "bitwise_not",
+            "slice",
+            "__operator_greater_than",
+        ],
+    )
 }
 fn argument(ty: &FunctionValueType) -> novarocks_functions::FunctionArgument {
     novarocks_functions::FunctionArgument::Value {
@@ -293,6 +274,7 @@ fn fixture_family(
             value
         };
         let compare = novarocks_expression::testkit::add_catalogue_predicate(
+            &functions,
             builder.unit(output).unwrap(),
             &mut source_pools,
             novarocks_scalar_types::OperatorFunction::GreaterThan,

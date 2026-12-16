@@ -214,6 +214,7 @@ impl Apply {
 impl BatchAlgorithm for Apply {
     type State = ();
     const BROADCAST: bool = true;
+    const REQUIRES_ALLOCATION_HOST: bool = true;
     fn initialize(&self, _: Option<Arc<dyn AggregateStateAllocator>>) -> Result<(), KernelFailure> {
         Ok(())
     }

@@ -865,10 +865,14 @@ fn primary_scalar_control_survives_retained_growth_and_latches_without_replay() 
             false,
         );
         let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-        assert!(matches!(
-            instance.evaluate(selected, &arguments, &Control::default()),
-            Err(KernelFailure::Internal(_)),
-        ));
+        assert_eq!(
+            instance
+                .evaluate(selected, &arguments, &Control::default())
+                .unwrap_err(),
+            KernelFailure::Internal(KernelDiagnostic::new(
+                "scalar instance exceeded its lifetime retained bound"
+            )),
+        );
         assert_eq!(
             instance
                 .evaluate(selected, &arguments, &Control::default())

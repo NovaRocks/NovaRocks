@@ -248,7 +248,10 @@ pub(crate) fn root(unit: usize, root: u32) -> crate::ProgramRootRef {
 }
 
 pub(crate) fn actual_rng_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+    ]);
+    novarocks_functions::testkit::scalar_subset(&metadata, &["rand"])
 }
 
 /// Materialize the real input roots used by relation-call fixtures.
@@ -305,34 +308,11 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut registry = EngineFunctionCatalogBuilder::new();
-    registry
-        .register(
-            actual
-                .definition("__array_struct_subfield", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    let catalog = registry
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/__array_struct_subfield/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(
-                    "builtin.scalar/__array_struct_subfield/dynamic-v1",
-                )
-                .unwrap(),
-                implementation: PureImplementationId::try_new(
-                    "builtin.scalar/__array_struct_subfield/selected-v1",
-                )
-                .unwrap(),
-                abi: PureKernelAbi::ScalarInvocationV1,
-            },
-            aggregate_state_format: None,
-        }])
-        .unwrap();
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &builtin::catalogue::LegacyBuiltinFunctions,
+    ]);
+    let catalog =
+        novarocks_functions::testkit::scalar_subset(&metadata, &["__array_struct_subfield"]);
     let source_type = ValueType::new(
         DataType::List(Arc::new(Field::new(
             "item",

@@ -173,7 +173,11 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
 #[test]
 fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_rows() {
     use crate::exec::operators::compiled_expression::evaluate_selected;
-    let program = program(Shape::Single);
+    let functions = crate::test_catalogue::scalars(
+        &[&novarocks_numeric_functions::NumericFunctions],
+        &["round", "rand"],
+    );
+    let program = program(functions, Shape::Single);
     let max38 = 10_i128.pow(38) - 1;
     let input = batch(
         &program,

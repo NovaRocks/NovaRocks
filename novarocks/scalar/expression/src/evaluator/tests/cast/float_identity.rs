@@ -173,6 +173,7 @@ fn float_identity_four_profiles_preserve_ieee_bits_slice_sparse_null_and_both_po
             ] {
                 for allow in [false, true] {
                     let program = compiled(
+                        crate::test_catalogue::numeric(),
                         FunctionValueType::new(source.clone(), true),
                         FunctionValueType::new(target.clone(), true),
                         Source::Column,
@@ -242,7 +243,11 @@ fn float_identity_four_profiles_preserve_ieee_bits_slice_sparse_null_and_both_po
 fn float_identity_pure_own_effect_keeps_real_round_child_errors_and_compact_journal() {
     for target in [DataType::Float32, DataType::Float64] {
         for allow in [false, true] {
-            let program = inherited_round_fixture_with_target(allow, target.clone());
+            let program = inherited_round_fixture_with_target(
+                crate::test_catalogue::numeric(),
+                allow,
+                target.clone(),
+            );
             let (recipe, context) = root_recipe(&program);
             assert!(
                 !recipe

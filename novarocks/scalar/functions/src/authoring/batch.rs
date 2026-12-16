@@ -125,6 +125,12 @@ pub trait BatchAlgorithm: Send + Sync + 'static {
     type State: Send + 'static;
     const BROADCAST: bool = false;
     const REUSE: bool = false;
+    /// Some programs require opaque admission even with no mutable state.
+    const REQUIRES_ALLOCATION_HOST: bool = false;
+
+    fn supports_broadcast(&self, _ordinal: usize) -> bool {
+        Self::BROADCAST
+    }
 
     fn initialize(
         &self,
@@ -200,13 +206,21 @@ impl<A: BatchAlgorithm> PreparedScalarKernel for Prepared<A> {
         A::REUSE
     }
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
-        A::BROADCAST && ordinal < self.contract.value_argument_types().len()
+        ordinal < self.contract.value_argument_types().len()
+            && self.body.supports_broadcast(ordinal)
     }
     fn instance_retained_upper_bound(&self) -> usize {
         size_of::<Instance<A>>()
     }
     fn instance_inline_allocation_bytes(&self) -> usize {
-        size_of::<Instance<A>>()
+        // Fixed, hostless operations retain only the shared prepared data.
+        // When an instance owns state or needs opaque storage, charge its
+        // complete Box before invoking the algorithm's initializer.
+        if A::REQUIRES_ALLOCATION_HOST || size_of::<A::State>() != 0 {
+            size_of::<Instance<A>>()
+        } else {
+            0
+        }
     }
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         self.create_instance_with_allocator(None)

@@ -4069,13 +4069,7 @@ pub(crate) mod tests {
     fn test_execution_runtime(
         local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     ) -> Arc<ExecutionRuntime> {
-        let mut function_set =
-            novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-        novarocks_builtin_functions::contribute_builtin_functions(
-            function_set.catalog_builder_mut(),
-        )
-        .expect("builtin function metadata");
-        let function_set = Arc::new(function_set.seal().expect("builtin execution function set"));
+        let function_set = crate::test_catalogue::execution_function_set();
         Arc::new(
             ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
@@ -9213,10 +9207,7 @@ pub(crate) mod tests {
             CompiledTaskOptions, CompiledTaskProgram,
         };
         use novarocks_connector_api::PureProviderProgramCatalog;
-        use novarocks_functions::{
-            ConstantValidation, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
-            PureEngineFunctionCatalog,
-        };
+        use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
         use novarocks_physical_plan::{
             FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
             FrozenFragmentPruning, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
@@ -9232,7 +9223,7 @@ pub(crate) mod tests {
         use novarocks_sql::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-            SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+            SqlSessionContext, SqlStatementInput,
         };
 
         struct Unbounded;
@@ -9261,7 +9252,7 @@ pub(crate) mod tests {
         /// A real sealed RAND-only subset; `SELECT 1` binds no function, but
         /// the compiler refuses an empty pure catalog. Not the Server catalogue.
         pub(crate) fn sealed_rand_subset() -> PureEngineFunctionCatalog {
-            novarocks_builtin_functions::testkit::rng_subset()
+            crate::test_catalogue::rand_subset()
         }
 
         pub(crate) fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
@@ -9286,47 +9277,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn window_interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
-            let actual =
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-            let definition = actual
-                .definition("row_number", FunctionKind::Window)
-                .unwrap();
-            let declaration = definition.binding_declaration().unwrap();
-            let installed = declaration
-                .overloads()
-                .iter()
-                .map(|overload| {
-                    let record = actual
-                        .pure_overload_declaration_observed(
-                            declaration.function_id(),
-                            declaration.kind(),
-                            &overload.identity,
-                            &Unbounded,
-                        )
-                        .unwrap();
-                    InstalledPureKernel {
-                        function: declaration.function_id().clone(),
-                        kind: declaration.kind(),
-                        implementation: record.implementation().clone(),
-                        aggregate_state_format: None,
-                    }
-                })
-                .collect::<Vec<_>>();
-            let mut builder = EngineFunctionCatalogBuilder::new();
-            builder.register(definition.clone()).unwrap();
-            let functions = builder.seal_pure(installed).unwrap();
-            let providers = PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
-                &[],
-                vec![],
-                &Unbounded,
-            )
-            .unwrap();
-            CompiledPackageInterpreter::new(
-                FragmentDecodeResourceModel::try_new(&Unbounded).unwrap(),
-                decode_limits(),
-                Arc::new(functions),
-                Arc::new(providers),
-            )
+            interpreter_with_functions(crate::test_catalogue::row_number())
         }
 
         fn compiled_host(facts: Arc<StubParticipationFacts>) -> RpcTaskExecutionHost {
@@ -9776,7 +9727,12 @@ pub(crate) mod tests {
         }
 
         fn sql_fragment(sql: &str, window: bool, receive: bool) -> (Vec<u8>, u32) {
-            let (package, receiver) = sql_fragment_package(sql, window, receive);
+            let functions = if window {
+                crate::test_catalogue::row_number()
+            } else {
+                Arc::new(sealed_rand_subset())
+            };
+            let (package, receiver) = sql_fragment_package(sql, window, receive, functions);
             (encode_sql_fixture_package(&package), receiver)
         }
 
@@ -9786,7 +9742,12 @@ pub(crate) mod tests {
                 .encode_to_vec()
         }
 
-        fn sql_fragment_package(sql: &str, window: bool, receive: bool) -> (FragmentPackage, u32) {
+        fn sql_fragment_package(
+            sql: &str,
+            window: bool,
+            receive: bool,
+            functions: Arc<PureEngineFunctionCatalog>,
+        ) -> (FragmentPackage, u32) {
             let control = SqlCompileControl::unbounded();
             let query = novarocks_sql_parser::parser::parse_query(sql).expect("parse test query");
             let request = SqlFinalPlanCompileRequest::new(
@@ -9803,8 +9764,8 @@ pub(crate) mod tests {
                     },
                 },
                 SqlPlanningEnvironment::Distributed,
-                builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                Arc::new(functions.metadata().clone()),
+                functions,
                 constants(),
                 SqlCompileControl::unbounded(),
                 PipelineDopDomain {
@@ -10847,7 +10808,7 @@ pub(crate) mod tests {
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::test_catalogue::scan_predicate(),
                 Arc::new(crate::compiled_scan_binding::tests::fixture_providers()),
             )))
         }

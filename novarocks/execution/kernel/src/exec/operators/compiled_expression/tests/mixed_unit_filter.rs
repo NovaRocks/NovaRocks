@@ -74,7 +74,7 @@ fn predicate_unit(layout: &StaticLayout, ty: &FunctionValueType) -> Arc<Compiled
     // This real checked unit contains only a declared input, no call or constant.
     let constants = novarocks_physical_plan::ConstantPools::empty();
     let parameters = SemanticParameters::try_new([]).unwrap();
-    let catalog = novarocks_builtin_functions::testkit::rng_subset();
+    let catalog = crate::test_catalogue::random();
     let compiled = compile_expr_set_pure(
         &unit,
         EvaluationEnvironment {

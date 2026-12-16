@@ -18,10 +18,8 @@
 // Real FE package, RPC creator and independently retained expression owners.
 // This leaf is registered inside execution_host::tests::compiled_package_host.
 use super::*;
+use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeScope};
 use crate::worker_task_execution::compiled_package::{CompiledTypeScope, CompiledTypeScopes};
-use crate::type_construction::{
-    TypeConstruction, TypeConstructionError, TypeScope,
-};
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ExprCompileFailure, ExprCreation, ScopeLayouts,
@@ -50,7 +48,8 @@ struct CompiledInSource {
 }
 
 fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
-    let (package, _) = sql_fragment_package(sql, false, false);
+    let functions = crate::test_catalogue::membership();
+    let (package, _) = sql_fragment_package(sql, false, false, Arc::clone(&functions));
     let bytes = encode_sql_fixture_package(&package);
     let tracker = MemTracker::new_root("actual expression source");
     let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
@@ -67,7 +66,6 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creation = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
-    let functions = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let compiled = interpreter_with_functions(Arc::clone(&functions))
         .compile(
             &bytes,
@@ -100,10 +98,7 @@ struct InSite {
     use_id: ExpressionUseId,
 }
 impl InSite {
-    fn recipe(
-        self,
-        program: &LocalProgram,
-    ) -> &novarocks_functions::inlist::PreparedMembership {
+    fn recipe(self, program: &LocalProgram) -> &novarocks_functions::inlist::PreparedMembership {
         let unit = program.unit(self.unit).unwrap();
         let novarocks_functions::PreparedPureKernel::Membership(prepared) =
             unit.calls()[&self.use_id].prepared()
@@ -323,10 +318,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for TracedScope<'_> {
         );
         self.trace.result(self.inner.request_layout(layout))
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), TypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         self.trace
             .before(self.scope, bytes, "opaque", self.tracker, self.fail_at);
         self.trace
@@ -353,10 +345,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for TracedTemporary<'_> {
         );
         self.trace.result(self.inner.request_layout(layout))
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), TypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         self.trace
             .before(usize::MAX, bytes, "temporary", self.tracker, self.fail_at);
         self.trace

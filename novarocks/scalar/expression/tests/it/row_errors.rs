@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::catalogue::{Collection, Conversion, Legacy, installed};
 use arrow::array::{Array, Decimal128Array, Float64Array};
 use novarocks_expression::{
     EvaluationInput,
@@ -27,7 +28,7 @@ use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Sel
 
 #[test]
 fn strict_null_and_real_decimal_overflow_remap_to_parent_selected_ordinal() {
-    let program = program(Shape::Single);
+    let program = program(crate::catalogue::numeric(), Shape::Single);
     let max38 = 10_i128.pow(38) - 1;
     let input = batch(
         &program,
@@ -81,7 +82,7 @@ fn strict_null_and_real_decimal_overflow_remap_to_parent_selected_ordinal() {
 
 #[test]
 fn nested_round_keeps_required_child_error_and_successful_null_distinct() {
-    let program = program(Shape::Nested);
+    let program = program(crate::catalogue::numeric(), Shape::Nested);
     let input = batch(
         &program,
         vec![Some(15), None, Some(10_i128.pow(38) - 1), Some(25)],
@@ -117,7 +118,7 @@ fn nested_round_keeps_required_child_error_and_successful_null_distinct() {
 
 #[test]
 fn eager_rng_child_keeps_row_errors_when_parent_strict_digits_are_null() {
-    let program = program(Shape::ObservableSibling);
+    let program = program(crate::catalogue::numeric(), Shape::ObservableSibling);
     let mut parent = instance(&program, 0);
     let mut reference = instance(&program, 1);
     let null_digits = batch(&program, vec![Some(1), Some(-1)], vec![None; 2]);
@@ -210,8 +211,7 @@ fn map_projection_compares_large_text_keys_only_when_needed() {
         None,
         false,
     ));
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Collection, &Legacy, &Conversion]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let columns = [column("m", 1, maps.data_type().clone(), false)];

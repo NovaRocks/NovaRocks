@@ -101,6 +101,8 @@ fn sleep_fresh_and_frozen_keep_exact_selected_identity_and_observable_wait() {
             assert!(effects.environment.is_empty());
             assert!(!kernel.permits_selected_row_reuse());
             assert!(!kernel.supports_scalar_broadcast(0));
+            assert!(!kernel.requires_opaque_allocation_host());
+            ScalarEvaluationInstance::instantiate(kernel.clone()).unwrap();
             let host = Arc::new(CountingAllocator::new(usize::MAX));
             let instance = ScalarEvaluationInstance::instantiate_with_allocator(
                 kernel.clone(),

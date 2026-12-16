@@ -81,6 +81,37 @@ fn sql_source_with_columns_and_semantics(
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     columns: &[(&str, DataType)],
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    compile_columns(
+        sql,
+        sql_semantics,
+        columns,
+        builtin_sql_function_catalog().snapshot(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    )
+}
+
+/// Preserve the NDV read layout but bind only the supplied component functions.
+pub fn sql_source_with_columns_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    columns: &[(&str, DataType)],
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    compile_columns(
+        sql,
+        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+        columns,
+        Arc::new(functions.metadata().clone()),
+        functions,
+    )
+}
+
+fn compile_columns(
+    sql: &str,
+    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    columns: &[(&str, DataType)],
+    bindings: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog>,
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let control = SqlCompileControl::unbounded();
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([91; 16]).unwrap(),
@@ -98,8 +129,8 @@ fn sql_source_with_columns_and_semantics(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        bindings,
+        functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: 64,

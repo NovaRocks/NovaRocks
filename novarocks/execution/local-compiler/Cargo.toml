@@ -26,7 +26,9 @@ arrow-schema.workspace = true
 novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
-novarocks-builtin-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-value-functions.workspace = true
 bytes.workspace = true
 novarocks-iceberg-functions.workspace = true
 

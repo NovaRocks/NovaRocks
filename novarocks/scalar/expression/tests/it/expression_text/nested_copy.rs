@@ -25,10 +25,9 @@ use arrow::{
     datatypes::{Field, Int32Type},
 };
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
-    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionResultType, FunctionVisibility,
-    FunctionVolatility, KernelFailure, PureEngineFunctionCatalog, PureImplementationId,
-    ScalarCallContract,
+    FunctionArgument, FunctionArgumentType, FunctionBindingRequest, FunctionFailureBehavior,
+    FunctionIntrinsicRowError, FunctionResultType, FunctionVisibility, FunctionVolatility,
+    KernelFailure, PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, PureCompileControl, ScalarFunctionFacts, ScalarImplementation,
@@ -39,7 +38,6 @@ use novarocks_functions::{
         },
     },
     testkit::{CallBinding, CallCase},
-    validate_installed_operator_functions,
 };
 use novarocks_scalar_types::{TrinoCastMode, ValueTypeStorageLifetime};
 use std::sync::LazyLock;
@@ -107,23 +105,9 @@ static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
             implementation: ScalarImplementation::Row(RowKernelFactory::new(CopyItems)),
         }],
     };
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register_partial_scalar("test copy", definition)
-        .unwrap();
-    novarocks_builtin_functions::contribute_builtin_functions(&mut builder).unwrap();
-    let metadata = builder.seal_bound().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        if definition.pure_definition_exclusion().is_none() {
-            builder.register(definition.clone()).unwrap();
-        }
-    }
-    let catalog = builder
-        .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap();
-    validate_installed_operator_functions(&catalog, &HarnessControl).unwrap();
-    catalog
+    novarocks_functions::testkit::installed_functions(|builder| {
+        builder.register_partial_scalar("test copy", definition)
+    })
 });
 
 fn list(values: ArrayRef, offsets: &[i32], nullable_item: bool) -> ArrayRef {
@@ -292,7 +276,13 @@ fn binary_leaf_conversion_is_independent_of_shared_semantic_nodes() {
         let data = batch(&columns, vec![left.clone(), right.clone()]);
         check_orders(&FUNCTIONS, COPY, &columns, &data, &expected);
         if shared {
-            check_orders(&fixture(), "concat", &columns, &data, &expected);
+            check_orders(
+                &installed(&[&Collection, &Conversion]),
+                "concat",
+                &columns,
+                &data,
+                &expected,
+            );
         }
     }
 }

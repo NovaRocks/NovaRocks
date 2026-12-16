@@ -16,6 +16,7 @@
 // under the License.
 
 use super::stateful_call_fixtures::{GUARDED_DIAGNOSTICS, binary_program, binary_values};
+use crate::catalogue::{Legacy, Text, installed};
 use arrow::array::{ArrayRef, StringArray};
 use novarocks_expression::testkit::CallbackControl;
 use novarocks_expression::{
@@ -79,8 +80,7 @@ fn invalid_byte_arguments_are_catchable_only_when_demanded() {
         ],
     )
     .unwrap();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Legacy]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,
@@ -423,8 +423,7 @@ fn try_from_hex_discards_only_the_row_with_an_invalid_last_block() {
         array::{Array, BinaryViewArray},
         datatypes::DataType,
     };
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Legacy]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let columns = [column("encoded", 1, DataType::Utf8, true)];

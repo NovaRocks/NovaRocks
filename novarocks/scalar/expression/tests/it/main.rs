@@ -47,3 +47,5 @@ mod typing;
 mod unary;
 mod value_conversion;
 mod zero_port;
+
+mod catalogue;

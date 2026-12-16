@@ -131,6 +131,7 @@ fn signed_payload(
 impl BatchAlgorithm for Transition {
     type State = Arc<dyn AggregateStateAllocator>;
     const BROADCAST: bool = true;
+    const REQUIRES_ALLOCATION_HOST: bool = true;
     fn initialize(
         &self,
         allocator: Option<Arc<dyn AggregateStateAllocator>>,
@@ -295,6 +296,7 @@ fn optional_payload(
 impl BatchAlgorithm for RequireBinary {
     type State = ();
     const BROADCAST: bool = true;
+    const REQUIRES_ALLOCATION_HOST: bool = true;
     fn initialize(&self, _: Option<Arc<dyn AggregateStateAllocator>>) -> Result<(), KernelFailure> {
         Ok(())
     }
@@ -336,6 +338,7 @@ impl BatchAlgorithm for RequireBinary {
 impl BatchAlgorithm for Finish {
     type State = ();
     const BROADCAST: bool = true;
+    const REQUIRES_ALLOCATION_HOST: bool = true;
     fn initialize(&self, _: Option<Arc<dyn AggregateStateAllocator>>) -> Result<(), KernelFailure> {
         Ok(())
     }

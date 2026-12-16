@@ -229,12 +229,14 @@ pub fn add_call(
 
 /// Bind a test predicate through the installed owner and the actual input definitions.
 pub fn add_catalogue_predicate(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     operator: novarocks_scalar_types::OperatorFunction,
     sources: Vec<ExprId>,
 ) -> Result<ExprId, novarocks_functions::FunctionBindingError> {
-    let (binding, arguments) = resolve_catalogue_operator(draft, pools, operator, &sources)?;
+    let (binding, arguments) =
+        resolve_catalogue_operator(functions, draft, pools, operator, &sources)?;
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
         panic!("operator selects a scalar");
     };
@@ -256,6 +258,7 @@ pub fn add_catalogue_predicate(
 }
 
 pub fn add_catalogue_infix_with_policy(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &ConstantPools,
     authors: &mut BTreeMap<ExprId, ClaimAuthor>,
@@ -264,12 +267,14 @@ pub fn add_catalogue_infix_with_policy(
     decimal_policy: DecimalOverflowPolicy,
 ) -> Result<ExprId, novarocks_functions::FunctionBindingError> {
     assert!(operator.is_infix());
-    let (binding, arguments) = resolve_catalogue_operator(draft, pools, operator, &sources)?;
+    let (binding, arguments) =
+        resolve_catalogue_operator(functions, draft, pools, operator, &sources)?;
     let author = catalogue_operator_author(binding, arguments, decimal_policy);
     Ok(add_call(draft, authors, author, sources.to_vec()))
 }
 
 fn resolve_catalogue_operator(
+    functions: &PureEngineFunctionCatalog,
     draft: &BoundExprSetBuilder,
     pools: &ConstantPools,
     operator: OperatorFunction,
@@ -278,8 +283,6 @@ fn resolve_catalogue_operator(
     (ResolvedFunctionBinding, Vec<FunctionArgument>),
     novarocks_functions::FunctionBindingError,
 > {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let control = &crate::testkit::HarnessControl;
     let mut work = CompileCheckpoints::try_new(
         control,
@@ -442,21 +445,20 @@ pub fn declare_call_controls(
 }
 
 pub fn seal_catalogue_fixture(
+    catalogue: &PureEngineFunctionCatalog,
     mut draft: BoundExprSetBuilder,
     ports: Vec<novarocks_expression_types::ExprPort>,
     constants: &ConstantPools,
     parameters: &SemanticParameters,
     control: &dyn PureCompileControl,
 ) -> BoundExprSet {
-    let catalogue =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)
             .unwrap();
-    declare_call_controls(&mut draft, &catalogue, constants, parameters, &mut work);
+    declare_call_controls(&mut draft, catalogue, constants, parameters, &mut work);
     let sealed = draft.seal(ports, &mut work).unwrap();
     let unit = finish_unit(
-        &catalogue,
+        catalogue,
         sealed,
         &BTreeMap::new(),
         constants,

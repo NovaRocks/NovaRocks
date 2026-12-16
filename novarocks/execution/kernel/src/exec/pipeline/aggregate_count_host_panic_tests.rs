@@ -60,7 +60,8 @@ impl f::AggregateStateAllocator for Ledger {
     }
 }
 fn prepare_final() -> f::PreparedAggregateHandle {
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog =
+        &crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
     let resolved = catalog
         .resolve_bound_user(
             "count",

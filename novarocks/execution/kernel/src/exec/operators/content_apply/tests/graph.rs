@@ -213,7 +213,7 @@ fn events(
             all_ports: None,
         },
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
-        &novarocks_builtin_functions::testkit::rng_subset(),
+        &crate::test_catalogue::random(),
         &mut compile,
     )
     .unwrap();

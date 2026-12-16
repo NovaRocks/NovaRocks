@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
 
 #[test]
 fn temporal_arithmetic_keeps_exact_calendar_and_fractional_operators() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, day) in [
@@ -107,7 +107,7 @@ fn temporal_arithmetic_keeps_exact_calendar_and_fractional_operators() {
 
 #[test]
 fn interval_assignment_casts_trim_trailing_fields_after_full_value_truncation() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -161,7 +161,7 @@ fn interval_assignment_casts_trim_trailing_fields_after_full_value_truncation() 
 
 #[test]
 fn single_field_interval_numeric_casts_use_the_declared_unit_and_preserve_errors() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -228,7 +228,7 @@ fn single_field_interval_numeric_casts_use_the_declared_unit_and_preserve_errors
 
 #[test]
 fn datetime_subtraction_selects_exact_common_operands_using_the_frozen_zone() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = SemanticParameters::try_new([
         (
             SemanticParameterId::new(11),
@@ -286,7 +286,7 @@ fn datetime_subtraction_selects_exact_common_operands_using_the_frozen_zone() {
 
 #[test]
 fn temporal_arithmetic_live_time_rows_and_typed_date_errors_follow_the_same_operator() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [TextColumn {
@@ -340,7 +340,7 @@ fn temporal_arithmetic_live_time_rows_and_typed_date_errors_follow_the_same_oper
 fn temporal_date_add_keeps_month_end_and_actual_row_errors() {
     use novarocks_function_types::kernel_failure::NUMERIC_OUT_OF_RANGE;
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let result = constant("date_add('MoNtH', 1, DATE '2024-01-31')", &context);
@@ -381,7 +381,7 @@ fn temporal_date_add_keeps_month_end_and_actual_row_errors() {
 fn calendar_difference_and_truncation_use_trino_units_and_precision() {
     use novarocks_function_types::kernel_failure::NUMERIC_OUT_OF_RANGE;
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -438,7 +438,7 @@ fn calendar_difference_and_truncation_use_trino_units_and_precision() {
 
 #[test]
 fn extract_preserves_field_domain_binding_and_interval_capability() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -504,7 +504,7 @@ fn extract_preserves_field_domain_binding_and_interval_capability() {
 
 #[test]
 fn date_projection_reuses_the_exact_date_conversion() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for sql in [
@@ -535,7 +535,7 @@ fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
     use arrow::array::StringViewArray;
     use novarocks_scalar_types::FunctionValueType;
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [("v", 0), ("p", 1)].map(|(name, value)| TextColumn {
@@ -639,7 +639,7 @@ fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
 
 #[test]
 fn date_format_defaults_to_view_for_null_and_offset_backed_patterns() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let empty = constant(
@@ -681,7 +681,7 @@ fn date_format_defaults_to_view_for_null_and_offset_backed_patterns() {
 fn arithmetic_freezes_qualified_intervals_and_converts_only_selected_operands() {
     use novarocks_functions::{FunctionArgumentType, signature::render_value_type};
     use novarocks_scalar_types::OperatorFunction::{Add, Divide, Multiply};
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     // Written literals keep their leading width. Unknown operands and
@@ -780,7 +780,7 @@ fn arithmetic_freezes_qualified_intervals_and_converts_only_selected_operands() 
 #[test]
 fn ambiguous_temporal_arithmetic_reports_the_original_types_and_candidate_results() {
     use novarocks_functions::FunctionBindingError;
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Temporal, &Conversion, &Legacy]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let ds = "interval day(1) to second(6)";

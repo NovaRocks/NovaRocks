@@ -49,7 +49,7 @@ fn data(
 }
 #[test]
 fn scalar_invocation_every_original_checkpoint_cause_has_no_tail_and_failed_reentry() {
-    let program = invocation_program(3, Guard::Direct);
+    let program = invocation_program(crate::catalogue::array_probe(), 3, Guard::Direct);
     let batch = input(&program, vec![Some(true); 320], false);
     let trace_control = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
     let (mut instance, _) = tracked_instance(&program);
@@ -96,7 +96,12 @@ fn scalar_invocation_every_original_checkpoint_cause_has_no_tail_and_failed_reen
 #[test]
 fn scalar_invocation_case_insensitive_result_is_the_same_in_boolean_and_filter_contexts() {
     for (guard, expected) in [(Guard::And, false), (Guard::Or, true)] {
-        let program = original_source_program("id", guard, SourceMode::Slot);
+        let program = original_source_program(
+            crate::catalogue::array_source(),
+            "id",
+            guard,
+            SourceMode::Slot,
+        );
         let batch = input(&program, vec![Some(true); 3], false);
         let (mut instance, _) = tracked_instance(&program);
         let output = instance
@@ -123,7 +128,12 @@ fn scalar_invocation_case_insensitive_result_is_the_same_in_boolean_and_filter_c
             vec![Some(expected); 3]
         );
     }
-    let program = original_source_program("id", Guard::Filter, SourceMode::Slot);
+    let program = original_source_program(
+        crate::catalogue::array_source(),
+        "id",
+        Guard::Filter,
+        SourceMode::Slot,
+    );
     let batch = input(&program, vec![Some(true); 3], false);
     let tracker = Arc::new(CountingAllocator::new(usize::MAX));
     let mut filter = CompiledFilterConjunctionInstance::try_new_with_allocator(
@@ -159,7 +169,12 @@ fn scalar_invocation_case_insensitive_result_is_the_same_in_boolean_and_filter_c
 
 #[test]
 fn original_domain_computed_child_covers_actual_three_and_projects_only_outer_two() {
-    let program = original_source_program("ID", Guard::Direct, SourceMode::Computed);
+    let program = original_source_program(
+        crate::catalogue::array_source(),
+        "ID",
+        Guard::Direct,
+        SourceMode::Computed,
+    );
     let batch = input(&program, vec![Some(true); 6], false);
     let actual = [1, 3, 5];
     let demand = [3, 5];
@@ -201,7 +216,12 @@ fn original_domain_computed_child_covers_actual_three_and_projects_only_outer_tw
 #[test]
 fn original_domain_case_insensitive_computed_child_projects_outer_demand_and_keeps_control_failure()
 {
-    let program = original_source_program("id", Guard::Direct, SourceMode::Computed);
+    let program = original_source_program(
+        crate::catalogue::array_source(),
+        "id",
+        Guard::Direct,
+        SourceMode::Computed,
+    );
     let batch = input(&program, vec![Some(true); 6], false);
     let actual = [1, 3, 5];
     let demand = [3, 5];
@@ -282,7 +302,8 @@ fn original_domain_if_real_all_true_and_all_false_keep_sliced_full_child_carrier
         (SourceMode::IfThen, vec![Some(true), Some(true)]),
         (SourceMode::IfElse, vec![Some(false), Some(false)]),
     ] {
-        let program = original_source_program("ID", Guard::Direct, mode);
+        let program =
+            original_source_program(crate::catalogue::array_source(), "ID", Guard::Direct, mode);
         let batch = sliced_full_child_batch(&program, flags);
         let (mut frame, _) = tracked_instance(&program);
         let output = frame
@@ -321,7 +342,12 @@ fn original_domain_if_real_all_true_and_all_false_keep_sliced_full_child_carrier
 
 #[test]
 fn original_domain_if_actual_mixed_mask_filters_even_a_contiguous_true_branch() {
-    let program = original_source_program("ID", Guard::Direct, SourceMode::IfThen);
+    let program = original_source_program(
+        crate::catalogue::array_source(),
+        "ID",
+        Guard::Direct,
+        SourceMode::IfThen,
+    );
     let batch = sliced_full_child_batch(&program, vec![Some(true), Some(false)]);
     let (mut frame, _) = tracked_instance(&program);
     let output = frame
@@ -359,7 +385,12 @@ fn original_domain_if_actual_mixed_mask_filters_even_a_contiguous_true_branch() 
 
 #[test]
 fn original_domain_nested_if_uses_its_immediate_filtered_parent_rows() {
-    let success = original_source_program("ID", Guard::Direct, SourceMode::NestedIf);
+    let success = original_source_program(
+        crate::catalogue::array_source(),
+        "ID",
+        Guard::Direct,
+        SourceMode::NestedIf,
+    );
     let original = input(
         &success,
         vec![Some(true), Some(false), Some(true), Some(true)],
@@ -401,7 +432,12 @@ fn original_domain_nested_if_uses_its_immediate_filtered_parent_rows() {
         vec![Some(7), Some(7)]
     );
 
-    let program = original_source_program("id", Guard::IfThen, SourceMode::NestedIf);
+    let program = original_source_program(
+        crate::catalogue::array_source(),
+        "id",
+        Guard::IfThen,
+        SourceMode::NestedIf,
+    );
     let original = input(
         &program,
         vec![Some(true), Some(false), Some(true), Some(true)],

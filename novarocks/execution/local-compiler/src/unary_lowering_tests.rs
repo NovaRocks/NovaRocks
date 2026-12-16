@@ -53,9 +53,9 @@ fn functions() -> PureEngineFunctionCatalog {
 }
 fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
     if include_if {
-        novarocks_builtin_functions::testkit::scalar_subset(&["rand", "if"])
+        crate::test_catalogue::controls(&["rand", "if"])
     } else {
-        novarocks_builtin_functions::testkit::rng_subset()
+        crate::test_catalogue::rng_subset()
     }
 }
 fn options() -> LocalCompileOptions {

@@ -78,13 +78,6 @@ pub enum Shape {
     Random,
     Decimal,
 }
-pub fn catalogue(shape: Shape) -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(match shape {
-        Shape::Random => &["if", "coalesce", "rand"],
-        Shape::Decimal => &["if", "coalesce", "rand", "round"],
-    })
-}
-
 pub fn fixture_constant_policy() -> ConstantValidation {
     novarocks_constant_types::ConstantValidation::bounded(
         novarocks_constant_types::ConstantPolicy {
@@ -369,9 +362,8 @@ pub fn causes(owner: &str) -> [KernelFailure; 7] {
     ]
 }
 
-pub fn guarded_program(shape: Shape) -> Fixture {
+pub fn guarded_program(functions: PureEngineFunctionCatalog, shape: Shape) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue(shape);
     let flag = ValueId::new(901);
     let bound = ValueId::new(3);
     let decimal_value = ValueId::new(71);

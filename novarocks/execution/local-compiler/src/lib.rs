@@ -282,3 +282,6 @@ mod test_constants;
 
 #[cfg(test)]
 mod test_units;
+
+#[cfg(test)]
+mod test_catalogue;
