@@ -2347,6 +2347,10 @@ mod tests {
         let owner = begin();
         let decision = owner.decision().clone();
         let returned = decision.start_command();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test awaits the panicking carrier directly to inspect its real JoinError"
+        )]
         let failure = tokio::spawn(async move {
             let _returned = returned;
             let _original = owner;
@@ -2473,6 +2477,10 @@ mod tests {
                 .unwrap();
             let waiter = waiter.unwrap();
             let root = slot.clone();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The test releases and joins this blocked poller before inspecting retirement"
+            )]
             let original = std::thread::spawn(move || drive_original_statement_actions(&root));
             entered.wait();
             decision.fail(crate::session_error::QueryServiceError::new(

@@ -88,6 +88,10 @@ fn concurrent_reporters_observe_one_actual_winner_without_overwrite() {
     let reports = (0..REPORTERS)
         .map(|index| (ExecutionExitOrigin::Local, fact(64000 + index as u16)))
         .collect::<Vec<_>>();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The barrier needs concurrent test reporters, all joined before checking the winner"
+    )]
     let handles = reports
         .iter()
         .copied()

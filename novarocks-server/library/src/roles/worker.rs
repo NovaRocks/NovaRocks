@@ -170,7 +170,7 @@ pub async fn run_until_shutdown(
                 format!("join backend role shutdown: {error}"),
             )
         })
-        .map_or_else(|error| Some(Err(error)), |stopped| stopped);
+        .unwrap_or_else(|error| Some(Err(error)));
     let Some(stopped) = stopped else {
         // The process clock already owns exit. This is not a physical receipt.
         return std::future::pending().await;
