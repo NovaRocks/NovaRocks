@@ -24,10 +24,7 @@ use arrow_array::*;
 use arrow_buffer::Buffer;
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, IntervalUnit, Schema, TimeUnit};
-use novarocks_scalar_types::owned_resources::{
-    layout::{LayoutResourceError, arc_layout},
-    profile::LOCKED_TOOLCHAIN,
-};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::alloc::Layout;
 
 const INT64_UTF8_VALUE_REPAIRS: &[usize] = &[1, 3];
@@ -334,11 +331,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             DataType::Struct(fields) => {
                 // to_data first clones StructArray's actual children Vec.
                 self.array::<ArrayRef>(fields.len(), ReaderArrayHeaderClass::Temporary)?;
-                if !LOCKED_TOOLCHAIN {
-                    return Err(ReaderStructureFailure::SourceModel(
-                        "IPC Struct in-place collection model drift",
-                    ));
-                }
                 // Project the ArrayData input and resulting ArrayRef records
                 // separately, regardless of whether storage can be reused.
                 self.array::<ArrayData>(fields.len(), ReaderArrayHeaderClass::Temporary)?;

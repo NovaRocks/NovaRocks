@@ -19,6 +19,7 @@
 //! These source models provide no allocator, live-byte, CPU or MEM grant.
 //! Admission and truthful retained-source invoices belong to each caller.
 
+// Design: ADR-0338 (docs/adr/ADR-0338-base-resource-limits-on-public-inputs.md)
 pub mod arrow_metadata;
 pub mod btree;
 #[cfg(test)]

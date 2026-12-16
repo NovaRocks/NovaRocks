@@ -654,11 +654,6 @@ impl<'a, E: PoolFailure> PoolObserver<'a, E> {
             work.flush()?;
         }
         if self.is_parent() && layout.size() != 0 {
-            if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-                return Err(
-                    ConstantError::Invalid("constant owned request source model drift").into(),
-                );
-            }
             self.facts.allocation_requests_upper_bound =
                 Self::sum(self.facts.allocation_requests_upper_bound, 1)?;
             self.facts.allocation_request_bytes_upper_bound = Self::sum(

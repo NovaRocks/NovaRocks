@@ -42,6 +42,7 @@ mod root_sources;
 mod scalars;
 mod semantic;
 
+pub(crate) use root_sources::type_source_spare_bytes_in;
 pub use root_sources::{
     PackageTypeRootSource, PackageTypeRootSourceFacts, PackageTypeRootSources, WriterTypeRootRole,
     prepare_package_type_root_sources,

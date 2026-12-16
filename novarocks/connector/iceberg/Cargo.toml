@@ -96,7 +96,6 @@ runtime-inputs = [
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",
     "docker/fixture-inputs/versions.json",
-    "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor",
 ]
 env-inputs = [
     { name = "PATH", kind = "value" },

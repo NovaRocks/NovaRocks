@@ -23,24 +23,10 @@ mod scalar_arrow_profile;
 
 fn main() {
     development::emit();
-    // Preserve the reviewed compiler and locked sources for the admission
-    // estimates described in ADR-0190.
-    // Cargo fingerprints the compiler; RUSTC is its build-script input, not a user override.
     println!("cargo:rerun-if-changed=../../../Cargo.lock");
     println!("cargo:rerun-if-changed=src/scalar_resources/profile.rs");
     assert!(
         scalar_arrow_profile::locked_sources_match(include_bytes!("../../../Cargo.lock")),
         "scalar Arrow request source model requires re-audit"
-    );
-    let compiler = std::env::var_os("RUSTC").expect("Cargo must provide RUSTC");
-    let actual = std::process::Command::new(compiler)
-        .arg("-Vv")
-        .output()
-        .expect("failed to inspect the actual scalar request compiler");
-    assert!(
-        actual.status.success()
-            && std::str::from_utf8(&actual.stdout)
-                .is_ok_and(scalar_arrow_profile::audited_compiler),
-        "scalar Arrow request model requires the audited Rust compiler source"
     );
 }

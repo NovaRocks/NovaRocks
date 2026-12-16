@@ -831,22 +831,6 @@ fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
 }
 
 #[test]
-fn type_source_spare_counts_only_unused_slots_in_both_namespaces() {
-    let mut package = wire::FragmentPackage::default();
-    assert_eq!(type_source_spare_bytes(&package).unwrap(), 0);
-    let entries = &mut package.types.get_or_insert_default().fields;
-    entries.reserve(7);
-    entries.push(Default::default());
-    let expected = (entries.capacity() - 1) * size_of_val(&entries[0]);
-    let source = package.source_fields.get_or_insert_default();
-    let entries = &mut source.shape.get_or_insert_default().carriers;
-    entries.reserve(9);
-    entries.push(Default::default());
-    let expected = expected + (entries.capacity() - 1) * size_of_val(&entries[0]);
-    assert_eq!(type_source_spare_bytes(&package).unwrap(), expected);
-}
-
-#[test]
 fn complete_packages_round_trip_logical_depth_and_wide_constant_geometry() {
     use arrow::{
         array::{Array, ArrayRef, Int64Array, MapArray, StructArray},

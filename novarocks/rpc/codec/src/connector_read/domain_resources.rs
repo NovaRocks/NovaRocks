@@ -255,11 +255,6 @@ fn decode_facts_core(
     admit: &mut impl FnMut(&DomainResourceFacts) -> Result<(), CompileControlError>,
     observe: &mut impl FnMut() -> Result<(), CompileControlError>,
 ) -> Result<DomainResourceFacts, DomainCodecError> {
-    if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-        return Err(DomainCodecError::SourceModel(
-            "Domain sort source profile is unsupported",
-        ));
-    }
     let ranges = raw.values.as_ref().map_or(&[][..], |v| v.ranges.as_slice());
     let n = ranges.len();
     let mut f = DomainResourceFacts {

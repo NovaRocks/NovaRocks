@@ -15,26 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed-size build receipts from the actual compiled common source owner.
-//! Compiler overrides and locked bytes drift fail at this crate's build gate.
-
-pub const LOCKED_TOOLCHAIN: bool =
-    matches_compiler(env!("NOVAROCKS_OWNED_RESOURCE_RUST").as_bytes());
-
-const fn matches_compiler(actual: &[u8]) -> bool {
-    let expected = b"1.98.1";
-    if actual.len() != expected.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < expected.len() {
-        if actual[at] != expected[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
+//! Source identity for the bytes conversion model.
 
 pub const fn require_locked_bytes_request_model() {
     let actual = env!("NOVAROCKS_OWNED_RESOURCE_BYTES").as_bytes();
@@ -52,5 +33,4 @@ pub const fn require_locked_bytes_request_model() {
         at += 1;
     }
 }
-const _: () = assert!(LOCKED_TOOLCHAIN);
 const _: () = require_locked_bytes_request_model();

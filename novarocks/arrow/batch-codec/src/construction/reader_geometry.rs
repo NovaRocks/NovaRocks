@@ -198,11 +198,6 @@ impl<H> ReaderStructureObserver<'_, H> {
     }
     /// Call once after the sole schema's profile/field count has been checked.
     pub fn schema(&mut self, source: ipc::Schema<'_>) -> Result<(), ReaderStructureFailure<H>> {
-        if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-            return Err(ReaderStructureFailure::SourceModel(
-                "IPC reader toolchain source model drift",
-            ));
-        }
         let fields = source.fields().ok_or(ReaderStructureFailure::SourceModel(
             "IPC reader schema fields missing",
         ))?;

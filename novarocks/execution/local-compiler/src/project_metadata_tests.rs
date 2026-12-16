@@ -319,9 +319,16 @@ fn project_metadata_empty_and_wide_hosted_outputs_keep_original_direct_contract(
         .unwrap();
         assert_graph_outputs_match(&direct, &hosted);
         assert_eq!(host.0.len(), 1);
-        // Empty Arc headers remain real nonzero requests even with zero roots.
-        assert!(host.0[0].requests.allocation_requests_upper_bound > 0);
-        assert!(host.0[0].requests.allocation_request_bytes_upper_bound > 0);
+        let requests = host.0[0].requests;
+        let schema_bytes = std::mem::size_of::<arrow_schema::Schema>();
+        if count == 0 {
+            // The schema remains present even when every field and slot slice is empty.
+            assert_eq!(requests.allocation_requests_upper_bound, 1);
+            assert_eq!(requests.allocation_request_bytes_upper_bound, schema_bytes);
+        } else {
+            assert!(requests.allocation_requests_upper_bound > 1);
+            assert!(requests.allocation_request_bytes_upper_bound > schema_bytes);
+        }
         let mut reject = Host {
             calls: 0,
             requests: None,

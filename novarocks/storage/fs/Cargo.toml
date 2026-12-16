@@ -70,5 +70,5 @@ serde_json.workspace = true
 [features]
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["novarocks/storage/fs/tests/data/writer-corpus/**", "novarocks/storage/fs/tests/fixtures/hdfs/**", "target/hdfs-real-io/java/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = ["novarocks/storage/fs/tests/data/writer-corpus/**", "novarocks/storage/fs/tests/fixtures/hdfs/**", "target/hdfs-real-io/java/**"]
 env-inputs = [{ name = "NOVA_HDFS_JAVA", kind = "file-content" }]

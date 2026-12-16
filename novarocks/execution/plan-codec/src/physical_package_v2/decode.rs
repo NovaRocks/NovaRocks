@@ -365,34 +365,6 @@ fn array_bytes<T>(n: usize) -> Result<usize, Error> {
         .map(|layout| layout.size())
         .map_err(|_| exhausted())
 }
-// Wire admission counts initialized records. Once Prost has materialized
-// the DTO, the type graph also borrows the unused slots of these vectors.
-// Include just that difference once, using the actual backing capacities.
-fn type_source_spare_bytes(package: &wire::FragmentPackage) -> Result<usize, Error> {
-    fn spare<T>(items: &Vec<T>) -> Result<usize, Error> {
-        array_bytes::<T>(items.capacity() - items.len())
-    }
-
-    let mut bytes = add(spare(&package.schemas)?, spare(&package.constants)?)?;
-    bytes = add(bytes, spare(&package.writes)?)?;
-    let source = package.source_fields.as_ref();
-    if let Some(fields) = source {
-        bytes = add(bytes, spare(&fields.field_facts)?)?;
-    }
-    for table in [
-        package.types.as_ref(),
-        source.and_then(|fields| fields.shape.as_ref()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        bytes = add(bytes, spare(&table.carriers)?)?;
-        bytes = add(bytes, spare(&table.fields)?)?;
-        bytes = add(bytes, spare(&table.value_types)?)?;
-        bytes = add(bytes, spare(&table.logical_types)?)?;
-    }
-    Ok(bytes)
-}
 fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
     value.ok_or(Error::Invalid(message))
 }
@@ -780,8 +752,6 @@ fn decode_fragment_package_factory_core<
             ))?,
     )?;
 
-    invoice = add(invoice, type_source_spare_bytes(&wire_package)?)?;
-
     // Mandatory singular components have no default.
     let fragment_wire = required(wire_package.fragment.as_ref(), "package fragment is absent")?;
     let calls_wire = required(
@@ -804,6 +774,10 @@ fn decode_fragment_package_factory_core<
     // L1: owners that borrow only the DTO.
     let (metadata, _) =
         decode_package_metadata_observed(&wire_package, invoice, None, &mut |_| Ok(()), work)?;
+    invoice = add(
+        invoice,
+        crate::physical_type_v2::type_source_spare_bytes_in(&wire_package, work)?,
+    )?;
     // Types and constant pools have no retained-floor author, yet later laws
     // charge their roots; their own admitted request upper bound and inline
     // header join the invoice once.

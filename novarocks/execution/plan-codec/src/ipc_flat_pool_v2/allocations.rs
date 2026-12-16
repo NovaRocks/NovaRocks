@@ -16,7 +16,7 @@
 // under the License.
 
 //! Cumulative allocation requests of the borrowed flat pool emitter. The
-//! caller checks the locked compiler/library source contract and admission.
+//! caller checks the library source contract and admission.
 //! These layout requests cover coexistence conservatively; they are neither
 //! allocator measurements nor an Account/grant. Payload goes directly into
 //! the final stream, without a body Vec, Array::to_data, or general IPC writer.

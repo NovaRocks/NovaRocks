@@ -27,7 +27,7 @@ use crate::{
     ipc_flat_stream_v2::{preflight_flat_constant_stream, progress::IpcReaderProgressFacts},
     ipc_recursive_stream_v2::preflight_recursive_constant_stream,
     physical_type_v2::DecodedTypeTable,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
+    resource_source_model::LOCKED_FAMILY,
 };
 use novarocks_arrow_ipc_frame::VerifierOptions;
 use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantPool};
@@ -761,9 +761,8 @@ fn initial_facts(
         "constant namespace count envelope exceeded",
         work,
     )?;
-    let model_locked = LOCKED_FAMILY && LOCKED_TOOLCHAIN;
     work.step()?;
-    if !model_locked {
+    if !LOCKED_FAMILY {
         return Err(shape("constant namespace source model drift"));
     }
     let (storage, table, requests, bookkeeping) = initial_parts(count)?;
@@ -1111,7 +1110,7 @@ fn prepare_core<'raw, 'table, 'control, E: NamespaceFailure, F: ValueSchemaCreat
             None => visible_record_storage(records, work)?,
         };
         let mut facts = if let Some(parent) = &mut admit {
-            if !LOCKED_FAMILY || !LOCKED_TOOLCHAIN {
+            if !LOCKED_FAMILY {
                 return Err(shape("constant namespace source model drift").into());
             }
             let parts =

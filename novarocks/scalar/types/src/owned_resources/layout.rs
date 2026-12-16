@@ -19,7 +19,7 @@
 //! Shared is a conservative private-layout upper bound. The actual caller
 //! owns conditional creation and each later promotion or clone occurrence.
 
-use super::profile::{LOCKED_TOOLCHAIN, require_locked_bytes_request_model};
+use super::profile::require_locked_bytes_request_model;
 use std::{
     alloc::Layout,
     mem::{align_of, size_of},
@@ -57,9 +57,6 @@ pub fn arc_layout(payload: Layout) -> Result<Layout, LayoutResourceError> {
 
 pub fn bytes_shared_upper() -> Result<usize, LayoutResourceError> {
     require_locked_bytes_request_model();
-    if !LOCKED_TOOLCHAIN {
-        return Err(LayoutResourceError::SourceModel);
-    }
     // bytes 1.11 From<Vec> reuses its payload and conditionally boxes Shared.
     // Private repr(Rust) fields plus per-field padding are an upper bound,
     // never an exact private mirror. An empty Vec with spare capacity can

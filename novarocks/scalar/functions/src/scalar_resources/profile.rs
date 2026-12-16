@@ -64,38 +64,9 @@ pub(crate) fn locked_sources_match(lock: &[u8]) -> bool {
     true
 }
 
-pub(crate) fn audited_compiler(actual: &str) -> bool {
-    let mut release = actual.lines().filter(|line| line.starts_with("release: "));
-    let mut commit = actual
-        .lines()
-        .filter(|line| line.starts_with("commit-hash: "));
-    release.next() == Some("release: 1.98.1")
-        && release.next().is_none()
-        && commit.next() == Some("commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985")
-        && commit.next().is_none()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scalar_resources_private_layout_guard_requires_the_exact_compiler_source() {
-        let exact = "release: 1.98.1\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\n";
-        assert!(audited_compiler(exact));
-        for actual in [
-            String::new(),
-            exact.replace("1.98.1", "1.98.0"),
-            exact.replace(
-                "48a229ceaefd4985c50990b14116b6d856af0985",
-                "unreviewed-compiler",
-            ),
-            format!("{exact}release: 1.98.1\n"),
-            format!("{exact}commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\n"),
-        ] {
-            assert!(!audited_compiler(&actual));
-        }
-    }
 
     #[test]
     fn scalar_resources_locked_profile_rejects_missing_changed_and_ambiguous_sources() {

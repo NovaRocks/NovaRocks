@@ -185,15 +185,6 @@ fn string(input: &str, work: &mut CompileCheckpoints<'_>) -> Result<String, Erro
     work.flush()?;
     outcome.map_err(|_| invalid("connector payload authored string is not UTF-8"))
 }
-fn request_model() -> Result<(), Error> {
-    crate::library_profile_v2::require_locked_bytes_request_model();
-    if !crate::resource_source_model::LOCKED_TOOLCHAIN {
-        return Err(invalid(
-            "connector payload request model requires Rust 1.92",
-        ));
-    }
-    Ok(())
-}
 pub(crate) fn arc_str_bytes(n: usize) -> Result<usize, Error> {
     arc_str_bytes_for_mode(n, false)
 }
@@ -669,7 +660,7 @@ fn encode_core<'source, 'control>(
     mut admit: Option<&mut Admit<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<EncodedConnectorPayloads<'source, 'control>, Error> {
-    request_model()?;
+    crate::library_profile_v2::require_locked_bytes_request_model();
     let observed = admit.is_some();
     let add = |a: usize, b: usize| {
         numerical(
@@ -827,7 +818,7 @@ fn decode_core<'wire, 'control>(
     mut admit: Option<&mut Admit<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedConnectorPayloads<'wire, 'control>, Error> {
-    request_model()?;
+    crate::library_profile_v2::require_locked_bytes_request_model();
     let observed = admit.is_some();
     let add = |a: usize, b: usize| {
         numerical(

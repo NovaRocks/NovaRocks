@@ -22,9 +22,9 @@
 
 use super::{FlatConstantStream, FlatPoolResourceError, FlatPoolResourceProjection};
 use crate::ipc_flat_stream_v2::resource_work::ResourceWork;
+use crate::resource_source_model::LOCKED_FAMILY;
 #[cfg(test)]
 use crate::resource_source_model::locked_family;
-use crate::resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN};
 use crate::{
     ipc_flat_batch_v2::{Layout as FlatLayout, layout},
     physical_type_v2::TypeCodecError,
@@ -98,7 +98,6 @@ fn bytes_layout() -> Result<Layout, FlatPoolResourceError> {
 pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<Layout, W::Error> {
     let bytes = work.numeric(bytes_layout())?;
     let supported = LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
         && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
         && cfg!(target_endian = "little")
         && Layout::new::<MutableBuffer>() == Layout::new::<NoPoolMutableBuffer>();
@@ -106,8 +105,6 @@ pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<Layout, W::Er
     if !supported {
         return Err(invalid("flat reader allocation source or feature model changed").into());
     }
-    // LOCKED_TOOLCHAIN is the common source owner's actual compiler build
-    // receipt; an unreviewed +toolchain override fails before this code builds.
     Ok(bytes)
 }
 
