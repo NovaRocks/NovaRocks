@@ -1070,10 +1070,6 @@ Materialized view reconstruction and recovery after interrupted or lost state
 **System primary**
 
 - `system-scenario:mv/content-deployment-budget` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-pending-slot-change` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-strict-recovery-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-unknown-pending-release` · [definition](../system-test-runner/src/scenarios/mv_recovery/unknown_registration.rs)
-- `system-scenario:mv/lake-publication-restart-rebuild` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/staged-published-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/state-store-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
@@ -1178,11 +1174,7 @@ Materialized view refresh strategies and incremental result maintenance
 
 - `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-late-pending-marker` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-late-retirement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-unknown-pending-marker` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/content-unknown-retirement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.rewrite`

@@ -223,7 +223,6 @@ pub(super) async fn reset_to_current_view(
     context.original_operation_control().check_active()?;
     let reset = io
         .reset_storage(
-            source,
             planning,
             current,
             operation,

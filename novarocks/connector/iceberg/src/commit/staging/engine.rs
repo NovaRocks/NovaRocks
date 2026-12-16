@@ -136,10 +136,7 @@ impl StagingState {
                 )
             }
         };
-        if matches!(
-            intent.shape(),
-            RequestShape::SnapshotProducing | RequestShape::FencedMarkers
-        ) {
+        if intent.shape() == RequestShape::SnapshotProducing {
             requirements.push(TableRequirement::RefSnapshotIdMatch {
                 r#ref: intent.target_ref().to_owned(),
                 snapshot_id: base
@@ -215,9 +212,6 @@ impl StagingState {
             )?);
         } else {
             for update in change.updates {
-                if intent.shape() == RequestShape::FencedMarkers {
-                    crate::commit::model::validate_fenced_marker_update(&update)?;
-                }
                 if intent.shape() == RequestShape::DocumentExpiry {
                     crate::commit::model::validate_document_expiry_update(&update)?;
                 }

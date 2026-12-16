@@ -141,7 +141,7 @@ impl Preparer for VersionCarryPreparer {
         let carrier = result_publication_carrier(metadata, active)?
             .ok_or_else(|| conflict("MV view version carry has no applicable publication"))?;
         if carrier.snapshot != self.carry.publication_snapshot
-            || !carrier.records.contains(&self.carry.publication)
+            || carrier.publication != self.carry.publication
             || refresh_state::decode(carrier.standard).map_err(document_error)?
                 != self.carry.refresh_state
         {

@@ -142,7 +142,7 @@ impl PreparedAuthentication {
     }
 }
 
-// Design: ADR-0333 (docs/adr/ADR-0333-authenticate-http-requests-and-freeze-statement-identities.md)
+// Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
     files: Arc<FileTasks>,

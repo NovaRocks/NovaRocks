@@ -297,12 +297,12 @@ FROM ice_rest.ns_${uuid0}.oversized_mv;
 -- @result_rows_where=name=oversized_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'oversized_mv';
 
 -- query 19
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 20
@@ -334,7 +334,7 @@ FROM ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 22
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.mv_wide;
 
 -- query 23

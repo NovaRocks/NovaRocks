@@ -24,9 +24,6 @@ pub(crate) mod binding_model;
 mod binding_v4;
 pub mod keyed;
 pub(crate) mod mapping_codec;
-mod markers;
-mod recovery_record;
-mod retirement_record;
 
 pub(crate) use aggregate_state::preflight_aggregate_state_layout;
 pub use aggregate_state::{
@@ -35,9 +32,6 @@ pub use aggregate_state::{
 };
 pub use binding_model::*;
 pub use mapping_codec::*;
-pub use markers::*;
-pub use recovery_record::*;
-pub use retirement_record::*;
 mod model;
 mod wire;
 

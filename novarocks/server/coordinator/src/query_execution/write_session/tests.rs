@@ -1374,7 +1374,6 @@ fn application_document_publication_for(
         declaration: declaration.clone(),
         documents: keyed,
         refresh_state: Some(p.refresh_state.expect("fixture standard refresh record")),
-        full_refresh_markers: None,
         partition_replace: None,
         partition_removal: None,
     };

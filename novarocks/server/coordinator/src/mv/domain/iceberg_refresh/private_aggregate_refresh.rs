@@ -23,8 +23,7 @@ pub(crate) use repair_to_slice::PreparedAggregateRepairToSlice;
 
 use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorMarkerKey,
-    ConnectorRequestContext,
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
@@ -41,14 +40,10 @@ use novarocks_mv::aggregate_refresh::{
 };
 use novarocks_mv::persistence::{
     aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference, AggregateStateUpdate},
-    codec::{
-        BindingDocument, BindingOccurrence, Marker, PublicationEvidence, PublicationInput,
-        keyed::KeyedPublicationDocument,
-    },
+    codec::{BindingDocument, BindingOccurrence, PublicationInput},
     documents::MvDocumentError,
     keyed_documents::MvKeyedObservedCurrentDocuments,
     publication_facts::MvPublicationInputs,
-    rebuild_classification::{RefreshBindingClassification, classify_refresh_observation},
 };
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPrivateAggregateBranchWindow, SqlMvPrivateAggregateSourceWindow,
@@ -230,47 +225,10 @@ pub(crate) struct PrivateAggregateRefreshRequest {
     pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
     pub(crate) result_baseline: RefreshStateBaseline,
-    pub(crate) force_full: bool,
-    pub(crate) explicit_rebuild: bool,
+    // The visible version can lag behind an already committed complete
+    // state. Only an explicit source computation overrides that proof.
+    pub(crate) force_source: bool,
     pub(crate) ordinary_refresh: bool,
-    pub(crate) publish_definition_marker: bool,
-}
-
-/// Definition invalidation disables rewrites. Its still-applicable S publication
-/// remains the basis for checking any leading T window during recovery.
-pub(crate) fn private_aggregate_definition_basis(
-    current: &MvKeyedObservedCurrentDocuments,
-) -> (
-    Option<&KeyedPublicationDocument>,
-    BTreeSet<ConnectorMarkerKey>,
-) {
-    let eligibility = current.eligibility();
-    let definitions = if eligibility
-        .active
-        .iter()
-        .all(|marker| matches!(marker, Marker::InvalidDefinition { .. }))
-    {
-        current
-            .markers()
-            .iter()
-            .filter(|(_, marker)| eligibility.active.contains(&marker))
-            .map(|(key, _)| key.clone())
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    let root = current.root_binding_revision();
-    let publication = if eligibility.rewrite_serving
-        || (!definitions.is_empty()
-            && matches!(
-                current.publication_evidence(&root),
-                PublicationEvidence::Current(_)
-            )) {
-        current.publication.as_ref()
-    } else {
-        None
-    };
-    (publication, definitions)
 }
 
 pub(crate) async fn plan_private_aggregate_refresh(
@@ -281,12 +239,73 @@ pub(crate) async fn plan_private_aggregate_refresh(
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     use crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error;
 
-    let (publication, definition_markers_remove) =
-        private_aggregate_definition_basis(&input.observed_current);
-    if !definition_markers_remove.is_empty() {
-        input.force_full = true;
-        input.ordinary_refresh = false;
+    let candidate = prepare_refresh_binding_candidate(
+        io,
+        source,
+        &input.mv_definition,
+        &input.target_binding,
+        &input.target_schema_observation,
+        context,
+    )
+    .await;
+    let unchanged = super::current_binding(&input.observed_current, &candidate)?
+        == novarocks_mv::persistence::rebuild_classification::CurrentBinding::Unchanged;
+    let candidate = candidate?;
+    let RefreshBindingObservation::Complete(mut candidate) = candidate else {
+        return Err(RefreshError::user(
+            "Aggregate MV definition no longer binds to its exact result storage",
+        ));
+    };
+    let binding = &candidate.observed.document;
+    let sources = io.captured_sources();
+    let mut bases = Vec::new();
+    let mut snapshots = BTreeMap::new();
+    for occurrence in &binding.occurrences {
+        let table = occurrence_table(occurrence);
+        let occurrence_id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
+        snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
+        bases.push(RefreshBaseRelationOccurrence {
+            occurrence_id,
+            table,
+        });
     }
+    if super::fresh_result(
+        &input.observed_current,
+        &candidate,
+        input.ordinary_refresh,
+        unchanged,
+    ) {
+        let decision = ExecutableRefreshDecision::NoChange;
+        return Ok(PlannedRequestedRefresh {
+            plan: RefreshPlan {
+                contract: RefreshPlanContract {
+                    mv_id: Some(input.mv_definition.mv_id),
+                    target: input.target,
+                    storage_engine: MvStorageEngine::Iceberg,
+                    decision,
+                    state_baseline: input.result_baseline,
+                    base_refs: bases,
+                    snapshot_pins: snapshots,
+                    affected_partitions:
+                        crate::mv::domain::model::AffectedTargetPartitions::not_derived(
+                            "Aggregate refresh state",
+                        ),
+                },
+            },
+            canonical_query: candidate.query.clone(),
+            refresh_start_ms: candidate.refresh_start_ms,
+            view_sources: candidate.observed.view_sources.clone(),
+            target_binding: input.target_binding_key,
+            storage_target: input.target_binding.clone(),
+            full_overwrite: false,
+            can_incrementally_refresh: false,
+            nonaggregate_definition: Some(input.mv_definition),
+            rebuild: None,
+            aggregate_state: None,
+        });
+    }
+    let publication = input.observed_current.servable_publication();
+
     let first_view_publication = input.observed_current.is_before_first_view_publication();
     let target = if let Some(publication) = publication {
         AggregateRefreshTarget::Published(publication)
@@ -315,25 +334,13 @@ pub(crate) async fn plan_private_aggregate_refresh(
             result_view.object_id.clone(),
             publication.and_then(|publication| publication.state_snapshot),
         )
-        .await;
-    let mut observation = match observation {
-        Ok(observed) => Some(observed),
-        Err(novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(ref cause))
-            if input.explicit_rebuild
-                && (cause.is_table_object_binding_failure()
-                    || cause.kind() == ConnectorErrorKind::CorruptData) =>
-        {
-            None
-        }
-        Err(error) => return Err(document_error(MvDocumentError::KeyedStorage(error)).into()),
-    };
-    let mut baseline = match &observation {
-        Some(observation) => {
-            AggregateRefreshBaseline::observe(target, observation).map_err(document_error)?
-        }
-        None => AggregateRefreshBaseline::for_replacement(),
-    };
-    let mut exact_state = if let Some(observed) = observation.as_ref() {
+        .await
+        .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
+    let mut baseline =
+        AggregateRefreshBaseline::observe(target, &observation).map_err(document_error)?;
+    let exact_state = {
+        io.protect(&observation.current.table, &observation.current.object_id);
+        let observed = &observation;
         let planning = input.target_binding.planning_pin();
         // The original T binding also supplies reads of the held From→To
         // window. Prepare the historical snapshots before freezing that binding.
@@ -354,74 +361,32 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let documents = documents
             .project_keyed_documents_from_observed(state.metadata(), context.clone())
             .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-        if documents.metadata_version != observed.current.metadata_version
-            || documents.object_id != observed.current.object_id
+        if documents.object_id != observed.current.object_id
+            || documents.table != observed.current.table
         {
             return Err(RefreshError(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
                 "Aggregate state main changed during refresh preparation",
             )));
         }
-        Some(state)
-    } else {
-        None
+        crate::mv::domain::staged_create::check_publication_base(
+            true,
+            observed.current.current_snapshot,
+            documents.current_snapshot,
+        )?;
+        if documents.metadata_version != observed.current.metadata_version {
+            return Err(RefreshError(MvApplicationError::new(
+                MvApplicationErrorKind::BindingInvalidated,
+                "Aggregate state metadata changed during refresh preparation",
+            )));
+        }
+        state
     };
     #[cfg(novarocks_dev_controls)]
     io.aggregate_state_observed().await?;
-    let candidate = prepare_refresh_binding_candidate(
-        io,
-        source,
-        &input.mv_definition,
-        &input.target_binding,
-        &input.target_schema_observation,
-        context,
-    )
-    .await;
-    let candidate = match candidate {
-        Ok(candidate) => candidate,
-        Err(failure) => {
-            let invalid = match definition_analysis_failure(&failure) {
-                invalid @ DefinitionAnalysisFailure::Deterministic(_) => invalid,
-                DefinitionAnalysisFailure::Transient(_) => return Err(failure),
-            };
-            let current = input.observed_current;
-            let root = current.root_binding_revision();
-            let classification = classify_refresh_observation(
-                RebuildEvidence::from(&current.versions),
-                Err(invalid),
-                current.publication_evidence(&root),
-                current.markers(),
-            )?;
-            let RefreshBindingClassification::InvalidDefinition { marker, cause } = classification
-            else {
-                return Err(failure);
-            };
-            let Marker::InvalidDefinition { diagnostic, .. } = &marker else {
-                unreachable!("invalid-definition classification produces its typed marker");
-            };
-            let diagnostic = diagnostic.clone();
-            if input.publish_definition_marker {
-                io.write_binding_marker(
-                    source,
-                    input.target_binding.planning_pin(),
-                    input.target_binding.require_public_view()?,
-                    current,
-                    &input.mv_definition.facts,
-                    marker,
-                    context.clone(),
-                )
-                .await?;
-            }
-            return Err(stale_definition_error(diagnostic, cause));
-        }
-    };
-    let RefreshBindingObservation::Complete(mut candidate) = candidate else {
-        return Err(RefreshError::user(
-            "Aggregate MV definition no longer binds to its exact result storage",
-        ));
-    };
-    let mut replace_state_layout = false;
-    if let Some(state) = exact_state.as_ref() {
+    let replace_state_layout;
+    {
+        let state = &exact_state;
         let schema = crate::mv::domain::storage_observation::observe_schema_validation(
             source.storage_observation(),
             state.planning_pin(),
@@ -440,14 +405,12 @@ pub(crate) async fn plan_private_aggregate_refresh(
                 AggregateStateLayoutReference::from_version(&version).map_err(document_error)?;
             Ok((version, reference))
         });
-        let original_layout = observation.as_ref().and_then(|observation| {
-            observation
-                .current
-                .roots
-                .get(novarocks_connector_api::connector::AGGREGATE_STATE_DOCUMENT_OWNER)
-                .filter(|root| !root.dangling)
-                .map(|root| root.identity)
-        });
+        let original_layout = observation
+            .current
+            .roots
+            .get(novarocks_connector_api::connector::AGGREGATE_STATE_DOCUMENT_OWNER)
+            .filter(|root| !root.dangling)
+            .map(|root| root.identity);
         let planned_layout = candidate
             .versions
             .aggregate_layout
@@ -484,11 +447,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
                     .map_err(document_error)?;
             }
             Ok(_) => {}
-            Err(_) if input.explicit_rebuild => {
-                baseline = AggregateRefreshBaseline::for_replacement();
-                observation = None;
-                exact_state = None;
-            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -497,10 +455,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         .require_public_view()?
         .version
         .version_id;
-    let published_version = input
-        .observed_current
-        .publication
-        .as_ref()
+    let published_version = publication
         .and_then(|publication| publication.refresh_state.as_ref())
         .map(|state| state.view_version_id);
     baseline
@@ -568,27 +523,14 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
         .map_err(RefreshError::user)?;
     let same_source_endpoints = baseline.from.as_deref() == Some(inputs.inputs());
-    let predecessor = if input.explicit_rebuild {
-        None
-    } else {
-        baseline.from.as_deref()
-    };
+    let predecessor = baseline.from.as_deref();
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.explicit_rebuild {
-        AggregateStateWrite::ExplicitRebuild
-    } else if requires_view_replacement
-        || baseline.from.is_none()
-        || (first_view_publication && !same_source_endpoints)
-    {
+    let mut write = if input.force_source || requires_view_replacement || baseline.from.is_none() {
         AggregateStateWrite::Complete
-    } else if same_source_endpoints && input.ordinary_refresh {
-        // A proved state already covers these endpoints. The original
-        // publication effect decides between replay and NoChange.
+    } else if same_source_endpoints {
         AggregateStateWrite::None
-    } else if input.force_full {
-        AggregateStateWrite::Complete
     } else {
         match prepare_source_window(io, source, binding, &source_baseline, context).await? {
             SourceWindow::Unchanged => AggregateStateWrite::None,
@@ -610,33 +552,14 @@ pub(crate) async fn plan_private_aggregate_refresh(
             SourceWindow::NeedsComplete => AggregateStateWrite::Complete,
         }
     };
-    if matches!(
-        write,
-        AggregateStateWrite::None | AggregateStateWrite::Incremental
-    ) && published_version == Some(current_version)
-        && let Some(publication) = publication
-        && baseline.from.as_deref() != Some(publication.inputs.as_slice())
-    {
-        let published = with_source_baseline(
-            input.result_baseline.clone(),
-            binding,
-            Some(&publication.inputs),
-        )?;
-        if matches!(
-            prepare_source_window(io, source, binding, &published, context).await?,
-            SourceWindow::NeedsComplete
-        ) {
-            write = AggregateStateWrite::Complete;
-        }
-    }
     let mut effects = baseline
         .effects(write, same_source_endpoints, input.ordinary_refresh)
         .map_err(document_error)?;
     let state_target = if matches!(
-        effects.publication,
+        effects,
         AggregateResultPublication::ApplyChanges { .. } | AggregateResultPublication::Replace
     ) {
-        exact_state
+        Some(exact_state)
     } else {
         None
     };
@@ -730,7 +653,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let costs = aggregate_scan_costs(
             io,
             binding,
-            &input.target_binding,
+            matches!(effects, AggregateResultPublication::ApplyChanges { .. })
+                .then_some(&input.target_binding),
             state,
             state_lookups,
             delta_source_bytes,
@@ -858,10 +782,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             ?scoped_repair_estimate, strategy = ?write,
             "Selected private aggregate refresh strategy using its exact scan volumes");
     }
-    if matches!(
-        write,
-        AggregateStateWrite::Complete | AggregateStateWrite::ExplicitRebuild
-    ) {
+    if write == AggregateStateWrite::Complete {
         if !availability.can_build_complete() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -872,19 +793,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         io.capture_refresh_sources(source, binding, &source_baseline, true, context)
             .await?;
     }
-    let sources = io.captured_sources();
-    let mut bases = Vec::new();
-    let mut snapshots = BTreeMap::new();
-    for occurrence in &binding.occurrences {
-        let table = occurrence_table(occurrence);
-        let occurrence_id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-        snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
-        bases.push(RefreshBaseRelationOccurrence {
-            occurrence_id,
-            table,
-        });
-    }
-    let decision = match effects.publication {
+    let decision = match effects {
         AggregateResultPublication::NoChange => ExecutableRefreshDecision::NoChange,
         AggregateResultPublication::AdvanceProgress { .. } => {
             ExecutableRefreshDecision::MetadataOnly
@@ -913,16 +822,12 @@ pub(crate) async fn plan_private_aggregate_refresh(
         view_sources: candidate.observed.view_sources.clone(),
         target_binding: input.target_binding_key,
         storage_target: input.target_binding.clone(),
-        full_overwrite: effects.publication == AggregateResultPublication::Replace,
-        explicit_recovery: None,
+        full_overwrite: effects == AggregateResultPublication::Replace,
         can_incrementally_refresh: write == AggregateStateWrite::Incremental,
-        replay: None,
-        original_current: input.observed_current,
         nonaggregate_definition: None,
         rebuild: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,
-            definition_markers_remove,
             result_target: input.target_binding,
             result_schema: input.target_schema_observation.exact_schema().clone(),
             state_target,
@@ -934,7 +839,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             inputs,
             source_baseline,
             write,
-            effects,
+            publication: effects,
             scan_costs,
             partition_replace,
             partition_scan_bytes,
@@ -966,7 +871,7 @@ fn authorize_state_layout(
         latest.layout == observed && latest.update == AggregateStateUpdate::Complete
     }) && baseline
         .effects(AggregateStateWrite::None, false, false)
-        .is_ok_and(|effects| effects.publication == AggregateResultPublication::Replace)
+        .is_ok_and(|effects| effects == AggregateResultPublication::Replace)
     {
         // A proved full T transition is published by a full S replacement.
         return Ok(());
@@ -1632,7 +1537,7 @@ impl AggregateScanCosts {
 async fn aggregate_scan_costs(
     io: &MvRefreshPreparationIo,
     binding: &BindingDocument,
-    result: &MvTargetBinding,
+    result: Option<&MvTargetBinding>,
     state: &MvTargetBinding,
     state_lookups: usize,
     delta_source_bytes: Option<u128>,
@@ -1643,8 +1548,12 @@ async fn aggregate_scan_costs(
 
     let state_bytes =
         manifest_scan_bytes(io, state.planning_pin(), state.metadata(), context).await?;
-    let result_bytes =
-        manifest_scan_bytes(io, result.planning_pin(), result.metadata(), context).await?;
+    let result_bytes = match result {
+        Some(result) => {
+            manifest_scan_bytes(io, result.planning_pin(), result.metadata(), context).await?
+        }
+        None => Some(0),
+    };
     let apply = state_bytes.zip(result_bytes).and_then(|(state, result)| {
         // ContentApply matches file positions once across the complete signed bag.
         state.checked_add(result)

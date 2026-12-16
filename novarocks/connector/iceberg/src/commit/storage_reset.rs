@@ -47,24 +47,10 @@ impl Preparer for StorageResetPreparer {
         }
         let snapshot_id = view.stage_snapshot_id()?;
         let documents = &self.0.documents;
-        let observed =
-            crate::document_storage::keyed::view::parse_properties(view.metadata().properties())
-                .map_err(crate::document_storage::observation::keyed_read_error)
-                .map_err(document_error)?;
-        for (key, expected) in &self.0.resolved_markers {
-            if observed.markers.get(key).map(|marker| marker.digest(key)) != Some(*expected) {
-                return Err(super::new_manifests::commit_validation_error_for(
-                    intent.protocol().operation(),
-                    "MV storage reset resolved marker changed since admission",
-                ));
-            }
-        }
         let keyed = KeyedPublication {
             records: vec![self.0.record().map_err(document_error)?],
             versions: documents.versions.clone(),
             roots: documents.roots.clone(),
-            markers_remove: self.0.resolved_markers.keys().cloned().collect(),
-            ..Default::default()
         };
         let prepared =
             write::publication_updates(view.metadata(), &keyed).map_err(document_error)?;

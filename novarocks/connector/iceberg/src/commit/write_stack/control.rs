@@ -2345,6 +2345,73 @@ impl std::ops::Deref for IcebergAdmissionStatisticsMetadata {
     }
 }
 
+// Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
+/// Validate the provider's own original base before classifying a moved main.
+/// A malformed token or a token from another object/ref is not a race.
+fn validate_publication_base(
+    metadata: &TableMetadata,
+    target_ref: &str,
+    current_head: Option<i64>,
+    declaration: &novarocks_connector_api::connector::ConnectorDocumentPublicationDeclaration,
+    position_read: bool,
+) -> Result<(), ConnectorError> {
+    use crate::commit::model::{AGGREGATE_STATE_MAIN_ADVANCED, CommitOperation, MV_MAIN_ADVANCED};
+    use crate::commit::write_shared::{
+        mv_aggregate_state_base, mv_content_position_base, snapshot_token,
+    };
+    let conflict = |detail| {
+        ConnectorError::from_domain(
+            ConnectorErrorKind::InvalidRequest,
+            crate::commit::commit_failure::validation_failure(
+                CommitOperation::RefreshMaterializedView,
+                detail,
+            ),
+        )
+    };
+    let mismatch = || {
+        invalid(
+            "Iceberg document publication base does not match the admitted object, ref and snapshot",
+        )
+    };
+    let base = declaration.expected_base();
+    base.validate()?;
+    if let Some(head) = declaration.aggregate_state_head() {
+        if base != &mv_aggregate_state_base(&metadata.uuid().to_string(), target_ref, head)? {
+            return Err(mismatch());
+        }
+        if head.is_some_and(|snapshot| metadata.snapshot_by_id(snapshot).is_none()) {
+            return Err(conflict(AGGREGATE_STATE_MAIN_ADVANCED));
+        }
+        // A legal empty incremental computation may not perform a write.
+        // Every actual state write still asserts its admitted parent.
+        return Ok(());
+    }
+    let original = declaration.fixed_result_head().unwrap_or(current_head);
+    let snapshot = snapshot_token(original);
+    if position_read {
+        if !crate::commit::write_shared::matches_content_position_head(
+            base, metadata, target_ref, original,
+        ) {
+            return Err(mismatch());
+        }
+    } else {
+        let expected = ConnectorWriteBaseVersion::try_new(Bytes::from(format!(
+            "iceberg/write-base/v1/{}/{target_ref}/{snapshot}",
+            metadata.uuid()
+        )))?;
+        if base != &expected {
+            return Err(mismatch());
+        }
+    }
+    if original != current_head {
+        return Err(conflict(MV_MAIN_ADVANCED));
+    }
+    if position_read && base != &mv_content_position_base(metadata, target_ref, original)? {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 #[path = "control/rewrite_begin.rs"]
 mod rewrite_begin;
 #[path = "control/rewrite_scope.rs"]
@@ -2692,16 +2759,7 @@ impl IcebergWriteSessionControl {
             ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. }
                 if let Some(expected) = declaration.aggregate_state_head() =>
             {
-                if expected.is_some_and(|snapshot| metadata.snapshot_by_id(snapshot).is_none()) {
-                    return Err(ConnectorError::from_domain(
-                        ConnectorErrorKind::InvalidRequest,
-                        crate::commit::commit_failure::validation_failure(
-                            crate::commit::model::CommitOperation::RefreshMaterializedView,
-                            crate::commit::model::AGGREGATE_STATE_MAIN_ADVANCED,
-                        ),
-                    ));
-                }
-                // An empty computation can settle without send even if T
+                // An empty computation can settle without a send even if T
                 // advanced. Any actual write still asserts this exact parent.
                 expected
             }
@@ -2710,45 +2768,13 @@ impl IcebergWriteSessionControl {
         if let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =
             &request.flavor
         {
-            // A publication's base comes from the publication's own write
-            // preparation, whichever branch shape it goes on to seal. The
-            // row-mutation family belongs to `prepare_row_mutation`, which a
-            // publication never calls: it admits a MERGE's match contract, and
-            // a refresh's change stream is not matched against the target.
-            let expected = if declaration.aggregate_state_storage().is_some() {
-                crate::commit::write_shared::mv_aggregate_state_base(
-                    &metadata.uuid().to_string(),
-                    target_ref,
-                    base_snapshot_id,
-                )?
-            } else if fixed_position_read {
-                crate::commit::write_shared::mv_content_position_base(
-                    &metadata,
-                    target_ref,
-                    base_snapshot_id,
-                )?
-            } else {
-                let snapshot = crate::commit::write_shared::snapshot_token(base_snapshot_id);
-                ConnectorWriteBaseVersion::try_new(Bytes::from(format!(
-                    "iceberg/write-base/v1/{}/{}/{snapshot}",
-                    metadata.uuid(),
-                    target_ref
-                )))?
-            };
-            if declaration.expected_base() != &expected {
-                if declaration.aggregate_state_storage().is_some() {
-                    return Err(ConnectorError::from_domain(
-                        ConnectorErrorKind::InvalidRequest,
-                        crate::commit::commit_failure::validation_failure(
-                            crate::commit::model::CommitOperation::RefreshMaterializedView,
-                            crate::commit::model::AGGREGATE_STATE_MAIN_ADVANCED,
-                        ),
-                    ));
-                }
-                return Err(invalid(
-                    "Iceberg document publication base does not match the current main head",
-                ));
-            }
+            validate_publication_base(
+                &metadata,
+                target_ref,
+                current_base_snapshot_id,
+                declaration,
+                fixed_position_read,
+            )?;
         }
         if let Some(base) = &request.base {
             if staged.is_some() {

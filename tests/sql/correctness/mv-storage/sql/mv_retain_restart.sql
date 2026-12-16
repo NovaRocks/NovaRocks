@@ -63,20 +63,19 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 SELECT k1, v1 FROM ice_rest.ns_${uuid0}.orders_mv ORDER BY k1;
 
 -- query 7
--- The retained projection does not carry an unsettled effect into the new FE.
+-- The replacement FE observes the original publication.
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
 -- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
--- @result_rows_expect=unsettled_effects=NULL
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 8
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
 -- query 9

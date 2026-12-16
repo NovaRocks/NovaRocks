@@ -97,7 +97,7 @@ pub(crate) async fn capture_private_aggregate_state_input(
         &identity.namespace,
         &identity.table,
     );
-    // The retained T handle already covers a cold continuation or a prefix.
+    // The retained T handle covers a cold continuation.
     // A just-published snapshot needs a fresh observation of the same object.
     let metadata = if state.current_snapshot_id() == Some(to) {
         state.metadata().clone()
@@ -112,7 +112,7 @@ pub(crate) async fn capture_private_aggregate_state_input(
         &table,
         context,
     )?;
-    let object = &plan.state_observation()?.current.object_id;
+    let object = &plan.observation.current.object_id;
     if observed.object_id() != object || metadata.identity != *identity {
         return Err(PreparationError::from(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -175,116 +175,6 @@ pub struct PreparedPrivateAggregateRefresh {
         Option<super::refresh_preparation::PreparedManagedRepartitionTransition>,
 }
 
-pub(crate) struct ReplacementStateBinding {
-    pub(crate) created: super::create_publication::CreatedAggregateState,
-    pub(crate) target: MvTargetBinding,
-    pub(crate) observation: novarocks_connector_api::connector::ConnectorAggregateStateObservation,
-}
-
-pub(crate) async fn observe_replacement_state(
-    prepared: &PreparedPrivateAggregateRefresh,
-    created: super::create_publication::CreatedAggregateState,
-    source: &IcebergMvCorePorts,
-    io: &MvRefreshPreparationIo,
-    context: &ConnectorRequestContext,
-) -> Result<ReplacementStateBinding, crate::mv::domain::application::MvApplicationError> {
-    use super::refresh_preparation::io_gate::{contract_error, document_error, provider_error};
-    use novarocks_mv::persistence::documents::MvDocumentError;
-    let result = &prepared.plan.result_target;
-    let planning = result.planning_pin();
-    let documents = planning
-        .derive_document_storage_lease()
-        .map_err(provider_error)?;
-    let identity = created.binding.state_table(result.identity());
-    let object = ConnectorTableObjectId::try_new(created.binding.table_uuid.to_string().into())
-        .map_err(provider_error)?;
-    let observation = io
-        .observe_aggregate_state(
-            &documents,
-            crate::mv::domain::staged_create::keyed_request(
-                &documents,
-                identity.clone(),
-                object,
-                context.clone(),
-            ),
-            prepared
-                .plan
-                .result
-                .facts
-                .source_revision()
-                .target_object_id
-                .clone(),
-            None,
-        )
-        .await
-        .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-    if observation.head != novarocks_connector_api::connector::ConnectorAggregateStateHead::Empty {
-        return Err(contract_error(
-            "Replacement aggregate state was not observed empty",
-        ));
-    }
-    let target = io
-        .target_binding_with_lease(
-            source.storage_observation(),
-            &novarocks_catalog_types::naming::TableIdentity::new(
-                identity.instance_id.as_str(),
-                &identity.namespace,
-                &identity.table,
-            ),
-            planning.clone(),
-            context,
-        )
-        .await
-        .map_err(provider_error)?;
-    let view = documents
-        .project_keyed_documents_from_observed(target.metadata(), context.clone())
-        .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-    if view.object_id != observation.current.object_id
-        || view.metadata_version != observation.current.metadata_version
-    {
-        return Err(contract_error(
-            "Replacement aggregate state changed during exact observation",
-        ));
-    }
-    Ok(ReplacementStateBinding {
-        created,
-        target,
-        observation,
-    })
-}
-
-impl PreparedPrivateAggregateRefresh {
-    pub(crate) fn install_replacement(
-        &mut self,
-        replacement: ReplacementStateBinding,
-    ) -> Result<(), String> {
-        use novarocks_mv::persistence::keyed_documents::build_view_keyed_versions;
-        if self.plan.observation.is_some()
-            || self.plan.write != AggregateStateWrite::ExplicitRebuild
-        {
-            return Err(
-                "Replacement aggregate state does not belong to the original explicit rebuild"
-                    .into(),
-            );
-        }
-        let candidate = &mut self.plan.candidate;
-        let mut binding = candidate.observed.document.clone();
-        binding.aggregate_state = Some(replacement.created.binding.clone());
-        candidate.versions = build_view_keyed_versions(
-            &candidate.interpretation,
-            binding.clone(),
-            self.plan.result.facts.mapping().clone(),
-            Some(replacement.created.layout),
-        )
-        .map_err(|error| error.to_string())?;
-        candidate.observed.document = binding;
-        self.plan.binding = replacement.created.binding;
-        self.plan.state_target = Some(replacement.target);
-        self.plan.observation = Some(replacement.observation);
-        Ok(())
-    }
-}
-
 pub(crate) struct PreparedAggregateStateWrite {
     target: MvTargetBinding,
     object: ConnectorTableObjectId,
@@ -309,11 +199,9 @@ impl PreparedAggregateStateWrite {
                 return Err(invalid("aggregate state did not require a write"));
             }
             AggregateStateWrite::Incremental => ConnectorManagedPublicationTechnique::Incremental,
-            AggregateStateWrite::Complete | AggregateStateWrite::ExplicitRebuild => {
-                ConnectorManagedPublicationTechnique::Full
-            }
+            AggregateStateWrite::Complete => ConnectorManagedPublicationTechnique::Full,
         };
-        let observed = private.state_observation()?;
+        let observed = &private.observation;
         let object = observed.current.object_id.clone();
         if target.current_snapshot_id() != private.baseline.head
             || target.identity() != &observed.current.table
@@ -658,7 +546,6 @@ impl PreparedAggregateStateWrite {
             declaration,
             documents: self.documents.clone(),
             refresh_state: None,
-            full_refresh_markers: None,
             partition_replace: None,
             partition_removal: None,
         })

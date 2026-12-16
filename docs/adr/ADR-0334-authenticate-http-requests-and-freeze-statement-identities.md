@@ -1,5 +1,5 @@
 ---
-id: ADR-0333
+id: ADR-0334
 title: "Authenticate HTTP requests and freeze statement identities"
 domain: [runtime-role, configuration]
 status: active

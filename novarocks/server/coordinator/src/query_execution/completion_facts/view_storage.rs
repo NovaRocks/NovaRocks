@@ -14,6 +14,7 @@ use novarocks_mv::freshness::{
 use futures::future::BoxFuture;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed, CatalogRelationOutcome,
     SqlCapturedCatalogPreparation, SqlCompileError, quoted_metadata_catalogs,
@@ -407,13 +408,15 @@ impl CoordinatorCatalogFacts {
             control,
         ) {
             Err(SqlCompileError::Analyze(error))
-                if error.kind()
-                    == novarocks_sql::analyze_error::AnalyzeErrorKind::UnknownColumn
-                    && candidate.usable_refresh_dependency()
+                if matches!(
+                    error.kind(),
+                    AnalyzeErrorKind::UnknownColumn | AnalyzeErrorKind::MvDefinitionEffect
+                ) && candidate.usable_refresh_dependency()
                     && matches!(usage, ViewStorageUse::NamedRead) =>
             {
-                // The current schema cannot bind the saved definition. An
-                // unchanged data snapshot alone does not establish coverage.
+                // A rebound view can invalidate storage eligibility even with
+                // unchanged snapshots. INLINE analyzes the current definition
+                // as a query, while FAIL still rejects unavailable storage.
                 self.apply_named_policy(
                     &definition.identity,
                     MvReadFreshness::Unavailable,

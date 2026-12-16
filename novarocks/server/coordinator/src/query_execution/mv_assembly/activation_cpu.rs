@@ -642,8 +642,6 @@ impl MvWritePreparePublicationInput {
     reason = "The complete request belongs to the original Arc-backed activation Body and its loan; inline variants avoid an additional variant allocation."
 )]
 pub(crate) enum MvWriteActivationRequest {
-    PrefixPlan(Option<Box<super::aggregate_prefix::AggregatePrefixPlanInput>>),
-    PrefixFinish(Box<super::aggregate_prefix::AggregatePrefixFinishInput>),
     Analyze(Option<MvWriteAnalysisInput>),
     Optimize {
         analysis: Option<MvWriteAnalysis>,
@@ -655,8 +653,6 @@ pub(crate) enum MvWriteActivationRequest {
     Create(super::create_publication::CreatePublicationInput),
 }
 pub(crate) enum MvWriteActivationOutput {
-    PrefixReads(Box<novarocks_sql::compiler::SqlCompilation>),
-    PrefixStatic(Box<super::aggregate_prefix::AggregatePrefixPlanParts>),
     Analyzed(Box<MvWriteAnalysis>),
     ProviderNeeds(Box<MvWriteProviderNeeds>),
     Static(Box<PreparedMvWriteParts>),
@@ -710,14 +706,6 @@ impl MvWriteActivationOriginal {
         assert!(!body.started, "one original MV activation CPU turn");
         body.started = true;
         let result = match &mut body.request {
-            MvWriteActivationRequest::PrefixPlan(input) => input
-                .take()
-                .expect("original MV prefix planning input")
-                .plan()
-                .map(|plan| MvWriteActivationOutput::PrefixReads(Box::new(plan))),
-            MvWriteActivationRequest::PrefixFinish(input) => input
-                .finish()
-                .map(|parts| MvWriteActivationOutput::PrefixStatic(Box::new(parts))),
             MvWriteActivationRequest::Analyze(input) => input
                 .take()
                 .expect("original MV analysis input")
@@ -752,34 +740,6 @@ impl MvWriteActivationOriginal {
         self.in_foreign.load(Ordering::Acquire)
     }
 
-    pub(crate) fn take_prefix_assembly_in(
-        &self,
-        target: &mut Option<super::aggregate_prefix::PreparedAggregatePrefixAssembly>,
-    ) -> Result<(), &'static str> {
-        if target.is_some() || self.foreign_exit_unproven() {
-            return Err("MV prefix assembly receiver is occupied or its original exit is unproven");
-        }
-        let mut state = self.body.lock().unwrap_or_else(|p| p.into_inner());
-        let body = state
-            .as_mut()
-            .ok_or("original MV activation body is borrowed")?;
-        let MvWriteActivationRequest::PrefixFinish(input) = &mut body.request else {
-            return Err("MV prefix static plan has a foreign original input");
-        };
-        if !matches!(
-            body.result,
-            Some(Ok(MvWriteActivationOutput::PrefixStatic(_)))
-        ) || input.access.is_none()
-        {
-            return Err("MV prefix activation has no transferable plan and read access");
-        }
-        let Some(Ok(MvWriteActivationOutput::PrefixStatic(parts))) = body.result.take() else {
-            unreachable!()
-        };
-        let access = input.access.take().expect("original prefix read access");
-        *target = Some(parts.bind_access(access, input.basis.clone()));
-        Ok(())
-    }
     /// Called after the original CPU receipt and forwarder have really closed.
     /// Every fallible encode/mapping/description check completed while access
     /// was borrowed; this receiving step performs only the original move.

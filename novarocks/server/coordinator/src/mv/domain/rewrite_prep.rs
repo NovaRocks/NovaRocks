@@ -541,12 +541,8 @@ mod tests {
         };
         use novarocks_mv::freshness::mv_read_binding_matches;
         use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
-        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
         use novarocks_mv::{
-            persistence::{
-                codec::{InvalidDefinitionKind, Marker, MarkerScope},
-                test_support::{KeyedProjectionFixture, observed_current_keyed},
-            },
+            persistence::test_support::{KeyedProjectionFixture, observed_current_keyed},
             product::MvTarget,
         };
         use novarocks_sql::planning::catalog::{
@@ -582,7 +578,8 @@ mod tests {
             ConnectorInstanceId::parse("ice").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         );
-        let frozen = observed_current_keyed(&projection, catalog.clone());
+        let frozen = observed_current_keyed(&projection, catalog);
+        assert!(frozen.servable_publication().is_some());
         let mut published = frozen.versions.binding_document.clone();
         published.dependencies.push(view_binding_dependency(
             &SqlMvViewDependency::try_from_definition(&stored, 1).unwrap(),
@@ -627,25 +624,6 @@ mod tests {
             )];
             assert!(!mv_read_binding_matches(&published, &observed));
         }
-        let (key, marker) = Marker::InvalidDefinition {
-            scope: MarkerScope::Publication(
-                frozen.publication.as_ref().unwrap().publication_id.clone(),
-            ),
-            kind: InvalidDefinitionKind::Resolution,
-            diagnostic: "The publication's stored view could not be resolved".into(),
-        }
-        .encode()
-        .unwrap();
-        let mut marked_view = frozen.view;
-        marked_view.markers.insert(key, marker);
-        let public = novarocks_mv::persistence::test_support::fixture_public_view(
-            &marked_view.table,
-            projection.definition(),
-            projection.binding(),
-            projection.interpretation(),
-        );
-        let marked = resolve_current_view_documents(marked_view, catalog, &public).unwrap();
-        assert!(marked.servable_publication().is_none());
     }
 
     struct CapturedEvent {

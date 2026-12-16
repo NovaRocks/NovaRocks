@@ -57,12 +57,12 @@ SELECT name FROM system.runtime.materialized_view_states WHERE catalog_name = 'i
 -- @result_rows_where=name=a_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_mv';
 
 -- query 7
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.a_mv;
 
 -- query 8

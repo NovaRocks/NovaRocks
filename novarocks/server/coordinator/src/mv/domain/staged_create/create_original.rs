@@ -17,10 +17,7 @@
 
 //! Original Provider custody borrowed by the existing CREATE product transition.
 
-use super::{
-    CaptureFailure, CurrentMetadataCapture, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
-    new_current_metadata_capture,
-};
+use super::{CurrentProjectionCapture, CurrentProjectionMetadataCpu};
 use crate::mv::domain::{
     application::{MvApplicationError, MvApplicationErrorKind, MvCreateProjectionSeed},
     iceberg_refresh::{IcebergMvCorePorts, IcebergMvCreatePlan},
@@ -35,6 +32,7 @@ use crate::query_execution::{
         refresh_preparation::turn_custody::{MvRefreshTurnCustody, MvTurnFailure},
     },
 };
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentStorage, KeyedCreateIntent,
@@ -50,22 +48,17 @@ use novarocks_connector_api::connector::{
     ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublicationPayload,
     ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublishOutcome,
     ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession, ConnectorStagedTableHandle,
-    ConnectorTableObjectCaptureRequest, ConnectorTableResolution, ConnectorViewRequest,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
-    MV_RESULT_DOCUMENT_OWNER,
+    ConnectorTableResolution, ConnectorViewRequest, ExternalMutationEffect,
+    ExternalMutationFinalization, ExternalMutationOutcome, MV_RESULT_DOCUMENT_OWNER,
 };
 use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{
     CatalogHandle, ConnectorError, ConnectorMutationOperationId, ConnectorTableIdentity,
-    ConnectorTableObjectId, ConnectorTableObjectSelector, LakePublicationId,
+    ConnectorTableObjectId, LakePublicationId,
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
-    management::{
-        CreateIntent, EffectDisposition, EffectIdentity, EffectScope, ManagedMvTarget,
-        ManagementAdmissionError, ManagementCreateAdmission, ManagementEntrance,
-        ManagementEntranceObligation, ManagementRequest,
-    },
+    management::{EffectDisposition, ManagedMvTarget, StatementMutation},
     persistence::{aggregate_state::AggregateStateBinding, create_documents::MvCreateDocuments},
     product::{MvCreatePublicationOutcome, MvCreatedTarget, MvStagedTarget, MvTarget},
 };
@@ -93,7 +86,7 @@ mod replace_original;
 
 pub(crate) struct CreateOriginalInput {
     pub(crate) public: Option<Arc<super::public_definition::PreparedMvPublicDefinition>>,
-    pub(crate) public_name: Option<Arc<Vec<novarocks_mv::management::PublicMvMutationObligation>>>,
+    pub(crate) activity: novarocks_mv::activity::MvActivityRegistration,
     pub(crate) replacement:
         Option<Arc<crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement>>,
     pub(crate) plan: Arc<IcebergMvCreatePlan>,
@@ -113,18 +106,6 @@ pub(crate) struct CreateOriginalInput {
 pub(crate) struct CreatePhaseFailure {
     pub(crate) service: QueryServiceError,
     pub(crate) domain: Option<MvApplicationError>,
-}
-impl CreatePhaseFailure {
-    pub(crate) fn name_admission(error: ManagementAdmissionError) -> Self {
-        let cause = SharedFailureCause::new(error);
-        Self {
-            domain: Some(
-                MvApplicationError::new(MvApplicationErrorKind::Unavailable, cause.detail())
-                    .with_original_failure(cause.clone()),
-            ),
-            service: QueryServiceError::unavailable_with_cause(cause),
-        }
-    }
 }
 impl From<MvApplicationError> for CreatePhaseFailure {
     fn from(domain: MvApplicationError) -> Self {
@@ -185,19 +166,16 @@ struct State {
     current: CurrentProjectionCapture,
     observed_create_receipt:
         Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreateReceipt>>,
-    name_capture: Arc<CurrentMetadataCapture>,
 }
 struct Body {
     input: CreateOriginalInput,
-    entrance: Arc<ManagementEntrance>,
     catalog: CatalogHandle,
     table: ConnectorTableIdentity,
     target: MvTarget,
     operation: ConnectorMutationOperationId,
     document_storage: ConnectorDocumentStorage,
     staged_session: ConnectorStagedCreateSession,
-    intent: CreateIntent,
-    management: Option<Result<ManagementEntranceObligation, ManagementAdmissionError>>,
+    mutation: StatementMutation,
     admission: Option<ConnectorDocumentManagementAdmission>,
     request: Option<ConnectorStagedCreatePrepareRequest>,
     stage_result: Option<Result<ConnectorStagedCreatePrepareOutcome, ConnectorError>>,
@@ -213,7 +191,6 @@ struct Body {
     publication_result: Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>>,
     committed_public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     abort_result: Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>,
-    terminal: Option<Result<(), CreatePhaseFailure>>,
     project: Option<ProjectInput>,
     projected: bool,
 }
@@ -258,7 +235,7 @@ impl State {
     async fn run(&self, phase: Phase) -> Result<(), CreatePhaseFailure> {
         let mut body = self.loan();
         match phase {
-            Phase::Prepare => body.prepare(&self.name_capture).await,
+            Phase::Prepare => body.prepare().await,
             Phase::Stage => body.stage(self).await,
             Phase::Publish => body.publish(self).await,
             Phase::Abort => body.abort(self).await,
@@ -334,7 +311,6 @@ impl CreateOriginal {
             .catalog_handle()
             .map_err(provider)?
             .clone();
-        let entrance = input.ports.management_entrance().map_err(invalid)?.clone();
         let table = ConnectorTableIdentity {
             instance_id: descriptor.instance_id.clone(),
             namespace: input.public.as_ref().map_or_else(
@@ -353,12 +329,6 @@ impl CreateOriginal {
         )
         .map_err(|error| invalid(error.to_string()))?;
         let operation = ConnectorMutationOperationId::from_bytes(*input.operation_id.as_bytes());
-        let intent = CreateIntent::try_new(
-            catalog.clone(),
-            table.clone(),
-            EffectIdentity::from_bytes(*input.operation_id.as_bytes()),
-        )
-        .map_err(|e| invalid(format!("freeze CREATE intent: {e:?}")))?;
         let document_storage = input
             .planning
             .derive_document_storage_lease()
@@ -385,15 +355,13 @@ impl CreateOriginal {
             state: Arc::new(State {
                 body: Mutex::new(Some(Box::new(Body {
                     input,
-                    entrance,
                     catalog,
                     table,
                     target,
                     operation,
                     document_storage,
                     staged_session,
-                    intent,
-                    management: None,
+                    mutation: StatementMutation::new(operation.to_bytes()),
                     admission: None,
                     request: None,
                     stage_result: None,
@@ -409,7 +377,6 @@ impl CreateOriginal {
                     publication_result: None,
                     committed_public_view: None,
                     abort_result: None,
-                    terminal: None,
                     project: None,
                     projected: false,
                 }))),
@@ -427,7 +394,6 @@ impl CreateOriginal {
                 reset_committed: AtomicBool::new(false),
                 current: CurrentProjectionCapture::new(),
                 observed_create_receipt: Mutex::new(None),
-                name_capture: new_current_metadata_capture(),
             }),
             call: Mutex::new(OriginalCall::default()),
             poisoned: AtomicBool::new(false),
@@ -758,12 +724,7 @@ impl CreateOriginal {
         {
             return Some(health);
         }
-        if let Some(health) = self
-            .state
-            .current
-            .local_health_failure()
-            .or_else(|| self.state.name_capture.local_health_failure())
-        {
+        if let Some(health) = self.state.current.local_health_failure() {
             return Some(health);
         }
         let body = self.state.body.lock().unwrap_or_else(|p| p.into_inner());
@@ -800,8 +761,7 @@ impl CreateOriginal {
         let Some(mut body) = self.state.try_loan() else {
             return Poll::Pending;
         };
-        if self.state.name_capture.poll_closed(cx).is_pending()
-            || body.empty.poll_closed(cx).is_pending()
+        if body.empty.poll_closed(cx).is_pending()
             || body
                 .private_state
                 .as_mut()
@@ -860,7 +820,6 @@ impl CreateOriginal {
             Poll::Pending => return Poll::Pending,
         }
         self.physical_exit.store(true, Ordering::Release);
-        body.input.public_name.take();
         if let Some(state) = body.private_state.as_ref() {
             match state.cleanup_retained(&body.staged_session) {
                 Ok(false) => {}
@@ -920,97 +879,25 @@ impl CreateOriginal {
 }
 
 impl Body {
-    async fn capture_name_absence(
-        &mut self,
-        name_capture: &Arc<CurrentMetadataCapture>,
-    ) -> Result<bool, CreatePhaseFailure> {
-        match name_capture
-            .capture(
-                &self.input.planning,
-                &self.input.name_metadata_cpu,
-                ConnectorTableObjectCaptureRequest {
-                    table: self.table.clone(),
-                    resolution: ConnectorTableResolution::StrictBaseTable,
-                    selector: ConnectorTableObjectSelector::Current,
-                    context: self.input.context.clone(),
-                },
-            )
-            .await
-        {
-            Err(CaptureFailure::Provider(error))
-                if error.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound =>
-            {
-                Ok(true)
-            }
-            Err(error) => Err(error.into_application().into()),
-            Ok(binding) if binding.metadata.identity == self.table => Ok(false),
-            Ok(_) => Err(invalid("CREATE name observation returned another target").into()),
+    async fn prepare(&mut self) -> Result<(), CreatePhaseFailure> {
+        if self.admission.is_some() {
+            return Err(invalid("CREATE admission already requested").into());
         }
-    }
-
-    async fn prepare(
-        &mut self,
-        name_capture: &Arc<CurrentMetadataCapture>,
-    ) -> Result<(), CreatePhaseFailure> {
-        if self.management.is_some() {
-            return Err(invalid("CREATE management was already requested").into());
+        self.input
+            .context
+            .original_operation_control()
+            .check_active()
+            .map_err(provider)?;
+        if self.input.cancellation.reason().is_some() {
+            return Err(MvApplicationError::new(
+                MvApplicationErrorKind::ShutdownCancelled,
+                "CREATE cancelled before admission",
+            )
+            .into());
         }
         if let Some(replacement) = self.input.replacement.clone() {
             return self.prepare_replacement(&replacement).await;
         }
-        let entrance = self.entrance.clone();
-        if let Some(effect) = entrance.unresolved_named_drop(&self.catalog, &self.table)
-            && self.capture_name_absence(name_capture).await?
-        {
-            entrance.observe_named_drop_absence(&self.catalog, &self.table, effect);
-        }
-        let cancellation = self.input.cancellation.clone();
-        let admission = entrance
-            .acquire_create_async(
-                ManagementRequest::for_create_intent(
-                    self.intent.clone(),
-                    EffectScope::CATALOG_AND_OBJECT_DELETION,
-                ),
-                async move {
-                    let _ = cancellation.cancelled().await;
-                },
-            )
-            .await;
-        self.management = Some(match admission {
-            Ok(ManagementCreateAdmission::Ready(admission)) => Ok(admission),
-            Ok(ManagementCreateAdmission::ObserveName(obligation)) => {
-                if obligation.target().table() != &self.table {
-                    return Err(invalid("CREATE name observation changed catalog or target").into());
-                }
-                if self.capture_name_absence(name_capture).await? {
-                    obligation.admit_after_observed_absence()
-                } else {
-                    Err(ManagementAdmissionError::TargetAlreadyExists)
-                }
-            }
-            Err(error) => Err(error),
-        });
-        self.management
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .map_err(|error| {
-                if error.is_retryable_name_admission() {
-                    return CreatePhaseFailure::name_admission(*error);
-                }
-                MvApplicationError::new(
-                    if matches!(
-                        error,
-                        ManagementAdmissionError::Cancelled | ManagementAdmissionError::Stopping
-                    ) {
-                        MvApplicationErrorKind::ShutdownCancelled
-                    } else {
-                        MvApplicationErrorKind::Engine
-                    },
-                    format!("admit CREATE: {error}"),
-                )
-                .into()
-            })?;
         self.admission = Some(
             self.document_storage
                 .admit_management(
@@ -1104,9 +991,9 @@ impl Body {
             )
             .map_err(provider)?;
         self.request = Some(request);
-        self.management_mut()?
-            .mark_create_intent_send_possible(super::now_management_timestamp().map_err(invalid)?)
-            .map_err(|e| invalid(format!("record CREATE intent: {e:?}")))?;
+        self.mutation
+            .mark_send_possible(self.operation.to_bytes())
+            .map_err(invalid)?;
         let result = self
             .staged_session
             .prepare_async(self.request.as_ref().unwrap().clone(), &state.stage_raw)
@@ -1115,6 +1002,15 @@ impl Body {
         match self.stage_result.as_ref().unwrap() {
             Ok(ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. }) => {
                 self.handle = Some(handle.clone());
+                let target = handle
+                    .document_target()
+                    .ok_or_else(|| invalid("CREATE has no staged result identity"))?;
+                if target.target() != &self.table {
+                    return Err(invalid("CREATE staged a different storage name").into());
+                }
+                self.input
+                    .activity
+                    .protect(target.target(), target.object_id());
                 Ok(())
             }
             Ok(
@@ -1173,6 +1069,7 @@ impl Body {
                     child
                         .create(
                             &private_aggregate_create::PrivateAggregateCreateInput {
+                                activity: &self.input.activity,
                                 host: self.input.ports.typed_connector_control(),
                                 planning: &self.input.planning,
                                 origin: LakePublicationId::try_from_uuid(self.input.operation_id)
@@ -1276,7 +1173,12 @@ impl Body {
         // Only these small immutable receipts/failures are cloned. All unique
         // stage/session/input/Provider custody remains in its original fields.
         match self.publication_result.as_ref().unwrap().clone() {
-            Ok(ConnectorStagedCreatePublishOutcome::Applied { finalization, .. }) => {
+            Ok(ConnectorStagedCreatePublishOutcome::Applied {
+                receipt,
+                finalization,
+            }) => {
+                self.check_create_receipt(&receipt)
+                    .map_err(committed_failure)?;
                 self.record_applied_terminal().map_err(committed_failure)?;
                 match finalization {
                     ExternalMutationFinalization::Complete => self.publish_public_view(state).await,
@@ -1323,18 +1225,13 @@ impl Body {
                     finalization,
                 }) = observed
                 {
-                    let target = self.exact_staged_target()?;
-                    self.management_mut()?
-                        .late_bind_create_target(target)
-                        .map_err(|e| invalid(format!("bind observed CREATE name: {e}")))?;
-                    self.management_mut()?
-                        .observe_applied_create_name(&receipt)
-                        .map_err(|e| invalid(format!("settle observed CREATE name: {e}")))?;
+                    self.check_create_receipt(&receipt)
+                        .map_err(committed_failure)?;
+                    self.record_applied_terminal().map_err(committed_failure)?;
                     *state
                         .observed_create_receipt
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(receipt);
-                    self.terminal = Some(Ok(()));
                     return match finalization {
                         ExternalMutationFinalization::Complete => {
                             self.publish_public_view(state).await
@@ -1654,27 +1551,29 @@ impl Body {
         }
     }
 
-    fn management_mut(&mut self) -> Result<&mut ManagementEntranceObligation, MvApplicationError> {
-        self.management
-            .as_mut()
-            .and_then(|r| r.as_mut().ok())
-            .ok_or_else(|| invalid("CREATE has no original management lease"))
+    fn check_create_receipt(
+        &self,
+        receipt: &novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
+    ) -> Result<(), CreatePhaseFailure> {
+        if receipt.owner().instance_id != self.table.instance_id
+            || receipt.phase()
+                != novarocks_connector_api::connector::ConnectorStagedCreateReceiptPhase::Published
+            || receipt.effect() != ExternalMutationEffect::Applied
+            || receipt.operation_id().to_bytes() != self.operation.to_bytes()
+        {
+            return Err(
+                invalid("CREATE publication receipt differs from the original operation").into(),
+            );
+        }
+        Ok(())
     }
     fn record_terminal(
         &mut self,
         disposition: EffectDisposition,
     ) -> Result<(), CreatePhaseFailure> {
-        if let Some(result) = &self.terminal {
-            return result.clone();
-        }
-        let result = self
-            .management_mut()?
-            .record_terminal_in_place(disposition)
-            .map_err(|e| {
-                CreatePhaseFailure::from(invalid(format!("record CREATE terminal: {e:?}")))
-            });
-        self.terminal = Some(result.clone());
-        result
+        self.mutation
+            .finish(disposition)
+            .map_err(|message| invalid(message).into())
     }
     fn exact_staged_target(&self) -> Result<ManagedMvTarget, CreatePhaseFailure> {
         let object = self
@@ -1688,13 +1587,7 @@ impl Body {
             .map_err(|error| invalid(format!("bind CREATE actual target: {error:?}")).into())
     }
     fn record_applied_terminal(&mut self) -> Result<(), CreatePhaseFailure> {
-        if let Some(result) = &self.terminal {
-            return result.clone();
-        }
-        let target = self.exact_staged_target()?;
-        self.management_mut()?
-            .late_bind_create_target(target)
-            .map_err(|e| invalid(format!("late bind CREATE responsibility: {e:?}")))?;
+        self.exact_staged_target()?;
         self.record_terminal(EffectDisposition::KnownCommitted)
     }
     async fn abort(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
@@ -1807,10 +1700,17 @@ impl Body {
             .ports
             .readiness()
             .in_requests(project.requests.clone());
-        let result = super::install_created_current_projection_async_in(
-            &self.entrance,
-            &view,
-            self.input.ports.connector_control(),
+        let expected = match &self.input.replacement {
+            Some(replacement) => replacement.current.view.object_id.clone(),
+            None => self.exact_staged_target()?.object_id().clone(),
+        };
+        let result = super::install_current_projection_async_in(
+            super::CurrentProjectionServices {
+                readiness: &view,
+                connector_control: self.input.ports.connector_control(),
+                metadata_cpu: &project.metadata_cpu,
+                registration: &state.current,
+            },
             self.catalog.clone(),
             MvTarget::from_parts(
                 Some(self.table.instance_id.as_str()),
@@ -1819,9 +1719,8 @@ impl Body {
             ),
             self.input.operation_id,
             context,
-            &project.metadata_cpu,
-            &state.current,
             self.committed_public_view.as_ref(),
+            &expected,
         )
         .await;
         match result {
@@ -1971,7 +1870,6 @@ mod original_call_tests {
             current: CurrentProjectionCapture::new(),
             adjudication_raw: Mutex::new(None),
             observed_create_receipt: Mutex::new(None),
-            name_capture: new_current_metadata_capture(),
         });
         let ready = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicUsize::new(0));
@@ -2073,7 +1971,6 @@ mod original_stage_tests {
         ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorTablePlanningFacts,
         ProviderBindingEpoch,
     };
-    use novarocks_mv::management::{DeploymentOwner, MvManagementPhase, ProcessIncarnation};
     use novarocks_sql::column_value_type::ColumnValueType;
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
@@ -2140,7 +2037,7 @@ mod original_stage_tests {
     struct RefusingStage {
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
-        entrance: Arc<ManagementEntrance>,
+        activity: novarocks_mv::activity::MvActivityGate,
         mode: u8,
         prepares: Arc<AtomicUsize>,
     }
@@ -2163,10 +2060,7 @@ mod original_stage_tests {
         > {
             Box::pin(async move {
                 self.prepares.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(
-                    self.entrance.management_phase(&request.table),
-                    MvManagementPhase::AwaitingCreateBinding
-                );
+                assert!(self.activity.has_active_activity());
                 let failure = ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Internal,
                     "injected stage failure",
@@ -2893,7 +2787,7 @@ mod original_stage_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_non_negative_stage_failure_retains_the_unbound_create_responsibility() {
+    async fn stage_failure_retains_the_original_call_until_physical_exit() {
         for mode in 0..4 {
             let mut cpu = InternalResultCpuOwner::try_new_for_test().unwrap();
             let (control, _, mut driver) = root_control(&mut cpu);
@@ -2938,15 +2832,13 @@ mod original_stage_tests {
                     incarnation,
                 },
             );
-            let entrance = Arc::new(ManagementEntrance::new(
-                DeploymentOwner::parse("deployment-test").unwrap(),
-                ProcessIncarnation::parse("process-test").unwrap(),
-            ));
+            let activity = novarocks_mv::activity::MvActivityGate::default();
+            let permit = activity.begin().unwrap();
             let prepares = Arc::new(AtomicUsize::new(0));
             let stage = Arc::new(RefusingStage {
                 descriptor: descriptor.clone(),
                 incarnation,
-                entrance: entrance.clone(),
+                activity: activity.clone(),
                 mode,
                 prepares: prepares.clone(),
             });
@@ -2980,18 +2872,12 @@ mod original_stage_tests {
             .try_with_document_storage(Some(documents))
             .unwrap();
             let planning = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
-            let catalog = planning.binding().catalog_handle().unwrap().clone();
-            let table = ConnectorTableIdentity {
-                instance_id,
-                namespace: Arc::from("db"),
-                table: Arc::from("new_mv"),
-            };
             let operation_id = uuid::Uuid::now_v7();
             let (_, repository) = crate::mv::domain::test_admission::keyed_product().await;
             let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
                 novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
                 tokio::runtime::Handle::current(),
-                entrance.clone(),
+                activity.clone(),
             ));
             let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
             let ports = {
@@ -3003,7 +2889,7 @@ mod original_stage_tests {
                     novarocks_query::system_tables::SystemTableRegistry::try_new([])
                         .expect("sealed declaration fixture"),
                 );
-                IcebergMvCorePorts::new_with_management_entrance(
+                IcebergMvCorePorts::new(
                     Arc::new(
                         novarocks_builtin_functions::build_builtin_engine_function_catalog()
                             .unwrap(),
@@ -3014,7 +2900,6 @@ mod original_stage_tests {
                     host,
                     readiness,
                     Arc::new(UnavailableMvStorageObservationPort),
-                    entrance.clone(),
                     crate::application::test_constant_policy(),
                     Arc::new(novarocks_query::view::QueryViewService::new()),
                     trc_system_relations,
@@ -3048,7 +2933,7 @@ mod original_stage_tests {
             );
             let source = CreateOriginal::new(CreateOriginalInput {
                 public: None,
-                public_name: None,
+                activity: permit.registration(),
                 replacement: None,
                 plan,
                 seed,
@@ -3089,34 +2974,9 @@ mod original_stage_tests {
             source.take_phase_result_in(&mut result).unwrap();
             assert!(result.unwrap().is_err());
             assert_eq!(prepares.load(Ordering::SeqCst), 1);
-            let replacement = CreateIntent::try_new(
-                catalog,
-                table.clone(),
-                EffectIdentity::from_bytes(*uuid::Uuid::now_v7().as_bytes()),
-            )
-            .unwrap();
-            let next = || {
-                entrance.acquire_async(
-                    ManagementRequest::for_create_intent(
-                        replacement.clone(),
-                        EffectScope::CATALOG_COMMIT,
-                    ),
-                    std::future::pending(),
-                )
-            };
-            if mode < 2 {
-                assert_eq!(
-                    entrance.management_phase(&table),
-                    MvManagementPhase::AwaitingCreateBinding
-                );
-            } else {
-                assert_eq!(
-                    entrance.management_phase(&table),
-                    MvManagementPhase::NotObserved
-                );
-            }
-            // Actual CPU/MIO exit is observable independently of the retained
-            // unbound responsibility. Unknown is not a full-close proof.
+            let concurrent = activity.begin().unwrap();
+            drop(concurrent);
+            assert!(activity.has_active_activity());
             with_driver(
                 &control,
                 &mut driver,
@@ -3133,21 +2993,8 @@ mod original_stage_tests {
             .await;
             assert!(source.local_health_failure().is_none());
             drop(source);
-            // Disposal releases the original activity lease after physical exit.
-            // Keep the unbound CREATE fact without occupying the public name.
-            if mode < 2 {
-                assert_eq!(
-                    entrance.management_phase(&table),
-                    MvManagementPhase::AwaitingCreateBinding
-                );
-            } else {
-                assert_eq!(
-                    entrance.management_phase(&table),
-                    MvManagementPhase::NotObserved
-                );
-            }
-            assert!(entrance.check_name_isolation(&table).is_ok());
-            assert!(next().await.is_ok());
+            drop(permit);
+            assert!(!activity.has_active_activity());
             drop(gate);
             drop(window);
             drop(capacity);

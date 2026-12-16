@@ -40,9 +40,7 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowNotIncrementalReason, ConnectorControlRegistry, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorExactSemanticRevision;
-use novarocks_mv::persistence::keyed_documents::{
-    MvStrictRecoveryPublication, StoredKeyedMvProjection,
-};
+use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings;
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
@@ -85,7 +83,6 @@ pub(crate) fn occurrence_window(
 pub(crate) fn build_neutral_refresh_rewrite_context(
     projection: Arc<StoredKeyedMvProjection>,
     rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
-    recovery_publication: Option<Arc<MvStrictRecoveryPublication>>,
     current: Vec<MvRewriteSourceSnapshot>,
     previous: Vec<MvRewriteSourceSnapshot>,
     target_binding: &MvTargetBinding,
@@ -95,7 +92,6 @@ pub(crate) fn build_neutral_refresh_rewrite_context(
     IcebergMvRewriteContext::from_parts(
         projection,
         rebuild_layout,
-        recovery_publication,
         current,
         previous,
         target_binding,
@@ -113,7 +109,6 @@ pub(crate) struct RefreshRewriteInputs<'a> {
     pub connector_context: &'a ConnectorRequestContext,
     pub projection: Arc<StoredKeyedMvProjection>,
     pub rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
-    pub recovery_publication: Option<Arc<MvStrictRecoveryPublication>>,
     pub pin: &'a RefreshSnapshotPin,
     pub state_baseline: &'a RefreshStateBaseline,
     pub target_binding: &'a MvTargetBinding,
@@ -199,7 +194,6 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
     let mut rewrite = build_neutral_refresh_rewrite_context(
         Arc::clone(&inputs.projection),
         inputs.rebuild_layout,
-        inputs.recovery_publication,
         rewrite_current_sources(inputs.pin),
         rewrite_history_sources_original(
             io,

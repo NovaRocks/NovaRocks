@@ -1851,27 +1851,12 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
-fn mv_write_query_options(
-    session_limit: Option<i64>,
-    content_verification_budget: Option<u64>,
-) -> Result<QueryOptions, &'static str> {
-    let node_query_memory_limit_bytes = match content_verification_budget {
-        Some(bytes) => {
-            let budget = i64::try_from(bytes)
-                .ok()
-                .filter(|value| *value > 0)
-                .ok_or("MV content verification budget has no representation")?;
-            Some(session_limit.map_or(budget, |session| session.min(budget)))
-        }
-        None => session_limit,
-    };
+fn mv_write_query_options(node_query_memory_limit_bytes: Option<i64>) -> QueryOptions {
     let options = novarocks_execution::runtime::query_options::QueryOptions {
         node_query_memory_limit_bytes,
         ..Default::default()
     };
-    Ok(QueryOptions::from_proto(
-        crate::rpc::fragment_encoder::instance::encode_query_options(&options),
-    ))
+    QueryOptions::from_proto(crate::rpc::fragment_encoder::instance::encode_query_options(&options))
 }
 
 #[cfg(test)]
@@ -2061,19 +2046,12 @@ mod tests {
     }
 
     #[test]
-    fn mv_write_freezes_the_smaller_node_limit_for_each_attempt() {
+    fn mv_write_preserves_session_node_limit() {
         use crate::query_execution::contract::ResolvedQueryOptions;
         use crate::rpc::fragment_encoder::instance::encode_query_options;
 
-        for (session, budget, expected) in [
-            (None, None, None),
-            (Some(7), None, Some(7)),
-            (None, Some(10), Some(10)),
-            (Some(12), Some(10), Some(10)),
-            (Some(7), Some(10), Some(7)),
-            (Some(0), Some(10), Some(0)),
-        ] {
-            let frozen = mv_write_query_options(session, budget).unwrap();
+        for expected in [None, Some(7), Some(0), Some(i64::MAX)] {
+            let frozen = mv_write_query_options(expected);
             let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
             assert_eq!(frozen.as_proto().node_query_memory_limit_bytes, expected);
             for _ in 0..2 {

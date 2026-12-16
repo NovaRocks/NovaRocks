@@ -79,24 +79,13 @@ pub(super) fn reconcile_async<'a>(
                 }
             };
         }
-        if evidence.operation_kind() == "keyed-documents" {
-            match &target {
-                IcebergMutationEvidenceTarget::KeyedSlotChange { .. } => {
-                    return reconcile_keyed_slot(provider, evidence, &request.context, receiving)
-                        .await;
-                }
-                IcebergMutationEvidenceTarget::KeyedMarkers { fenced: true, .. } => {
-                    return reconcile_keyed_markers(
-                        provider,
-                        evidence,
-                        &target,
-                        &request.context,
-                        receiving,
-                    )
-                    .await;
-                }
-                _ => {}
-            }
+        if evidence.operation_kind() == "keyed-documents"
+            && matches!(
+                &target,
+                IcebergMutationEvidenceTarget::KeyedSlotChange { .. }
+            )
+        {
+            return reconcile_keyed_slot(provider, evidence, &request.context, receiving).await;
         }
         let namespace = evidence.operation_kind() == "create-namespace"
             && matches!(
@@ -222,122 +211,6 @@ async fn reconcile_keyed_slot(
             format!("Keyed slot resolution was refused by its original journal: {error}"),
         ));
     }
-    finish_keyed_reconciliation(&journal, entry, context, receiving).await
-}
-
-async fn reconcile_keyed_markers(
-    provider: &IcebergMetadata,
-    evidence: &ExternalMutationEvidence,
-    target: &IcebergMutationEvidenceTarget,
-    context: &ConnectorRequestContext,
-    receiving: &ConnectorCatalogMutationReceiving,
-) -> Result<ReconciliationOutcome, ConnectorError> {
-    use crate::commit::publication_descriptor::PositiveAttributionObservation;
-    use crate::document_storage::keyed;
-
-    let (journal, entry, descriptor) = match recover_reconciliation(evidence, context)? {
-        RecoveredReconciliation::Ready(outcome) => return Ok(outcome),
-        RecoveredReconciliation::Pending {
-            journal,
-            entry,
-            descriptor,
-        } => (journal, entry, descriptor),
-    };
-    let original_scope = journal
-        .keyed_observation_request()
-        .ok_or_else(|| invalid("Keyed markers have no original document observation scope"))?;
-    let IcebergMutationEvidenceTarget::KeyedMarkers {
-        namespace,
-        table,
-        table_uuid,
-        operation_id,
-        properties,
-        fenced: true,
-    } = target
-    else {
-        return Err(invalid(
-            "Keyed marker reconciliation requires marker evidence",
-        ));
-    };
-    if &*original_scope.target.namespace != namespace
-        || &*original_scope.target.table != table
-        || original_scope.object_id.as_bytes().as_ref() != table_uuid.as_bytes()
-        || *operation_id != evidence.operation_id().to_bytes()
-    {
-        return Err(invalid(
-            "Marker evidence differs from its original target or operation",
-        ));
-    }
-    let table_uuid = uuid::Uuid::parse_str(table_uuid)
-        .map_err(|_| invalid("Original marker target has an invalid table UUID"))?;
-    let expected = PositiveAttributionObservation::KeyedMarkers {
-        table_uuid,
-        properties: properties.clone(),
-    };
-    if !descriptor.attribution.matches_observation(&expected) {
-        return Err(invalid(
-            "Marker evidence differs from its original fenced property update",
-        ));
-    }
-
-    let freshness = context.clone().after_external_effect();
-    let loaded = match provider
-        .runtime()
-        .observe_table_classified_for_request_with_snapshots_async(
-            namespace,
-            table,
-            &freshness,
-            crate::catalog::SnapshotLoading::Refs,
-        )
-        .await
-    {
-        Ok(table) => table,
-        Err((_, error)) => {
-            return Ok(unresolved_reconciliation(
-                evidence,
-                format!("Exact keyed marker observation remains unresolved: {error}"),
-            ));
-        }
-    };
-    let table_metadata = loaded.table.metadata();
-    if table_metadata.uuid() != table_uuid {
-        return Ok(unresolved_reconciliation(
-            evidence,
-            "Original marker target was replaced",
-        ));
-    }
-    keyed::view::parse_properties(table_metadata.properties())
-        .map_err(crate::document_storage::observation::keyed_read_error)?;
-    let Some(observed) = descriptor
-        .attribution
-        .observe_table_metadata(table_metadata)
-    else {
-        return Ok(journal.catalog_entry_outcome(entry));
-    };
-    if !descriptor.attribution.matches_observation(&observed) {
-        return Ok(journal.catalog_entry_outcome(entry));
-    }
-    if let Err(error) = journal.append_positive_proof_with_finalization(
-        descriptor.key,
-        observed,
-        provider
-            .runtime()
-            .novarocks_catalog()
-            .positive_attribution_finalization(),
-    ) {
-        let original = journal.catalog_entry_outcome(entry);
-        if !matches!(original, ExternalMutationOutcome::CommitUnknown { .. }) {
-            return Ok(original);
-        }
-        return Ok(unresolved_reconciliation(
-            evidence,
-            format!("Keyed marker resolution was refused by its original journal: {error}"),
-        ));
-    }
-    provider
-        .runtime()
-        .control_state()
-        .invalidate_table_cache(namespace, table);
     finish_keyed_reconciliation(&journal, entry, context, receiving).await
 }
 

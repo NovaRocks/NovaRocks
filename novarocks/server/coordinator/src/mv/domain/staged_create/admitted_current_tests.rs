@@ -17,7 +17,7 @@
 
 //! Cross-layer Current-source regression tests using retained leases.
 
-use super::{CurrentProjectionCapture, MvConvergence, OriginalManagedTargetCurrentSource};
+use super::{CurrentProjectionCapture, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
@@ -26,9 +26,7 @@ use novarocks_connector_types::{
     ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity,
     ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch,
 };
-use novarocks_mv::management::{
-    DeploymentOwner, ManagedMvTarget, ManagementEntrance, MvManagementPhase, ProcessIncarnation,
-};
+use novarocks_mv::management::ManagedMvTarget;
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, keyed_view_fixture,
 };
@@ -40,13 +38,7 @@ use novarocks_mv::readiness::{
 };
 use std::sync::{Arc, Mutex};
 
-type CurrentResult = Result<
-    (
-        MvKeyedObservedCurrentDocuments,
-        novarocks_mv::management::MvCurrentManagementAdmission,
-    ),
-    MvProjectionError,
->;
+type CurrentResult = Result<MvKeyedObservedCurrentDocuments, MvProjectionError>;
 
 fn unused() -> ConnectorError {
     ConnectorError::new(
@@ -55,7 +47,63 @@ fn unused() -> ConnectorError {
     )
 }
 
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::{
+    ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewMetadataValue,
+    PureProviderCompileError,
+};
+impl ConnectorViewMetadata for TargetCaps {
+    fn current_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError>,
+    > {
+        Box::pin(
+            async move { Ok((request.view == self.public.identity).then(|| self.public.clone())) },
+        )
+    }
+    fn classify_view(
+        &self,
+        _: ConnectorViewRequest,
+    ) -> Result<Option<ConnectorObjectKind>, ConnectorError> {
+        panic!("no view classification")
+    }
+
+    fn list_classified_views(
+        &self,
+        _: ConnectorListViewsRequest,
+    ) -> Result<Vec<(ConnectorViewIdentity, ConnectorObjectKind)>, ConnectorError> {
+        panic!("no classified view listing")
+    }
+
+    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        &self.descriptor
+    }
+    fn incarnation(&self) -> ProviderBindingEpoch {
+        self.epoch
+    }
+    fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
+        panic!("no view existence probe")
+    }
+    fn list_views(
+        &self,
+        _: ConnectorListViewsRequest,
+    ) -> Result<Vec<ConnectorViewIdentity>, ConnectorError> {
+        panic!("no view listing")
+    }
+    fn load_view(
+        &self,
+        _: ConnectorViewRequest,
+        _: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
+        panic!("no view load")
+    }
+}
+
 struct TargetCaps {
+    public: novarocks_connector_types::ConnectorCurrentView,
     descriptor: ConnectorInstanceDescriptor,
     epoch: ProviderBindingEpoch,
     current: Mutex<KeyedDocumentView>,
@@ -420,7 +468,6 @@ impl ConnectorControlResolver for Resolver {
 }
 
 struct Fixture {
-    entrance: Arc<ManagementEntrance>,
     resolver: Resolver,
     caps: Arc<TargetCaps>,
     catalog: CatalogHandle,
@@ -449,6 +496,7 @@ impl Fixture {
         };
         let epoch = observed.view.owner.incarnation;
         let caps = Arc::new(TargetCaps {
+            public: public.clone(),
             descriptor: descriptor.clone(),
             epoch,
             captured_object: Mutex::new(observed.view.object_id.clone()),
@@ -490,21 +538,16 @@ impl Fixture {
             )
             .unwrap(),
         )
+        .and_then(|binding| binding.try_with_view_metadata(Some(caps.clone())))
         .and_then(|binding| binding.try_with_document_storage(Some(documents)))
         .unwrap();
         let resolver = Resolver {
             binding: Arc::new(binding),
         };
-        let entrance = ManagementEntrance::new(
-            DeploymentOwner::parse("deployment").unwrap(),
-            ProcessIncarnation::parse("process").unwrap(),
-        );
         let observed = observed_current_keyed(&facts, catalog.clone());
-        entrance.bind_named_current(&observed, resolver.binding.control_runtime_id());
         let managed = observed.management_target;
         caps.events.lock().unwrap().clear();
         Self {
-            entrance: Arc::new(entrance),
             resolver,
             caps,
             catalog,
@@ -519,19 +562,13 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn observe_request(
-        &self,
-        convergence: MvConvergence,
-        request: MvCurrentProjectionRequest,
-    ) -> CurrentResult {
+    async fn observe_request(&self, request: MvCurrentProjectionRequest) -> CurrentResult {
         let mut cpu = CurrentCpuFixture::new();
         let registration = CurrentProjectionCapture::new();
         let source = OriginalManagedTargetCurrentSource {
-            entrance: &self.entrance,
+            expected: self.managed.object_id(),
             connector_control: &self.resolver,
             public: Some(&self.public),
-            published: None,
-            convergence,
             metadata_cpu: &cpu.factory,
             registration: &registration,
         };
@@ -545,18 +582,6 @@ impl Fixture {
         cpu.close().await;
         result
     }
-
-    fn assert_manageable(&self) {
-        assert_eq!(
-            self.entrance.management_phase(self.managed.table()),
-            MvManagementPhase::Manageable
-        );
-        assert!(
-            self.entrance
-                .unsettled_effects(self.managed.table())
-                .is_empty()
-        );
-    }
 }
 
 fn context() -> ConnectorRequestContext {
@@ -564,12 +589,30 @@ fn context() -> ConnectorRequestContext {
 }
 
 #[tokio::test]
-async fn named_current_refuses_documents_for_a_different_captured_object() {
+async fn named_current_refuses_a_replaced_object_before_projecting_documents() {
     let fixture = Fixture::new();
     *fixture.caps.captured_object.lock().unwrap() =
         ConnectorTableObjectId::try_new(Bytes::from_static(b"replaced-object")).unwrap();
     let error = fixture
-        .observe_request(MvConvergence::AdmittedCurrent, fixture.request())
+        .observe_request(fixture.request())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
+    assert!(error.to_string().contains("storage was replaced"));
+    assert_eq!(
+        *fixture.caps.events.lock().unwrap(),
+        vec!["async-capture", "capture"]
+    );
+}
+
+#[tokio::test]
+async fn named_current_refuses_documents_for_a_different_captured_object() {
+    let fixture = Fixture::new();
+    fixture.caps.current.lock().unwrap().object_id =
+        ConnectorTableObjectId::try_new(Bytes::from_static(b"foreign-documents")).unwrap();
+    let error = fixture
+        .observe_request(fixture.request())
         .await
         .err()
         .unwrap();
@@ -597,15 +640,10 @@ async fn admitted_current_rejects_a_foreign_catalog_before_metadata_or_document_
         context(),
     )
     .unwrap();
-    let error = fixture
-        .observe_request(MvConvergence::AdmittedCurrent, request)
-        .await
-        .err()
-        .unwrap();
+    let error = fixture.observe_request(request).await.err().unwrap();
     assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
     assert!(error.to_string().contains("catalog generation changed"));
     assert!(fixture.caps.events.lock().unwrap().is_empty());
-    fixture.assert_manageable();
 }
 
 struct CurrentCpuFixture {
@@ -705,10 +743,8 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     *fixture.caps.async_capture_gate.lock().unwrap() = Some(gate);
     let source = OriginalManagedTargetCurrentSource {
         public: Some(&fixture.public),
-        entrance: &fixture.entrance,
+        expected: fixture.managed.object_id(),
         connector_control: &fixture.resolver,
-        published: None,
-        convergence: MvConvergence::AdmittedCurrent,
         metadata_cpu: &cpu.factory,
         registration: &registration,
     };
@@ -725,10 +761,9 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     assert!(original.as_mut().poll(&mut cx).is_pending());
     assert_eq!(*fixture.caps.events.lock().unwrap(), vec!["async-capture"]);
     release.send(()).unwrap();
-    let (observed, _original_admission) =
-        current_with_driver(&cpu.control, &mut cpu.driver, original.as_mut())
-            .await
-            .unwrap();
+    let observed = current_with_driver(&cpu.control, &mut cpu.driver, original.as_mut())
+        .await
+        .unwrap();
     assert_eq!(observed.management_target, fixture.managed);
     assert_eq!(observed.view.current_snapshot, Some(17));
     assert_eq!(
@@ -740,7 +775,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
             "project-snapshot"
         ]
     );
-    fixture.assert_manageable();
+
     // A new F cannot reinterpret this original receiving as a fresh attempt.
     let refused = source
         .observe_current_keyed(fixture.request())
@@ -750,7 +785,6 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     assert!(refused.to_string().contains("already claimed"));
     assert_eq!(fixture.caps.events.lock().unwrap().len(), 4);
     drop(original);
-    drop(source);
     drop(registration);
     cpu.close().await;
 }
@@ -775,10 +809,8 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     let registration = CurrentProjectionCapture::new();
     let source = OriginalManagedTargetCurrentSource {
         public: Some(&fixture.public),
-        entrance: &fixture.entrance,
+        expected: fixture.managed.object_id(),
         connector_control: &fixture.resolver,
-        published: None,
-        convergence: MvConvergence::AdmittedCurrent,
         metadata_cpu: &cpu.factory,
         registration: &registration,
     };
@@ -793,8 +825,7 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     assert_eq!(error.original_failure(), Some(&original));
     assert_eq!(error.original_failure().unwrap().failure_fact(), fact);
     assert!(registration.local_health_failure().is_none());
-    fixture.assert_manageable();
-    drop(source);
+
     drop(registration);
     cpu.close().await;
 }
@@ -826,6 +857,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     let epoch = ProviderBindingEpoch::from_bytes([93; 16]);
     assert_ne!(epoch, first.binding().incarnation());
     let caps = Arc::new(TargetCaps {
+        public: fixture.public.clone(),
         descriptor: fixture.caps.descriptor.clone(),
         epoch,
         current: Mutex::new(fixture.caps.current.lock().unwrap().clone()),
@@ -933,6 +965,12 @@ impl CurrentCaptureFixture {
         };
         let epoch = observed.view.owner.incarnation;
         let caps = Arc::new(TargetCaps {
+            public: novarocks_mv::persistence::test_support::fixture_public_view(
+                &observed.view.table,
+                facts.definition(),
+                facts.binding(),
+                facts.interpretation(),
+            ),
             descriptor: descriptor.clone(),
             epoch,
             captured_object: Mutex::new(observed.view.object_id.clone()),

@@ -3,9 +3,51 @@
 total
 36
 
--- query 12
+-- query 17
 -- types	bigint
 amount
 6
+10
+20
+
+-- query 22
+-- types	bigint
+total
+43
+
+-- query 32
+-- types	bigint
+amount
+6
+7
+10
+20
+
+-- query 37
+-- types	bigint
+total
+51
+
+-- query 47
+-- types	bigint
+amount
+6
+7
+8
+10
+20
+
+-- query 52
+-- types	bigint
+total
+60
+
+-- query 62
+-- types	bigint
+amount
+6
+7
+8
+9
 10
 20

@@ -20,7 +20,6 @@ use super::*;
 use crate::mv::domain::{iceberg_refresh::IcebergMvCorePorts, readiness::MvReadinessPort};
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
 use crate::state_store::executor::StateStoreExecutor;
-use novarocks_mv::management::ManagementEntrance;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_state_store::StateStoreProviderFactory;
 use novarocks_state_store_runtime::{
@@ -147,13 +146,12 @@ impl Fixture {
         )
         .await
         .unwrap(); // This constructor stores its two inputs and performs no I/O.
-        let entrance = crate::mv::domain::test_admission::management_entrance();
         let readiness_service =
             novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
         let readiness = Arc::new(MvReadinessPort::from_product(
             readiness_service.clone(),
             tokio::runtime::Handle::current(),
-            entrance.clone(),
+            Default::default(),
         ));
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
             root_limit: 8,
@@ -232,7 +230,7 @@ impl Fixture {
         let input = {
             let level = level.expect("Explain fixture requires an explicit level");
             let ports = if let Some(source) = &source {
-                source.ports(readiness.clone(), entrance.clone())
+                source.ports(readiness.clone())
             } else {
                 let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
                 {
@@ -244,7 +242,7 @@ impl Fixture {
                         novarocks_query::system_tables::SystemTableRegistry::try_new([])
                             .expect("sealed declaration fixture"),
                     );
-                    IcebergMvCorePorts::new_with_management_entrance(
+                    IcebergMvCorePorts::new(
                         Arc::new(
                             novarocks_builtin_functions::build_builtin_engine_function_catalog()
                                 .unwrap(),
@@ -257,7 +255,6 @@ impl Fixture {
                         Arc::new(
                             novarocks_connector_api::connector::UnavailableMvStorageObservationPort,
                         ),
-                        entrance.clone(),
                         crate::application::test_constant_policy(),
                         Arc::new(novarocks_query::view::QueryViewService::new()),
                         trc_system_relations,

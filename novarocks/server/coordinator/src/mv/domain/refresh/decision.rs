@@ -20,13 +20,8 @@
 use novarocks_result_types::DeleteVerificationCounts;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum VerificationDecision {
-    Publish,
-    Retire(DeleteVerificationCounts),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum VerificationIncomplete {
+    InsufficientMatches(DeleteVerificationCounts),
     SplitCoverage,
     MissingDeleteVerification,
     UnexpectedDeleteVerification,
@@ -36,6 +31,9 @@ pub(crate) enum VerificationIncomplete {
 impl std::fmt::Display for VerificationIncomplete {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::InsufficientMatches(counts) => return write!(f,
+                "MV result delete verification failed: requested={}, matched={}, insufficient_keys={}",
+                counts.requested(), counts.matched(), counts.insufficient_keys()),
             Self::SplitCoverage => {
                 "MV refresh did not prove complete scan enumeration and delivery"
             }
@@ -54,26 +52,27 @@ impl std::fmt::Display for VerificationIncomplete {
 
 impl std::error::Error for VerificationIncomplete {}
 
+// Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
 pub(crate) fn verify_refresh(
     requires_delete_verification: bool,
     complete_coverage: bool,
     summary: Option<DeleteVerificationCounts>,
-) -> Result<VerificationDecision, VerificationIncomplete> {
+) -> Result<(), VerificationIncomplete> {
     if !complete_coverage {
         return Err(VerificationIncomplete::SplitCoverage);
     }
     let counts = match (requires_delete_verification, summary) {
-        (false, None) => return Ok(VerificationDecision::Publish),
+        (false, None) => return Ok(()),
         (false, Some(_)) => return Err(VerificationIncomplete::UnexpectedDeleteVerification),
         (true, None) => return Err(VerificationIncomplete::MissingDeleteVerification),
         (true, Some(counts)) => counts,
     };
     match counts.requested().checked_sub(counts.matched()) {
-        Some(0) if counts.insufficient_keys() == 0 => Ok(VerificationDecision::Publish),
+        Some(0) if counts.insufficient_keys() == 0 => Ok(()),
         Some(missing)
             if counts.insufficient_keys() > 0 && counts.insufficient_keys() <= missing =>
         {
-            Ok(VerificationDecision::Retire(counts))
+            Err(VerificationIncomplete::InsufficientMatches(counts))
         }
         _ => Err(VerificationIncomplete::InvalidDeleteVerification),
     }

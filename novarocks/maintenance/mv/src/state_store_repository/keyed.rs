@@ -34,6 +34,16 @@ impl StateStoreMvRepository {
             .install_keyed_projection(operation_id, facts, expected)
             .await
     }
+    pub(crate) async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: MvKeyedDocumentProjection,
+        expected: LoadedKeyedMvProjection,
+    ) -> Result<LoadedKeyedMvProjection, MvRepositoryError> {
+        self.write_repository()
+            .relocate_keyed_projection(operation_id, facts, expected)
+            .await
+    }
 }
 pub(super) fn keyed_dependencies(
     id: i64,

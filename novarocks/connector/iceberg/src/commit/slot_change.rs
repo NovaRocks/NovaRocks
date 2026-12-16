@@ -53,7 +53,7 @@ fn read_error(error: KeyedDocumentReadError) -> Error {
 pub(crate) struct ResultPublicationCarrier<'a> {
     pub snapshot: i64,
     pub standard: &'a str,
-    pub records: Vec<ConnectorSnapshotRecord>,
+    pub publication: ConnectorSnapshotRecord,
 }
 
 pub(crate) fn result_publication_carrier(
@@ -76,41 +76,32 @@ pub(crate) fn result_publication_carrier(
         )
         .map_err(read_error)?;
         let own = |record: &&ConnectorSnapshotRecord| record.owner == MV_RESULT_DOCUMENT_OWNER;
-        let retired = records.iter().filter(own).any(|record| {
-            matches!(
-                record.name.as_str(),
-                "retirement" | MV_STORAGE_RESET_RECORD_NAME
-            )
-        });
-        let publications = records
-            .into_iter()
-            .filter(|record| {
-                record.owner == MV_RESULT_DOCUMENT_OWNER
-                    && matches!(record.name.as_str(), "publication" | "recovery")
-            })
-            .collect::<Vec<_>>();
-        let private = publications
+        let reset = records
             .iter()
-            .any(|record| record.name == "publication");
+            .filter(own)
+            .any(|record| record.name == MV_STORAGE_RESET_RECORD_NAME);
+        let publication = records.into_iter().find(|record| {
+            record.owner == MV_RESULT_DOCUMENT_OWNER && record.name == "publication"
+        });
         let standard = summary.get(refresh_state::SUMMARY_KEY);
-        if retired {
-            if standard.is_some() || !publications.is_empty() {
+        if reset {
+            if standard.is_some() || publication.is_some() {
                 return Err(invalid_publication(
-                    "retired or reset MV snapshot carries publication records",
+                    "reset MV snapshot carries publication records",
                 ));
             }
             return Ok(None);
         }
-        match (standard, private) {
-            (Some(standard), true) => {
+        match (standard, publication) {
+            (Some(standard), Some(publication)) => {
                 refresh_state::decode(standard).map_err(document_error)?;
                 return Ok(Some(ResultPublicationCarrier {
                     snapshot: snapshot.snapshot_id(),
                     standard,
-                    records: publications,
+                    publication,
                 }));
             }
-            (None, false) if publications.is_empty() => {}
+            (None, None) => {}
             _ => {
                 return Err(invalid_publication(
                     "MV snapshot has an incomplete publication pair",
@@ -160,18 +151,13 @@ pub(crate) fn carry_records_and_closure(
     if let Some(root) = properties.roots.get(MV_RESULT_DOCUMENT_OWNER)
         && let Some(carrier) = result_publication_carrier(metadata, check_active)?
     {
-        if !root.dangling
-            && !carrier
-                .records
-                .iter()
-                .any(|record| record.name == "publication" && record.binding == Some(root.identity))
-        {
+        if !root.dangling && carrier.publication.binding != Some(root.identity) {
             return Err(invalid_publication(
                 "MV publication binding no longer matches its storage root",
             ));
         }
         if Some(carrier.snapshot) != metadata.current_snapshot_id() {
-            records.extend(carrier.records);
+            records.push(carrier.publication);
         }
         summary.insert(
             refresh_state::SUMMARY_KEY.to_owned(),
@@ -285,12 +271,6 @@ impl Preparer for SlotChangePreparer {
                 envelope::encode_slot(name, value, Some(snapshot_id)).map_err(document_error)?,
             );
         }
-        let removals: Vec<_> = self
-            .change
-            .markers_remove
-            .iter()
-            .map(keys::marker_key)
-            .collect();
         let operation = if parent.is_some() {
             Operation::Replace
         } else {
@@ -318,11 +298,6 @@ impl Preparer for SlotChangePreparer {
         change
             .updates
             .push(TableUpdate::SetProperties { updates: rewrites });
-        if !removals.is_empty() {
-            change
-                .updates
-                .push(TableUpdate::RemoveProperties { removals });
-        }
         for name in self.change.slots.keys() {
             tracing::info!(slot = %keys::slot_key(name), preselected_snapshot_id = snapshot_id, "Prepared ordered document slot change");
         }
@@ -393,7 +368,6 @@ mod tests {
                         content: Bytes::from_static(b"same"),
                     },
                 )]),
-                markers_remove: BTreeSet::new(),
             },
         }
     }
@@ -473,7 +447,7 @@ mod tests {
         assert_eq!(parsed.slots[&name].value, change().change.slots[&name]);
     }
     #[tokio::test]
-    async fn slot_change_carries_the_publication_before_a_replace_and_retirement_stops_history() {
+    async fn slot_change_carries_the_publication_before_a_replace_and_reset_stops_history() {
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V3);
         let (first, _) = fixture
@@ -554,8 +528,8 @@ mod tests {
         );
 
         let mut json = serde_json::to_value(&after).unwrap();
-        let retirement = ConnectorSnapshotRecord {
-            name: "retirement".into(),
+        let reset = ConnectorSnapshotRecord {
+            name: MV_STORAGE_RESET_RECORD_NAME.into(),
             ..record
         };
         for snapshot in json["snapshots"].as_array_mut().unwrap() {
@@ -564,14 +538,14 @@ mod tests {
                 summary.remove(&record_key);
                 summary.remove(refresh_state::SUMMARY_KEY);
                 summary.insert(
-                    keys::record_key(&retirement.owner, &retirement.name),
-                    record::encode_record(&retirement).unwrap().into(),
+                    keys::record_key(&reset.owner, &reset.name),
+                    record::encode_record(&reset).unwrap().into(),
                 );
             }
         }
-        let retired: TableMetadata = serde_json::from_value(json).unwrap();
+        let after_reset: TableMetadata = serde_json::from_value(json).unwrap();
         assert!(
-            result_publication_carrier(&retired, || Ok(()))
+            result_publication_carrier(&after_reset, || Ok(()))
                 .unwrap()
                 .is_none()
         );

@@ -271,6 +271,5 @@ enum PreparedIncrementalRefreshWork {
 pub(crate) mod async_facts;
 pub(crate) mod captured_sources;
 
-pub(crate) mod binding_marker;
 pub(crate) mod pure_reader;
 pub(crate) mod reset_io;

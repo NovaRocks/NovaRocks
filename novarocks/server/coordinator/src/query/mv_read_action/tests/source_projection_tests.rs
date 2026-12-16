@@ -712,11 +712,7 @@ impl SourceFixture {
         host
     }
 
-    pub(super) fn ports(
-        self: &Arc<Self>,
-        readiness: Arc<MvReadinessPort>,
-        entrance: Arc<ManagementEntrance>,
-    ) -> IcebergMvCorePorts {
+    pub(super) fn ports(self: &Arc<Self>, readiness: Arc<MvReadinessPort>) -> IcebergMvCorePorts {
         let host = self.control_host();
         {
             let trc_catalog =
@@ -726,7 +722,7 @@ impl SourceFixture {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
-            IcebergMvCorePorts::new_with_management_entrance(
+            IcebergMvCorePorts::new(
                 Arc::new(
                     novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
                 ),
@@ -736,7 +732,6 @@ impl SourceFixture {
                 host,
                 readiness,
                 self.clone(),
-                entrance,
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
@@ -1804,7 +1799,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
         ),
         (
             InitialSourceSchema::ReplacedObject,
-            "MV refresh: NeedsRebuild",
+            "MV refresh: FullReplace",
         ),
     ] {
         let mut source = SourceFixture::new(false);

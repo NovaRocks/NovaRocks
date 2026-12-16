@@ -58,7 +58,6 @@ fn documents(layout: &ConnectorDocumentVersion, payload: &'static [u8]) -> Keyed
         }],
         versions: vec![layout.clone()],
         roots: BTreeMap::from([(AGGREGATE_STATE_DOCUMENT_OWNER.into(), layout.identity())]),
-        ..Default::default()
     }
 }
 

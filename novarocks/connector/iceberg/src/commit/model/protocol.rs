@@ -166,9 +166,6 @@ pub(crate) enum CommitProtocol {
     MvAlterProperties {
         slots: SlotExpectations,
     },
-    MvRetirement {
-        admitted: MvRefreshDependencies,
-    },
     MvStorageReset {
         admitted: MvRefreshDependencies,
     },
@@ -184,7 +181,7 @@ impl CommitProtocol {
             Self::Delete => CommitOperation::Delete,
             Self::RowDelta { .. } => CommitOperation::Write,
             Self::RewriteFiles { .. } => CommitOperation::Optimize,
-            Self::MvRefresh { .. } | Self::MvRetirement { .. } | Self::MvStorageReset { .. } => {
+            Self::MvRefresh { .. } | Self::MvStorageReset { .. } => {
                 CommitOperation::RefreshMaterializedView
             }
             Self::MvAlterProperties { .. } => CommitOperation::AlterMaterializedViewProperties,
@@ -200,7 +197,6 @@ impl CommitProtocol {
             | Self::Delete
             | Self::MvRefresh { .. }
             | Self::MvAlterProperties { .. }
-            | Self::MvRetirement { .. }
             | Self::MvStorageReset { .. } => WindowValidation::None,
             Self::RowDelta { window, .. } => WindowValidation::RowDelta(window),
             Self::RewriteFiles { replaced, .. } => WindowValidation::RewriteFiles(replaced),
@@ -216,7 +212,6 @@ impl CommitProtocol {
             | Self::Delete
             | Self::RewriteFiles { .. }
             | Self::MvAlterProperties { .. }
-            | Self::MvRetirement { .. }
             | Self::MvStorageReset { .. } => None,
             Self::RowDelta { writer, .. } | Self::MvRefresh { writer, .. } => Some(*writer),
         }
@@ -236,7 +231,6 @@ impl CommitProtocol {
             | Self::RowDelta { .. }
             | Self::MvRefresh { .. }
             | Self::MvAlterProperties { .. }
-            | Self::MvRetirement { .. }
             | Self::MvStorageReset { .. } => None,
         }
     }
@@ -249,7 +243,6 @@ impl CommitProtocol {
                 | Self::RewriteFiles { .. }
                 | Self::MvRefresh { .. }
                 | Self::MvAlterProperties { .. }
-                | Self::MvRetirement { .. }
                 | Self::MvStorageReset { .. }
         )
     }
@@ -257,10 +250,7 @@ impl CommitProtocol {
     pub(crate) const fn is_mv(&self) -> bool {
         matches!(
             self,
-            Self::MvRefresh { .. }
-                | Self::MvAlterProperties { .. }
-                | Self::MvRetirement { .. }
-                | Self::MvStorageReset { .. }
+            Self::MvRefresh { .. } | Self::MvAlterProperties { .. } | Self::MvStorageReset { .. }
         )
     }
 
@@ -269,8 +259,7 @@ impl CommitProtocol {
             Self::MvRefresh {
                 mode: MvRefreshMode::Incremental | MvRefreshMode::MetadataOnly,
                 ..
-            }
-            | Self::MvRetirement { .. } => Some(MV_MAIN_ADVANCED),
+            } => Some(MV_MAIN_ADVANCED),
             Self::MvStorageReset { .. } => {
                 Some("Materialized view storage main changed during reset")
             }

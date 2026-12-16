@@ -7,7 +7,7 @@
 -- @sequential=true
 -- FULL publishes consecutive delete/append snapshots in one REST commit.
 -- Hide the response and readback for the original query. The next refresh
--- observes the landed publication under the same owner and advances only P.
+-- observes the landed publication and returns zero without another commit.
 
 -- query 1
 -- @skip_result_check=true
@@ -60,12 +60,12 @@ SELECT 1;
 -- @result_rows_where=name=target_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 11
 -- @skip_result_check=true
-RESET SESSION "ice_rest".incremental_refresh_enabled;
+-- @expect_update_count=0
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12
@@ -74,7 +74,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 -- @result_rows_where=name=target_mv
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 13

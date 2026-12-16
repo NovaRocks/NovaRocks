@@ -138,17 +138,6 @@ impl OperationIntent {
                 "Create intent cannot carry an existing start snapshot",
             ));
         }
-        if parts.shape == RequestShape::FencedMarkers
-            && (parts.target_ref != "main"
-                || !matches!(&parts.protocol, CommitProtocol::Legacy)
-                || parts.dependencies != [Dependency::RefUnchanged]
-                || !parts.changes.added.is_empty()
-                || !parts.changes.removed.is_empty())
-        {
-            return Err(invalid(
-                "Fenced marker intent requires a fixed main and no file changes",
-            ));
-        }
         Ok(Self {
             parts,
             snapshot_loading: crate::catalog::SnapshotLoading::All,

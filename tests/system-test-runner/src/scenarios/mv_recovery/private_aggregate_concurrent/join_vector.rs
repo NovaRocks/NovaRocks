@@ -32,8 +32,8 @@ pub(super) fn verify(
     primary: &mut SqlSession,
     peer: &mut SqlSession,
     fixture: &ManagedMvRestFixture,
-    b: &Actor<'_>,
-    a: &Actor<'_>,
+    (b, b_forwarding): (&Actor<'_>, &FixtureControl),
+    (a, a_forwarding): (&Actor<'_>, &FixtureControl),
 ) -> Result<()> {
     let rest = fixture.rest_uri();
     // The unchanged disjoint keys make both source windows small without
@@ -122,16 +122,33 @@ pub(super) fn verify(
     let l1 = window_snapshot(&load_metadata(context, rest, "ns", LEFT)?)?;
     ensure!(l1 != s0.left);
     let a_offset = a.offset()?;
-    let a_refresh;
+    // Both statements observe sources before inspecting T. Hold A's
+    // state and C's result independently so each observes the original T5.
+    let state_hold =
+        a_forwarding.retain_mv_commit("ns", &state, RetainedMvCommit::AggregateState)?;
+    let c_hold = b_forwarding.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
     let old_publication =
         a.proxy
             .retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
-    a_refresh = a.start(RESULT, context);
+    let a_refresh = a.start(RESULT, context);
+    wait_for_retained_mv_commit(
+        context,
+        &a_refresh,
+        &state_hold,
+        "hold A's L1/R0 update before T5 changes",
+    )?;
+    peer.execute(format!("INSERT INTO {right} VALUES (2)"))?;
+    let r1 = window_snapshot(&load_metadata(context, rest, "ns", RIGHT)?)?;
+    ensure!(r1 != s0.right);
+    ensure!(hold_right.release()?);
+    wait_for_retained_mv_commit(context, &c, &c_hold, "hold C's L0/R1 result based on T5")?;
+    ensure!(load_metadata(context, rest, "ns", &state)? == old_t);
+    let a_state = state_hold.finish()?;
     wait_for_retained_mv_commit(
         context,
         &a_refresh,
         &old_publication,
-        "let A freeze L1/R0 and advance T while C's R request waits",
+        "advance T to T6 while C's T5 publication waits",
     )?;
     let leading = load_metadata(context, rest, "ns", &state)?;
     let t6 = window_snapshot(&leading)?;
@@ -155,10 +172,7 @@ pub(super) fn verify(
             && a_p.ordered_inputs_sha256 == endpoint_digest(a_to, [left_uuid, right_uuid])?
     );
 
-    peer.execute(format!("INSERT INTO {right} VALUES (2)"))?;
-    let r1 = window_snapshot(&load_metadata(context, rest, "ns", RIGHT)?)?;
-    ensure!(r1 != s0.right);
-    ensure!(hold_right.release()?);
+    let c_receipt = c_hold.finish()?;
     c.recv_timeout(context.remaining("join C before B reuses its local MV execution authority")?)??;
     let c_trace = b.trace(c_offset)?;
     let c_result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
@@ -231,7 +245,8 @@ pub(super) fn verify(
     let (p_t, p_inputs, final_bound) = publication_inputs(&final_result, final_s)?;
     require_source_ids(&final_bound, [LEFT, RIGHT], [left_uuid, right_uuid])?;
     ensure!(
-        snapshot_parent(&final_result, final_s)? == c_s
+        verify_result_topology(&final_result, c_s, final_s, ResultPublicationShape::Full)?
+            .is_some()
             && snapshot_parent(&latest, t7)? == t6
             && p_t == t7
             && p_inputs == expected
@@ -267,6 +282,7 @@ pub(super) fn verify(
             "c_exact_storage_bag": [["east", "1", "10"]], "public_while_c_is_current": [["east", "3", "60"]],
             "b_from": a_to, "b_to": expected, "b_bag": [["east", "3", "60"]],
             "c_before_right": c_before_right, "a": a_trace, "c": c_trace, "b": b_trace,
+            "a_state": a_state.trace(), "c_publication": c_receipt.trace(),
             "late_a": actual_late_a.trace(), "a_terminal": a_terminal,
             "b_terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
         }),

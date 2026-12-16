@@ -3,12 +3,12 @@
 id	amount	name
 200	200	keep
 
--- query 5
+-- query 6
 -- types	bigint	bigint	varchar
 id	amount	name
 200	200	keep
 
--- query 7
+-- query 9
 -- types	bigint	bigint	varchar
 id	amount	name
 200	200	keep

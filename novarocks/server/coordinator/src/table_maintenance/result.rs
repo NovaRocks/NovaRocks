@@ -72,7 +72,6 @@ pub(crate) fn optimize_result(outcome: MaintenanceActionOutcome) -> Result<Query
 
 #[derive(Clone, Copy)]
 pub(crate) enum MaintenanceReportShape {
-    EmptyProcedure,
     OrphanCleanup,
     Optimize,
     AddFiles,
@@ -81,7 +80,6 @@ pub(crate) enum MaintenanceReportShape {
 impl MaintenanceReportShape {
     const fn names(self) -> &'static [&'static str] {
         match self {
-            Self::EmptyProcedure => &[],
             Self::OrphanCleanup => &ORPHAN_METRIC_NAMES,
             Self::Optimize => &OPTIMIZE_METRIC_NAMES,
             Self::AddFiles => &["added_data_files"],
@@ -185,7 +183,6 @@ impl PreparedMaintenanceReport {
         metrics: Option<ProcedureMetrics>,
     ) -> Result<OwnedLocalResult, QueryServiceError> {
         match (self.shape, metrics) {
-            (MaintenanceReportShape::EmptyProcedure, None) => {}
             (MaintenanceReportShape::OrphanCleanup, None) => {
                 let Self {
                     empty,

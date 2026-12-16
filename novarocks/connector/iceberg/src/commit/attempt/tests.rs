@@ -1931,7 +1931,6 @@ async fn slot_conflict_reprepares_without_deleting_source() {
                     content: Bytes::from_static(b"paused"),
                 },
             )]),
-            markers_remove: Default::default(),
         },
     };
     // The new main keeps the configuration slot unchanged.

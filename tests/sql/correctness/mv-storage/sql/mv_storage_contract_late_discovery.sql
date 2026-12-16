@@ -111,7 +111,10 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 -- query 17
 -- Point management status comes from the exact named publication after restart.
 -- @skip_result_check=true
-SELECT data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+-- @result_rows_where=name=a_total
+-- @result_rows_count=1
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_total';
 
 -- query 18

@@ -1133,7 +1133,6 @@ fn command_update_type(
                     | StatementKind::RewriteManifests
                     | StatementKind::ExpireSnapshots
                     | StatementKind::RemoveOrphanFiles
-                    | StatementKind::AlterMaterializedViewExecute
             ) =>
         {
             update_type(admission.kind)
@@ -1167,13 +1166,6 @@ mod command_update_type_tests {
                 Some("ALTER TABLE EXECUTE")
             );
         }
-        assert_eq!(
-            command_update_type(StatementAdmission {
-                kind: StatementKind::AlterMaterializedViewExecute,
-                shape: StatementOutputShape::ResultSet,
-            }),
-            Some("ALTER MATERIALIZED VIEW EXECUTE")
-        );
         assert_eq!(
             command_update_type(StatementAdmission {
                 kind: StatementKind::CreateTable,

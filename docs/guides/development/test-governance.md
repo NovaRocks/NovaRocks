@@ -286,8 +286,8 @@ MV 测试迁移逐条保存 SQL、预期和独立 oracle 的性质。替代保�
 
 | 唯一后续产品 owner | 成对迁移的现有性质与载体 |
 |---|---|
-| RWM-10c | 承接 LNP-3A、LNP-3D、MV storage-contract 及 `mv/lake-publication-restart-rebuild` 等 System 场景的非聚合冷恢复、配置/paused、known-committed、Unknown、迟到提交和管理接续。用湖上资格、严格恢复、原 Root 退出及名字宽限取得替代证据。 |
-| RWM-10d | 接手明确重建与结束启动宽限的用户运维入口，以及剩余 CALL、challenge、审计、启动隔离文件及管理测试指令的迁移与退役。旧入口原用途所需的覆盖继续保留到对应替代证据通过。 |
+| RWM-10c | LNP-3A、LNP-3D 和 MV storage-contract 的非聚合冷启动、配置、原效果、迟到提交和管理接续由 `mv/content-late-landing`、`mv/content-unknown-publication` 与 `mv/name-grace-restart` 等场景覆盖。按原请求、湖上发布和原 Root 实际退出取证。 |
+| RWM-10d | 保留已退役管理入口的拒绝证据。普通刷新从当前观察接续，现行发布损坏时按实际归属删除重建。旧控制与共享测试指令随最后消费者退出。 |
 | 7B4 | spine SUM/COUNT、T/S/P 聚合状态、聚合冷恢复及后续刷新；保留缓存 restart 不冒充缺失缓存恢复 |
 | 7B5 | V/S 身份、view 发现与 CREATE/DROP、fixture/REST 路由、实际 materialized S 读取与 SQL fallback；适配前序已迁移场景 |
 | 7B11 | SQL/system 独立 document graph、shared-document-revisions、文档格式；替代保护通过后退出只服务旧图形的 package/provenance 消费者 |
