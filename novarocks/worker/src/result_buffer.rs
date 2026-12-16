@@ -62,17 +62,6 @@ pub enum ResultReservationError {
     WriterFinished,
     WriterAborted,
 }
-pub(crate) enum RootBackingReservationError {
-    Retained(ResultReservationError),
-    Pool(novarocks_memory::PrepaidMemoryError),
-}
-
-impl From<ResultReservationError> for RootBackingReservationError {
-    fn from(cause: ResultReservationError) -> Self {
-        Self::Retained(cause)
-    }
-}
-
 impl std::fmt::Display for ResultReservationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -279,130 +268,45 @@ impl ResultRetainedBudget {
         )))
     }
 
-    /// Charge one actual byte growth under the original stream/process lock.
-    /// Both fixed credits and a construction scope use this same ledger.
-    fn try_charge<T, E: From<ResultReservationError>>(
-        &self,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        authorize: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Option<T>, E> {
-        if bytes > stream_byte_cap {
-            return Err(ResultReservationError::StreamLimit {
-                key,
-                requested: bytes,
-                limit: stream_byte_cap,
-            }
-            .into());
-        }
-        if bytes > self.process_byte_cap {
-            return Err(ResultReservationError::ProcessLimit {
-                requested: bytes,
-                limit: self.process_byte_cap,
-            }
-            .into());
-        }
-        let mut state = self.state.lock().expect("result retained budget lock");
-        let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
-        let Some(next_stream) = stream_retained.checked_add(bytes) else {
-            return Ok(None);
-        };
-        let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
-            return Ok(None);
-        };
-        if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
-            return Ok(None);
-        }
-        // This leaf-only authorization cannot acquire a parent pool, allocate
-        // backing or notify a consumer. A refusal leaves the original budget
-        // and high-water mark exactly as they were at qualification.
-        let credit = authorize()?;
-        state.stream_retained_bytes.insert(key, next_stream);
-        state.process_retained_bytes = next_process;
-        state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
-        Ok(Some(credit))
-    }
-
+    /// Reserve retained window space. The allocator accounts for actual storage.
     pub(crate) fn try_reserve(
         self: &Arc<Self>,
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
     ) -> Result<ResultWriteAdmission, ResultReservationError> {
-        if self
-            .try_charge(key, stream_byte_cap, bytes, || {
-                Ok::<_, ResultReservationError>(())
-            })?
-            .is_none()
-        {
+        if bytes > stream_byte_cap {
+            return Err(ResultReservationError::StreamLimit {
+                key,
+                requested: bytes,
+                limit: stream_byte_cap,
+            });
+        }
+        if bytes > self.process_byte_cap {
+            return Err(ResultReservationError::ProcessLimit {
+                requested: bytes,
+                limit: self.process_byte_cap,
+            });
+        }
+        let mut state = self.state.lock().expect("result retained budget lock");
+        let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
+        let Some(next_stream) = stream_retained.checked_add(bytes) else {
+            return Ok(ResultWriteAdmission::Blocked);
+        };
+        let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
+            return Ok(ResultWriteAdmission::Blocked);
+        };
+        if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
             return Ok(ResultWriteAdmission::Blocked);
         }
+        state.stream_retained_bytes.insert(key, next_stream);
+        state.process_retained_bytes = next_process;
+        state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
+        drop(state);
         Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
             bytes,
             Self::stream_credit_release(Arc::downgrade(self), key),
         )))
-    }
-
-    pub(crate) fn try_reserve_root_backing(
-        self: &Arc<Self>,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        scope: Option<&novarocks_memory::MemoryScope>,
-    ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
-        let (credit, memory_credit) = match self.try_reserve_root_envelope(
-            key,
-            stream_byte_cap,
-            bytes,
-            scope.map(|scope| (scope, bytes)),
-        ) {
-            Ok(Some(grants)) => grants,
-            Ok(None)
-            | Err(RootBackingReservationError::Pool(
-                novarocks_memory::PrepaidMemoryError::PoolFull,
-            )) => {
-                return Ok(ResultWriteAdmission::Blocked);
-            }
-            Err(cause) => return Err(cause),
-        };
-        Ok(ResultWriteAdmission::Granted(
-            credit.with_memory_backing(memory_credit),
-        ))
-    }
-
-    /// A fixed Root envelope also contains structural space for already
-    /// existing schema and future metadata holders. Only its original owned
-    /// core backing is charged to the original Query. Both admissions are required.
-    pub(crate) fn try_reserve_root_envelope(
-        self: &Arc<Self>,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        source: Option<(&novarocks_memory::MemoryScope, usize)>,
-    ) -> Result<
-        Option<(
-            ResultWriteCredit,
-            Option<novarocks_memory::WorkBackingCredit>,
-        )>,
-        RootBackingReservationError,
-    > {
-        let Some(memory_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
-            source
-                .map(|(scope, backing)| {
-                    novarocks_memory::WorkBackingCredit::for_scope(scope, backing as u64)
-                        .map_err(RootBackingReservationError::Pool)
-                })
-                .transpose()
-        })?
-        else {
-            return Ok(None);
-        };
-        let credit = ResultWriteCredit::new(
-            bytes,
-            Self::stream_credit_release(Arc::downgrade(self), key),
-        );
-        Ok(Some((credit, memory_credit)))
     }
 
     /// Requested Box backing of the very same release closure issued below.
@@ -1656,6 +1560,7 @@ async fn wait_fetch_typed(
 
 #[cfg(test)]
 mod tests {
+    mod window;
     use super::*;
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
@@ -1815,50 +1720,6 @@ mod tests {
         drop(other_pool);
         assert_budget_conservation(&budget, 0, 0, 0, 12);
         handle.abort(ResultAbort::NeverStarted);
-    }
-
-    #[test]
-    fn result_window_credit_keeps_the_query_live_and_refunds_exact_backing() {
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-        };
-
-        const MIB: u64 = 1 << 20;
-        let manager = LocalMemoryManager::for_worker(64 * MIB, 0, 32 * MIB).unwrap();
-        let pool = manager.pool().unwrap();
-        let query = manager.open_query(ExternalRef::new(725, 1), None).unwrap();
-        let scope = query
-            .open_memory_scope(
-                &Arc::new(AttemptMemoryLimit::new()),
-                MemoryConsumer::Named("RootResult"),
-            )
-            .unwrap();
-        let key = ResultBufferKey::Task(test_task_identity(725));
-        let cap = NonZeroUsize::new((24 * MIB) as usize).unwrap();
-        let budget = ResultRetainedBudget::new(cap);
-        let mut credit = granted_result_credit(
-            budget
-                .try_reserve_root_backing(key, cap.get(), (20 * MIB) as usize, Some(&scope))
-                .unwrap_or_else(|_| panic!("original result window must admit 20 MiB")),
-        );
-        assert_eq!(query.accounted_bytes(), (20 * MIB) as i64);
-        assert_eq!(pool.accounted_bytes(), (20 * MIB) as i64);
-        assert_eq!(budget.retained_bytes_for_test(), (20 * MIB) as usize);
-        drop(scope);
-        drop(query);
-
-        let held = manager.pool_snapshot().unwrap();
-        assert_eq!(held.query_contexts, 1);
-        assert_eq!(held.query_accounted_bytes, (20 * MIB) as i128);
-        assert_eq!(held.residual_bytes, 0);
-        credit.shrink_to((12 * MIB) as usize).unwrap();
-        assert_eq!(pool.accounted_bytes(), (12 * MIB) as i64);
-        assert_eq!(budget.retained_bytes_for_test(), (12 * MIB) as usize);
-        drop(credit);
-        assert_eq!(manager.live_queries(), 0);
-        assert_eq!(pool.accounted_bytes(), 0);
-        assert_eq!(pool.residual_bytes(), 0);
-        assert_eq!(budget.retained_bytes_for_test(), 0);
     }
 
     #[test]
@@ -2797,7 +2658,8 @@ mod tests {
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(cap.get()).unwrap() else {
             panic!("packet cap fits the original stream");
         };
-        let existing = scope.try_prepaid(limit).unwrap();
+        let mut existing = scope.growth();
+        existing.set_bytes(limit).unwrap();
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
         let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();

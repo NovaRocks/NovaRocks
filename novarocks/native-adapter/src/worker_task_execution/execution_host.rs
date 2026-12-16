@@ -73,9 +73,9 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
-    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, ExecutionResult,
-    LocalTaskLaunchError, LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution,
-    ScanAssignments, TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
+    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
+    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, ScanAssignments,
+    TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
     prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
@@ -767,45 +767,26 @@ impl RpcTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
                 preparation_child.begin_root_birth().map_err(host_failure)?;
-                let node = self.execution_runtime.node_memory();
-                let create = || {
-                    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
-                    loop {
-                        let wait = node.watch_pool_decrease();
-                        let channel = novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
-                            novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                                task: identity,
-                                contract: Arc::clone(contract),
-                            },
-                            Arc::clone(&self.result_retained_budget),
-                            bounded_limits,
-                            self.execution_runtime.execution_health(),
-                            BackendPreparationChild::root_birth_metadata_bytes(),
-                            crate::root_result_reader::precredited_root_send_metadata_bytes(),
-                            Some(memory),
-                        );
-                        match (channel, wait) {
-                            (Ok(channel), _) => return Ok(channel),
-                            (Err(error), Some(wait))
-                                if error.failure_fact().reason()
-                                    == memory_reason::PREPAID_POOL_FULL =>
-                            {
-                                wait_for_root_preparation_memory(preparation, memory, wait)?;
-                            }
-                            (Err(error), _) => return Err(error.into_execution()),
-                        }
-                    }
-                };
-                let channel = match create() {
+                let channel =
+                    novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
+                        novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                            task: identity,
+                            contract: Arc::clone(contract),
+                        },
+                        Arc::clone(&self.result_retained_budget),
+                        bounded_limits,
+                        self.execution_runtime.execution_health(),
+                        BackendPreparationChild::root_birth_metadata_bytes(),
+                        crate::root_result_reader::root_send_metadata_layout_bytes(),
+                        Some(memory),
+                    );
+                let channel = match channel {
                     Ok(channel) => channel,
                     Err(error) => {
                         preparation_child.root_birth_refused();
-                        return Err(execution_rejection(error));
+                        return Err(execution_rejection(error.into_execution()));
                     }
                 };
-                if channel.memory_scope().is_some() {
-                    channel.bind_pool_readiness(Arc::clone(self.execution_runtime.node_memory()));
-                }
                 preparation_child.record_root_birth(&channel);
                 let waker = preparation.readiness_waker();
                 if let Err(original) = channel.bind_preparation_exit_waker(waker) {
@@ -818,6 +799,12 @@ impl RpcTaskExecutionHost {
                         "Root output exit has a different original readiness source",
                     )));
                 }
+                // The channel is already registered for rollback. A real
+                // metadata overage must retain this attempt's original cause.
+                if let Err(error) = channel.check_memory_limit() {
+                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                    return Err(execution_rejection(error.into_execution()));
+                }
                 match RpcRootResultSession::try_open_prepared(
                     channel.clone(),
                     &self.root_producer_pool,
@@ -825,7 +812,13 @@ impl RpcTaskExecutionHost {
                     preparation_child,
                     memory.observation(),
                 ) {
-                    Ok(session) => Some(session),
+                    Ok(session) => {
+                        if let Err(error) = channel.check_memory_limit() {
+                            channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                            return Err(execution_rejection(error.into_execution()));
+                        }
+                        Some(session)
+                    }
                     Err(error) => {
                         // A session refusal after channel birth still owes an
                         // actual sealed output. This is physical host cleanup,
@@ -3203,30 +3196,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationFa
 pub(super) fn execution_rejection(source: ExecutionFailure) -> HostRejection {
     let detail = source.safe_detail();
     HostRejection::from_domain_with_detail(failure_category(&source), source, detail)
-}
-
-fn wait_for_root_preparation_memory(
-    preparation: &novarocks_worker::TaskPreparationContext<'_>,
-    memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    wait: novarocks_execution::runtime::node_memory::PoolMemoryWait,
-) -> ExecutionResult<()> {
-    let view = preparation.view();
-    let control = view.borrow_control();
-    let stop = preparation.runtime_control().stop_observable();
-    memory.observation().run_service(|| {
-        let thread = std::thread::current();
-        let notify = Arc::new(move || thread.unpark());
-        let _pool = wait.notification().observable.subscribe(notify.clone());
-        let _stop = stop.subscribe(notify);
-        loop {
-            control.checkpoint()?;
-            memory.check_live_limit()?;
-            if wait.has_decreased() {
-                return Ok(());
-            }
-            std::thread::park();
-        }
-    })
 }
 
 fn host_failure<E>(source: E) -> HostRejection

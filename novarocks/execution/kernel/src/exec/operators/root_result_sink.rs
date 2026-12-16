@@ -81,10 +81,10 @@ impl RootResultSinkFactory {
         session: Arc<dyn RootResultSession>,
         dop: i32,
     ) -> Result<Box<Self>, RootReceiverFailure> {
-        let origin = session.precredited_observation().cloned();
+        let origin = session.root_memory().cloned();
         let create = move || Self::try_new(session, dop).map(Box::new);
         match origin {
-            Some(origin) => origin.run_precredited(create),
+            Some(origin) => origin.run(create).map_err(RootReceiverFailure::Coverage)?,
             None => create(),
         }
     }
@@ -171,7 +171,7 @@ impl OperatorFactory for RootResultSinkFactory {
             let bit = 1u64 << driver_id;
             self.created.fetch_or(bit, Ordering::AcqRel) & bit == 0
         };
-        let create = || {
+        let create = |failure| {
             Box::new(RootResultSink {
                 session: Arc::clone(&self.session),
                 exit_readiness: Arc::clone(&self.exit_readiness),
@@ -189,13 +189,17 @@ impl OperatorFactory for RootResultSinkFactory {
                 finish_pending: false,
                 cancelled: false,
                 exiting: false,
-                failure: None,
+                failure,
                 valid_dop: valid,
             }) as Box<dyn Operator>
         };
-        match self.session.precredited_observation() {
-            Some(origin) => origin.run_precredited(create),
-            None => create(),
+        match self.session.root_memory() {
+            // OperatorFactory is infallible. A failed binding creates only a
+            // stopped sink that returns the original failure during prepare.
+            Some(scope) => scope
+                .run(|| create(None))
+                .unwrap_or_else(|cause| create(Some(RootReceiverFailure::Coverage(cause).into()))),
+            None => create(None),
         }
     }
 }
@@ -260,6 +264,7 @@ enum RootObservation {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RootReceiverFailure {
+    Coverage(novarocks_memory::lane::CoverageError),
     ExitReadiness(crate::runtime::observable::ObservableCapacityError),
     DopRebound,
     MetadataExtent,
@@ -274,6 +279,9 @@ pub enum RootReceiverFailure {
 impl std::fmt::Display for RootReceiverFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Coverage(cause) => {
+                return novarocks_memory_failure::CoverageFailure(*cause).fmt(f);
+            }
             Self::ExitReadiness(source) => return source.fmt(f),
             Self::DopRebound => "bounded root factory was rebound to a different pipeline DOP",
             Self::MetadataExtent => "bounded root metadata capacity overflow",
@@ -310,6 +318,9 @@ impl novarocks_failure_types::FailureProjection for RootReceiverFailure {
             );
         }
         let code = match self {
+            Self::Coverage(cause) => {
+                return novarocks_memory_failure::CoverageFailure(*cause).failure_fact();
+            }
             Self::ExitReadiness(source) => return source.failure_fact(),
             Self::DopRebound => ExecutionReason::RootDopRebound,
             Self::MetadataExtent => unreachable!("metadata extent handled above"),
@@ -563,6 +574,13 @@ impl Drop for RootResultSink {
 impl OperatorLifecycle for RootResultSink {
     fn name(&self) -> &str {
         NAME
+    }
+
+    fn prepare(&mut self) -> ExecutionResult<()> {
+        match &self.failure {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
