@@ -16,6 +16,7 @@
 // under the License.
 
 mod arithmetic;
+mod assert_true;
 mod collection_binding;
 mod collection_control;
 mod collection_functions;

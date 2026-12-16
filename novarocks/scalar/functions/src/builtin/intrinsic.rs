@@ -65,10 +65,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
     (
-        "assert_true",
-        BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
-    ),
-    (
         "avg_state_union",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
@@ -246,10 +242,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
     ),
     ("row_number", BuiltinDisposition::WindowBoundary),
     ("sinh", BuiltinDisposition::Unavailable),
-    (
-        "sleep",
-        BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
-    ),
     (
         "state_all_zero",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),

@@ -17,9 +17,9 @@
 
 use std::sync::Arc;
 
-use crate::legacy_catalogue::builtin_engine_function_catalog;
 use arrow_array::{ArrayRef, BooleanArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
+use novarocks_builtin_functions::builtin_engine_function_catalog;
 use novarocks_functions::EvaluatedArgument;
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::FunctionBindingError;
@@ -28,7 +28,90 @@ use novarocks_functions::FunctionKind;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::FunctionValueType;
 
-use super::scalar_rows::{Control, prepare_bound};
+use std::time::Duration;
+
+use novarocks_functions::CallArgumentUses;
+use novarocks_functions::CallEffectInput;
+use novarocks_functions::EngineFunctionCatalog;
+
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::PreparedPureKernel;
+use novarocks_functions::PureCallPreparation;
+use novarocks_functions::ResolvedFunctionBinding;
+use novarocks_functions::ScalarEvaluationInstance;
+use novarocks_functions::ScopedExpressionEffects;
+use novarocks_scalar_types::{
+    CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
+    EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
+    SemanticParameters,
+};
+
+struct Control;
+
+impl PureCompileControl for Control {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        Ok(())
+    }
+}
+
+impl KernelEvaluationControl for Control {
+    fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        panic!("selected row kernels must not wait");
+    }
+}
+
+fn prepare_bound(
+    catalog: &EngineFunctionCatalog,
+    bound: ResolvedFunctionBinding,
+    request: FunctionBindingRequest<'_>,
+) -> ScalarEvaluationInstance {
+    let selected = Arc::new(bound.selected);
+    let uses = (1..=request.arguments.len())
+        .map(|ordinal| Some(ExpressionUseId::new(ordinal as u32)))
+        .collect::<Vec<_>>();
+    let context = ExpressionEffectContext {
+        use_id: ExpressionUseId::new(100),
+        region: EvaluationRegionId::new(1),
+        demand: EvaluationDemand::Value,
+    };
+    let parameters = SemanticParameters::try_new([]).unwrap();
+    let specialized = catalog
+        .prepare_fresh_selected(
+            CallEffectInput {
+                context: context.into(),
+                argument_uses: CallArgumentUses::SelectedChannels(&uses),
+                function_id: &bound.function_id,
+                kind: FunctionKind::Scalar,
+                selected: &selected,
+                request,
+                environment: &[],
+                parameters: &parameters,
+                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+                proof_scope: CallProofScope::Unconditional,
+            },
+            Arc::clone(&selected),
+            PureCallPreparation::Scalar {
+                arguments: ScopedExpressionEffects::pure_value(context),
+            },
+            &Control,
+        )
+        .unwrap();
+    let PreparedPureKernel::Scalar(prepared) = specialized.into_prepared() else {
+        panic!("expected a scalar preparation");
+    };
+    ScalarEvaluationInstance::instantiate_with_allocator(
+        prepared,
+        Some(Arc::new(
+            novarocks_functions::testkit::CountingAllocator::new(usize::MAX),
+        )),
+    )
+    .unwrap()
+}
 
 #[test]
 fn failed_assertion_uses_default_or_first_non_null_message_and_tracks_the_failed_row() {

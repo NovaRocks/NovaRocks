@@ -37,6 +37,8 @@ novarocks-value-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-conversion-functions.workspace = true
 
+novarocks-system-functions.workspace = true
+
 [dev-dependencies]
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true

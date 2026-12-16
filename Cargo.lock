@@ -3295,6 +3295,7 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-scalar-types",
  "novarocks-string-functions",
+ "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
 ]

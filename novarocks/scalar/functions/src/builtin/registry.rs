@@ -246,25 +246,6 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Boolean),
         );
     }
-    // `assert_true(bool) -> bool`.
-    add(
-        m,
-        "assert_true",
-        LegacySignature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean),
-    );
-    // `assert_true(bool, varchar) -> bool` supplies a custom failure message.
-    add(
-        m,
-        "assert_true",
-        LegacySignature::new(vec![TypeSpec::Boolean, TypeSpec::Utf8], TypeSpec::Boolean),
-    );
-    // `sleep(int) -> bool`.
-    add(
-        m,
-        "sleep",
-        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Boolean),
-    );
-
     add(
         m,
         "try",

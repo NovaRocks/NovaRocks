@@ -1040,12 +1040,7 @@ fn builtin_scalar_semantics(name: &str) -> FunctionSemantics {
         _ => FunctionArgumentEvaluation::Eager,
     };
     FunctionSemantics {
-        // Folding sleep would remove the delay from execution.
-        volatility: if name == "sleep" {
-            super::sleep_owner::effects().value_stability
-        } else {
-            FunctionVolatility::Immutable
-        },
+        volatility: FunctionVolatility::Immutable,
         argument_evaluation,
         failure_behavior: FunctionFailureBehavior::Propagate,
         intrinsic_row_error: match builtin_disposition(name) {
@@ -1095,9 +1090,7 @@ fn scalar_result_nullable_from_types(
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             first_value.is_some_and(FunctionValueType::nullable)
         }
-        // A NULL predicate fails the assertion; successful evaluations are true.
-        "assert_true"
-        | "mv_group_row_id"
+        "mv_group_row_id"
         | "state_all_zero"
         | "count_state_visible"
         | "count_distinct_state_visible"
@@ -2367,7 +2360,6 @@ fn scalar_overload_effects(
         name if super::window_offset_owner::operation(name).is_some() => {
             Some(super::window_offset_owner::effects())
         }
-        "assert_true" => Some(super::scalar_rows_owner::effects()),
         name if super::control_owner::operation(name).is_some() => {
             Some(super::control_owner::effects(
                 super::control_owner::operation(name).expect("matched control operation"),
@@ -2376,7 +2368,6 @@ fn scalar_overload_effects(
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
         }
-        "sleep" => Some(super::sleep_owner::effects()),
         "cosh" | "sinh" | "tanh" => Some(novarocks_scalar_types::FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,
             own_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
@@ -2661,14 +2652,12 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::window_offset_owner::operation(name).is_some() => {
                 super::window_offset_owner::definition(name, declaration, resolver)?
             }
-            "assert_true" => super::scalar_rows_owner::definition(&name, declaration, resolver)?,
             name if super::control_owner::operation(name).is_some() => {
                 super::control_owner::definition(name, declaration, resolver)?
             }
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
             }
-            "sleep" => super::sleep_owner::definition(declaration, resolver)?,
             _ => FunctionDefinition::bound_with_owner(
                 &name,
                 FunctionVisibility::Public,
@@ -3603,18 +3592,10 @@ mod tests {
     fn selected_builtin_row_effects_follow_exact_implementation_contract() {
         use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
         let catalog = build_builtin_engine_function_catalog().unwrap();
-        for (name, arguments, expected) in [
-            (
-                "assert_true",
-                vec![value_argument(DataType::Boolean, true, None)],
-                Own::MayRaise,
-            ),
-            (
-                "count_state_visible",
-                vec![value_argument(DataType::Binary, false, None)],
-                Own::MayRaise,
-            ),
-        ] {
+        {
+            let name = "count_state_visible";
+            let arguments = [value_argument(DataType::Binary, false, None)];
+            let expected = Own::MayRaise;
             let bound = resolve_exact_scalar(&catalog, name, &arguments);
             assert_eq!(bound.semantics.intrinsic_row_error, expected, "{name}");
             catalog

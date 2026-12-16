@@ -17,7 +17,6 @@
 
 mod aggregate_values;
 mod approximate_aggregates;
-mod assert_true;
 mod byte_writer;
 mod cast;
 mod comparison;

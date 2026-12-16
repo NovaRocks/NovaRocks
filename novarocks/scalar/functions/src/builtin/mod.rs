@@ -90,7 +90,6 @@ mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
 mod nullif_owner;
-mod sleep_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
@@ -116,9 +115,6 @@ mod calendar_time_text_shared_tests;
 pub mod collection_lambda;
 pub mod map_lookup_core;
 pub mod regexp_count;
-
-mod assert_true_owner;
-mod scalar_rows_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;
