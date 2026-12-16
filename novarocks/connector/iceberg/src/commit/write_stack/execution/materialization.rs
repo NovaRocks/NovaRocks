@@ -31,7 +31,7 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorOperationControl, ConnectorPayloadRetentionGuard,
-    ConnectorRequestContext, ConnectorResourceClass, ConnectorResourceReservation,
+    ConnectorRequestContext, ConnectorResourceReservation,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use roaring::{RoaringBitmap, RoaringTreemap};
@@ -301,17 +301,11 @@ impl MaterializedDeleteWriter {
     }
 
     fn reserve(&mut self, bytes: u64) -> Result<ConnectorResourceReservation, ConnectorError> {
-        match self
-            .resources
-            .try_reserve(ConnectorResourceClass::WriterState, bytes)
-        {
-            Err(cause) if cause.kind() == ConnectorErrorKind::ResourceExhausted => {
-                self.evict_caches();
-                self.resources
-                    .try_reserve(ConnectorResourceClass::WriterState, bytes)
-            }
-            result => result,
-        }
+        crate::commit::write_stack::old_delete::reserve_writer_state(
+            self.resources.clone(),
+            bytes,
+            || self.evict_caches(),
+        )
     }
 
     fn grow(
