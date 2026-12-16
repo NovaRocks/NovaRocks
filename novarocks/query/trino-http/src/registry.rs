@@ -714,17 +714,9 @@ fn end_delivery(
         },
         entry.external_effect_disposition(),
     );
-    let error = settle_client_result(control, entry, Some(error))
-        .expect("delivery deadline requires a failure");
-    let abandoned = error.failure() == novarocks_query::query_control::ABANDONED_QUERY;
-    let requested = *entry.command.borrow();
-    let disposition = if abandoned {
-        Disposition::Abandon
-    } else if error.failure() == novarocks_query::query_control::ADMINISTRATIVELY_KILLED {
-        Disposition::Cancelled
-    } else {
-        requested.unwrap_or(Disposition::Fail)
-    };
+    let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
+    let error = error.expect("delivery deadline requires a failure");
+    let abandoned = disposition == Disposition::Abandon;
     entry.prepare_terminal_envelope();
     let page = terminal_error_page(entry, error, replay);
     entry.observation.settle(true, disposition);
@@ -847,8 +839,11 @@ fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut
             .flatten()
     };
     if let Some(snapshot) = ready {
+        let abandoned = delivery.error.as_ref().is_some_and(|error| {
+            error.failure() == novarocks_query::query_control::ABANDONED_QUERY
+        });
         let page = delivery.encode(entry, &snapshot);
-        install_terminal(entry, state, token, page, false);
+        install_terminal(entry, state, token, page, abandoned);
     } else {
         state.phase = Phase::Finishing { token };
         entry.progress.notify_waiters();
@@ -889,19 +884,8 @@ fn settle_outcome(
     if let Some(settlement) = outcome.settlement.take() {
         settlement.finish(outcome.disposition);
     }
-    let error = settle_client_result(control, entry, outcome.error);
-    let abandoned = error
-        .as_ref()
-        .is_some_and(|error| error.failure() == novarocks_query::query_control::ABANDONED_QUERY);
-    let disposition = if error.as_ref().is_some_and(|error| {
-        error.failure() == novarocks_query::query_control::ADMINISTRATIVELY_KILLED
-    }) {
-        Disposition::Cancelled
-    } else if abandoned {
-        Disposition::Abandon
-    } else {
-        outcome.disposition
-    };
+    let (error, disposition) =
+        settle_client_result(control, entry, outcome.error, outcome.disposition);
     entry.observation.settle(true, disposition);
     let production = entry.production.lock().expect("query pipeline");
     let update = if error.is_none() {
@@ -1017,14 +1001,8 @@ fn cancel_locked(
         }
     }
     let error = selected_error.unwrap_or_else(|| protocol_cancellation_error(entry, reason));
-    let error =
-        settle_client_result(control, entry, Some(error)).expect("cancel settles as a failure");
-    let failed = error.failure();
-    if failed == novarocks_query::query_control::ADMINISTRATIVELY_KILLED {
-        effective = Disposition::Cancelled;
-    } else if failed == novarocks_query::query_control::ABANDONED_QUERY {
-        effective = Disposition::Abandon;
-    }
+    let (error, effective) = settle_client_result(control, entry, Some(error), effective);
+    let error = error.expect("cancel settles as a failure");
     let page = terminal_error_page(entry, error, replay_usage);
     if executing {
         entry.observation.settle(true, effective);
@@ -1080,7 +1058,36 @@ fn settle_client_result(
     control: &QueryControlService,
     entry: &QueryEntry,
     original_error: Option<TrinoQueryError>,
-) -> Option<TrinoQueryError> {
+    disposition: Disposition,
+) -> (Option<TrinoQueryError>, Disposition) {
+    use novarocks_query::cancellation::StatementFailure;
+    use novarocks_query::query_control::{ABANDONED_QUERY, USER_CANCELED};
+    use novarocks_workload_control::CancellationReason;
+
+    // Settlement freezes the winning cause and releases the live registration's
+    // strong reference. Keep it through classification, including late delivery.
+    let decision = entry.registration().decision();
+    // The execution layer can only report a generic interruption. The
+    // original disconnect still owns its distinct protocol identity.
+    let original_error = if original_error
+        .as_ref()
+        .is_some_and(|error| error.failure() == USER_CANCELED)
+        && matches!(
+            decision
+                .as_ref()
+                .and_then(|decision| decision.first())
+                .map(|first| first.cause),
+            Some(StatementFailure::Cancellation(
+                CancellationReason::ClientDisconnected
+            ))
+        ) {
+        Some(protocol_cancellation_error(
+            entry,
+            QueryCancellationReason::ClientDisconnected,
+        ))
+    } else {
+        original_error
+    };
     let proposed = original_error
         .as_ref()
         .map_or(ClientQueryConclusion::Finished, |error| {
@@ -1093,7 +1100,11 @@ fn settle_client_result(
         .lock()
         .expect("client query text custody")
         .take();
-    match settled {
+    let management = matches!(
+        settled,
+        Some(ClientQueryConclusion::ManagementCancellation(_))
+    );
+    let error = match settled {
         Some(ClientQueryConclusion::Finished) => None,
         Some(ClientQueryConclusion::Failed(identity))
             if original_error
@@ -1123,7 +1134,28 @@ fn settle_client_result(
             entry.id.as_str(),
             "client query lost its original protocol registration",
         )),
-    }
+    };
+    // A management DELETE and a statement DELETE share the wire identity.
+    // Only a winning protocol cancellation counts as a client cancellation.
+    let disposition = match error.as_ref().map(TrinoQueryError::failure) {
+        None => Disposition::Complete,
+        Some(_) if management => Disposition::Cancelled,
+        Some(ABANDONED_QUERY) => Disposition::Abandon,
+        Some(USER_CANCELED) => {
+            match decision
+                .and_then(|decision| decision.first())
+                .map(|first| first.cause)
+            {
+                Some(StatementFailure::Cancellation(CancellationReason::ClientCancelRequested)) => {
+                    Disposition::ClientCancel
+                }
+                Some(_) => Disposition::Fail,
+                None => disposition,
+            }
+        }
+        Some(_) => Disposition::Fail,
+    };
+    (error, disposition)
 }
 
 fn registered_terminal(
@@ -1134,9 +1166,9 @@ fn registered_terminal(
 ) -> Arc<Page> {
     entry.prepare_terminal_envelope();
     entry.request.lock().expect("registered request").take();
-    let error =
-        settle_client_result(control, entry, Some(error)).expect("registered terminal failure");
-    let abandoned = error.failure() == novarocks_query::query_control::ABANDONED_QUERY;
+    let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
+    let error = error.expect("registered terminal failure");
+    let abandoned = disposition == Disposition::Abandon;
     let page = terminal_error_page(entry, error, None);
     let token = state.next_token;
     install_terminal(entry, state, token, Arc::clone(&page), abandoned);

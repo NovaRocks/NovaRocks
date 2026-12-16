@@ -743,6 +743,7 @@ impl QueryControlPort for QueryApplicationControl {
         &self,
         session: SessionToken,
         cancellation: GovernedStatementCancellation,
+        timeout_ms: Option<u64>,
         _statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, QueryControlError> {
         let mut state = self.lock();
@@ -764,6 +765,7 @@ impl QueryControlPort for QueryApplicationControl {
             Arc::from(query.as_str()),
             token,
             &cancellation,
+            timeout_ms,
             self.termination_timeout,
         );
         let registration =
@@ -1960,6 +1962,14 @@ mod tests {
             .await
             .expect("deadline cancellation arrives"),
             CancellationReason::DeadlineExceeded
+        );
+        // The configured duration is distinct from both the remaining time
+        // and the cleanup budget. Preserve it through late error selection.
+        assert_eq!(
+            statement.decision().terminal_error(),
+            crate::session_outcome::cancellation_error(QueryCancellationReason::DeadlineExceeded {
+                timeout_ms: 1
+            })
         );
     }
 

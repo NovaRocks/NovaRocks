@@ -362,6 +362,7 @@ pub trait QueryControlPort: Send + Sync + 'static {
         &self,
         session: SessionToken,
         cancellation: GovernedStatementCancellation,
+        timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, QueryControlError>;
     fn finish_statement(&self, statement: StatementToken) -> StatementFinishOutcome;
@@ -843,7 +844,8 @@ impl QueryControlService {
         let root = admission
             .begin_query_root(request)
             .map_err(GovernedQueryStatementBeginError::Admission)?;
-        let (root, registration) = self.register_query_root(root, session, statement_text)?;
+        let (root, registration) =
+            self.register_query_root(root, session, timeout_ms, statement_text)?;
         let scope = root.owner.scope();
         let admitted = (|| {
             let retention = if window == Some(ResultWindowClass::Internal) {
@@ -884,7 +886,7 @@ impl QueryControlService {
                 return Err(GovernedQueryStatementBeginError::Admission(error));
             }
         };
-        let mut owner = self.own_registered_query(root, registration, timeout_ms);
+        let mut owner = self.own_registered_query(root, registration);
         owner.result_window = grant
             .window
             .map(StatementResultCapacity::Window)
@@ -914,8 +916,9 @@ impl QueryControlService {
         let root = admission
             .begin_query_root_with_deferred_deadline()
             .map_err(GovernedQueryStatementBeginError::Admission)?;
-        let (root, registration) = self.register_query_root(root, session, Some(statement_text))?;
-        let mut owner = self.own_registered_query(root, registration, None);
+        let (root, registration) =
+            self.register_query_root(root, session, None, Some(statement_text))?;
+        let mut owner = self.own_registered_query(root, registration);
         let retention = match ResultWindowAlias::from_root_owner(
             owner
                 .execution_owner
@@ -937,6 +940,7 @@ impl QueryControlService {
         &self,
         root: PendingQueryRoot,
         session: SessionToken,
+        timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
     ) -> Result<(PendingQueryRoot, GovernedStatementRegistration), GovernedQueryStatementBeginError>
     {
@@ -950,6 +954,7 @@ impl QueryControlService {
         let registration = match self.port.begin_statement_with_governed_cancellation(
             session,
             cancellation,
+            timeout_ms,
             statement_text,
         ) {
             Ok(registration) => registration,
@@ -965,7 +970,6 @@ impl QueryControlService {
         &self,
         root: PendingQueryRoot,
         registration: GovernedStatementRegistration,
-        timeout_ms: Option<u64>,
     ) -> GovernedQueryStatementOwner {
         GovernedQueryStatementOwner {
             service: GovernedControlLink::Strong(self.clone()),
@@ -977,7 +981,6 @@ impl QueryControlService {
             result_window: None,
             session_query_admission: None,
             accepted_delivery_cut: None,
-            timeout_ms,
             control_start_pending: true,
             success_visibility_sealed: false,
             finished: false,
@@ -1078,6 +1081,7 @@ impl QueryControlService {
         let registration = match self.port.begin_statement_with_governed_cancellation(
             session,
             cancellation,
+            timeout_ms,
             statement_text,
         ) {
             Ok(registration) => registration,
@@ -1101,7 +1105,6 @@ impl QueryControlService {
             result_window,
             session_query_admission: None,
             accepted_delivery_cut: None,
-            timeout_ms,
             control_start_pending: class == WorkClass::Management,
             success_visibility_sealed: false,
             finished: false,
@@ -1558,7 +1561,6 @@ pub struct GovernedQueryStatementOwner {
     result_window: Option<StatementResultCapacity>,
     session_query_admission: Option<SessionQueryAdmissionSlots>,
     accepted_delivery_cut: Option<ResultClosingCut>,
-    timeout_ms: Option<u64>,
     control_start_pending: bool,
     success_visibility_sealed: bool,
     finished: bool,
@@ -1570,7 +1572,10 @@ impl GovernedQueryStatementOwner {
     }
 
     pub fn query_cancellation(&self) -> QueryCancellationView {
-        QueryCancellationView::for_statement(self.decision().clone(), self.timeout_ms)
+        QueryCancellationView::for_statement(
+            self.decision().clone(),
+            self.registration.decision.fixed_timeout_ms,
+        )
     }
 
     /// Borrow protocol-owned facts for one synchronous action poll. The
@@ -1583,7 +1588,7 @@ impl GovernedQueryStatementOwner {
             &self.scope,
             &mut self.execution_owner,
             self.registration.cancellation(),
-            self.timeout_ms,
+            self.registration.decision.fixed_timeout_ms,
             result_window,
         );
         context.decision = Some(&self.registration.decision);
@@ -1600,7 +1605,7 @@ impl GovernedQueryStatementOwner {
             scope: &self.scope,
             execution_owner: &mut self.execution_owner,
             cancellation: self.registration.cancellation(),
-            timeout_ms: self.timeout_ms,
+            timeout_ms: self.registration.decision.fixed_timeout_ms,
             result_window,
             decision: Some(&self.registration.decision),
             query_result: Some(&mut self.result_window),
@@ -1664,7 +1669,10 @@ impl GovernedQueryStatementOwner {
     }
 
     pub fn timeout_ms(&self) -> Option<u64> {
-        governed_timeout_ms(self.cancellation(), self.timeout_ms)
+        governed_timeout_ms(
+            self.cancellation(),
+            self.registration.decision.fixed_timeout_ms,
+        )
     }
 
     fn refuse_unpublished_queue(mut self, error: WorkError) -> GovernedQueryStatementBeginError {
@@ -1941,6 +1949,7 @@ impl QueryControlPort for TestQueryControlPort {
         &self,
         _session: SessionToken,
         _cancellation: GovernedStatementCancellation,
+        _timeout_ms: Option<u64>,
         _statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, QueryControlError> {
         Err(QueryControlError::UnknownSession)

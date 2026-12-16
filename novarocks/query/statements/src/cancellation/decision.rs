@@ -109,6 +109,9 @@ pub struct StatementDecision {
     query_id: Arc<str>,
     token: StatementToken,
     view: CancellationView,
+    // Ordinary statements know this at registration. WITH SESSION binds
+    // its duration on the same cancellation view after preparation.
+    pub(crate) fixed_timeout_ms: Option<u64>,
     requester: WorkCancellationRequester,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
@@ -128,12 +131,14 @@ impl StatementDecision {
         query_id: Arc<str>,
         token: StatementToken,
         cancellation: &GovernedStatementCancellation,
+        fixed_timeout_ms: Option<u64>,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
             query_id,
             token,
             view: cancellation.view().clone(),
+            fixed_timeout_ms,
             requester: cancellation.requester().clone(),
             timeout,
             place: Arc::default(),
@@ -202,6 +207,16 @@ impl StatementDecision {
     pub fn select_error(&self, observed: QueryServiceError) -> QueryServiceError {
         let mut selected = match self.first().map(|first| first.cause) {
             Some(StatementFailure::Error(error)) => (*error).clone(),
+            Some(StatementFailure::Cancellation(CancellationReason::DeadlineExceeded)) => {
+                match super::governed_timeout_ms(&self.view, self.fixed_timeout_ms) {
+                    Some(timeout_ms) => crate::session_outcome::cancellation_error(
+                        super::QueryCancellationReason::DeadlineExceeded { timeout_ms },
+                    ),
+                    None => crate::session_outcome::governed_cancellation_error(
+                        CancellationReason::DeadlineExceeded,
+                    ),
+                }
+            }
             Some(StatementFailure::Cancellation(reason)) => {
                 crate::session_outcome::governed_cancellation_error(reason)
             }

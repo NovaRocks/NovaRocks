@@ -858,6 +858,8 @@ async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     assert_eq!(json(&terminal)["error"]["errorName"], "USER_CANCELED");
     fixture.assert_released().await;
     fixture.registry.cancel(&entry).await;
+    assert_eq!(fixture.settlement_count("client_cancel"), 1);
+    assert_eq!(fixture.settlement_count("failed"), 0);
     assert_eq!(fixture.protocol_metrics(), (0, 1));
     fixture.registry.finalize().await;
 }
