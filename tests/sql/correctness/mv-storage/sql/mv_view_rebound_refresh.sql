@@ -21,7 +21,7 @@ CREATE MATERIALIZED VIEW target_mv AS SELECT id FROM source_view;
 
 -- query 2
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 3
@@ -39,7 +39,7 @@ SELECT id FROM replacement WHERE IF(false, random() < 0e0, true);
 -- @skip_result_check=true
 -- @result_contains=MV refresh: InvalidDefinition
 -- @result_contains=Materialized view definition cannot use volatile function 'random'
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original
 EXPLAIN REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
@@ -48,12 +48,12 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 8
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2,source=original,markers=invalid-definition-publication
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original
 SELECT 1;
 
 -- query 9
 -- The old publication remains in S; the public definition expands to the rebound source.
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=3,full-refreshes=1,logical-rows=2,source=original,markers=invalid-definition-publication
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2,source=original
 SELECT id FROM target_mv ORDER BY id;
 
 -- query 10
@@ -62,7 +62,7 @@ CREATE OR REPLACE VIEW source_view AS SELECT id FROM replacement;
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=5,full-refreshes=2,full-refresh-last=true,logical-rows=2,binding-changes=1,source=replacement,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,view=true,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=2,binding-changes=1,source=replacement
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12
@@ -81,7 +81,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 16
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=3,view=true,table-commits=6,full-refreshes=3,full-refresh-last=true,logical-rows=3,binding-changes=1,source=replacement,markers=clear
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=3,view=true,table-commits=4,full-refreshes=3,full-refresh-last=true,logical-rows=3,binding-changes=1,source=replacement
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 17

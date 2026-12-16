@@ -100,15 +100,10 @@ impl MvKeyedCurrentProjectionSource for Source {
         &self,
         request: MvCurrentProjectionRequest,
     ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            crate::management::MvCurrentManagementAdmission,
-        ),
+        crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
         MvProjectionError,
     > {
-        let documents = self.observe_documents(&request).await?;
-        let admission = crate::management::MvCurrentManagementAdmission::for_test_keyed(&documents);
-        Ok((documents, admission))
+        self.observe_documents(&request).await
     }
 }
 #[async_trait::async_trait]
@@ -214,10 +209,18 @@ async fn shared_logical_target_orders_different_catalog_handles_and_late_failure
             .unwrap();
         let newer = service.load_ready(&target()).await.unwrap();
         release.add_permits(1);
-        assert!(matches!(
-            old.await.unwrap().unwrap(),
-            MvKeyedProjectionInstallOutcome::Superseded
-        ));
+        let outcome = old.await.unwrap();
+        if late_failure {
+            assert_eq!(
+                outcome.unwrap_err().kind(),
+                MvProjectionErrorKind::Unavailable
+            );
+        } else {
+            assert!(matches!(
+                outcome.unwrap(),
+                MvKeyedProjectionInstallOutcome::Superseded
+            ));
+        }
         assert_eq!(service.load_ready(&target()).await.unwrap(), newer);
     }
 }
@@ -260,9 +263,6 @@ async fn a_management_read_waits_for_the_observation_already_in_flight() {
     assert!(waiting.await.unwrap().unwrap().is_some());
 }
 
-/// The wait is bounded. A reservation whose owner was dropped without settling
-/// would otherwise hold every later management read on that target forever;
-/// past the bound the read answers exactly as it did before the wait existed.
 #[tokio::test(start_paused = true)]
 async fn a_management_read_stops_waiting_for_an_abandoned_observation() {
     let (repository, service) = service().await;
@@ -296,7 +296,7 @@ async fn a_management_read_stops_waiting_for_an_abandoned_observation() {
     assert!(abandoned.await.unwrap_err().is_cancelled());
     let began = tokio::time::Instant::now();
     assert!(service.load_ready_settled(&target()).await.is_err());
-    assert!(tokio::time::Instant::now().duration_since(began) >= OBSERVATION_SETTLE_WAIT);
+    assert_eq!(tokio::time::Instant::now(), began);
 }
 
 /// A materialized view is the target object it publishes into, not the
@@ -335,13 +335,25 @@ async fn one_target_object_is_projected_once_however_many_attachments_see_it() {
     .unwrap();
 
     let outcome = service
-        .observe_and_install(Uuid::now_v7(), request, &through_alias)
+        .observe_and_install(Uuid::now_v7(), request.clone(), &through_alias)
         .await
         .unwrap();
     let MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(owner) = outcome else {
         panic!("a second attachment must not mint a second projection: {outcome:?}");
     };
     assert_eq!(owner, target());
+    let object = through_alias
+        .facts
+        .source_revision()
+        .target_object_id
+        .clone();
+    assert!(
+        service
+            .legacy()
+            .resolve_current_id(request, &object, &through_alias)
+            .await
+            .is_err()
+    );
     assert_eq!(repository.list_keyed_projections().await.unwrap().len(), 1);
     // The alias is not an MV of its own, so nothing guards a catalog on its
     // behalf and nothing reads it as a target.
@@ -484,10 +496,10 @@ async fn late_cancellation_and_delete_cannot_revoke_new_ready_generation() {
         .unwrap();
     cancellation.request_stop();
     release.add_permits(1);
-    assert!(matches!(
-        old.await.unwrap().unwrap(),
-        MvKeyedProjectionInstallOutcome::Superseded
-    ));
+    assert_eq!(
+        old.await.unwrap().unwrap_err().kind(),
+        MvProjectionErrorKind::Cancelled
+    );
     assert!(matches!(
         service
             .delete_after_provider_drop(Uuid::now_v7(), deletion)
@@ -942,3 +954,136 @@ async fn dependency_read_requires_ready_and_exact_installed_root_version() {
 
 #[path = "readiness_original_tests.rs"]
 mod original;
+
+#[tokio::test]
+async fn cold_identity_competes_with_a_newer_install_without_replacing_its_publication() {
+    let (repository, service) = service().await;
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut slow = source(10);
+    let object = slow.facts.source_revision().target_object_id.clone();
+    slow.entered = Some(entered.clone());
+    slow.release = Some(release.clone());
+    let cold = service.legacy();
+    let other = object.clone();
+    let old = tokio::spawn(async move {
+        cold.resolve_current_id(request(1, Arc::default()), &other, &slow)
+            .await
+    });
+    entered.acquire().await.unwrap().forget();
+    let ready = service.legacy();
+    let id = ready
+        .resolve_current_id(request(1, Arc::default()), &object, &source(11))
+        .await
+        .unwrap();
+    release.add_permits(1);
+    assert_eq!(old.await.unwrap().unwrap(), id);
+    let mut never = source(10);
+    never.fail = true;
+    assert_eq!(
+        ready
+            .resolve_current_id(request(1, Arc::default()), &object, &never)
+            .await
+            .unwrap(),
+        id
+    );
+    let foreign = novarocks_connector_types::ConnectorTableObjectId::try_new(
+        bytes::Bytes::from_static(b"foreign"),
+    )
+    .unwrap();
+    assert!(
+        ready
+            .resolve_current_id(request(1, Arc::default()), &foreign, &never)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repository
+            .find_keyed_by_target(&target())
+            .await
+            .unwrap()
+            .unwrap()
+            .projection
+            .facts
+            .publication_snapshot(),
+        Some(11)
+    );
+}
+
+#[tokio::test]
+async fn replacing_the_object_at_the_same_name_allocates_a_distinct_cache_identity() {
+    let (_, service) = service().await;
+    let ready = service.legacy();
+    let first = source(11);
+    let object = first.facts.source_revision().target_object_id.clone();
+    let id = ready
+        .resolve_current_id(request(1, Arc::default()), &object, &first)
+        .await
+        .unwrap();
+    let mut fixture =
+        crate::persistence::test_support::KeyedProjectionFixture::new(target(), Some(12));
+    let other = novarocks_connector_types::ConnectorTableObjectId::try_new(
+        bytes::Bytes::from_static(b"new-target"),
+    )
+    .unwrap();
+    fixture.object_id = other.clone();
+    let mut second = source(12);
+    second.facts = fixture.build().unwrap();
+    let replaced = ready
+        .resolve_current_id(request(1, Arc::default()), &other, &second)
+        .await
+        .unwrap();
+    assert_ne!(id, replaced);
+    assert!(
+        ready
+            .resolve_current_id(request(1, Arc::default()), &object, &second)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn storage_rename_within_one_catalog_reuses_only_the_exact_object_id() {
+    let (repository, service) = service().await;
+    let ready = service.legacy();
+    let original = source(11);
+    let object = original.facts.source_revision().target_object_id.clone();
+    let initial = request(1, Arc::default());
+    let id = ready
+        .resolve_current_id(initial.clone(), &object, &original)
+        .await
+        .unwrap();
+    let renamed = MvTarget::from_parts(Some("ice"), "sales", "renamed");
+    let mut current = source(12);
+    current.facts = sample_keyed_projection(renamed.clone(), Some(12));
+    let request = MvCurrentProjectionRequest::try_new(
+        initial.catalog().clone(),
+        renamed.clone(),
+        initial.context().clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        ready
+            .resolve_current_id(request, &object, &current)
+            .await
+            .unwrap(),
+        id
+    );
+    assert!(service.load_ready(&target()).await.unwrap().is_none());
+    assert_eq!(
+        service
+            .load_ready(&renamed)
+            .await
+            .unwrap()
+            .unwrap()
+            .projection
+            .mv_id,
+        id
+    );
+    let projections = repository.list_keyed_projections().await.unwrap();
+    assert_eq!(projections.len(), 1);
+    assert_eq!(
+        projections[0].projection.facts.publication_snapshot(),
+        Some(12)
+    );
+}

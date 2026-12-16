@@ -690,7 +690,7 @@ fn keyed_aggregate_publication_checks_state_format() {
 fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layout() {
     use crate::persistence::keyed_documents::build_view_keyed_versions;
     use crate::persistence::rebuild_classification::{
-        RebuildEvidence, RefreshBindingClassification, classify_refresh_binding,
+        CurrentBinding, RebuildEvidence, ReplacementEvidence, classify_current_binding,
     };
     use crate::persistence::test_support::union_all_keyed_projection_fixture;
     use crate::product::MvTarget;
@@ -749,17 +749,16 @@ fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layo
     assert!(current_l.apply_key.is_none());
     assert!(current_l.branches.is_empty());
     assert!(crate::persistence::validation::validate_new_interpretation(&current_l).is_ok());
-    let root = DocumentRevision::from_canonical_bytes(b"current binding");
-    assert!(matches!(
-        classify_refresh_binding::<String>(
+    assert_eq!(
+        classify_current_binding::<String>(
             RebuildEvidence::from(&legacy),
-            Ok(RebuildEvidence::from(current)),
-            PublicationEvidence::Unpublished(&root),
-            &[],
-        ).unwrap(),
-        RefreshBindingClassification::NeedsRebuild(Marker::NeedsRebuild { changes, .. })
-            if changes.len() == 1 && changes[0].kind == BindingChangeKind::Interpretation
-    ));
+            Ok(ReplacementEvidence::Complete(RebuildEvidence::from(
+                current
+            ))),
+        )
+        .unwrap(),
+        CurrentBinding::FullRefresh
+    );
 }
 
 #[test]

@@ -17,26 +17,14 @@
 
 //! Product-owned keyed Current observation, ordered installation and inventory.
 use crate::dependency::MvDependencyObjectIdentity;
-use crate::management::MvCurrentManagementAdmission;
 use crate::persistence::documents::MvDocumentError;
 use crate::process_runtime::{ProcessRuntime, ProjectionOrder, TargetReadiness};
 use crate::product::MvTarget;
 use crate::repository::{MvProjectionInventoryEntry, MvRepositoryError, MvRepositoryErrorKind};
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{CatalogHandle, LakePublicationId};
+use novarocks_connector_types::CatalogHandle;
 use std::sync::Arc;
 use uuid::Uuid;
-pub struct MvPublicationPermit {
-    runtime: Arc<ProcessRuntime<MvTarget, LakePublicationId>>,
-    target: MvTarget,
-    publication_id: LakePublicationId,
-}
-impl Drop for MvPublicationPermit {
-    fn drop(&mut self) {
-        self.runtime.finish(&self.target, self.publication_id);
-    }
-}
-
 #[derive(Clone)]
 pub struct MvCurrentProjectionRequest {
     catalog: CatalogHandle,
@@ -207,19 +195,18 @@ fn check_context(context: &ConnectorRequestContext) -> Result<(), MvProjectionEr
     Ok(())
 }
 
-const OBSERVATION_SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The sole readiness service for the Accelerator repository and process runtime.
 #[derive(Clone)]
 pub struct MvKeyedReadinessService {
     repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
-    runtime: Arc<ProcessRuntime<MvTarget, LakePublicationId>>,
+    runtime: Arc<ProcessRuntime<MvTarget>>,
 }
 /// Request-local selection of the repository's existing execution path.
 /// Context is a weak borrower; the Action/Residual retains the physical owner.
 #[derive(Clone)]
 pub struct MvKeyedReadinessExecution {
     repository: ReadinessRepository,
-    runtime: Arc<ProcessRuntime<MvTarget, LakePublicationId>>,
+    runtime: Arc<ProcessRuntime<MvTarget>>,
 }
 #[derive(Clone)]
 enum ReadinessExecution {
@@ -234,7 +221,7 @@ struct ReadinessRepository {
 impl MvKeyedReadinessService {
     pub fn new(
         repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
-        runtime: Arc<ProcessRuntime<MvTarget, LakePublicationId>>,
+        runtime: Arc<ProcessRuntime<MvTarget>>,
     ) -> Self {
         Self {
             repository,
@@ -296,17 +283,6 @@ impl MvKeyedReadinessService {
         reason: String,
     ) -> Result<(), MvProjectionError> {
         self.legacy().invalidate_current(target, reason).await
-    }
-    pub fn begin_publication(
-        &self,
-        target: MvTarget,
-        publication_id: LakePublicationId,
-    ) -> Result<MvPublicationPermit, MvRepositoryError> {
-        self.legacy().begin_publication(target, publication_id)
-    }
-    #[cfg(any(test, novarocks_dev_controls))]
-    pub fn ensure_no_active_publications(&self) -> Result<(), MvRepositoryError> {
-        self.legacy().ensure_no_active_publications()
     }
     #[cfg(any(test, novarocks_dev_controls))]
     pub async fn wipe_accelerator(&self, operation_id: Uuid) -> Result<(), MvProjectionError> {
@@ -403,10 +379,7 @@ pub trait MvKeyedCurrentProjectionSource: Send + Sync {
         &self,
         request: MvCurrentProjectionRequest,
     ) -> Result<
-        (
-            crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            MvCurrentManagementAdmission,
-        ),
+        crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
         MvProjectionError,
     >;
 }
@@ -428,46 +401,57 @@ impl MvKeyedReadinessExecution {
         request: MvCurrentProjectionRequest,
         source: &dyn MvKeyedCurrentProjectionSource,
     ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
+        self.install_observation(
+            operation_id,
+            request.clone(),
+            source.observe_current_keyed(request),
+            None,
+        )
+        .await
+    }
+
+    // Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
+    async fn install_observation(
+        &self,
+        operation_id: Uuid,
+        request: MvCurrentProjectionRequest,
+        observation: impl std::future::Future<
+            Output = Result<
+                crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+                MvProjectionError,
+            >,
+        >,
+        read_only_reason: Option<String>,
+    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
+        check_context(request.context())?;
         let target = request.target().clone();
         let order = self.runtime.projection_order(target.clone());
-        let (generation, expected) = {
+        let (generation, expected, managed, installed, _pending) = {
             let mut cell = order.lock().await;
             let generation = cell.advance()?;
-            cell.installed = None;
-            cell.pending = Some(generation);
+            let managed = matches!(self.runtime.readiness(&target), TargetReadiness::Ready);
+            let installed = cell.installed.take();
+            let pending = cell.reserve();
             self.runtime.set_unavailable(
                 target.clone(),
                 "fresh keyed Current observation pending".into(),
             );
             let expected = self.repository.find_keyed_by_target(&target).await?;
-            (generation, expected)
+            (generation, expected, managed, installed, pending)
         };
-        let observed = source.observe_current_keyed(request.clone()).await;
+        let observed = observation.await;
         let mut cell = order.lock().await;
-        if cell.generation != generation {
-            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
-        }
-        cell.settle(generation);
-        let current = self.repository.find_keyed_by_target(&target).await?;
-        if current.as_ref().map(|v| &v.version) != expected.as_ref().map(|v| &v.version) {
-            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
-        }
-        let (observed, admission) = match observed {
-            Ok(value) => value,
-            Err(error) => {
-                self.runtime.set_unavailable(target, error.to_string());
-                return Err(error);
+        let observed = observed.inspect_err(|error| {
+            if cell.generation == generation {
+                self.runtime
+                    .set_unavailable(target.clone(), error.to_string());
             }
-        };
+        })?;
         check_context(request.context())?;
-        if !admission.matches_keyed(&observed)
-            || observed.view.table.instance_id.as_str() != target.catalog().unwrap_or("")
-            || observed.view.table.namespace.as_ref() != target.namespace()
-            || observed.view.table.table.as_ref() != target.name()
-        {
+        if observed.management_target.catalog() != request.catalog() {
             return Err(MvProjectionError::new(
                 MvProjectionErrorKind::SourceConflict,
-                "keyed projection lacks admission for this exact observation",
+                "MV Current catalog changed",
             ));
         }
         let facts =
@@ -475,49 +459,115 @@ impl MvKeyedReadinessExecution {
                 observed,
             )
             .map_err(|e| MvProjectionError::new(MvProjectionErrorKind::CorruptDocument, e))?;
+        if facts.target() != target {
+            return Err(MvProjectionError::new(
+                MvProjectionErrorKind::SourceConflict,
+                "MV Current target changed",
+            ));
+        }
+        if cell.generation != generation {
+            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
+        }
+        let current = self.repository.find_keyed_by_target(&target).await?;
+        check_context(request.context())?;
+        if current.as_ref().map(|v| &v.version) != expected.as_ref().map(|v| &v.version) {
+            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
+        }
         let unchanged = expected
             .as_ref()
             .is_some_and(|old| old.projection.facts.has_same_current_facts(&facts));
-        if expected.is_none()
-            && let Some(existing) = self
-                .repository
-                .find_keyed_by_target_object(&facts.source_revision().target_object_id)
-                .await?
-        {
-            let other = existing.projection.facts.target();
-            self.runtime.set_unavailable(
-                target,
-                "target object is already projected through another catalog".into(),
-            );
-            return Ok(MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(
-                other,
-            ));
-        }
         let loaded = if unchanged {
-            expected.expect("unchanged requires an expected root")
+            expected.expect("unchanged requires a root")
+        } else if expected.as_ref().is_none_or(|old| {
+            old.projection.facts.source_revision().target_object_id
+                != facts.source_revision().target_object_id
+        }) && let Some(existing) = self
+            .repository
+            .find_keyed_by_target_object(&facts.source_revision().target_object_id)
+            .await?
+        {
+            check_context(request.context())?;
+            let owner = existing.projection.facts.target();
+            if expected.is_some() || owner.catalog() != target.catalog() {
+                self.runtime.set_unavailable(
+                    target,
+                    "target object is already projected under another name".into(),
+                );
+                return Ok(MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(
+                    owner,
+                ));
+            }
+            // The public view now points at a renamed storage table. Move its
+            // sole projection by exact UUID and version in the install CAS.
+            self.repository
+                .relocate_keyed_projection(operation_id, facts, existing)
+                .await?
         } else {
             self.repository
                 .install_keyed_projection(operation_id, facts, expected)
                 .await?
         };
         check_context(request.context())?;
-        if !admission.is_open() {
-            self.runtime.set_unavailable(
-                target,
-                "management admission closed during keyed installation".into(),
-            );
-            return Err(MvProjectionError::new(
-                MvProjectionErrorKind::SourceConflict,
-                "management admission closed during keyed installation",
-            ));
+        if let Some(reason) = read_only_reason
+            && !(managed && unchanged && installed.as_ref() == Some(&loaded.version))
+        {
+            self.runtime.set_read_only(target, reason);
+        } else {
+            cell.installed = Some(loaded.version.clone());
+            self.runtime.set_ready(target);
         }
-        cell.installed = Some(loaded.version.clone());
-        self.runtime.set_ready(target);
         Ok(if unchanged {
             MvKeyedProjectionInstallOutcome::Unchanged(loaded)
         } else {
             MvKeyedProjectionInstallOutcome::Installed(loaded)
         })
+    }
+
+    /// Return only the allocated ID. Neither the cached publication nor the
+    /// potentially newer publication observed during a cold install is an input
+    /// to this statement's refresh plan.
+    pub async fn resolve_current_id(
+        &self,
+        request: MvCurrentProjectionRequest,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
+        source: &dyn MvKeyedCurrentProjectionSource,
+    ) -> Result<i64, MvProjectionError> {
+        let exact = |loaded: &crate::state_store_repository::keyed::LoadedKeyedMvProjection| {
+            let revision = loaded.projection.facts.source_revision();
+            revision.target.instance_id == *request.catalog().catalog_name()
+                && loaded.projection.facts.target() == *request.target()
+                && &revision.target_object_id == object
+        };
+        check_context(request.context())?;
+        let existing = self
+            .repository
+            .find_keyed_by_target(request.target())
+            .await?;
+        check_context(request.context())?;
+        if let Some(loaded) = existing.filter(&exact) {
+            return Ok(loaded.projection.mv_id);
+        }
+        let installed = match self
+            .observe_and_install(Uuid::now_v7(), request.clone(), source)
+            .await?
+        {
+            MvKeyedProjectionInstallOutcome::Installed(loaded)
+            | MvKeyedProjectionInstallOutcome::Unchanged(loaded) => Some(loaded),
+            MvKeyedProjectionInstallOutcome::Superseded => {
+                self.load_ready_settled(request.target()).await?
+            }
+            _ => None,
+        };
+        check_context(request.context())?;
+        installed
+            .filter(exact)
+            .map(|loaded| loaded.projection.mv_id)
+            .ok_or_else(|| {
+                MvProjectionError::new(
+                    MvProjectionErrorKind::SourceConflict,
+                    "MV Current did not establish an identity for the observed object",
+                )
+            })
     }
     pub async fn load_ready(
         &self,
@@ -653,6 +703,7 @@ pub struct MvKeyedProjectionDeleteGuard {
     request: MvKeyedReadinessExecution,
     target: MvTarget,
     generation: u64,
+    _pending: Arc<crate::process_runtime::ProjectionObservation>,
     expected: Option<crate::state_store_repository::keyed::LoadedKeyedMvProjection>,
     order: Arc<tokio::sync::Mutex<ProjectionOrder>>,
 }
@@ -691,37 +742,8 @@ impl MvKeyedReadinessExecution {
         self.runtime.set_unavailable(target, reason);
         Ok(())
     }
-    pub fn begin_publication(
-        &self,
-        target: MvTarget,
-        publication_id: LakePublicationId,
-    ) -> Result<MvPublicationPermit, MvRepositoryError> {
-        if !self.runtime.begin(target.clone(), publication_id) {
-            return Err(MvRepositoryError::new(
-                MvRepositoryErrorKind::Conflict,
-                "an MV publication is already active for this target",
-            ));
-        }
-        Ok(MvPublicationPermit {
-            runtime: Arc::clone(&self.runtime),
-            target,
-            publication_id,
-        })
-    }
-    #[cfg(any(test, novarocks_dev_controls))]
-    pub fn ensure_no_active_publications(&self) -> Result<(), MvRepositoryError> {
-        if self.runtime.has_active_publications() {
-            Err(MvRepositoryError::new(
-                MvRepositoryErrorKind::Conflict,
-                "cannot wipe MV Accelerator while an MV publication is active",
-            ))
-        } else {
-            Ok(())
-        }
-    }
     #[cfg(any(test, novarocks_dev_controls))]
     pub async fn wipe_accelerator(&self, operation_id: Uuid) -> Result<(), MvProjectionError> {
-        self.ensure_no_active_publications()?;
         for target in self.runtime.projection_targets() {
             self.invalidate_current(target, "MV Accelerator wipe".into())
                 .await?;
@@ -761,45 +783,20 @@ impl MvKeyedReadinessExecution {
         self.load_ready(target).await
     }
 
-    /// A retained projection can anchor comparison with the open management
-    /// entrance even after projection installation was interrupted.
-    pub async fn load_renewal_base(
-        &self,
-        target: &MvTarget,
-    ) -> Result<
-        Option<(
-            crate::state_store_repository::keyed::LoadedKeyedMvProjection,
-            bool,
-        )>,
-        MvRepositoryError,
-    > {
-        self.wait_for_current_observation(target).await;
-        let order = self.runtime.projection_order(target.clone());
-        let cell = order.lock().await;
-        let Some(loaded) = self.repository.find_keyed_by_target(target).await? else {
-            return Ok(None);
-        };
-        let ready = matches!(self.runtime.readiness(target), TargetReadiness::Ready)
-            && cell.installed.as_ref() == Some(&loaded.version);
-        Ok(Some((loaded, ready)))
-    }
-
     async fn wait_for_current_observation(&self, target: &MvTarget) {
         let order = self.runtime.projection_order(target.clone());
-        let deadline = tokio::time::Instant::now() + OBSERVATION_SETTLE_WAIT;
         loop {
             let cell = order.lock().await;
-            if cell.pending.is_none() {
-                break;
-            }
             let settled = Arc::clone(&cell.settled);
             let notified = settled.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            let pending = cell.pending();
             drop(cell);
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            if !pending {
                 break;
             }
+            notified.await;
         }
     }
     pub async fn projection_inventory(
@@ -862,13 +859,12 @@ impl MvKeyedReadinessExecution {
         let mut cell = order.lock().await;
         let generation = cell.advance()?;
         cell.installed = None;
-        cell.pending = Some(generation);
+        let pending = cell.reserve();
         self.runtime
             .set_unavailable(target.clone(), "MV deletion pending".into());
         let expected = match self.repository.find_keyed_by_target(&target).await {
             Ok(v) => v,
             Err(e) => {
-                cell.settle(generation);
                 return Err(e.into());
             }
         };
@@ -879,6 +875,7 @@ impl MvKeyedReadinessExecution {
             generation,
             expected,
             order,
+            _pending: pending,
         })
     }
 
@@ -935,7 +932,6 @@ impl MvKeyedReadinessExecution {
         if cell.generation != guard.generation {
             return Ok(MvKeyedProjectionInstallOutcome::Superseded);
         }
-        cell.settle(guard.generation);
         let current = request
             .repository
             .find_keyed_by_target(&guard.target)
@@ -1002,107 +998,13 @@ impl MvKeyedReadinessExecution {
         source: &dyn MvKeyedReadOnlyCurrentProjectionSource,
         reason: String,
     ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.observe_lake_current_and_install(operation_id, request, source, Some(reason))
-            .await
-    }
-
-    pub async fn observe_named_current_and_install(
-        &self,
-        operation_id: Uuid,
-        request: MvCurrentProjectionRequest,
-        source: &dyn MvKeyedReadOnlyCurrentProjectionSource,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.observe_lake_current_and_install(operation_id, request, source, None)
-            .await
-    }
-
-    async fn observe_lake_current_and_install(
-        &self,
-        operation_id: Uuid,
-        request: MvCurrentProjectionRequest,
-        source: &dyn MvKeyedReadOnlyCurrentProjectionSource,
-        read_only_reason: Option<String>,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        let target = request.target().clone();
-        let order = self.runtime.projection_order(target.clone());
-        let (generation, expected, managed, installed) = {
-            let mut cell = order.lock().await;
-            let generation = cell.advance()?;
-            let managed = matches!(self.runtime.readiness(&target), TargetReadiness::Ready);
-            let installed = cell.installed.take();
-            cell.pending = Some(generation);
-            self.runtime.set_unavailable(
-                target.clone(),
-                "fresh keyed read-only observation pending".into(),
-            );
-            let expected = self.repository.find_keyed_by_target(&target).await?;
-            (generation, expected, managed, installed)
-        };
-        let observed = source
-            .observe_current_keyed_read_only(request.clone())
-            .await;
-        let mut cell = order.lock().await;
-        if cell.generation != generation {
-            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
-        }
-        cell.settle(generation);
-        let current = self.repository.find_keyed_by_target(&target).await?;
-        if current.as_ref().map(|v| &v.version) != expected.as_ref().map(|v| &v.version) {
-            return Ok(MvKeyedProjectionInstallOutcome::Superseded);
-        }
-        let observed = observed?;
-        check_context(request.context())?;
-        let facts =
-            crate::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(
-                observed,
-            )
-            .map_err(|e| MvProjectionError::new(MvProjectionErrorKind::CorruptDocument, e))?;
-        if facts.target() != target {
-            return Err(MvProjectionError::new(
-                MvProjectionErrorKind::SourceConflict,
-                "keyed read-only observation target changed",
-            ));
-        }
-        let unchanged = expected
-            .as_ref()
-            .is_some_and(|old| old.projection.facts.has_same_current_facts(&facts));
-        if read_only_reason.is_some()
-            && expected.is_none()
-            && let Some(existing) = self
-                .repository
-                .find_keyed_by_target_object(&facts.source_revision().target_object_id)
-                .await?
-        {
-            self.runtime.set_unavailable(
-                target,
-                "target object is already projected through another catalog".into(),
-            );
-            return Ok(MvKeyedProjectionInstallOutcome::AlreadyProjectedElsewhere(
-                existing.projection.facts.target(),
-            ));
-        }
-        let loaded = if unchanged {
-            expected.expect("unchanged requires a root")
-        } else {
-            self.repository
-                .install_keyed_projection(operation_id, facts, expected)
-                .await?
-        };
-        check_context(request.context())?;
-        if let Some(reason) = read_only_reason
-            && !(managed && unchanged && installed.as_ref() == Some(&loaded.version))
-        {
-            cell.installed = None;
-            self.runtime.set_read_only(target, reason);
-        } else {
-            cell.installed = Some(loaded.version.clone());
-            self.runtime.set_ready(target);
-        }
-        Ok(if unchanged {
-            MvKeyedProjectionInstallOutcome::Unchanged(loaded)
-        } else {
-            MvKeyedProjectionInstallOutcome::Installed(loaded)
-        })
+        self.install_observation(
+            operation_id,
+            request.clone(),
+            source.observe_current_keyed_read_only(request),
+            Some(reason),
+        )
+        .await
     }
     #[cfg(any(test, novarocks_dev_controls))]
     pub async fn seed_projection(
@@ -1139,17 +1041,8 @@ mod keyed_tests {
         async fn observe_current_keyed(
             &self,
             _: MvCurrentProjectionRequest,
-        ) -> Result<
-            (
-                MvKeyedObservedCurrentDocuments,
-                MvCurrentManagementAdmission,
-            ),
-            MvProjectionError,
-        > {
-            Ok((
-                self.0.clone(),
-                MvCurrentManagementAdmission::for_test_keyed(&self.0),
-            ))
+        ) -> Result<MvKeyedObservedCurrentDocuments, MvProjectionError> {
+            Ok(self.0.clone())
         }
     }
     #[async_trait::async_trait]
@@ -1204,7 +1097,7 @@ mod keyed_tests {
         let service = service().await.legacy();
         let (request, mut source) = input(true);
         let MvKeyedProjectionInstallOutcome::Installed(before) = service
-            .observe_named_current_and_install(Uuid::now_v7(), request.clone(), &source)
+            .observe_and_install(Uuid::now_v7(), request.clone(), &source)
             .await
             .unwrap()
         else {
@@ -1214,7 +1107,7 @@ mod keyed_tests {
         view.version.version_id += 1;
         let current_version = view.version;
         let MvKeyedProjectionInstallOutcome::Installed(after) = service
-            .observe_named_current_and_install(Uuid::now_v7(), request, &source)
+            .observe_and_install(Uuid::now_v7(), request, &source)
             .await
             .unwrap()
         else {
@@ -1302,26 +1195,6 @@ mod keyed_tests {
             MvKeyedProjectionInstallOutcome::Removed
         ));
         assert!(service.load_ready(&target).await.unwrap().is_none());
-    }
-    #[tokio::test]
-    async fn keyed_control_adapter_observes_the_same_active_publication() {
-        let service = service().await;
-        let (request, source) = input(false);
-        let target = request.target().clone();
-        service
-            .observe_and_install(Uuid::now_v7(), request, &source)
-            .await
-            .unwrap();
-        let hold = service
-            .begin_publication(
-                target,
-                novarocks_connector_types::testkit::lake_publication_id(),
-            )
-            .unwrap();
-        assert!(service.ensure_no_active_publications().is_err());
-        assert!(service.ensure_no_active_publications().is_err());
-        drop(hold);
-        assert!(service.ensure_no_active_publications().is_ok());
     }
 }
 
@@ -1451,6 +1324,27 @@ impl ReadinessRepository {
                 self.repository
                     .in_requests(execution.as_ref())
                     .install_keyed_projection(operation_id, facts, expected)
+                    .await
+            }
+        }
+    }
+    async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: crate::state_store_repository::keyed::LoadedKeyedMvProjection,
+    ) -> Result<crate::state_store_repository::keyed::LoadedKeyedMvProjection, MvRepositoryError>
+    {
+        match &self.execution {
+            ReadinessExecution::Legacy => {
+                self.repository
+                    .relocate_keyed_projection(operation_id, facts, expected)
+                    .await
+            }
+            ReadinessExecution::Original(execution) => {
+                self.repository
+                    .in_requests(execution.as_ref())
+                    .relocate_keyed_projection(operation_id, facts, expected)
                     .await
             }
         }

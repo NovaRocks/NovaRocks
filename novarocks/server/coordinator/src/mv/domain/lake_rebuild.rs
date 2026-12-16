@@ -23,13 +23,11 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView,
 };
 use novarocks_connector_types::ConnectorCurrentView;
-use novarocks_connector_types::ConnectorTableIdentity;
 use novarocks_mv::persistence::{
     documents::MvDocumentError, keyed_documents::MvKeyedObservedCurrentDocuments,
 };
-use novarocks_mv::product::MvTarget;
 use novarocks_mv::readiness::{
-    MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
+    MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
 
@@ -115,33 +113,54 @@ pub(crate) fn named_document_view(
     Ok(view.roots.contains_key(MV_DOCUMENT_OWNER).then_some(view))
 }
 
-pub(crate) struct NamedCurrent(pub(crate) MvKeyedObservedCurrentDocuments);
-
-#[async_trait::async_trait]
-impl MvKeyedReadOnlyCurrentProjectionSource for NamedCurrent {
-    async fn observe_current_keyed_read_only(
-        &self,
-        request: MvCurrentProjectionRequest,
-    ) -> Result<
-        novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        MvProjectionError,
-    > {
-        if request.catalog() != self.0.management_target.catalog()
-            || request.target() != &canonical_target(&self.0.view.table)
-        {
-            return Err(MvProjectionError::new(
-                MvProjectionErrorKind::SourceConflict,
-                "named MV Current differs from the requested catalog and table",
-            ));
-        }
-        Ok(self.0.clone())
-    }
+/// Re-read the exact object under the original planning pin only on a cache miss.
+pub(crate) struct IdentityObservation {
+    pub(crate) planning: ConnectorControlPlanningPin,
+    pub(crate) public: std::sync::Arc<ConnectorCurrentView>,
+    pub(crate) target: novarocks_mv::management::ManagedMvTarget,
 }
 
-fn canonical_target(table: &ConnectorTableIdentity) -> MvTarget {
-    MvTarget::from_parts(
-        Some(table.instance_id.as_str()),
-        &table.namespace,
-        &table.table,
-    )
+#[async_trait::async_trait]
+impl MvKeyedCurrentProjectionSource for IdentityObservation {
+    async fn observe_current_keyed(
+        &self,
+        request: MvCurrentProjectionRequest,
+    ) -> Result<MvKeyedObservedCurrentDocuments, MvProjectionError> {
+        let conflict = || {
+            MvProjectionError::new(
+                MvProjectionErrorKind::SourceConflict,
+                "MV identity changed during cold observation",
+            )
+        };
+        if request.catalog() != self.target.catalog()
+            || self
+                .planning
+                .binding()
+                .catalog_handle()
+                .map_err(MvDocumentError::from)?
+                != self.target.catalog()
+        {
+            return Err(conflict());
+        }
+        let context = crate::connector::context_for_planning_pin_typed(
+            &self.planning,
+            request.context().clone(),
+        )
+        .map_err(MvDocumentError::from)?;
+        let documents = self
+            .planning
+            .derive_document_storage_lease()
+            .map_err(MvDocumentError::from)?;
+        let keyed = super::staged_create::keyed_request(
+            &documents,
+            self.target.table().clone(),
+            self.target.object_id().clone(),
+            context,
+        );
+        let observed = reread_view_storage(&documents, keyed, &self.public).await?;
+        if observed.management_target != self.target {
+            return Err(conflict());
+        }
+        Ok(observed)
+    }
 }

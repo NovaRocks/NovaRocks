@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use super::document::invalid;
 use super::{
-    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementOperation, ConnectorMarkerKey,
+    ConnectorDocumentManagementAdmission, ConnectorDocumentManagementOperation,
     ConnectorSnapshotRecord, DocumentIdentity, KeyedCreate,
 };
 use crate::connector::{
@@ -30,8 +30,6 @@ use crate::connector::{
 use bytes::Bytes;
 
 pub const MV_RESULT_DOCUMENT_OWNER: &str = "novarocks.mv";
-/// Format of an MV Pending marker admitted by the ContentApply position base.
-pub const MV_PENDING_MARKER_FORMAT_VERSION: u32 = 2;
 pub const MV_STORAGE_RESET_RECORD_NAME: &str = "storage-reset";
 const TABLE_PREFIX: &str = "__novarocks_mv_storage_";
 
@@ -175,22 +173,12 @@ impl ConnectorPreparedMvStorageReset {
 pub struct KeyedMvStorageReset {
     pub layout: ConnectorPreparedMvStorageReset,
     pub documents: KeyedCreate,
-    /// Only markers the caller resolved in this same original observation.
-    pub resolved_markers: BTreeMap<ConnectorMarkerKey, DocumentIdentity>,
 }
 
 impl KeyedMvStorageReset {
     pub(super) fn validate(&self) -> Result<(), ConnectorError> {
         self.layout.base().validate()?;
         self.documents.validate()?;
-        for marker in self.resolved_markers.keys() {
-            marker.validate()?;
-            if marker.owner != MV_RESULT_DOCUMENT_OWNER {
-                return Err(invalid(
-                    "MV storage reset cannot remove another owner's marker",
-                ));
-            }
-        }
         let Some(root) = self.documents.roots.get(MV_RESULT_DOCUMENT_OWNER) else {
             return Err(invalid(
                 "MV storage reset requires a replacement binding root",

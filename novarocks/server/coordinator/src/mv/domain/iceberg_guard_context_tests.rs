@@ -688,7 +688,7 @@ async fn unavailable_guard_readiness() -> (
         crate::mv::domain::readiness::MvReadinessPort::from_product(
             service,
             tokio::runtime::Handle::current(),
-            super::super::test_admission::management_entrance(),
+            Default::default(),
         ),
         store,
     )

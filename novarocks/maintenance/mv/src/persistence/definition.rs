@@ -15,12 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::management::ManagementDependencySet;
 use crate::persistence::identity::DocumentRevision;
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{ConnectorTableIdentity, ConnectorTableObjectId};
 
 use novarocks_query::persisted_query_definition::PersistedQueryDefinition;
 
@@ -85,25 +82,6 @@ pub struct MvAcceleratorSourceRevision {
     pub publication_revision: Option<DocumentRevision>,
     pub publication_output_version: Option<MvAcceleratorCommittedVersionRevision>,
     pub configuration_revision: DocumentRevision,
-}
-
-impl MvAcceleratorSourceRevision {
-    /// The exact immutable dependencies guarded by the single management
-    /// entrance. C remains an independent target mutation, but is still part
-    /// of this complete projection source revision.
-    pub(crate) fn management_dependencies(
-        &self,
-        control_runtime_id: ConnectorControlRuntimeId,
-    ) -> ManagementDependencySet {
-        ManagementDependencySet::new(
-            *self.definition_revision.as_bytes(),
-            *self.interpretation_revision.as_bytes(),
-            self.publication_revision
-                .as_ref()
-                .map(|revision| *revision.as_bytes()),
-            control_runtime_id,
-        )
-    }
 }
 
 #[cfg(any(test, novarocks_dev_controls))]

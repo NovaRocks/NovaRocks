@@ -39,21 +39,33 @@ DELETE FROM source_rows WHERE rid = 1;
 INSERT INTO source_rows VALUES ROW(3, 30, true, 'lost');
 
 -- query 3
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
 -- @skip_result_check=true
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
 -- query 4
+-- @skip_result_check=true
+-- @result_contains=MV_PUBLICATION_CAPTURE
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" capture '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
+
+-- query 5
 -- @retry_count=1
 -- @query_lifecycle_fault=mv-content-target-enumeration-close,0
 -- @expect_error=MV refresh did not prove complete scan enumeration and delivery
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 5
--- Pending retains the old S, while reading V evaluates the current source.
+-- query 6
+-- @skip_result_check=true
+-- @result_contains=MV_PUBLICATION_UNCHANGED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" unchanged '${iceberg_rest_uri}' 'ns_${uuid0}' verified_mv "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/verified_mv"
+
+-- query 7
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
+-- The failed scan leaves S unchanged. The stale V expands to the source.
 SELECT k FROM verified_mv ORDER BY k;
 
--- query 6
+-- query 8
 -- @result_contains=MV_APPLY_ORIGINAL_STORAGE_ROWS_OK
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'verified_mv')"
@@ -88,20 +100,23 @@ try {
 SPARK_SCALA
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script"
 
--- query 7
+-- query 9
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
 -- @skip_result_check=true
--- @result_contains=MV refresh: StrictRecovery
+-- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 8
+-- query 10
+-- @expect_update_count=2
+-- @mv_rest_document_graph=ns_${uuid0}.verified_mv,publications=2,view=true,table-commits=3,full-refreshes=1,source=source_rows,logical-rows=2
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW verified_mv;
 
--- query 9
+-- query 11
 -- @imv_equivalence_check=verified_mv
 SELECT k FROM verified_mv ORDER BY k;
 
--- query 10
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS verified_mv;

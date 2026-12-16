@@ -35,7 +35,7 @@ use novarocks_mv::persistence::{
     },
     exact_revision::{persist_exact_connector_revision, restore_exact_query_revision},
     identity::{DocumentRevision, PartitionSpecVersion},
-    keyed_documents::{MvStrictRecoveryPublication, StoredKeyedMvProjection},
+    keyed_documents::StoredKeyedMvProjection,
     runtime_bindings::{
         MvExactTargetSchemaFacts, MvPhysicalFieldFacts, MvRuntimeBindings,
         reconstruct_keyed_runtime_bindings, reconstruct_runtime_bindings,
@@ -110,7 +110,6 @@ pub struct IcebergMvRewriteContext {
     /// Retained complete history facts for activation; numeric projections
     /// below must never become an alternate source of publication identity.
     pub previous: Arc<[MvRewriteSourceSnapshot]>,
-    pub(crate) recovery_publication: Option<Arc<MvStrictRecoveryPublication>>,
     pub previous_snapshot_ids: BTreeMap<SqlMvRelationOccurrenceId, i64>,
     pub previous_table_object_ids: BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     pub(crate) equivalent_context_from: BTreeMap<SqlMvRelationOccurrenceId, i64>,
@@ -124,10 +123,7 @@ pub struct IcebergMvRewriteContext {
 
 impl IcebergMvRewriteContext {
     pub(crate) fn previous_publication(&self) -> Option<&KeyedPublicationDocument> {
-        match &self.recovery_publication {
-            Some(proof) => Some(proof.baseline_publication()),
-            None => self.mv_definition.facts.publication(),
-        }
+        self.mv_definition.facts.publication()
     }
 
     pub(crate) fn content_join_contract(&self) -> Option<&SqlImvJoinContractFacts> {
@@ -149,7 +145,6 @@ impl IcebergMvRewriteContext {
     pub(crate) fn from_parts(
         projection: Arc<StoredKeyedMvProjection>,
         rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
-        recovery_publication: Option<Arc<MvStrictRecoveryPublication>>,
         current: Vec<MvRewriteSourceSnapshot>,
         previous: Vec<MvRewriteSourceSnapshot>,
         target_binding: &MvTargetBinding,
@@ -157,14 +152,6 @@ impl IcebergMvRewriteContext {
         analysis: MvRewriteAnalysisFacts,
     ) -> Result<Self, String> {
         let facts = &projection.facts;
-        if let Some(proof) = &recovery_publication {
-            if rebuild_layout.is_some() {
-                return Err("MV strict replay cannot use a rebuild layout".into());
-            }
-            proof
-                .validate_current_projection(facts)
-                .map_err(|error| error.to_string())?;
-        }
         let (binding, interpretation) = rebuild_layout
             .as_deref()
             .map(|layout| (&layout.binding, &layout.interpretation))
@@ -227,10 +214,7 @@ impl IcebergMvRewriteContext {
             }
             (BTreeMap::new(), BTreeMap::new())
         } else {
-            let publication = recovery_publication.as_ref().map_or_else(
-                || facts.publication(),
-                |proof| Some(proof.baseline_publication()),
-            );
+            let publication = facts.publication();
             validate_history(facts.binding(), publication, previous.clone())?
         };
         for (occurrence, previous_object) in &previous_table_object_ids {
@@ -276,7 +260,6 @@ impl IcebergMvRewriteContext {
             base_refs: base_refs.into(),
             pin: Arc::new(pin),
             previous: previous.into(),
-            recovery_publication,
             previous_snapshot_ids,
             previous_table_object_ids,
             equivalent_context_from: BTreeMap::new(),

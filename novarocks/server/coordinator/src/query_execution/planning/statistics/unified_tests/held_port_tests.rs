@@ -140,7 +140,7 @@ fn empty_completion_owners(
     let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         runtime,
-        product.management_entrance().unwrap(),
+        product.activity_gate(),
     ));
     drop(repository);
     drop(product);
@@ -163,7 +163,6 @@ fn empty_completion_owners(
             blocking,
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
-            Arc::clone(&inventory),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),

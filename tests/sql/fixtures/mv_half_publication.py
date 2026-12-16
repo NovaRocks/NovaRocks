@@ -4,7 +4,7 @@
 # regarding copyright ownership.  The ASF licenses this file
 # to you under the Apache License, Version 2.0.
 
-"""Create and observe a standard-only native MV result snapshot over fixture REST."""
+"""Install one damaged native publication and compare exact REST observations."""
 
 import argparse
 import base64
@@ -21,7 +21,7 @@ PUBLICATION = "novarocks.doc.v2.record.novarocks.mv~publication"
 REFRESH_STATE = "refresh-state"
 ROOT = "novarocks.doc.v2.root.novarocks.mv"
 DOCUMENT = "novarocks.doc.v2.rev."
-MARKER = "novarocks.doc.v2.mark.novarocks.mv~"
+DAMAGE = ("standard-only", "private-only", "truncated", "wrong-source")
 SOURCE = "half_pair_source"
 
 
@@ -60,7 +60,6 @@ def main_snapshot(metadata):
 
 def binding_documents(metadata):
     properties = metadata["properties"]
-    assert not any(key.startswith(MARKER) for key in properties), "Unexpected MV obligation"
     root = properties[ROOT]
     binding = json.loads(properties[DOCUMENT + root])
     assert binding["id"] == root
@@ -102,10 +101,10 @@ def paired(capture_result, namespace, expected_rows):
     return payload[1:17], occurrence["snapshot-id"]
 
 
-def corrupt(namespace_url, view, storage, namespace, evidence):
+def corrupt(namespace_url, view, storage, namespace, evidence, damage, rows):
     before = capture(namespace_url, view, storage)
     baseline = before["storage"]["metadata"]
-    _, original_source = paired(before, namespace, 2)
+    _, original_source = paired(before, namespace, rows)
     assert original_source != main_snapshot(before["source"]["metadata"])["snapshot-id"]
     parent = main_snapshot(baseline)
     snapshot_id = max(history(baseline)) + 1
@@ -115,8 +114,23 @@ def corrupt(namespace_url, view, storage, namespace, evidence):
         "added-data-files": "0",
         "added-delete-files": "0",
         "added-records": "0",
-        REFRESH_STATE: parent["summary"][REFRESH_STATE],
     })
+    if damage != "private-only":
+        summary[REFRESH_STATE] = parent["summary"][REFRESH_STATE]
+    if damage != "standard-only":
+        summary[PUBLICATION] = parent["summary"][PUBLICATION]
+    if damage == "truncated":
+        # Keep a canonical frame and the P3 version. Remove the last row-count byte.
+        version, root, content = summary[PUBLICATION].split(".")
+        payload = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
+        short = base64.urlsafe_b64encode(payload[:-1]).decode("ascii").rstrip("=")
+        summary[PUBLICATION] = f"{version}.{root}.{short}"
+    elif damage == "wrong-source":
+        state = json.loads(summary[REFRESH_STATE])
+        occurrence, = state["source-states"]
+        assert occurrence["uuid"] != baseline["table-uuid"]
+        occurrence["uuid"] = baseline["table-uuid"]
+        summary[REFRESH_STATE] = json.dumps(state, separators=(",", ":"))
     snapshot = {
         "snapshot-id": snapshot_id,
         "parent-snapshot-id": parent["snapshot-id"],
@@ -153,37 +167,33 @@ def corrupt(namespace_url, view, storage, namespace, evidence):
     assert bad_head["snapshot-id"] == snapshot_id
     assert bad_head["parent-snapshot-id"] == parent["snapshot-id"]
     assert bad_head["manifest-list"] == parent["manifest-list"]
-    assert bad_head["summary"][REFRESH_STATE] == parent["summary"][REFRESH_STATE]
-    assert not any(key.startswith("novarocks.doc.v2.record.") for key in bad_head["summary"])
+    for key in (PUBLICATION, REFRESH_STATE):
+        assert bad_head["summary"].get(key) == summary.get(key)
     print("MV_HALF_PAIR_INSTALLED")
 
 
-def verify(phase, namespace_url, view, storage, namespace, evidence):
+def verify(phase, namespace_url, view, storage, namespace, evidence, rows):
     half = json.loads((evidence / "half-pair.json").read_text(encoding="utf-8"))
     current = capture(namespace_url, view, storage)
     save(evidence, phase, current)
-    assert current["view"] == half["view"] and current["source"] == half["source"]
+    assert current["source"] == half["source"]
     if phase == "unchanged":
-        assert current["storage"] == half["storage"], "Read or ordinary REFRESH wrote S"
+        assert current == half, "Rejected or read-only operation changed the lake"
         print("MV_HALF_PAIR_READS_AND_REFRESH_LEFT_LAKE_UNCHANGED")
         return
 
-    before = half["storage"]["metadata"]
+    assert current["view"]["metadata"]["view-uuid"] != half["view"]["metadata"]["view-uuid"]
     after = current["storage"]["metadata"]
-    assert before["table-uuid"] == after["table-uuid"]
-    assert binding_documents(before) == binding_documents(after)
-    bad_head = main_snapshot(before)
-    assert history(after)[bad_head["snapshot-id"]] == bad_head, "Rebuild removed its original S parent"
+    assert after["table-uuid"] != half["storage"]["metadata"]["table-uuid"]
+    binding_documents(after)
     head = main_snapshot(after)
-    assert head["snapshot-id"] != bad_head["snapshot-id"]
     delete = history(after)[head["parent-snapshot-id"]]
-    assert delete["parent-snapshot-id"] == bad_head["snapshot-id"]
+    assert not delete.get("parent-snapshot-id")
     assert delete["summary"]["operation"] == "delete" and head["summary"]["operation"] == "append"
     assert REFRESH_STATE not in delete["summary"] and PUBLICATION not in delete["summary"]
-    assert isinstance(head["summary"]["novarocks.doc.v2.record.novarocks.mv~recovery"], str)
     original = json.loads((evidence / "intact.json").read_text(encoding="utf-8"))
-    original_id, _ = paired(original, namespace, 2)
-    new_id, new_source = paired(current, namespace, 3)
+    original_id, _ = paired(original, namespace, rows)
+    new_id, new_source = paired(current, namespace, rows + 1)
     assert new_id != original_id
     assert new_source == main_snapshot(current["source"]["metadata"])["snapshot-id"]
     print("MV_HALF_PAIR_REBUILT_WITH_PAIRED_RECORDS")
@@ -192,7 +202,8 @@ def verify(phase, namespace_url, view, storage, namespace, evidence):
 def save(evidence, stage, value):
     evidence.mkdir(parents=True, exist_ok=True)
     path = evidence / f"{stage}.json"
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True)
 
 
 def main():
@@ -202,13 +213,15 @@ def main():
     parser.add_argument("namespace")
     parser.add_argument("view")
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("damage", choices=DAMAGE)
+    parser.add_argument("rows", type=int)
     args = parser.parse_args()
     namespace_url, storage = storage_target(args.rest, args.namespace, args.view)
-    values = (namespace_url, args.view, storage, args.namespace, args.evidence)
+    values = (namespace_url, args.view, storage, args.namespace, args.evidence / args.damage)
     if args.phase == "corrupt":
-        corrupt(*values)
+        corrupt(*values, args.damage, args.rows)
     else:
-        verify(args.phase, *values)
+        verify(args.phase, *values, args.rows)
 
 
 if __name__ == "__main__":

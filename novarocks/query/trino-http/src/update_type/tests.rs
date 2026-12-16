@@ -63,10 +63,6 @@ fn task_names_match_trino_and_novarocks_extensions() {
         (CreateMaterializedView, "CREATE MATERIALIZED VIEW"),
         (DropMaterializedView, "DROP MATERIALIZED VIEW"),
         (RefreshMaterializedView, "REFRESH MATERIALIZED VIEW"),
-        (
-            AlterMaterializedViewExecute,
-            "ALTER MATERIALIZED VIEW EXECUTE",
-        ),
         (CreateView, "CREATE VIEW"),
         (DropView, "DROP VIEW"),
         (Insert, "INSERT"),

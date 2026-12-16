@@ -139,7 +139,6 @@ struct CoordinatorRoleProducts {
     dml_service: Arc<crate::dml::DmlService>,
     statistics_application: Arc<crate::statistics::service::CoordinatorStatisticsApplicationPort>,
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    mv_candidate_reader: crate::mv::domain::readiness::MvCandidateReader,
     /// The role graph owns the sole MV process product.
     mv_product_service: Arc<MvKeyedProductService>,
     mv_service: Arc<crate::mv::CoordinatorMvProductAdapter>,
@@ -280,30 +279,17 @@ async fn build_coordinator_role_products(
 
     // The role composition root owns construction of the MV process product.
     // Coordinator adapters receive only its already-created readiness service.
-    use novarocks_mv::management::{DeploymentOwner, ManagementEntrance, ProcessIncarnation};
-    let mv_effect_policy = novarocks_mv::management::RemoteEffectPolicy::default();
-    let mv_management_entrance = Arc::new(ManagementEntrance::new(
-        DeploymentOwner::parse("local").expect("fixed MV local management owner"),
-        ProcessIncarnation::parse(process.as_uuid().to_string())
-            .expect("Coordinator process identity is UUIDv7"),
+    let mv_product_service = Arc::new(MvKeyedProductService::with_readiness(
+        mv_repository,
+        Arc::new(novarocks_mv::process_runtime::ProcessRuntime::default()),
     ));
-    let mv_product_service = Arc::new(
-        MvKeyedProductService::new_with_keyed_management_continuation(
-            mv_repository,
-            Arc::new(novarocks_mv::process_runtime::ProcessRuntime::default()),
-            mv_management_entrance,
-            mv_effect_policy,
-        ),
-    );
     let mv_readiness = crate::mv::domain::readiness::MvReadinessPort::from_product(
         mv_product_service
             .keyed_readiness_service()
             .expect("serving MV product must own readiness state"),
         #[cfg(any(test, novarocks_dev_controls))]
         tokio::runtime::Handle::current(),
-        mv_product_service
-            .management_entrance()
-            .expect("serving MV product owns management entrance"),
+        mv_product_service.activity_gate(),
     );
     #[cfg(novarocks_dev_controls)]
     let mv_readiness = match &host.test_session {
@@ -326,9 +312,6 @@ async fn build_coordinator_role_products(
             topology.clone(),
             Arc::clone(&mv_readiness),
             Arc::clone(&mv_storage_observation),
-            mv_product_service
-                .management_entrance()
-                .expect("serving MV product owns document-management authority"),
             host.constant_policy(),
             host.static_plan_carrier(),
             Arc::clone(&view_service),
@@ -369,7 +352,6 @@ async fn build_coordinator_role_products(
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
-            mv_readiness.clone(),
             host.required_constant_interpreter(),
         ),
         execution: (
@@ -394,7 +376,6 @@ async fn build_coordinator_role_products(
                 host.connector_blocking_io_supervisor(),
                 view_service.clone(),
                 system_relations.clone(),
-                mv_readiness.clone(),
                 host.required_constant_interpreter(),
             ),
             (
@@ -445,7 +426,6 @@ async fn build_coordinator_role_products(
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
-            mv_readiness.clone(),
             host.required_constant_interpreter(),
         ),
         connector_control: typed_connector_control.clone(),
@@ -473,7 +453,6 @@ async fn build_coordinator_role_products(
         dml_service,
         statistics_application,
         mv_readiness,
-        mv_candidate_reader,
         mv_product_service,
         mv_service,
         maintenance_ports,
@@ -500,7 +479,6 @@ fn build_coordinator_query_session_factory_from_role_products(
     let view_service = Arc::clone(&products.view_service);
     let statistics_application = Arc::clone(&products.statistics_application);
     let mv_readiness = Arc::clone(&products.mv_readiness);
-    let mv_candidate_reader = products.mv_candidate_reader.clone();
     let mv_service = Arc::clone(&products.mv_service);
     let maintenance_ports = products.maintenance_ports.clone();
     let mv_storage_observation = Arc::clone(&products.mv_storage_observation);
@@ -517,7 +495,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             view_service.clone(),
             products.system_relations.clone(),
             Arc::clone(&mv_readiness),
-            mv_candidate_reader,
             Arc::clone(&mv_storage_observation),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -571,10 +548,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&products.typed_connector_control),
             mv_service,
             Arc::clone(&mv_storage_observation),
-            products
-                .mv_product_service
-                .management_entrance()
-                .expect("serving MV product owns document-management authority"),
             host.constant_policy(),
             Arc::clone(&view_service),
             products.system_relations.clone(),

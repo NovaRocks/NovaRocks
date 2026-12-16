@@ -439,3 +439,27 @@ fn projection_preserves_publication_history_and_rejects_unknown_schemas() {
     assert_eq!(decoded.facts.never_published, Some(false));
     assert!(decoded.facts.publication().is_none());
 }
+
+#[test]
+fn projection_v4_discards_only_the_two_retired_eligibilities() {
+    assert_eq!(PUBLIC_VIEW_PROJECTION_SCHEMA, 11);
+    let expected = projection();
+    let key = projection_by_id_key(expected.mv_id).unwrap();
+    for eligibility in [
+        None,
+        Some("STRICT_RECOVERY_REQUIRED"),
+        Some("EXPLICIT_REBUILD_REQUIRED"),
+        Some("strict_recovery_required"),
+        Some("UNKNOWN"),
+    ] {
+        let mut dto = projection_dto(&expected);
+        dto.data_eligibility = eligibility.map(str::to_owned);
+        let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
+        let result = decode_keyed_projection(&key, &value);
+        if matches!(eligibility, Some("strict_recovery_required" | "UNKNOWN")) {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().value.facts.data_eligibility(), None);
+        }
+    }
+}

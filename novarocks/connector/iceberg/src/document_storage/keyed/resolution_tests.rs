@@ -552,11 +552,11 @@ fn aggregate_state_send_concludes_only_from_its_exact_snapshot_or_complete_negat
 }
 
 #[test]
-fn a_same_parent_retirement_with_another_operation_does_not_prove_the_request() {
-    let mut original = record(b"retirement operation 1", None);
-    original.name = "retirement".into();
+fn a_same_parent_reset_with_another_operation_does_not_prove_the_request() {
+    let mut original = record(b"reset operation 1", None);
+    original.name = novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME.into();
     let competing = ConnectorSnapshotRecord {
-        payload: Bytes::from_static(b"retirement operation 2"),
+        payload: Bytes::from_static(b"reset operation 2"),
         ..original.clone()
     };
     let current = full(

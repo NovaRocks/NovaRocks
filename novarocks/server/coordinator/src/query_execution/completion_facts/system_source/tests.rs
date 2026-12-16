@@ -82,7 +82,7 @@ async fn source_in_registry(
     let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         tokio::runtime::Handle::current(),
-        product.management_entrance().unwrap(),
+        product.activity_gate(),
     ));
     let owners = CompletionFactOwners::new(
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
@@ -95,7 +95,6 @@ async fn source_in_registry(
         blocking,
         Arc::new(novarocks_query::view::QueryViewService::new()),
         registry,
-        readiness,
         Arc::new(
             crate::query_execution::required_constant_eval::test_required_constant_interpreter(),
         ),

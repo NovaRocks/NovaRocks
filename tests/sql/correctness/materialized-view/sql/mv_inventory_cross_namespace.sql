@@ -169,8 +169,15 @@ test "$status" = 404
 echo MV_INVENTORY_EXTERNAL_VIEW_REMOVED
 
 -- query 14
+-- The REFRESH response can precede the last local request's exit.
+-- Retry only the isolated orphan DROP. A retained registration must still fail.
+-- @retry_count=40
+-- @retry_interval_ms=250
 -- @skip_result_check=true
 DROP TABLE ice_rest.${case_db}.__novarocks_mv_storage_orphan_probe;
+
+-- query 15
+-- @skip_result_check=true
 CREATE TABLE ice_rest.mv_inventory_other_${uuid0}.inventory_other_table (id BIGINT) WITH (format_version = 3);
 CREATE VIEW ice_rest.mv_inventory_other_${uuid0}.inventory_other_view AS
 SELECT id FROM ice_rest.mv_inventory_other_${uuid0}.inventory_other_table;
@@ -178,22 +185,22 @@ CREATE MATERIALIZED VIEW ice_rest.mv_inventory_other_${uuid0}.inventory_cascade_
 SELECT id FROM ice_rest.mv_inventory_other_${uuid0}.inventory_other_table;
 DROP SCHEMA ice_rest.mv_inventory_other_${uuid0} CASCADE;
 
--- query 15
+-- query 16
 SELECT count(*) AS remaining_namespaces
 FROM ice_rest.information_schema.schemata
 WHERE schema_name = 'mv_inventory_other_${uuid0}';
 
--- query 16
+-- query 17
 -- @result_contains=MV_INVENTORY_ORPHAN_REMOVED
 shell: set -eu
 status="$(curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables/__novarocks_mv_storage_orphan_probe')"
 test "$status" = 404
 echo MV_INVENTORY_ORPHAN_REMOVED
 
--- query 17
+-- query 18
 SELECT id FROM inventory_view ORDER BY id;
 
--- query 18
+-- query 19
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.mv_inventory_source_${uuid0};
 CREATE SCHEMA ice_rest.mv_inventory_hidden_${uuid0};
@@ -206,7 +213,7 @@ CREATE MATERIALIZED VIEW ice_rest.mv_inventory_hidden_${uuid0}.private_probe_mv 
 SELECT id FROM ice_rest.mv_inventory_source_${uuid0}.private_probe_base;
 REFRESH MATERIALIZED VIEW ice_rest.mv_inventory_hidden_${uuid0}.private_probe_mv;
 
--- query 19
+-- query 20
 -- @result_contains=MV_INVENTORY_PRIVATE_STORAGE_ONLY
 shell: set -eu
 python3 - "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" '${iceberg_rest_uri}' 'mv_inventory_hidden_${uuid0}' 'mv_inventory_public_${uuid0}' <<'PYTHON'
@@ -263,12 +270,12 @@ with (receipt_dir / "before.json").open("x") as receipt:
 print("MV_INVENTORY_PRIVATE_STORAGE_ONLY")
 PYTHON
 
--- query 20
+-- query 21
 SELECT count(*) AS visible_relations
 FROM ice_rest.information_schema.tables
 WHERE table_schema = 'mv_inventory_hidden_${uuid0}';
 
--- query 21
+-- query 22
 SELECT m.name, m.schema_name = 'mv_inventory_public_${uuid0}' AS public_schema_matches,
        s.storage_kind
 FROM system.metadata.materialized_views AS m,
@@ -277,27 +284,27 @@ WHERE m.storage_catalog = 'ice_rest' AND m.storage_schema = 'mv_inventory_hidden
   AND s.catalog_name = 'ice_rest' AND s.schema_name = 'mv_inventory_hidden_${uuid0}'
   AND m.storage_table = s.table_name;
 
--- query 22
+-- query 23
 -- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
 -- @expect_error=Cannot drop non-empty schema 'mv_inventory_hidden_${uuid0}'. This schema contains hidden materialized view storage. Check system.metadata.materialized_views for result storage references and system.runtime.materialized_view_storage_orphans for orphan candidates.
 DROP SCHEMA ice_rest.mv_inventory_hidden_${uuid0};
 
--- query 23
+-- query 24
 -- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
 -- @expect_error=Cannot drop non-empty schema 'mv_inventory_hidden_${uuid0}'. This schema contains hidden materialized view storage. Check system.metadata.materialized_views for result storage references and system.runtime.materialized_view_storage_orphans for orphan candidates.
 DROP SCHEMA ice_rest.mv_inventory_hidden_${uuid0} RESTRICT;
 
--- query 24
+-- query 25
 -- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
 -- @expect_error=Cannot drop non-empty schema 'mv_inventory_public_${uuid0}'
 DROP SCHEMA ice_rest.mv_inventory_public_${uuid0};
 
--- query 25
+-- query 26
 -- @expect_trino_error=SCHEMA_NOT_EMPTY,USER_ERROR
 -- @expect_error=Cannot drop non-empty schema 'mv_inventory_public_${uuid0}'
 DROP SCHEMA ice_rest.mv_inventory_public_${uuid0} RESTRICT;
 
--- query 26
+-- query 27
 -- @result_contains=MV_INVENTORY_PRIVATE_STORAGE_RETAINED
 shell: set -eu
 python3 - "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" '${iceberg_rest_uri}' 'mv_inventory_hidden_${uuid0}' 'mv_inventory_public_${uuid0}' <<'PYTHON'
@@ -327,7 +334,7 @@ assert before == after, (before, after)
 print("MV_INVENTORY_PRIVATE_STORAGE_RETAINED")
 PYTHON
 
--- query 27
+-- query 28
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_inventory_public_${uuid0}.private_probe_mv;

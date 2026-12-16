@@ -1443,7 +1443,6 @@ pub(crate) mod preparer_tests {
             records: vec![state.clone()],
             roots: BTreeMap::from([(AGGREGATE_STATE_DOCUMENT_OWNER.into(), layout.identity())]),
             versions: vec![layout],
-            ..Default::default()
         };
         let intent = OperationIntent::new(OperationIntentParts {
             target: seed_intent.target().clone(),

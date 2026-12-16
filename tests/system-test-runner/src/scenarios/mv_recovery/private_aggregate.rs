@@ -337,41 +337,41 @@ fn verify_cold_store(
                     REFRESH,
                     "resume T as the first business statement",
                 )?;
-                let selected_strategy = require_strategy(peer, "StateContinuation")?;
+                let selected_strategy = require_strategy(
+                    peer,
+                    if add {
+                        "FullReplace"
+                    } else {
+                        "StateContinuation"
+                    },
+                )?;
                 require_incremental_default(conn, !add)?;
                 let requests = proxy.request_observations()?;
                 let successor = successor_objects.events();
-                ensure!(data_requests(&successor, &source_table, S3Operation::Get)?.is_empty());
+                let current = load_metadata(context, rest, "ns", &state)?;
+                let t = window_snapshot(&current)?;
                 ensure!(
-                    !data_requests(&successor, &ahead, S3Operation::Get)?.is_empty(),
-                    "continued result publication did not read the confirmed T snapshot"
+                    data_requests(&successor, &source_table, S3Operation::Get)?.is_empty() != add
                 );
+                ensure!(!data_requests(&successor, &current, S3Operation::Get)?.is_empty());
+                if add {
+                    ensure!(current != ahead && state_update(&current, t)? == [2]);
+                } else {
+                    ensure!(current == ahead);
+                }
+                let ahead = current;
                 let result = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
                 let s = window_snapshot(&result)?;
-                let publication = summary(&result, s)?;
-                ensure!(publication_points(publication)? == (t, source));
+                ensure!(publication_points(summary(&result, s)?)? == (t, source));
                 if add {
-                    let count = |name: &str| -> Result<u64> {
-                        Ok(publication[name]
-                            .as_str()
-                            .map(str::parse)
-                            .transpose()?
-                            .unwrap_or_default())
-                    };
-                    ensure!(
-                        count("added-records")? == 1
-                            && count("added-position-deletes")?
-                                .checked_add(count("deleted-records")?)
-                                == Some(1),
-                        "continuation must replace only the changed visible east row"
-                    );
+                    require_full(&result, window_snapshot(&before_s)?)?;
                 }
                 require_content_commit_count(s_before, proxy.mutation_counts("ns", &storage), 1)?;
-                ensure!(
-                    ahead == load_metadata(context, rest, "ns", &state)?
-                        && t_before == proxy.mutation_counts("ns", &state),
-                    "same-endpoint continuation issued another T commit"
-                );
+                require_content_commit_count(
+                    t_before,
+                    proxy.mutation_counts("ns", &state),
+                    usize::from(add),
+                )?;
                 let read = query(
                     context,
                     conn,
@@ -405,7 +405,13 @@ fn verify_cold_store(
                 let before_s_mutations = proxy.mutation_counts("ns", &storage);
                 let noop_object_offset = successor_objects.events().len();
                 let noop = require_no_change_refresh(context, conn, REFRESH)?;
-                let no_change_strategy = require_strategy(peer, "NoChange")?;
+                let no_change_strategy =
+                    mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+                ensure!(
+                    no_change_strategy
+                        .iter()
+                        .any(|(line,)| line == "MV refresh: NoChange")
+                );
                 let after = task_counts(peer)?;
                 let noop_objects = successor_objects.events();
                 require_no_change_object_io(
@@ -451,7 +457,8 @@ fn verify_cold_store(
     let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects, erase_store)?;
     let conn = verify_maintenance(context, conn, fixture, objects, erase_store)?;
     let conn = verify_new_window(context, conn, fixture, objects, erase_store)?;
-    verify_compacted_progress(context, conn, fixture, objects, erase_store)
+    let conn = verify_compacted_progress(context, conn, fixture, objects, erase_store, false)?;
+    verify_compacted_progress(context, conn, fixture, objects, erase_store, true)
 }
 
 fn require_incremental_default(conn: &mut SqlSession, enabled: bool) -> Result<()> {
@@ -481,7 +488,7 @@ fn verify_fresh_full_refresh(
     execute(
         context,
         conn,
-        "advance the source after the successor consumed the original Pending",
+        "advance the source after the successor completed its publication",
         "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 40)",
     )?;
     let source = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
@@ -867,14 +874,13 @@ fn verify_pre_state_and_confirmed_result(
                     )?
                 };
                 let final_tasks = task_counts(peer)?;
-                let strategy = require_strategy(
-                    peer,
-                    if committed {
-                        "NoChange"
-                    } else {
-                        "AggregateIncremental"
-                    },
-                )?;
+                let strategy = if committed {
+                    let lines = mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+                    ensure!(lines.iter().any(|(line,)| line == "MV refresh: NoChange"));
+                    "NoChange".to_string()
+                } else {
+                    require_strategy(peer, "AggregateIncremental")?
+                };
                 let trace = objects.events();
                 let b_io = &trace[object_start..];
                 let read_files = data_requests(b_io, &source, S3Operation::Get)?;
@@ -987,6 +993,7 @@ fn verify_new_window(
         let held_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let held_t = load_metadata(context, rest, "ns", &state)?;
         ensure!((held_s == before_result) == leading && held_t != before_t);
+        let first_source = load_metadata(context, rest, "ns", "aggregate_orders")?;
         let held_t_id = window_snapshot(&held_t)?;
         ensure!(state_update(&held_t, held_t_id)? == [1]);
         drop(conn);
@@ -1029,7 +1036,7 @@ fn verify_new_window(
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", &storage);
                 let t_count = proxy.mutation_counts("ns", &state);
-                let info_before = peer.fe_server_info_log()?;
+
                 let terminal = query(
                     context,
                     conn,
@@ -1059,41 +1066,19 @@ fn verify_new_window(
                 );
 
                 let original_s = window_snapshot(&held_s)?;
-                let original_t = window_snapshot(&before_t)?;
-                let logs = peer.fe_server_info_log()?;
-                let appended = logs
-                    .strip_prefix(info_before.as_str())
-                    .context("B FE log changed during the second-window refresh")?;
-                let prefix: Vec<_> = appended
-                    .lines()
-                    .filter(|line| {
-                        line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
-                    })
-                    .collect();
                 if leading {
-                    let fields = [
-                        ("result_snapshot", original_s.to_string()),
-                        ("state_from", original_t.to_string()),
-                        ("state_to", held_t_id.to_string()),
-                        ("requested", "1".into()),
-                        ("matched", "1".into()),
-                        ("insufficient_keys", "0".into()),
-                    ];
-                    let [proof] = prefix.as_slice() else {
-                        bail!("expected one exact leading state receipt, got {prefix:?}");
-                    };
-                    ensure!(
-                        fields.iter().all(|(field, expected)| {
-                            strict_replay_marker_field(proof, field) == Some(expected.as_str())
-                        }),
-                        "leading state prefix did not independently match the original result row: {proof}"
-                    );
+                    require_full(&result, original_s)?;
                 } else {
-                    ensure!(
-                        prefix.is_empty(),
-                        "the published predecessor unexpectedly required prefix reconciliation"
-                    );
+                    require_delta(&result, original_s)?;
                 }
+                ensure!(
+                    !written_files(&trace, &result)?.is_empty()
+                        && !written_files(&trace, &current_t)?.is_empty()
+                );
+                ensure!(
+                    state_window(&current_t, new_t, distinct_fixture::uuid(&source)?)?.0
+                        == Some(window_snapshot(&first_source)?)
+                );
                 conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
                 let visible = conn.execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region")?;
                 let oracle = conn.execute(format!("SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region"))?;
@@ -1111,7 +1096,7 @@ fn verify_new_window(
                         .join(format!("private-aggregate-{token}.json")),
                     serde_json::to_vec_pretty(&serde_json::json!({
                         "pages": terminal.pages, "update_count": terminal.update_count, "source_read_paths": read_paths, "strategy": strategy,
-                        "prefix": prefix, "object_requests": trace, "catalog_requests": proxy.request_observations()?,
+                        "full_result": leading, "object_requests": trace, "catalog_requests": proxy.request_observations()?,
                         "current_state": new_t, "frozen_source": endpoint,
                     }))?,
                 )?;
@@ -1124,18 +1109,59 @@ fn verify_new_window(
     Ok(conn)
 }
 
+fn require_full(metadata: &Value, parent: i64) -> Result<()> {
+    super::private_aggregate_concurrent::verify_result_topology(
+        metadata,
+        parent,
+        window_snapshot(metadata)?,
+        super::private_aggregate_concurrent::ResultPublicationShape::Full,
+    )?;
+    Ok(())
+}
+fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
+    let current = window_snapshot(metadata)?;
+    super::private_aggregate_concurrent::verify_result_topology(
+        metadata,
+        parent,
+        current,
+        super::private_aggregate_concurrent::ResultPublicationShape::Direct,
+    )?;
+    let summary = summary(metadata, current)?;
+    let count = |key: &str| -> Result<u64> {
+        Ok(summary[key]
+            .as_str()
+            .map(str::parse)
+            .transpose()?
+            .unwrap_or_default())
+    };
+    ensure!(
+        count("added-records")? == 1
+            && count("added-position-deletes")? + count("deleted-records")? == 1,
+        "expected one actual S retraction and insert: {summary}"
+    );
+    Ok(())
+}
+
 fn verify_compacted_progress(
     context: &mut ScenarioContext,
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     original_objects: &S3WriteFault,
     erase_store: bool,
+    progress: bool,
 ) -> Result<SqlSession> {
     use super::private_aggregate_maintenance::spark_rewrite;
     use crate::scenarios::mv_uea7_documents::commit_updates;
 
     let rest = fixture.rest_uri();
-    let token = cold_token("compacted-progress", erase_store);
+    let token = cold_token(
+        if progress {
+            "compacted-progress"
+        } else {
+            "compacted-delta"
+        },
+        erase_store,
+    );
     let (state, _) = publish_case_with_cold_key(
         context,
         &mut conn,
@@ -1191,6 +1217,99 @@ fn verify_compacted_progress(
         &format!("expire-source-{token}"),
     )?;
     ensure!(window_snapshot(&expired)? == w10 && summary(&expired, w8).is_err());
+    if erase_store {
+        let t6 = load_metadata(context, rest, "ns", &state)?;
+        let pruned = commit_updates(
+            context,
+            rest,
+            "ns",
+            &state,
+            &t6,
+            vec![serde_json::json!({"action":"remove-snapshots","snapshot-ids":[t5]})],
+            &format!("expire-state-{token}"),
+        )?;
+        ensure!(
+            summary(&pruned, t5).is_err()
+                && window_snapshot(&pruned)? == replacement
+                && pruned["snapshots"]
+                    .as_array()
+                    .context("missing T snapshots")?
+                    .iter()
+                    .any(|s| s["snapshot-id"] == replacement
+                        && s["parent-snapshot-id"] == t5
+                        && s["summary"]["operation"] == "replace")
+        );
+    }
+    let from = if progress {
+        with_successor(
+            context,
+            fixture,
+            &format!("progress-{token}"),
+            false,
+            None,
+            |context, _peer, conn, proxy, objects| {
+                let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
+                let counts = || {
+                    (
+                        proxy.mutation_counts("ns", &state),
+                        proxy.mutation_counts("ns", &storage),
+                    )
+                };
+                let before = counts();
+                require_no_change_refresh(context, conn, REFRESH)?;
+                ensure!(
+                    counts() == before
+                        && current == load_mv_storage_metadata(context, rest, "ns", RESULT)?
+                );
+                conn.execute(
+                    "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+                )?;
+                conn.execute("DELETE FROM system_mv_external.ns.aggregate_orders WHERE region='east' AND amount=30")?;
+                let endpoint =
+                    window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
+                let start = objects.events().len();
+                require_no_change_refresh(context, conn, REFRESH)?;
+                let after = counts();
+                require_content_commit_count(before.0, after.0, 0)?;
+                require_content_commit_count(before.1, after.1, 1)?;
+                let s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
+                let t = load_metadata(context, rest, "ns", &state)?;
+                ensure!(window_snapshot(&t)? == replacement && endpoint != w10);
+                ensure!(
+                    publication_points(summary(&s, window_snapshot(&s)?)?)?
+                        == (replacement, endpoint)
+                );
+                let trace = objects.events();
+                ensure!(
+                    written_files(&trace[start..], &s)?.is_empty()
+                        && written_files(&trace[start..], &t)?.is_empty()
+                );
+                let physical = CapturedStorage::capture(context, rest, RESULT)?;
+                physical.assert_aggregate_rows(
+                    context,
+                    &StorageRowOracle::new(fixture)?,
+                    &s,
+                    "orders",
+                    &[
+                        ("east", 2, 30),
+                        ("west-1", 196608, (1..=196608).map(|n| n % 8191).sum()),
+                    ],
+                    &token,
+                )?;
+                require_no_change_refresh(context, conn, REFRESH)?;
+                ensure!(counts() == after);
+                fs::write(
+                    artifacts.join("progress.json"),
+                    serde_json::to_vec_pretty(
+                        &serde_json::json!({"s":s,"t":t,"source":endpoint,"io":&trace[start..],"requests":proxy.request_observations()?}),
+                    )?,
+                )?;
+                Ok(endpoint)
+            },
+        )?
+    } else {
+        w10
+    };
 
     prove_compacted_successor(
         context,
@@ -1198,7 +1317,7 @@ fn verify_compacted_progress(
         &token,
         erase_store,
         &state,
-        (source_uuid, [w8, w10, t5, replacement]),
+        (source_uuid, [w8, from, t5, replacement]),
         &artifacts,
     )?;
     restart_coordinator(context, "start the next original aggregate process")?;
@@ -1249,6 +1368,9 @@ fn prove_compacted_successor(
         |context, peer, conn, proxy, objects| {
             let t_count = proxy.mutation_counts("ns", state);
             let s_count = proxy.mutation_counts("ns", &storage);
+            let prior_s = window_snapshot(&load_metadata(context, rest, "ns", &storage)?)?;
+            let plan = mv_text_lines(&conn.execute(format!("EXPLAIN {REFRESH}"))?)?;
+            ensure!(plan.iter().any(|(line,)|line==&format!("Aggregate result publication: ApplyChanges {{ from_state_snapshot: {replacement} }}")),"wrong applied T range: {plan:?}");
             let terminal = query(
                 context,
                 conn,
@@ -1283,6 +1405,19 @@ fn prove_compacted_successor(
                     "object_requests": io, "catalog_requests": proxy.request_observations()?,
                 }))?,
             )?;
+            require_delta(&s, prior_s)?;
+            let before_noop = (
+                proxy.mutation_counts("ns", state),
+                proxy.mutation_counts("ns", &storage),
+            );
+            require_no_change_refresh(context, conn, REFRESH)?;
+            ensure!(
+                before_noop
+                    == (
+                        proxy.mutation_counts("ns", state),
+                        proxy.mutation_counts("ns", &storage)
+                    )
+            );
             let proof = prove_positions(
                 context,
                 fixture,
@@ -1348,7 +1483,7 @@ fn require_strategy(
     Ok(line.to_owned())
 }
 
-fn state_update(metadata: &Value, snapshot: i64) -> Result<Vec<u8>> {
+pub(super) fn state_update(metadata: &Value, snapshot: i64) -> Result<Vec<u8>> {
     aggregate_state_update(state_record_frame(metadata, snapshot)?)
 }
 
@@ -1429,7 +1564,7 @@ fn data_path(storage: &Value) -> Result<String> {
     Ok(format!("/{}/data/", object.trim_end_matches('/')))
 }
 
-fn data_requests<'a>(
+pub(super) fn data_requests<'a>(
     events: &'a [S3WriteEvent],
     storage: &Value,
     operation: S3Operation,

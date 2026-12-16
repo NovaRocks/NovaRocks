@@ -18,7 +18,7 @@
 //! The command queue, issuance before installation, and retirement after a
 //! late preparation reply are private. Use the normal MV phase and QA start.
 use super::*;
-use crate::mv::domain::{application::MvRefreshRequestMode, refresh::pending_fence::PendingFence};
+use crate::mv::domain::application::MvRefreshRequestMode;
 use crate::query_execution::{
     backend_execution_adapter::source_cohort::tests::drive,
     completion::PreparedLogicalRead,
@@ -33,10 +33,6 @@ use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Lo
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, ResourceDimension, ResourceFacts, ResourceScope};
-use novarocks_mv::persistence::{
-    keyed_documents::{MvKeyedObservedCurrentDocuments, resolve_historical_keyed_publication},
-    test_support::pending_window_fixture,
-};
 use novarocks_query::{
     api::{
         AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
@@ -200,17 +196,15 @@ fn waiting_resumes_the_same_preparation_and_completes_once() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shortage {
-    FreshCapacity,
-    RecoveryProcess,
-    RecoveryUnavailable,
+    Capacity,
+    ProcessLimit,
+    ProviderUnavailable,
 }
 struct Refresh {
-    fence: PendingFence,
-    observed: MvKeyedObservedCurrentDocuments,
     phase: Option<rpc::MvPhase>,
 }
 impl Refresh {
-    fn new(request: StepRequest, case: Shortage) -> Self {
+    fn new(request: StepRequest) -> Self {
         let StepRequest::Iceberg {
             statement,
             repartition: None,
@@ -220,49 +214,18 @@ impl Refresh {
             panic!("expected incremental refresh")
         };
         assert!(!statement.is_full());
-        let window = pending_window_fixture();
-        let (fence, observed) = if case == Shortage::FreshCapacity {
-            (
-                PendingFence::marked_for_test(&window.original, window.evidence),
-                window.marked,
-            )
-        } else {
-            let baseline = resolve_historical_keyed_publication(&window.full, 17).unwrap();
-            let id = baseline.publication.publication_id.clone();
-            let proof = baseline
-                .for_strict_recovery(&window.advanced, &id, &window.evidence)
-                .unwrap();
-            (
-                PendingFence::recover(
-                    &window.advanced,
-                    id,
-                    window.evidence,
-                    baseline.publication.logical_result_rows,
-                    baseline.record,
-                    proof,
-                )
-                .unwrap(),
-                window.advanced,
-            )
-        };
-        assert_eq!(fence.is_recovery(), case != Shortage::FreshCapacity);
-        fence.verify(&observed).unwrap();
-        Self {
-            fence,
-            observed,
-            phase: None,
-        }
+        Self { phase: None }
     }
 }
 
 fn shortage(case: Shortage) -> QueryServiceError {
     match case {
-        Shortage::FreshCapacity => original_error(WorkError::Capacity("original MV phase")),
-        Shortage::RecoveryUnavailable => original_error(ConnectorError::new(
+        Shortage::Capacity => original_error(WorkError::Capacity("original MV phase")),
+        Shortage::ProviderUnavailable => original_error(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
-            "original Pending provider unavailable",
+            "original refresh provider unavailable",
         )),
-        Shortage::RecoveryProcess => {
+        Shortage::ProcessLimit => {
             let fact = WorkError::Capacity("process memory")
                 .failure_fact()
                 .with_resource(ResourceFacts {
@@ -345,10 +308,10 @@ async fn run(case: Shortage) {
             let result = sequence.poll_step(
                 |request, _| {
                     created += 1;
-                    Ok(Refresh::new(request, case))
+                    Ok(Refresh::new(request))
                 },
                 |refresh| {
-                    if case != Shortage::RecoveryUnavailable {
+                    if case != Shortage::ProviderUnavailable {
                         let phase = refresh.phase.get_or_insert_with(|| {
                             let initial = InitialComputationReservation::new(
                                 launcher.reserve_identity().unwrap(),
@@ -372,10 +335,9 @@ async fn run(case: Shortage) {
                         }
                         assert!(phase.assembly_installed());
                     } else {
-                        assert!(refresh.phase.is_none() && refresh.fence.is_recovery());
+                        assert!(refresh.phase.is_none());
                     }
                     assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(60));
-                    refresh.fence.verify(&refresh.observed).unwrap();
                     Poll::Ready(Err(expected.clone().into()))
                 },
             );
@@ -392,7 +354,7 @@ async fn run(case: Shortage) {
             .await;
         tokio::task::yield_now().await;
     }
-    let issued = usize::from(case != Shortage::RecoveryUnavailable);
+    let issued = usize::from(case != Shortage::ProviderUnavailable);
     assert_eq!(
         sequence
             .selected
@@ -457,9 +419,7 @@ async fn run(case: Shortage) {
     assert_eq!(created, 1);
     assert_eq!(launcher.identities.load(Ordering::SeqCst), issued);
     assert_eq!(launcher.starts.load(Ordering::SeqCst), issued);
-    let retired = &sequence.retired[0];
-    retired.fence.verify(&retired.observed).unwrap();
-    assert!(retired.observed.eligibility().strict_recovery_required);
+    assert_eq!(sequence.retired.len(), 1);
     let counts = {
         let record = writes.recorded.lock().unwrap();
         (
@@ -528,14 +488,14 @@ async fn run(case: Shortage) {
         .unwrap();
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn capacity_after_launch_preserves_the_new_pending() {
-    run(Shortage::FreshCapacity).await;
+async fn capacity_after_launch_does_not_restart_the_step() {
+    run(Shortage::Capacity).await;
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn process_limit_after_launch_preserves_strict_recovery() {
-    run(Shortage::RecoveryProcess).await;
+async fn process_limit_after_launch_does_not_restart_the_step() {
+    run(Shortage::ProcessLimit).await;
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn unavailable_before_assembly_preserves_strict_recovery() {
-    run(Shortage::RecoveryUnavailable).await;
+async fn unavailable_before_assembly_does_not_restart_the_step() {
+    run(Shortage::ProviderUnavailable).await;
 }

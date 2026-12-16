@@ -208,22 +208,6 @@ pub(crate) fn decode_slot(
         },
     ))
 }
-pub(crate) fn encode_marker(
-    key: &ConnectorMarkerKey,
-    value: &ConnectorMarkerValue,
-) -> Result<String, ConnectorError> {
-    key.validate()?;
-    value.validate()?;
-    json(&Marker {
-        v: 2,
-        owner: key.owner.clone(),
-        name: key.name.clone(),
-        binding: key.binding.clone(),
-        format: (&value.format).into(),
-        content: URL_SAFE_NO_PAD.encode(&value.content),
-        digest: value.digest(key).to_hex(),
-    })
-}
 pub(crate) fn decode_marker(
     key: &str,
     value: &str,

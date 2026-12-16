@@ -18,7 +18,7 @@
 use super::*;
 
 #[test]
-fn coverage_is_required_before_any_publication_or_retirement() {
+fn coverage_is_required_before_any_publication() {
     let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 17).unwrap();
     for (required, summary) in [(false, None), (true, Some(deficient))] {
         assert_eq!(
@@ -29,20 +29,14 @@ fn coverage_is_required_before_any_publication_or_retirement() {
 }
 
 #[test]
-fn exact_delete_proof_gates_publish_and_preserves_retirement_facts() {
+fn exact_delete_proof_gates_publish_and_reports_shortfalls() {
     let matched = DeleteVerificationCounts::try_new(5, 5, 0, 17).unwrap();
     let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 29).unwrap();
-    assert_eq!(
-        verify_refresh(false, true, None),
-        Ok(VerificationDecision::Publish)
-    );
-    assert_eq!(
-        verify_refresh(true, true, Some(matched)),
-        Ok(VerificationDecision::Publish)
-    );
+    assert_eq!(verify_refresh(false, true, None), Ok(()));
+    assert_eq!(verify_refresh(true, true, Some(matched)), Ok(()));
     assert_eq!(
         verify_refresh(true, true, Some(deficient)),
-        Ok(VerificationDecision::Retire(deficient))
+        Err(VerificationIncomplete::InsufficientMatches(deficient))
     );
     assert_eq!(
         verify_refresh(true, true, None),
@@ -50,6 +44,12 @@ fn exact_delete_proof_gates_publish_and_preserves_retirement_facts() {
     );
     assert_eq!(
         verify_refresh(false, true, Some(matched)),
+        Err(VerificationIncomplete::UnexpectedDeleteVerification)
+    );
+    let zero = DeleteVerificationCounts::try_new(0, 0, 0, 0).unwrap();
+    assert_eq!(verify_refresh(true, true, Some(zero)), Ok(()));
+    assert_eq!(
+        verify_refresh(false, true, Some(zero)),
         Err(VerificationIncomplete::UnexpectedDeleteVerification)
     );
     let contradictory = DeleteVerificationCounts::try_new(3, 5, 0, 17).unwrap();

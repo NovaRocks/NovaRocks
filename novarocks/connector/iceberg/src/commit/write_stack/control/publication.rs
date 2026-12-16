@@ -56,9 +56,7 @@ use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::staging::StagingBase;
 use crate::commit::staging::{PreparedChange, Preparer, StagedView};
 use async_trait::async_trait;
-use novarocks_connector_api::connector::{
-    KeyedFullRefreshMarkers, read_stack::ConnectorMvTargetPartitionSelection,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection;
 #[cfg(test)]
 use std::sync::Mutex;
 
@@ -358,7 +356,6 @@ struct WriteRecipe<'a> {
     prefix: PreparedChange,
     output_facts: crate::write_codec::IcebergWrittenOutputFacts,
     keyed_documents: Option<novarocks_connector_api::connector::KeyedPublication>,
-    full_refresh_markers: Option<KeyedFullRefreshMarkers>,
     partition_replace: Option<Arc<ConnectorMvTargetPartitionSelection>>,
     partition_removal_proof: Option<crate::commit::filter_delete::PartitionRemovalProof>,
     repartition: Option<managed_repartition::RepartitionPublication<'a>>,
@@ -410,7 +407,6 @@ impl<'a> WriteRecipe<'a> {
         }
         let mut summary = session_snapshot_properties_for_commit(handle)?;
         let keyed_documents = documents.map(|intent| intent.documents.clone());
-        let full_refresh_markers = documents.and_then(|intent| intent.full_refresh_markers.clone());
         let partition_replace = documents.and_then(|intent| intent.partition_replace.as_ref());
         let partition_removal_proof = documents
             .and_then(|intent| intent.partition_removal.as_ref())
@@ -604,7 +600,6 @@ impl<'a> WriteRecipe<'a> {
             prefix,
             output_facts: Default::default(),
             keyed_documents,
-            full_refresh_markers,
             partition_replace: partition_replace.cloned().map(Arc::new),
             partition_removal_proof,
             repartition,
@@ -803,7 +798,6 @@ impl crate::commit::dependency::RemovedDataFiles for materialized::MaterializedD
 struct KeyedPublicationPreparer {
     documents: novarocks_connector_api::connector::KeyedPublication,
     full_refresh: bool,
-    full_refresh_markers: Option<KeyedFullRefreshMarkers>,
 }
 #[async_trait]
 impl Preparer for KeyedPublicationPreparer {
@@ -813,30 +807,12 @@ impl Preparer for KeyedPublicationPreparer {
         intent: &OperationIntent,
     ) -> crate::iceberg::Result<PreparedChange> {
         // Recompute closure on this attempt's actual refs base.
-        // A concurrent metadata-only marker write may increase its byte size
-        // without advancing main; the admitted source is not that base.
+        // Table properties may change without advancing main.
         use crate::document_storage::keyed::write::{
             aggregate_state_updates, publication_updates, publication_updates_from_snapshot,
         };
         let metadata = view.metadata();
-        let rebuilt_documents;
-        let documents = match &self.full_refresh_markers {
-            Some(KeyedFullRefreshMarkers::ClearObserved { owner, names }) => {
-                let mut documents = self.documents.clone();
-                // Recompute this category's removals from exactly this round.
-                documents
-                    .markers_remove
-                    .retain(|key| &key.owner != owner || !names.contains(&key.name));
-                documents.markers_remove.extend(
-                    crate::commit::mv_send::observed_marker_keys(metadata, owner)?
-                        .into_iter()
-                        .filter(|key| names.contains(&key.name)),
-                );
-                rebuilt_documents = documents;
-                &rebuilt_documents
-            }
-            _ => &self.documents,
-        };
+        let documents = &self.documents;
         let aggregate_state = matches!(
             intent.protocol(),
             CommitProtocol::MvRefresh {
@@ -879,30 +855,6 @@ impl Preparer for KeyedPublicationPreparer {
             requirements: vec![],
             updates: prepared.updates,
         })
-    }
-}
-
-struct FullRefreshDelete<'a> {
-    delete: crate::commit::filter_delete::FilterDeletePreparer,
-    markers: Option<&'a KeyedFullRefreshMarkers>,
-}
-
-#[async_trait]
-impl Preparer for FullRefreshDelete<'_> {
-    async fn prepare(
-        &self,
-        view: &StagedView<'_>,
-        intent: &OperationIntent,
-    ) -> crate::iceberg::Result<PreparedChange> {
-        if let Some(KeyedFullRefreshMarkers::Fenced { owner, keys }) = self.markers {
-            crate::commit::mv_send::require_full_refresh_marker_keys(
-                view.metadata(),
-                owner,
-                keys,
-                intent.protocol().operation(),
-            )?;
-        }
-        self.delete.prepare(view, intent).await
     }
 }
 
@@ -1286,7 +1238,6 @@ impl IcebergWriteSessionControl {
                 .map(|documents| KeyedPublicationPreparer {
                     documents,
                     full_refresh,
-                    full_refresh_markers: recipe.full_refresh_markers,
                 });
             let delete;
             let mut preparers: Vec<&dyn Preparer> = Vec::new();
@@ -1295,13 +1246,7 @@ impl IcebergWriteSessionControl {
                     preparers.push(keyed.as_ref().expect("frozen keyed publication"));
                 }
                 Some(LeadingStage::FullRefreshDelete) => {
-                    delete = FullRefreshDelete {
-                        delete:
-                            crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh(),
-                        markers: keyed
-                            .as_ref()
-                            .and_then(|keyed| keyed.full_refresh_markers.as_ref()),
-                    };
+                    delete = crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh();
                     preparers.push(&delete);
                 }
                 None => {}
@@ -2253,11 +2198,10 @@ mod keyed_preparation_tests {
     use crate::iceberg::spec::FormatVersion;
     use bytes::Bytes;
     use novarocks_connector_api::connector::{
-        ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue,
-        ConnectorSnapshotRecord, KeyedPublication,
+        ConnectorDocumentVersion, ConnectorSnapshotRecord, KeyedPublication,
     };
     use novarocks_connector_types::ConnectorDocumentFormat;
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::HashMap;
 
     fn document(name: &str, bytes: usize) -> ConnectorDocumentVersion {
         ConnectorDocumentVersion::try_new(
@@ -2279,7 +2223,6 @@ mod keyed_preparation_tests {
             }],
             roots: BTreeMap::from([("novarocks.test".into(), version.identity())]),
             versions: vec![version],
-            ..Default::default()
         }
     }
     fn intent(
@@ -2314,187 +2257,6 @@ mod keyed_preparation_tests {
             token: fixture.operation.token(),
         })
         .unwrap()
-    }
-
-    fn marker(owner: &str, name: &str, binding: &str) -> ConnectorMarkerKey {
-        ConnectorMarkerKey {
-            owner: owner.into(),
-            name: name.into(),
-            binding: binding.into(),
-        }
-    }
-
-    fn marker_properties(
-        keys: &[ConnectorMarkerKey],
-        content: &'static [u8],
-    ) -> HashMap<String, String> {
-        use crate::document_storage::keyed::{envelope::encode_marker, keys::marker_key};
-        keys.iter()
-            .map(|key| {
-                let value = ConnectorMarkerValue {
-                    format: ConnectorDocumentFormat::try_new(&key.owner, &key.name, 1).unwrap(),
-                    content: Bytes::from_static(content),
-                };
-                (marker_key(key), encode_marker(key, &value).unwrap())
-            })
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn full_refresh_checks_frozen_marker_keys_before_staging_data() {
-        use crate::commit::staging::StagingEngine;
-        use novarocks_failure_types::{FailureProjection, connector_reason};
-        let fixture = Fixture::new();
-        let owner = "novarocks.mv";
-        let pending = marker(owner, "pending", "old");
-        let release = marker(owner, "pending-released", "old");
-        let fresh_pending = marker(owner, "pending", "new");
-        let foreign = marker("novarocks.other", "pending", "own");
-        let keys = BTreeSet::from([pending.clone(), release.clone()]);
-        let policy = KeyedFullRefreshMarkers::Fenced {
-            owner: owner.into(),
-            keys,
-        };
-        let round = |keys: &[ConnectorMarkerKey]| {
-            fixture
-                .metadata(FormatVersion::V2)
-                .into_builder(None)
-                .set_properties(marker_properties(keys, b"opaque round value"))
-                .unwrap()
-                .build()
-                .unwrap()
-                .metadata
-        };
-        let unchanged = round(&[pending.clone(), release.clone(), foreign.clone()]);
-        crate::commit::mv_send::require_full_refresh_marker_keys(
-            &unchanged,
-            owner,
-            &BTreeSet::from([pending.clone(), release.clone()]),
-            crate::commit::model::CommitOperation::RefreshMaterializedView,
-        )
-        .unwrap();
-
-        let advanced = round(&[pending, release, foreign, fresh_pending]);
-        let documents = publication(document("binding", 1));
-        let intent = intent(&fixture, &advanced, &documents);
-        // The first preparer is the same one used by managed FullRefresh.
-        let prep = FullRefreshDelete {
-            delete: crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh(),
-            markers: Some(&policy),
-        };
-        let attempt = fixture.operation.begin_attempt().unwrap();
-        let mut engine = StagingEngine::begin(
-            StagingBase::Existing {
-                metadata: advanced,
-                metadata_location: "file://advanced.metadata.json".into(),
-            },
-            &intent,
-            &attempt,
-        )
-        .unwrap();
-        let error = engine.stage(&prep).await.unwrap_err();
-        let conflict = attempt::before_send_failure(&error);
-        assert_eq!(conflict.kind(), ConnectorMutationFailureKind::Conflict);
-        assert!(fixture.operation.artifacts().unwrap().is_empty());
-        let conflict = crate::commit::mv_send::require_full_refresh_marker_keys(
-            engine.metadata(),
-            owner,
-            &BTreeSet::new(),
-            crate::commit::model::CommitOperation::RefreshMaterializedView,
-        )
-        .unwrap_err();
-        assert_eq!(
-            attempt::before_send_failure(&conflict)
-                .failure_fact()
-                .reason(),
-            connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT
-        );
-    }
-
-    #[tokio::test]
-    async fn full_rebuild_clears_round_obligations_and_keeps_its_keyed_record() {
-        use crate::commit::staging::StagingEngine;
-        use crate::document_storage::keyed::{keys::marker_key, view::parse_snapshot_records};
-        let fixture = Fixture::new();
-        let owner = "novarocks.mv";
-        let old = marker(owner, "pending", "gone");
-        let pending = marker(owner, "pending", "new");
-        let invalid = marker(owner, "invalid", "old");
-        let release = marker(owner, "pending-released", "old");
-        let foreign = marker("novarocks.other", "pending", "own");
-        let retained = marker(owner, "needs-rebuild", "keep");
-        let base = fixture
-            .metadata(FormatVersion::V2)
-            .into_builder(None)
-            .set_properties(marker_properties(
-                &[
-                    pending.clone(),
-                    invalid.clone(),
-                    release.clone(),
-                    foreign.clone(),
-                    retained.clone(),
-                ],
-                b"opaque round value",
-            ))
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-        let mut documents = publication(document("binding", 1));
-        let recovery = ConnectorSnapshotRecord {
-            owner: owner.into(),
-            name: "recovery".into(),
-            binding: None,
-            payload: Bytes::from_static(b"original recovery evidence"),
-        };
-        documents.records.push(recovery.clone());
-        documents.markers_remove.insert(old);
-        let intent = intent(&fixture, &base, &documents);
-        let attempt = fixture.operation.begin_attempt().unwrap();
-        let mut engine = StagingEngine::begin(
-            StagingBase::Existing {
-                metadata: base,
-                metadata_location: "file://advanced.metadata.json".into(),
-            },
-            &intent,
-            &attempt,
-        )
-        .unwrap();
-        engine
-            .stage(&crate::commit::fast_append::FastAppendPreparer)
-            .await
-            .unwrap();
-        engine
-            .stage(&KeyedPublicationPreparer {
-                documents,
-                full_refresh: true,
-                full_refresh_markers: Some(KeyedFullRefreshMarkers::ClearObserved {
-                    owner: owner.into(),
-                    names: ["invalid", "pending", "pending-released"]
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
-                }),
-            })
-            .await
-            .unwrap();
-        let metadata = engine.metadata();
-        let records = parse_snapshot_records(
-            &metadata
-                .current_snapshot()
-                .unwrap()
-                .summary()
-                .additional_properties,
-            true,
-        )
-        .unwrap();
-        assert!(records.contains(&recovery));
-        for removed in [pending, invalid, release] {
-            assert!(!metadata.properties().contains_key(&marker_key(&removed)));
-        }
-        for retained in [foreign, retained] {
-            assert!(metadata.properties().contains_key(&marker_key(&retained)));
-        }
     }
 
     #[tokio::test]
@@ -2547,7 +2309,6 @@ mod keyed_preparation_tests {
             .stage(&KeyedPublicationPreparer {
                 documents,
                 full_refresh: false,
-                full_refresh_markers: None,
             })
             .await
             .expect("large existing private properties do not prevent keyed preparation");
@@ -2586,7 +2347,6 @@ mod keyed_preparation_tests {
             .stage(&KeyedPublicationPreparer {
                 documents: documents.clone(),
                 full_refresh: false,
-                full_refresh_markers: None,
             })
             .await
             .unwrap();

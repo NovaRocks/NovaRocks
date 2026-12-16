@@ -339,7 +339,6 @@ pub enum TrinoStatementPreparation {
     RenameMaterializedView(ast::TrinoRenameMaterializedView),
     CommentMaterializedView(ast::TrinoComment),
     RefreshMaterializedView(ast::TrinoRefreshMaterializedView),
-    MaterializedViewExecute(ast::TrinoMaterializedViewExecute),
     ExplainRefreshMaterializedView(ast::TrinoRefreshMaterializedView, Span),
     ExplainDelete(ast::TrinoDelete),
     SetMaterializedViewProperties {
@@ -400,7 +399,6 @@ pub fn admit_persisted_definition_semantics(
             (Some(&statement.query), statement.span)
         }
         Preparation::RefreshMaterializedView(node) => (None, node.span),
-        Preparation::MaterializedViewExecute(node) => (None, node.span),
         Preparation::ExplainRefreshMaterializedView(_, span) => (None, *span),
         Preparation::SetMaterializedViewProperties {
             properties, span, ..
@@ -659,9 +657,8 @@ fn select_trino_statement_owner(
             }
             Prepare(Preparation::RenameMaterializedView(node))
         }
-        Statement::MaterializedViewExecute(node) => {
-            super::table_procedure::validate_materialized_view_execute_shape(source, &node)?;
-            Prepare(Preparation::MaterializedViewExecute(node))
+        Statement::MaterializedViewExecute(_) => {
+            return unsupported("ALTER MATERIALIZED VIEW EXECUTE");
         }
         Statement::ShowCreate(node) => match node.kind {
             ast::ShowCreateKind::Table => catalog(CatalogSqlCommand::ShowCreateTable {
@@ -1294,10 +1291,14 @@ mod tests {
             let error = admit(&sql).unwrap_err();
             assert_eq!(error.user_error().unwrap().code(), ErrorCodeId::new(code));
         }
-        assert!(matches!(
-            admit("ALTER MATERIALIZED VIEW mv EXECUTE rebuild").unwrap(),
-            TrinoStatementAction::Prepare(TrinoStatementPreparation::MaterializedViewExecute(_))
-        ));
+        for procedure in ["rebuild", "rebuild(1)", "rebuild WHERE x > 1", "optimize"] {
+            let error =
+                admit(&format!("ALTER MATERIALIZED VIEW mv EXECUTE {procedure}")).unwrap_err();
+            assert_eq!(
+                error.user_error().unwrap().code(),
+                ErrorCodeId::new("sql.admit.unsupported_statement")
+            );
+        }
         assert!(matches!(
             admit("ALTER MATERIALIZED VIEW mv SET PROPERTIES primary_key = ARRAY['v']").unwrap(),
             TrinoStatementAction::Prepare(

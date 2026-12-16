@@ -188,7 +188,7 @@ pub(super) fn verify(
             && strict_replay_marker_field(&original_plan, "partition_bytes")
                 .is_some_and(|bytes| bytes != "None")
     );
-    let prefix = actual_prefix(&before_b_log, &after_b_log, s8_id, t5, t6)?;
+
     let b_trace = b.trace(b_offset)?;
     let applied_state = load_metadata(context, rest, "ns", &state)?;
     let t7 = window_snapshot(&applied_state)?;
@@ -197,7 +197,8 @@ pub(super) fn verify(
     ensure!(
         applied_state["table-uuid"] == leading_state["table-uuid"]
             && snapshot_parent(&applied_state, t7)? == t6
-            && snapshot_parent(&applied_result, s9)? == s8_id
+            && verify_result_topology(&applied_result, s8_id, s9, ResultPublicationShape::Full)?
+                .is_some()
     );
     ensure!(state_window(&applied_state, t7, source_uuid)? == (Some(w9), w10));
     ensure!(
@@ -310,7 +311,7 @@ pub(super) fn verify(
         &json!({
             "scope": proof, "a_plan": a_plan, "b_plan": b_plan, "crossing_plan": crossing_plan,
             "a": a.trace(a_offset)?, "b": b_trace, "crossing": crossing_trace, "late_a": late.trace(),
-            "actual_plan": original_plan, "prefix": prefix, "actual_crossing": actual_crossing,
+            "actual_plan": original_plan,  "actual_crossing": actual_crossing,
             "p8_source": w8, "source_paths": source_paths,
         "visible_bag": [["east", STORE, COLD_ROWS + 1, cold_total + 7]],
             "terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
@@ -414,29 +415,6 @@ fn actual_plan(before: &str, after: &str, name: &str, result: i64, state: i64) -
         "the refresh planned {name} more than once on the same exact basis"
     );
     Ok(observed.to_owned())
-}
-
-fn actual_prefix(before: &str, after: &str, result: i64, from: i64, to: i64) -> Result<String> {
-    let delta = after
-        .strip_prefix(before)
-        .context("the peer FE log changed during verification")?;
-    let (result, from, to) = (result.to_string(), from.to_string(), to.to_string());
-    let mut receipts = delta.lines().filter(|line| {
-        line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
-            && strict_replay_marker_field(line, "result_snapshot") == Some(result.as_str())
-            && strict_replay_marker_field(line, "state_from") == Some(from.as_str())
-            && strict_replay_marker_field(line, "state_to") == Some(to.as_str())
-    });
-    let receipt = receipts
-        .next()
-        .context("the actual leading-state prefix was not verified")?;
-    ensure!(
-        receipts.next().is_none()
-            && strict_replay_marker_field(receipt, "requested") == Some("1")
-            && strict_replay_marker_field(receipt, "matched") == Some("1")
-            && strict_replay_marker_field(receipt, "insufficient_keys") == Some("0")
-    );
-    Ok(receipt.to_owned())
 }
 
 #[cfg(unix)]

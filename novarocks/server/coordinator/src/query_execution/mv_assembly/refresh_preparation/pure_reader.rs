@@ -23,7 +23,6 @@ use super::io_gate::MvRefreshPreparationIo;
 use super::*;
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::mv::domain::application::{MvApplicationError, MvRepartitionFields};
-use crate::mv::domain::refresh::pending_fence::PendingFence;
 use crate::mv::domain::refresh::planning::RefreshBaseRelationOccurrence;
 use crate::mv::domain::refresh::strategy::{
     RefreshStrategy, RefreshStrategyDecision, RefreshStrategyFacts,
@@ -62,7 +61,6 @@ pub(crate) struct MvRefreshPrepared {
 }
 #[derive(Default)]
 struct CapturedPreparation {
-    refresh_start_ms: Option<u64>,
     target: Option<MvTargetBinding>,
     rewrite: Option<Arc<IcebergMvRewriteContext>>,
     strategy: Option<RefreshStrategyDecision>,
@@ -106,7 +104,6 @@ async fn prepare_refresh_inner(
             input.session_properties.as_deref(),
             connector_context,
         ).await?;
-    captured.refresh_start_ms = Some(refresh.refresh_start_ms);
     let mut plan = refresh.plan;
     captured.target = Some(refresh.storage_target.clone());
     let retained_repartition_target = if repartition_fields.is_some() {
@@ -173,14 +170,15 @@ async fn prepare_refresh_inner(
     let private_aggregate = refresh.aggregate_state.is_some();
     let mut base_table_object_ids = BTreeMap::new();
     for base in &plan.contract.base_refs {
-        // A private continuation already holds each original source object.
-        // It can publish from T without preparing a base-table scan.
-        let object = if private_aggregate {
-            io.captured_sources().require(&base.table)?.object.clone()
-        } else {
-            let observed = io.schema(source, &base.table, connector_context).await?;
-            observed.table_object_id().clone()
-        };
+        // Fresh refreshes and private continuations can finish without a
+        // source scan. Both already captured the original source identity.
+        let object =
+            if private_aggregate || plan.contract.decision == ExecutableRefreshDecision::NoChange {
+                io.captured_sources().require(&base.table)?.object.clone()
+            } else {
+                let observed = io.schema(source, &base.table, connector_context).await?;
+                observed.table_object_id().clone()
+            };
         base_table_object_ids.insert(base.occurrence_id, object);
     }
     let expected_target_snapshot_id = match &plan.contract.state_baseline {
@@ -209,7 +207,7 @@ async fn prepare_refresh_inner(
                 )));
             }
             if private.write != AggregateStateWrite::Complete
-                || private.effects.publication != AggregateResultPublication::Replace
+                || private.publication != AggregateResultPublication::Replace
             {
                 return Err(PreparationError(super::io_gate::contract_error(
                     "Aggregate MV repartition requires a complete result replacement",
@@ -227,12 +225,11 @@ async fn prepare_refresh_inner(
             "{}", novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED,
         );
 
-        match private.effects.publication {
+        match private.publication {
             AggregateResultPublication::NoChange => PreparedMvRefreshWork::NoChange,
             AggregateResultPublication::AdvanceProgress { state_snapshot } => {
                 let (write, admitted) = prepare_aggregate_metadata_publication(
                     io,
-                    source,
                     &private,
                     &plan.contract,
                     &request.attempt,
@@ -319,11 +316,7 @@ async fn prepare_refresh_inner(
                 &mut captured,
                 input,
                 &plan.contract,
-                IncrementalRefreshGeneration {
-                    installed: projection,
-                    original_current: &refresh.original_current,
-                    replay: refresh.replay.as_ref(),
-                },
+                projection,
                 &refresh.canonical_query,
                 &request.attempt,
                 refresh.can_incrementally_refresh,
@@ -381,33 +374,6 @@ async fn prepare_refresh_inner(
         | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
     {
         admitted.bind_refresh_record_inputs(refresh.refresh_start_ms, refresh.view_sources)?;
-    }
-    if let PreparedMvRefreshWork::DataProducing { write, admitted } = &mut work
-        && write.publication_intent().technique() == MvRefreshPublicationTechnique::Full
-        && !refresh.original_current.interpretation.is_aggregate()
-    {
-        use novarocks_mv::persistence::{
-            codec::RecoveryRecord,
-            resolution::{FrozenMvMarkerKeys, rebuild_mv_marker_policy},
-        };
-        let (policy, recovery) = match refresh.explicit_recovery {
-            Some(recovered_from) => (
-                rebuild_mv_marker_policy(),
-                Some(RecoveryRecord {
-                    recovered_from,
-                    operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-                        request.attempt.publication_id.to_bytes(),
-                    ),
-                    recovered_at_ms: crate::mv::domain::staged_create::now_unix_millis()?,
-                }),
-            ),
-            None => (
-                FrozenMvMarkerKeys::capture(&refresh.original_current.view)
-                    .into_full_refresh_policy(),
-                None,
-            ),
-        };
-        admitted.bind_full_refresh_markers(policy, recovery)?;
     }
     Ok(MvRefreshPrepared {
         prepared: PreparedMvRefresh {
@@ -952,10 +918,8 @@ async fn prepare_coordinator_first_refresh_write(
     };
     let mut admitted_publication = io
         .admit(
-            source,
             &planning_pin,
             projection,
-            None,
             attempt.publication_id,
             &connector_context,
         )
@@ -965,7 +929,6 @@ async fn prepare_coordinator_first_refresh_write(
             &rebuild.candidate.public_view,
             rebuild.candidate.versions.clone(),
             rebuild.candidate.interpretation.clone(),
-            rebuild.markers_remove.clone(),
         )?;
     }
     if let Some(transition) = repartition_transition {
@@ -1083,7 +1046,6 @@ async fn prepare_coordinator_first_refresh_write(
             crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
                 io,
                 RefreshRewriteInputs {
-                    recovery_publication: None,
                     connector_control: source.connector_control(),
                     storage_observation: source.storage_observation(),
                     connector_context: &connector_context,
@@ -1369,35 +1331,39 @@ pub(crate) async fn prepare_aggregate_result(
     context: &ConnectorRequestContext,
 ) -> Result<PreparedMvRefreshWork, PreparationError> {
     use crate::query_execution::mv_assembly::{
-        aggregate_prefix::AggregatePrefixBasis,
         aggregate_state_write::{
             capture_private_aggregate_state_input, prepare_aggregate_delta_write,
             prepare_aggregate_full_write,
         },
         refresh_handoff::AggregateDeltaKind,
     };
-    use novarocks_mv::aggregate_refresh::{
-        AggregateResultPublication, AggregateStateWindow, AggregateStateWrite,
-    };
+    use novarocks_mv::aggregate_refresh::{AggregateResultPublication, AggregateStateWrite};
     let private = &prepared.plan;
     if prepared.repartition.is_some() && committed_state.is_none() {
         return Err(PreparationError(super::io_gate::contract_error(
             "Aggregate MV repartition has no committed exact state snapshot",
         )));
     }
-    let continuation = if committed_state.is_none() && private.write != AggregateStateWrite::None {
-        private
+    let continuation = match (private.write, committed_state) {
+        (AggregateStateWrite::Complete, None) => {
+            return Err(PreparationError::user(
+                "Aggregate state recomputation requires a committed snapshot",
+            ));
+        }
+        (AggregateStateWrite::None, Some(_)) => {
+            return Err(PreparationError::user(
+                "Read-only aggregate state has no commit",
+            ));
+        }
+        (AggregateStateWrite::Incremental, None) => private
             .baseline
             .effects(AggregateStateWrite::None, false, false)
-            .map_err(|error| PreparationError::user(error.to_string()))?
-    } else {
-        private.effects
+            .map_err(|error| PreparationError::user(error.to_string()))?,
+        _ => private.publication,
     };
-    if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation.publication
-    {
+    if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation {
         let (write, admitted) = prepare_aggregate_metadata_publication(
             io,
-            source,
             private,
             &prepared.result_contract,
             attempt,
@@ -1409,20 +1375,8 @@ pub(crate) async fn prepare_aggregate_result(
         .await?;
         return Ok(PreparedMvRefreshWork::MetadataOnly { write, admitted });
     }
-    let from = match continuation.publication {
-        AggregateResultPublication::ApplyChanges {
-            from_state_snapshot,
-        } => Some(from_state_snapshot),
-        AggregateResultPublication::Replace => None,
-        _ => {
-            return Err(PreparationError::user(
-                "Aggregate state continuation requires exact result publication",
-            ));
-        }
-    };
-    let state_snapshot = committed_state
-        .or(private.baseline.head)
-        .ok_or("Aggregate result replacement has no exact state snapshot")?;
+    let (from, state_snapshot) =
+        result_read_window(continuation, private.baseline.head, committed_state)?;
     let state = private
         .state_target
         .as_ref()
@@ -1434,7 +1388,6 @@ pub(crate) async fn prepare_aggregate_result(
         .ok_or("Aggregate result replacement has no SQL state layout")?;
     let (intent, admitted) = prepare_aggregate_result_admission(
         io,
-        source,
         private,
         &prepared.result_contract,
         attempt,
@@ -1463,14 +1416,6 @@ pub(crate) async fn prepare_aggregate_result(
     };
     let query = private.candidate.canonical_query();
     let write = if let Some(from) = from {
-        let prefix = AggregatePrefixBasis::for_state_continuation(
-            prepared,
-            AggregateStateWindow {
-                from,
-                to: state_snapshot,
-            },
-            &intent,
-        )?;
         let artifact =
             prepare_private_aggregate_result_window(query, &table, from, state_snapshot, layout)?;
         prepare_aggregate_delta_write(
@@ -1481,7 +1426,6 @@ pub(crate) async fn prepare_aggregate_result(
             AggregateDeltaKind::Result {
                 stored: Box::new(private.result.clone()),
                 schema: private.result_schema.clone(),
-                prefix,
             },
             &table.namespace,
         )?
@@ -1503,7 +1447,6 @@ pub(crate) async fn prepare_aggregate_result(
 
 async fn prepare_aggregate_metadata_publication(
     io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
     private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
@@ -1514,7 +1457,6 @@ async fn prepare_aggregate_metadata_publication(
 ) -> Result<(PreparedMvMetadataOnlyWrite, AdmittedMvDataPublication), PreparationError> {
     let (intent, admitted) = prepare_aggregate_result_admission(
         io,
-        source,
         private,
         contract,
         attempt,
@@ -1536,7 +1478,6 @@ async fn prepare_aggregate_metadata_publication(
 
 async fn prepare_aggregate_result_admission(
     io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
     private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
@@ -1550,10 +1491,8 @@ async fn prepare_aggregate_result_admission(
     use crate::query_execution::mv_assembly::aggregate_state_write::aggregate_publication_bases;
     let mut admission = io
         .admit(
-            source,
             private.result_target.planning_pin(),
             &private.result,
-            None,
             attempt.publication_id,
             context,
         )
@@ -1583,14 +1522,11 @@ async fn prepare_aggregate_result_admission(
     )?
     .with_expected_root(admission.root_binding());
     intent = admission.bind_publication_target(intent)?;
-    if private.candidate.observed.document != *private.result.facts.binding()
-        || !private.definition_markers_remove.is_empty()
-    {
+    if private.candidate.observed.document != *private.result.facts.binding() {
         admission.replace_refresh_layout(
             &private.candidate.public_view,
             private.candidate.versions.clone(),
             private.candidate.interpretation.clone(),
-            private.definition_markers_remove.clone(),
         )?;
     }
     if let Some(transition) = repartition {
@@ -1647,10 +1583,8 @@ async fn prepare_metadata_only_publication(
     let storage = target_binding.identity();
     let admitted = io
         .admit(
-            source,
             target_binding.planning_pin(),
             projection,
-            None,
             attempt.publication_id,
             connector_context,
         )
@@ -1880,7 +1814,6 @@ pub(crate) async fn choose_content_strategy(
     let facts = RefreshStrategyFacts {
         windows: &window_refs,
         force_full: false,
-        pending_verification: false,
         can_incrementally_refresh,
         append_admitted: !is_join
             || crate::mv::domain::iceberg_join_branch::is_append_only_join_delta_eligible(
@@ -1952,16 +1885,14 @@ async fn estimate_content_admission(
     windows: &[ConnectorChangeWindowFacts],
     is_join: bool,
     budget: u64,
-) -> Result<
-    Result<novarocks_mv::persistence::codec::PendingVerificationRequirement, String>,
-    PreparationError,
-> {
+) -> Result<Result<crate::mv::domain::refresh::strategy::ContentEstimate, String>, PreparationError>
+{
     use crate::query_execution::mv_assembly::content_estimate::{
         ContentEstimateColumn, ContentJoinAmplification, ContentSourceStatistics,
         estimate_content_apply, has_average_size, needs_average_size,
     };
     use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
-    use novarocks_mv::persistence::codec::{MappingPushdownClass, PendingVerificationRequirement};
+    use novarocks_mv::persistence::codec::MappingPushdownClass;
 
     let fields = rewrite.content_target_fields(target.metadata())?;
     let declarations = fields
@@ -2099,28 +2030,12 @@ async fn estimate_content_admission(
             Ok(estimate) => estimate,
             Err(cause) => return Ok(Err(cause.to_string())),
         };
-    if i64::try_from(budget).is_err() {
-        return Ok(Err(format!(
-            "MV deployment memory budget {budget} bytes exceeds the option range"
-        )));
-    }
-    if estimate.estimate_bytes > u128::from(budget) {
-        return Ok(Err(format!(
-            "MV content location estimate {} bytes exceeds its deployment budget {budget} bytes",
-            estimate.estimate_bytes,
-        )));
-    }
     Ok(
-        PendingVerificationRequirement::content_locate(estimate.estimate_bytes as u64, budget)
-            .map_err(|cause| cause.to_string()),
+        crate::mv::domain::refresh::strategy::ContentEstimate::admit(
+            estimate.estimate_bytes,
+            budget,
+        ),
     )
-}
-
-struct IncrementalRefreshGeneration<'a> {
-    installed: &'a StoredKeyedMvProjection,
-    original_current:
-        &'a novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    replay: Option<&'a Arc<PendingFence>>,
 }
 
 async fn prepare_coordinator_incremental_write(
@@ -2128,17 +2043,12 @@ async fn prepare_coordinator_incremental_write(
     captured: &mut CapturedPreparation,
     input: &MvRefreshPreparationInput,
     contract: &RefreshPlanContract,
-    generation: IncrementalRefreshGeneration<'_>,
+    installed: &StoredKeyedMvProjection,
     canonical_query: &novarocks_sql_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
     observed_binding: ConnectorProviderBindingKey,
 ) -> Result<PreparedIncrementalRefreshWork, PreparationError> {
-    let IncrementalRefreshGeneration {
-        installed,
-        original_current,
-        replay,
-    } = generation;
     let source = &input.source;
     let current_catalog = input.current_catalog.as_deref();
     let current_database = input.current_database.as_str();
@@ -2155,29 +2065,7 @@ async fn prepare_coordinator_incremental_write(
         namespace: contract.target.database.clone(),
         table: contract.target.name.clone(),
     };
-    let (projection, recovery_management) = if let Some(fence) = replay {
-        let installed_source = installed.facts.source_revision();
-        if installed_source.target != original_current.view.table
-            || installed_source.target_object_id != original_current.view.object_id
-            || installed.facts.versions() != &original_current.versions
-            || installed
-                .facts
-                .publication()
-                .is_some_and(|record| &record.publication_id != fence.publication())
-        {
-            return Err("MV strict recovery lost the installed management binding".into());
-        }
-        fence.verify(original_current)?;
-        (
-            StoredKeyedMvProjection {
-                mv_id: installed.mv_id,
-                facts: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(original_current.clone())?,
-            },
-            Some(installed.clone()),
-        )
-    } else {
-        (installed.clone(), None)
-    };
+    let projection = installed.clone();
 
     let interpretation = projection.facts.interpretation();
     let is_join = definition_has_join(canonical_query);
@@ -2289,12 +2177,11 @@ async fn prepare_coordinator_incremental_write(
         &connector_context,
     )
     .await?;
-    let mut rewrite =
+    let rewrite =
         crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
             io,
             RefreshRewriteInputs {
                 rebuild_layout: None,
-                recovery_publication: replay.and_then(|fence| fence.recovery_publication()),
                 connector_control: source.connector_control(),
                 storage_observation: source.storage_observation(),
                 connector_context: &connector_context,
@@ -2313,28 +2200,17 @@ async fn prepare_coordinator_incremental_write(
         .await?;
 
     if !is_aggregate {
-        let (decision, replacement) = if let Some(fence) = replay {
-            (
-                RefreshStrategyDecision {
-                    strategy: RefreshStrategy::ContentLocate(fence.requirement()),
-                    content_rejection: None,
-                    costs: Vec::new(),
-                },
-                None,
-            )
-        } else {
-            choose_content_strategy(
-                io,
-                source,
-                &rewrite,
-                &target_binding,
-                &connector_context,
-                nonaggregate_admission.0,
-                nonaggregate_admission.1,
-                nonaggregate_admission.2,
-            )
-            .await?
-        };
+        let (decision, replacement) = choose_content_strategy(
+            io,
+            source,
+            &rewrite,
+            &target_binding,
+            &connector_context,
+            nonaggregate_admission.0,
+            nonaggregate_admission.1,
+            nonaggregate_admission.2,
+        )
+        .await?;
         let strategy = decision.strategy.clone();
         captured.strategy = Some(decision);
         if strategy == RefreshStrategy::MetadataOnly {
@@ -2404,7 +2280,7 @@ async fn prepare_coordinator_incremental_write(
             if let Some((removal, overlays)) = removal {
                 admitted.bind_partition_replace(removal)?;
                 return Ok(PreparedIncrementalRefreshWork::PartitionReplace {
-                    write: rebuild.into_full_overwrite(),
+                    write: rebuild.into_partition_replace(),
                     admitted,
                     overlays,
                 });
@@ -2414,134 +2290,12 @@ async fn prepare_coordinator_incremental_write(
                 admitted,
             ));
         }
-        let mut pending_fence = None;
         let mode = match strategy {
             RefreshStrategy::AppendOnly => MvIncrementalWriteMode::FastAppend,
-            RefreshStrategy::ContentLocate(_) if replay.is_some() => {
-                let fence = replay
-                    .expect("strict recovery reuses the original fence")
-                    .clone();
-                fence.verify(original_current)?;
-                io.retain_pending_fence(
-                    Arc::clone(&fence),
-                    target_binding.planning_pin().clone(),
-                    Arc::new(rewrite.mv_definition.facts.clone()),
-                )?;
-                pending_fence = Some(fence);
-                MvIncrementalWriteMode::RowDelta
-            }
-            RefreshStrategy::ContentLocate(requirement) => {
-                let fence = Arc::new(PendingFence::freeze(
-                    original_current,
-                    &rewrite,
-                    attempt,
-                    requirement,
-                    captured
-                        .refresh_start_ms
-                        .ok_or("Pending has no original refresh start")?,
-                )?);
-                let planning = target_binding.planning_pin();
-                io.retain_pending_fence(
-                    Arc::clone(&fence),
-                    planning.clone(),
-                    Arc::new(rewrite.mv_definition.facts.clone()),
-                )?;
-                let documents = planning.derive_document_storage_lease()?;
-                let observed = io
-                    .observe_current(
-                        &documents,
-                        crate::mv::domain::staged_create::keyed_request(
-                            &documents,
-                            original_current.view.table.clone(),
-                            original_current.view.object_id.clone(),
-                            connector_context.clone(),
-                        ),
-                        target_binding.public_view().ok_or_else(|| {
-                            PreparationError::user("MV lost its original public view")
-                        })?,
-                    )
-                    .await?;
-                if observed.view != original_current.view {
-                    return Err("MV Current changed before its Pending fence".into());
-                }
-                io.write_binding_marker(
-                    source,
-                    planning,
-                    target_binding.require_public_view()?,
-                    observed,
-                    &rewrite.mv_definition.facts,
-                    fence.marker(),
-                    connector_context.clone(),
-                )
-                .await?;
-                pending_fence = Some(fence);
-                MvIncrementalWriteMode::RowDelta
-            }
+            RefreshStrategy::ContentLocate(_) => MvIncrementalWriteMode::RowDelta,
             _ => unreachable!(
                 "non-writing refresh strategies returned before change-stream preparation"
             ),
-        };
-        let (target_binding, pending) = if let Some(fence) = pending_fence {
-            // Pending changes the catalog pointer even though main still names the
-            // same snapshot. Verify the fence and freeze the position-delete
-            // layout from the same observation.
-            let planning = target_binding.planning_pin();
-            let identity = target_binding.identity();
-            let current = io
-                .source_table_metadata(
-                    planning,
-                    connector_context.clone(),
-                    &identity.namespace,
-                    &identity.table,
-                )
-                .await?;
-            let public = target_binding
-                .public_view()
-                .ok_or_else(|| PreparationError::user("MV lost its original public view"))?;
-            let observed = crate::mv::domain::lake_rebuild::current_for_observed_storage(
-                planning,
-                &current,
-                public,
-                connector_context.clone(),
-            )
-            .map_err(super::io_gate::document_error)?;
-            fence.verify(&observed)?;
-            let schema = crate::mv::domain::storage_observation::observe_schema_validation(
-                source.storage_observation(),
-                planning,
-                &current,
-                connector_context.clone(),
-            )?;
-            if schema.exact_schema().metadata_version != observed.view.metadata_version {
-                return Err("MV Current changed after its Pending fence was verified".into());
-            }
-            let projection = StoredKeyedMvProjection {
-                mv_id: rewrite.mv_definition.mv_id,
-                facts: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(observed)?,
-            };
-            let bindings = validate_projection_target(&projection, &schema)?;
-            if projection.facts.versions() != rewrite.mv_definition.facts.versions()
-                || projection.facts.publication() != rewrite.mv_definition.facts.publication()
-                || bindings != rewrite.runtime_bindings
-            {
-                return Err(
-                    "MV Pending fence changed the exact logical or storage bindings".into(),
-                );
-            }
-            Arc::get_mut(&mut rewrite)
-                .expect("the refresh has not shared its frozen rewrite")
-                .mv_definition = Arc::new(projection);
-            let current = crate::mv::domain::refresh::target_binding::complete_target_binding(
-                source.storage_observation(),
-                planning.clone(),
-                current,
-                &connector_context,
-            )?
-            .with_public_view(public.clone());
-            captured.target = Some(current.clone());
-            (current, Some(fence))
-        } else {
-            (target_binding, None)
         };
         captured.rewrite = Some(Arc::clone(&rewrite));
         return prepare_canonical_incremental_write(
@@ -2549,13 +2303,6 @@ async fn prepare_coordinator_incremental_write(
             source,
             &rewrite,
             &target_binding,
-            recovery_management.as_ref().map(|ready| {
-                // Management still owns its installed dependencies. The
-                // Provider write is fenced against the proved Current.
-                ready
-                    .facts
-                    .management_dependencies(target_binding.planning_pin().control_runtime_id())
-            }),
             target,
             contract,
             attempt,
@@ -2563,7 +2310,6 @@ async fn prepare_coordinator_incremental_write(
             *target_snapshot_id,
             observed_binding,
             connector_context,
-            pending,
             mode,
             MvIncrementalRewriteEvidence::None,
         )
@@ -2678,10 +2424,8 @@ async fn prepare_coordinator_incremental_write(
         )?;
         let admitted_publication = io
             .admit(
-                source,
                 target_binding.planning_pin(),
                 rewrite.mv_definition.as_ref(),
-                None,
                 attempt.publication_id,
                 &connector_context,
             )
@@ -2858,7 +2602,6 @@ async fn prepare_coordinator_incremental_write(
         source,
         &rewrite,
         &target_binding,
-        None,
         target,
         contract,
         attempt,
@@ -2866,7 +2609,6 @@ async fn prepare_coordinator_incremental_write(
         *target_snapshot_id,
         observed_binding,
         connector_context,
-        None,
         mode,
         evidence,
     )
@@ -2882,7 +2624,6 @@ async fn prepare_canonical_incremental_write(
     source: &IcebergMvCorePorts,
     rewrite: &IcebergMvRewriteContext,
     target_binding: &MvTargetBinding,
-    recovery_management_dependencies: Option<novarocks_mv::management::ManagementDependencySet>,
     target: IcebergMvTarget,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
@@ -2890,7 +2631,6 @@ async fn prepare_canonical_incremental_write(
     target_snapshot_id: Option<i64>,
     observed_binding: ConnectorProviderBindingKey,
     connector_context: ConnectorRequestContext,
-    pending: Option<Arc<PendingFence>>,
     mode: MvIncrementalWriteMode,
     evidence: MvIncrementalRewriteEvidence,
 ) -> Result<PreparedIncrementalRefreshWork, PreparationError> {
@@ -2907,19 +2647,14 @@ async fn prepare_canonical_incremental_write(
         observed_binding,
         target_binding.handle().clone(),
     )?;
-    let mut admitted_publication = io
+    let admitted_publication = io
         .admit(
-            source,
             target_binding.planning_pin(),
             rewrite.mv_definition.as_ref(),
-            recovery_management_dependencies,
             attempt.publication_id,
             &connector_context,
         )
         .await?;
-    if let Some(pending) = pending {
-        admitted_publication.bind_content_pending(pending)?;
-    }
     let publication_intent = mv_refresh_publication_intent(
         io,
         source.connector_control(),
@@ -2968,8 +2703,58 @@ async fn prepare_canonical_incremental_write(
     .map_err(PreparationError::from)
 }
 
+fn result_read_window(
+    publication: novarocks_mv::aggregate_refresh::AggregateResultPublication,
+    head: Option<i64>,
+    committed: Option<i64>,
+) -> Result<(Option<i64>, i64), PreparationError> {
+    use novarocks_mv::aggregate_refresh::AggregateResultPublication::*;
+    match publication {
+        ApplyChanges {
+            from_state_snapshot,
+        } if Some(from_state_snapshot) == head => {
+            let to = committed
+                .filter(|to| Some(*to) != head)
+                .ok_or("Aggregate delta requires the confirmed next state snapshot")?;
+            Ok((head, to))
+        }
+        Replace => Ok((
+            None,
+            committed
+                .or(head)
+                .ok_or("Aggregate result replacement has no exact state snapshot")?,
+        )),
+        _ => Err(PreparationError::user(
+            "Aggregate state continuation requires exact result publication",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn result_read_uses_the_observed_head_only_for_an_aligned_delta() {
+        use novarocks_mv::aggregate_refresh::AggregateResultPublication::*;
+        let delta = ApplyChanges {
+            from_state_snapshot: 6,
+        };
+        assert_eq!(
+            result_read_window(delta, Some(6), Some(7)).unwrap(),
+            (Some(6), 7)
+        );
+        assert!(result_read_window(delta, Some(5), Some(7)).is_err());
+        assert!(result_read_window(delta, Some(6), None).is_err());
+        assert_eq!(
+            result_read_window(Replace, Some(6), Some(7)).unwrap(),
+            (None, 7)
+        );
+        assert_eq!(
+            result_read_window(Replace, Some(6), None).unwrap(),
+            (None, 6)
+        );
+        assert!(result_read_window(Replace, None, None).is_err());
+    }
+
     use super::*;
     use novarocks_connector_api::connector::{
         ConnectorManagedPartitionTransform, ConnectorOperationControl,

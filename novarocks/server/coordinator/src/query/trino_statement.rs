@@ -419,7 +419,7 @@ fn preparation_plan(
                 },
                 ..CommandPlan::write(AddEqualityDelete, true)
             },
-            Some(Procedure::Rebuild) | None => CommandPlan::management(Call, UndeterminedCall),
+            None => CommandPlan::management(Call, UndeterminedCall),
         },
         Prep::Analyze(_) => CommandPlan::write(Analyze, false),
         Prep::CreateBranch(_) => management(CreateBranch),
@@ -456,15 +456,6 @@ fn preparation_plan(
         Prep::DropMaterializedView(_) => management(DropMaterializedView),
         Prep::RenameMaterializedView(_) => management(RenameMaterializedView),
         Prep::CommentMaterializedView(_) => management(CommentMaterializedView),
-        Prep::MaterializedViewExecute(_) => CommandPlan {
-            admission: StatementAdmission {
-                kind: AlterMaterializedViewExecute,
-                shape: ResultSet,
-            },
-            work_class: WorkClass::Management,
-            window_class: ResultWindowClass::Internal,
-            waits_for_topology: false,
-        },
         Prep::RefreshMaterializedView(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: RefreshMaterializedView,
@@ -1044,21 +1035,6 @@ impl CoordinatorQuerySession {
                 return self
                     .execute_trino_explain_delete(source, node, CommandEntry { statement, input })
                     .await;
-            }
-            Prep::MaterializedViewExecute(node) => {
-                let control = novarocks_sql::compiler::SqlCompileControl::new(
-                    input.deadline,
-                    crate::query_execution::planning::sql_cancellation_observation(
-                        input.cancellation.clone(),
-                    ),
-                );
-                let action = self
-                    .service
-                    .command_executor
-                    .mv_call
-                    .prepare_trino_execute(&source, &node, &input.request, &input.command, &control)
-                    .map_err(product_command_service_error);
-                return self.run_trino_action(statement, action).await;
             }
             Prep::RefreshMaterializedView(node) | Prep::ExplainRefreshMaterializedView(node, _) => {
                 let action = self

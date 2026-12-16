@@ -241,18 +241,21 @@ impl MvCreateStepOriginal {
             .io
             .original_result_scope(&self.context)
             .map_err(original_error)?;
-        let gate = Arc::new(MvRefreshPreparationIo::new(
-            MvRefreshPreparationServices {
-                cpu: self.cpu.clone(),
-                scope: self.root.clone(),
-                window: self.window.clone(),
-                cancellation: cancellation.clone(),
-                runtime: runtime.clone(),
-                wake: self.wake.clone(),
-                requests: self.requests.clone(),
-            },
-            original,
-        ));
+        let gate = Arc::new(
+            MvRefreshPreparationIo::new(
+                MvRefreshPreparationServices {
+                    cpu: self.cpu.clone(),
+                    scope: self.root.clone(),
+                    window: self.window.clone(),
+                    cancellation: cancellation.clone(),
+                    runtime: runtime.clone(),
+                    wake: self.wake.clone(),
+                    requests: self.requests.clone(),
+                },
+                original,
+            )
+            .with_activity(self.input.activity.clone()),
+        );
         let planning = crate::connector::metadata_binding_typed(
             self.input.ports.connector_control(),
             self.target
@@ -385,7 +388,6 @@ impl MvCreateStepOriginal {
             let PreparedNamedCreate::Apply {
                 storage,
                 public,
-                names,
                 replacement,
             } = prepared
             else {
@@ -400,7 +402,6 @@ impl MvCreateStepOriginal {
             };
             let plan = storage.clone();
             let public = public.clone();
-            let public_name = names.clone();
             let replacement = replacement.clone();
             if self.target.catalog.as_deref() != Some(plan.target.catalog.as_str())
                 || self.target.database != plan.target.namespace
@@ -443,7 +444,7 @@ impl MvCreateStepOriginal {
             self.in_foreign = true;
             let constructed = CreateOriginal::new(CreateOriginalInput {
                 public: Some(public),
-                public_name: Some(public_name),
+                activity: self.input.activity.clone(),
                 replacement,
                 plan,
                 seed: seed.clone(),

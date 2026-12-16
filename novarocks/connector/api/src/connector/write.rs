@@ -157,6 +157,11 @@ impl ConnectorWriteBaseVersion {
         Ok(())
     }
 
+    /// Only the issuing provider interprets the bytes of its original base.
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     pub const fn digest(&self) -> [u8; 32] {
         self.digest
     }

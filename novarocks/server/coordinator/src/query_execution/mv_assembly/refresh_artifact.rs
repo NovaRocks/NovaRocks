@@ -41,6 +41,7 @@ use novarocks_mv::publication::MvRefreshPublicationIntent;
 pub(crate) enum MvStagedRefreshWriteMode {
     Append,
     FullOverwrite,
+    PartitionReplace,
 }
 
 /// Application facts retained for the typed join activation path. The SQL
@@ -50,8 +51,6 @@ pub(crate) struct MvFirstRefreshLogicalContext {
     pub(crate) mv_definition: novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
     pub(crate) rebuild_layout:
         Option<Arc<crate::mv::domain::rewrite::context::MvRewriteRebuildLayout>>,
-    pub(crate) recovery_publication:
-        Option<Arc<novarocks_mv::persistence::keyed_documents::MvStrictRecoveryPublication>>,
     pub(crate) base_refs: Vec<novarocks_catalog_types::naming::TableIdentity>,
     pub(crate) pin: Vec<MvRewriteSourceSnapshot>,
     pub(crate) previous: Vec<MvRewriteSourceSnapshot>,
@@ -254,6 +253,15 @@ impl PreparedMvFirstRefreshWrite {
 
     pub(crate) const fn expected_target_snapshot_id(&self) -> Option<i64> {
         self.request.expected_target_snapshot_id()
+    }
+
+    pub(crate) fn into_partition_replace(mut self) -> Self {
+        self.write_mode = MvStagedRefreshWriteMode::PartitionReplace;
+        self
+    }
+
+    pub(crate) fn replaces_partitions(&self) -> bool {
+        self.write_mode == MvStagedRefreshWriteMode::PartitionReplace
     }
 
     pub(crate) fn into_full_overwrite(mut self) -> Self {

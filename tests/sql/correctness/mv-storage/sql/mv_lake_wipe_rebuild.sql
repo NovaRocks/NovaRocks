@@ -94,7 +94,7 @@ print("MV_OLD_PUBLICATION_PRESERVED")
 
 -- query 11
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_not_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
 -- query 12

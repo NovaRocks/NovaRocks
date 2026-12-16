@@ -371,12 +371,15 @@ fn each_check_has_table_and_warehouse_document_prefixes() {
 #[test]
 fn manual_slot_and_marker_integrity() {
     let slot = r#"{"v":2,"owner":"novarocks.mv","name":"configuration","format":{"owner":"novarocks.mv","name":"definition","version":1},"writer":7,"content":"YWJj","digest":"cc51b62de09961dd9e155df07e266acbf053af1195934292386054f37fdfe689"}"#;
-    let marker = r#"{"v":2,"owner":"novarocks.mv","name":"pending","binding":"attempt-1","format":{"owner":"novarocks.mv","name":"definition","version":1},"content":"YWJj","digest":"52ba21e0ca6e5859ebcd762f8817d0ee782471aaff67999b086c5df63d9b0f39"}"#;
-    let mut p = json!({"novarocks.doc.v2.slot.novarocks.mv~configuration":slot,"novarocks.doc.v2.mark.novarocks.mv~pending~attempt-1":marker});
+    let marker = r#"{"v":2,"owner":"fixture","name":"event","binding":"sample","format":{"owner":"fixture","name":"event","version":1},"content":"YWJj","digest":"807e706b547af96248eb6f7cd8951fa120467bf6d0e58b591d97ec0c2cb1bda1"}"#;
+    let mut p = json!({"novarocks.doc.v2.slot.novarocks.mv~configuration":slot,"novarocks.doc.v2.mark.fixture~event~sample":marker});
     assert_eq!(
         wire::properties(&p).unwrap().slots["novarocks.mv~configuration"].writer,
         Some(7)
     );
+    let mut corrupted = p.clone();
+    corrupted["novarocks.doc.v2.mark.fixture~event~sample"] = json!(marker.replace("YWJj", "YWJk"));
+    assert!(wire::properties(&corrupted).is_err());
     p["novarocks.doc.v2.slot.novarocks.mv~configuration"] =
         json!(slot.replace("\"writer\":7", "\"writer\":8"));
     assert!(wire::properties(&p).is_err());
@@ -436,6 +439,14 @@ fn slot_must_carry_other_owners_and_write_its_snapshot_id() {
     assert!(verify_graph(&r, &e).is_err());
 }
 #[test]
+fn native_publication_record_set_is_scoped_to_the_result_owner() {
+    let mut summary = json!({"novarocks.doc.v2.record.another~audit": "2.-.YQ"});
+    assert!(wire::records(&summary).is_ok());
+    summary["novarocks.doc.v2.record.novarocks.mv~audit"] = json!("2.-.YQ");
+    assert!(wire::records(&summary).is_err());
+}
+
+#[test]
 fn zero_file_publication_is_append_and_metadata_only_cannot_add_dv() {
     let mut first = snapshot(1, None, "append", Some(frame(0x11)));
     first["summary"]["operation"] = json!("overwrite");
@@ -455,51 +466,6 @@ fn zero_file_publication_is_append_and_metadata_only_cannot_add_dv() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn invalid_definition_marker_requires_the_exact_unpublished_binding_scope() {
-    let mut r = response(Vec::new());
-    let fixture = fixture();
-    let marker = &fixture["invalid_definition_marker"];
-    r["metadata"]["properties"][marker["key"].as_str().unwrap()] = marker["envelope"].clone();
-    let valid =
-        parse_expectation("ns.mv,publications=0,markers=invalid-definition-binding").unwrap();
-    assert!(verify_graph(&r, &valid).is_ok());
-    for directive in [
-        "ns.mv,publications=0,markers=invalid-definition-publication",
-        "ns.mv,publications=0,markers=clear",
-    ] {
-        assert!(verify_graph(&r, &parse_expectation(directive).unwrap()).is_err());
-    }
-    r["metadata"]["properties"][marker["key"].as_str().unwrap()] = json!(
-        marker["envelope"]
-            .as_str()
-            .unwrap()
-            .replace("invalid-definition", "needs-rebuild")
-    );
-    assert!(verify_graph(&r, &valid).is_err());
-}
-
-#[test]
-fn retirement_wire_binds_the_exact_original_operation() {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let mut payload = vec![8, 1, 18, 16];
-    payload.extend_from_slice(&[3; 16]);
-    payload.extend_from_slice(&[26, 16]);
-    payload.extend_from_slice(&[4; 16]);
-    payload.extend_from_slice(&[32, 11, 40, 9, 48, 1]);
-    let frame = |payload: &[u8]| format!("2.-.{}", URL_SAFE_NO_PAD.encode(payload));
-    let first = wire::retirement(&frame(&payload)).unwrap();
-    assert_eq!(first.retired, [3; 16]);
-    assert_eq!(first.operation, [4; 16]);
-    payload[22] = 5;
-    let second = wire::retirement(&frame(&payload)).unwrap();
-    assert_eq!(second.retired, first.retired);
-    assert_ne!(second.operation, first.operation);
-    assert_ne!(second.revision, first.revision);
-    payload.pop();
-    assert!(wire::retirement(&frame(&payload)).is_err());
 }
 
 fn proto_varint(out: &mut Vec<u8>, mut value: usize) {

@@ -1683,7 +1683,6 @@ fn a_document_publication_prepares_exact_keyed_records_closure_and_session_marke
             binding: Some(binding.identity()),
             payload: Bytes::from_static(b"result"),
         }],
-        ..Default::default()
     };
     let prepared = crate::document_storage::keyed::write::publication_updates(
         &super::test_support::staged_table_metadata(),

@@ -106,8 +106,6 @@ pub(crate) struct MaterializedViewFacts {
 pub(crate) struct MaterializedViewStateFacts {
     pub projection: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     pub manageability: MvListedManageability,
-    pub phase: novarocks_mv::management::MvManagementPhase,
-    pub unsettled_effects: Option<i64>,
 }
 #[async_trait]
 pub(crate) trait MaterializedViewInventory: Send {
