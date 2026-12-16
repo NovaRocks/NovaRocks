@@ -83,7 +83,7 @@ mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
 mod calendar_input;
-pub mod collection_arrow;
+use crate::collection_arrow;
 mod collection_cardinality;
 mod collection_cardinality_owner;
 mod control_owner;

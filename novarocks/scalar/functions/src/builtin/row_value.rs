@@ -19,15 +19,15 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, StructArray, UInt64Array};
+use arrow_array::{Array, ArrayRef, StructArray};
 use arrow_schema::DataType;
 
 use super::collection_arrow::{ArrowSite, arrow_failure};
 use crate::kernel_control::invalid;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
-    EvaluatedArgument, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
-    Selection,
+    KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
+    collection_arrow::select,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -94,52 +94,4 @@ pub(super) fn evaluate<'a>(
     )?;
     work.flush()?;
     Ok(output)
-}
-
-fn select(
-    argument: EvaluatedArgument<'_>,
-    values: &ArrayRef,
-    parent: Option<&StructArray>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    // Compact children and contiguous full inputs already use the exact
-    // wrapper-selected domain. They retain their source through the same Arc.
-    let parent_valid = parent.is_none_or(|row| row.null_count() == 0);
-    if parent_valid {
-        if matches!(argument, EvaluatedArgument::SelectedColumn(_))
-            || selection.is_all() && matches!(argument, EvaluatedArgument::Column(_))
-        {
-            return Ok(Arc::clone(values));
-        }
-        if let Some(first_row) = selection.row(0)
-            && (selection.len() == 1
-                || matches!(argument, EvaluatedArgument::Column(_))
-                    && selection.row(selection.len() - 1) == Some(first_row + selection.len() - 1))
-        {
-            let offset = argument.value_row(0, first_row);
-            return Ok(values.slice(offset, selection.len()));
-        }
-    }
-
-    let mut indices = Vec::with_capacity(selection.len());
-    for (ordinal, row) in selection.iter().enumerate() {
-        work.step()?;
-        let source = argument.value_row(ordinal, row);
-        if source >= values.len() {
-            return Err(invalid("ROW selection is outside its source"));
-        }
-        indices.push(if parent.is_some_and(|row| row.is_null(source)) {
-            None
-        } else {
-            Some(u64::try_from(source).map_err(|_| invalid("ROW source index exceeds UInt64"))?)
-        });
-    }
-    crate::selected_copy::preflight_take(values.as_ref(), &indices, |boundary| {
-        if boundary { work.flush() } else { work.step() }
-    })
-    .map_err(crate::selected_copy::CopyError::into_kernel)?;
-    work.flush()?;
-    arrow_select::take::take(values.as_ref(), &UInt64Array::from(indices), None)
-        .map_err(|source| arrow_failure("row selection", ArrowSite::Take, source))
 }

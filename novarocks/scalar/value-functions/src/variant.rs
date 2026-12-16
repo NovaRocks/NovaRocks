@@ -39,6 +39,8 @@ pub(super) fn contribute(
         "variant_is_null",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
             effects: super::effects(
                 FunctionNullBehavior::Strict,
@@ -62,6 +64,8 @@ pub(super) fn contribute(
     let implementation =
         PureImplementationId::try_new(format!("builtin.scalar/{name}/selected-v1"))?;
     let subscript = |key, result_type, body| ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature: Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant),
         effects: super::effects(
             FunctionNullBehavior::Strict,

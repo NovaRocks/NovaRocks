@@ -164,6 +164,8 @@ fn declaration(
         environment_dependencies: Box::new([]),
     };
     Ok(ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects,
         implementation_id: PureImplementationId::try_new(format!(

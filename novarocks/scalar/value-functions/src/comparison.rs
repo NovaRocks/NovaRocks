@@ -106,6 +106,8 @@ fn register_predicate(
         name,
         FunctionVisibility::Hidden,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::comparison(domain).with_requirement(requirement),
             effects: super::effects(null_behavior, error),
             implementation_id: PureImplementationId::try_new(format!(

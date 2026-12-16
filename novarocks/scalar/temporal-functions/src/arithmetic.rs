@@ -176,6 +176,8 @@ impl Operator {
         body: fn(Operation) -> F,
     ) {
         self.part.overloads.push(ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature,
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,

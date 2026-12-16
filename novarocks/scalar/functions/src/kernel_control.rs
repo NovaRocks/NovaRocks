@@ -349,14 +349,14 @@ pub(crate) fn invalid_function_argument(message: &'static str) -> KernelFailure 
     KernelFailure::from_domain(InvalidParameter(message))
 }
 
-pub(crate) fn invalid(message: &str) -> KernelFailure {
+pub fn invalid(message: &str) -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(message))
 }
-pub(crate) fn internal(message: &str) -> KernelFailure {
+pub fn internal(message: &str) -> KernelFailure {
     KernelFailure::Internal(KernelDiagnostic::new(message))
 }
 
-pub(crate) fn compile_failure(error: CompileControlError) -> KernelFailure {
+pub fn compile_failure(error: CompileControlError) -> KernelFailure {
     KernelFailure::CompileControl(error)
 }
 pub(crate) fn type_failure(error: novarocks_scalar_types::ValueTypeError) -> KernelFailure {

@@ -227,6 +227,9 @@ pub type CheckedScalarPreparation<O> = for<'a, 'b> fn(
 pub trait PureScalarImplementation:
     FunctionBindingResolver + FunctionEffectOwner<Error = FunctionBindingError>
 {
+    fn may_raise_invocation_data(&self, _overload: &crate::FunctionOverloadId) -> bool {
+        false
+    }
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
@@ -312,6 +315,11 @@ fn specialize_scalar_once<O: PureScalarImplementation + ?Sized>(
     let (receipt, effects) = crate::specialization::refine_once_for_specialization(
         owner, input, frozen, arguments, control,
     )?;
+    let effects = if owner.may_raise_invocation_data(&selected.overload) {
+        effects.with_invocation_data_capability()
+    } else {
+        effects
+    };
     finish_scalar_specialization(input, selected, receipt, effects, control, |contract| {
         owner
             .prepare_scalar(input, contract, control)
@@ -374,6 +382,11 @@ pub(crate) fn specialize_scalar_checked<O: PureScalarImplementation + ?Sized>(
     let effects = receipt
         .compose_for_use(input, arguments)
         .map_err(FunctionSpecializationFailure::Effects)?;
+    let effects = if owner.may_raise_invocation_data(&selected.overload) {
+        effects.with_invocation_data_capability()
+    } else {
+        effects
+    };
     finish_scalar_specialization(input, selected, receipt, effects, control, |contract| {
         owner
             .prepare_scalar_checked(input, checked, contract, control)

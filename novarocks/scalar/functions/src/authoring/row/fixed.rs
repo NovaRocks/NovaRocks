@@ -257,15 +257,10 @@ impl Funding {
         let (width, _) = layout
             .layout()
             .map_err(|_| KernelFailure::ResourceExhausted)?;
-        let values = match width {
-            Some(width) => rows
-                .checked_mul(width)
-                .ok_or(KernelFailure::ResourceExhausted)?,
-            None => rows.div_ceil(8),
+        let rounded = match width {
+            Some(width) => super::runtime::rounded_extent(rows, width)?,
+            None => super::runtime::rounded_extent(rows.div_ceil(8), 1)?,
         };
-        let rounded = values
-            .checked_next_multiple_of(64)
-            .ok_or(KernelFailure::ResourceExhausted)?;
         let bytes = flat_arrow_output_peak(rounded, rows)?;
         work.checkpoints.borrow_mut().flush()?;
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;

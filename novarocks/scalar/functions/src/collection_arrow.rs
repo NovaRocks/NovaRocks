@@ -39,7 +39,7 @@ pub fn cast_output(
     arrow_cast::cast(&out, target).map_err(|source| arrow_failure(label, ArrowSite::Cast, source))
 }
 #[derive(Clone, Copy, Debug)]
-pub(super) enum ArrowSite {
+pub enum ArrowSite {
     Cast,
     Take,
     Construct,
@@ -130,12 +130,12 @@ impl FailureProjection for CollectionArrowFailure {
     }
 }
 impl novarocks_failure_types::OuterFailureProjection for CollectionArrowFailure {}
-pub(super) fn contract(detail: impl std::fmt::Display) -> KernelFailure {
+pub fn contract(detail: impl std::fmt::Display) -> KernelFailure {
     KernelFailure::from_domain(CollectionArrowFailure::Contract(
         BoundedDetail::truncating_display(detail),
     ))
 }
-pub(super) fn arrow_failure(label: &str, site: ArrowSite, source: ArrowError) -> KernelFailure {
+pub fn arrow_failure(label: &str, site: ArrowSite, source: ArrowError) -> KernelFailure {
     KernelFailure::from_domain(CollectionArrowFailure::Arrow {
         label: BoundedDetail::truncating(label),
         site,
@@ -145,7 +145,7 @@ pub(super) fn arrow_failure(label: &str, site: ArrowSite, source: ArrowError) ->
 
 /// Only an actual extension failure owns this completion priority. Other
 /// collection contract failures keep their existing caller completion rules.
-pub(super) fn is_extension_failure(failure: &KernelFailure) -> bool {
+pub fn is_extension_failure(failure: &KernelFailure) -> bool {
     let mut source = std::error::Error::source(failure);
     while let Some(current) = source {
         if let Some(failure) = current.downcast_ref::<CollectionArrowFailure>() {
@@ -164,7 +164,7 @@ pub(super) fn is_extension_failure(failure: &KernelFailure) -> bool {
 
 /// Check the actual List offset-header geometry before allocating it. Entries
 /// are the format unit; this establishes no allocator capacity or memory grant.
-pub(super) fn list_offset_entries(rows: usize) -> Result<usize, KernelFailure> {
+pub fn list_offset_entries(rows: usize) -> Result<usize, KernelFailure> {
     let required = rows as u128 + 1;
     if required > usize::MAX as u128 {
         return Err(KernelFailure::from_domain(
@@ -188,4 +188,63 @@ pub(super) fn list_offset_entries(rows: usize) -> Result<usize, KernelFailure> {
 pub enum CollectionObservation {
     Step,
     OpaqueBoundary,
+}
+
+use crate::{EvaluatedArgument, EvaluationCheckpoints, Selection, kernel_control::invalid};
+use arrow_array::{Array, StructArray, UInt64Array};
+use std::sync::Arc;
+
+/// Select the original value positions, masking invisible children of null parents.
+pub fn select(
+    argument: EvaluatedArgument<'_>,
+    values: &ArrayRef,
+    parent: Option<&StructArray>,
+    selection: Selection<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    // Compact children and contiguous full inputs already use the exact
+    // wrapper-selected domain. They retain their source through the same Arc.
+    let parent_valid = parent.is_none_or(|row| row.null_count() == 0);
+    if parent_valid {
+        if matches!(argument, EvaluatedArgument::SelectedColumn(_))
+            || selection.is_all() && matches!(argument, EvaluatedArgument::Column(_))
+        {
+            return Ok(Arc::clone(values));
+        }
+        if let Some(first_row) = selection.row(0)
+            && (selection.len() == 1
+                || matches!(argument, EvaluatedArgument::Column(_))
+                    && selection.row(selection.len() - 1) == Some(first_row + selection.len() - 1))
+        {
+            let offset = argument.value_row(0, first_row);
+            return Ok(values.slice(offset, selection.len()));
+        }
+    }
+
+    std::alloc::Layout::array::<Option<u64>>(selection.len()).map_err(|err| {
+        crate::selected_copy::CopyError::layout::<Option<u64>>(selection.len(), err).into_kernel()
+    })?;
+    let mut indices = Vec::with_capacity(selection.len());
+    for (ordinal, row) in selection.iter().enumerate() {
+        work.step()?;
+        let source = argument.value_row(ordinal, row);
+        if source >= values.len() {
+            return Err(invalid("collection selection is outside its source"));
+        }
+        indices.push(if parent.is_some_and(|row| row.is_null(source)) {
+            None
+        } else {
+            Some(
+                u64::try_from(source)
+                    .map_err(|_| invalid("collection source index exceeds UInt64"))?,
+            )
+        });
+    }
+    crate::selected_copy::preflight_take(values.as_ref(), &indices, |boundary| {
+        if boundary { work.flush() } else { work.step() }
+    })
+    .map_err(crate::selected_copy::CopyError::into_kernel)?;
+    work.flush()?;
+    arrow_select::take::take(values.as_ref(), &UInt64Array::from(indices), None)
+        .map_err(|source| arrow_failure("collection selection", ArrowSite::Take, source))
 }

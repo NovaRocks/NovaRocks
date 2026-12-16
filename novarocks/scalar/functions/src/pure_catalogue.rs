@@ -243,7 +243,13 @@ pub struct PureOverloadDeclaration<'a> {
     implementation_index: usize,
     effects: &'a FunctionEffectDeclaration,
 }
-impl PureOverloadDeclaration<'_> {
+impl<'a> PureOverloadDeclaration<'a> {
+    pub(crate) fn installed_identity(&self) -> Option<&'a InstalledPureKernel> {
+        self.attachment
+            .checked_entry(self.implementation_index)
+            .map(|entry| &entry.identity)
+    }
+
     pub fn implementation(&self) -> &PureImplementationDeclaration {
         self.checked_entry()
             .map(|entry| &entry.identity.implementation)
@@ -1250,6 +1256,9 @@ macro_rules! forward_preparation {
 impl<O: PureFunctionMetadataOwner + PureScalarImplementation> PureScalarImplementation
     for RegisteredOwner<O>
 {
+    fn may_raise_invocation_data(&self, overload: &FunctionOverloadId) -> bool {
+        self.owner.may_raise_invocation_data(overload)
+    }
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
@@ -3258,7 +3267,9 @@ fn prepare_selected_with_creation<H>(
         // Use the same complete selected-signature author as frozen metadata
         // consumers. Owner refinement below still validates its own facts.
         work.flush()?;
-        let requires_checked = binding.resolver.requires_checked_preparation();
+        let requires_checked = binding
+            .resolver
+            .requires_checked_preparation(&selected.overload);
         let checked = match creation.as_mut() {
             Some(scope) => Some(catalog.check_call_effect_input_with_creator_in(
                 input,

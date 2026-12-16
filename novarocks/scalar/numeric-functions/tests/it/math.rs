@@ -319,7 +319,8 @@ fn abs_and_sqrt_broadcast_only_the_selected_constant_ordinal() {
 fn primitive_output_extent_and_long_batch_control_are_checked_before_publication() {
     use super::support::{Control, argument, prepare};
     use novarocks_functions::{
-        EvaluatedArgument, FunctionValueType, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, Selection,
+        EvaluatedArgument, FunctionValueType, MAX_UNOBSERVED_KERNEL_WORK, Selection,
+        authoring::row::{FailureClass, FailureProjection},
         testkit::ControlEvent,
     };
     let scalar = Arc::new(Float64Array::from(vec![1.0])) as ArrayRef;
@@ -332,10 +333,11 @@ fn primitive_output_extent_and_long_batch_control_are_checked_before_publication
         let args = vec![argument(FunctionValueType::new(DataType::Float64, true)); arity];
         let mut kernel = prepare(name, &args);
         let runtime = vec![EvaluatedArgument::Scalar(&scalar); arity];
-        assert!(matches!(
-            kernel.evaluate(Selection::all(usize::MAX), &runtime, &Control),
-            Err(KernelFailure::ResourceExhausted)
-        ));
+        let failure = kernel
+            .evaluate(Selection::all(usize::MAX), &runtime, &Control)
+            .err()
+            .expect("the output extent cannot be represented");
+        assert_eq!(failure.failure_fact().class(), FailureClass::Representation);
     }
     let rows = MAX_UNOBSERVED_KERNEL_WORK as usize + 64;
     let report = check(

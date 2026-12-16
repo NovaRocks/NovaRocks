@@ -46,6 +46,8 @@ pub(super) fn contribute(
             name,
             FunctionVisibility::Public,
             vec![ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature: Signature::variadic(vec![TypeSpec::Extrema("T")], TypeSpec::Any("T")),
                 effects: super::effects(
                     FunctionNullBehavior::CalledOnNull,

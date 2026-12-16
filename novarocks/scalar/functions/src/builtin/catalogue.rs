@@ -1796,25 +1796,7 @@ pub(super) fn request_types_with_constants(
     Ok(())
 }
 
-pub(super) fn constant_source<'a>(
-    argument: Option<&'a FunctionArgument>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<&'a crate::ConstantValue>, FunctionBindingError> {
-    match argument {
-        Some(FunctionArgument::Value {
-            value_type,
-            constant: Some(value),
-        }) => {
-            if !binding_control::exact_type(value_type, value.value_type(), work)? {
-                return Err(FunctionBindingError::InvalidBinding(
-                    "constant source type differs from its argument type".into(),
-                ));
-            }
-            Ok(Some(value))
-        }
-        _ => Ok(None),
-    }
-}
+pub(super) use crate::authoring::relation::constant_source;
 
 fn utf8_constant<'a>(
     argument: Option<&'a FunctionArgument>,
@@ -1960,29 +1942,7 @@ fn full_list_item_with_creation<H>(
         _ => Err(FunctionBindingError::NoMatchingOverload.into()),
     }
 }
-fn full_map_items_with_creation<H>(
-    ty: &FunctionValueType,
-    work: &mut CompileCheckpoints<'_>,
-    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<(FunctionValueType, FunctionValueType), FunctionBindingCreationFailure<H>> {
-    if ty.logical_type() != ValueLogicalType::Physical {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    }
-    let DataType::Map(entries, _) = ty.data_type() else {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    };
-    if fields.len() != 2 {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    }
-    let key = with_binding_creation(borrow_creator(&mut creation), work, |cx| cx.child(ty, 0))?
-        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-    let value = with_binding_creation(borrow_creator(&mut creation), work, |cx| cx.child(ty, 1))?
-        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-    Ok((key, value))
-}
+use crate::authoring::relation::full_map_items_with_creation;
 
 fn dynamic_value<H>(
     ty: DataType,
@@ -2021,44 +1981,7 @@ fn dynamic_struct<H>(
         crate::signature::declared_struct_with_construction(fields, nullable, cx)
     })
 }
-pub(super) fn row_field_ordinal(
-    request: FunctionBindingRequest<'_>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<usize, FunctionBindingError> {
-    let [
-        FunctionArgument::Value {
-            value_type: row, ..
-        },
-        FunctionArgument::Value {
-            value_type: index, ..
-        },
-    ] = request.arguments
-    else {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    };
-    let DataType::Struct(fields) = row.data_type() else {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    };
-    if index.data_type() != &DataType::Int32
-        || index.nullable()
-        || index.logical_type() != ValueLogicalType::Physical
-    {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    }
-    let index = constant_source(request.arguments.get(1), work)?
-        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-    work.flush()?;
-    index
-        .signed_integer_observed(
-            novarocks_scalar_types::CompilePhase::FunctionSpecialization,
-            work.control(),
-        )?
-        .and_then(|index| usize::try_from(index).ok())
-        .filter(|&index| index < fields.len())
-        .ok_or_else(|| {
-            FunctionBindingError::InvalidBinding("invalid frozen ROW field ordinal".into())
-        })
-}
+pub(super) use crate::authoring::row_field_ordinal;
 
 fn bind_dynamic_scalar_result_with_creation<H>(
     function_id: &FunctionId,

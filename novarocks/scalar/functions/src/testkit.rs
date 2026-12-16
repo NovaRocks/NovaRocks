@@ -53,6 +53,25 @@ pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
         .unwrap()
 }
 
+/// Assemble only the contributions supplied by this test. The same builder
+/// validates registration, merge order and checked installations as production.
+pub fn installed_functions(
+    contribute: impl FnOnce(
+        &mut crate::EngineFunctionCatalogBuilder,
+    ) -> Result<(), crate::FunctionCatalogError>,
+) -> crate::PureEngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    contribute(&mut builder).unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        builder.register(definition.clone()).unwrap();
+    }
+    builder
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap()
+}
+
 /// A minimal identity author for catalogue and preparation tests. Only the
 /// checked support profile changes when preparation is disabled.
 pub fn identity_scalar(
@@ -106,6 +125,8 @@ pub fn identity_scalar(
                 description: "",
             },
             overloads: vec![ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature: Signature::new(vec![TypeSpec::Int32], TypeSpec::Int32),
                 effects: FunctionEffectDeclaration {
                     value_stability: FunctionVolatility::Immutable,
@@ -193,6 +214,8 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
                 description: "",
             },
             overloads: vec![ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature: Signature::new(vec![TypeSpec::Utf8], TypeSpec::Utf8),
                 effects: FunctionEffectDeclaration {
                     value_stability: FunctionVolatility::Immutable,

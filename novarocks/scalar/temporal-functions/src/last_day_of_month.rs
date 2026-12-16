@@ -71,6 +71,8 @@ pub(super) fn contribute(
     ]
     .into_iter()
     .map(|(input, body)| ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature: Signature::new(vec![input], TypeSpec::Date),
         effects: effects.clone(),
         implementation_id: implementation_id.clone(),

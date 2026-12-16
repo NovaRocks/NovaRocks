@@ -967,24 +967,21 @@ pub(super) fn fixed_result<T>(
     }
 }
 
-fn buffer_extent(bytes: usize) -> Result<(), KernelFailure> {
-    // Arrow MutableBuffer rounds capacity to 64 bytes before applying its layout.
-    let rounded = bytes
-        .checked_next_multiple_of(64)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    Layout::from_size_align(rounded, ALIGNMENT).map_err(|_| KernelFailure::ResourceExhausted)?;
-    Ok(())
+pub(super) fn rounded_extent(rows: usize, width: usize) -> Result<usize, KernelFailure> {
+    // Arrow rounds MutableBuffer capacity to 64 before applying the target layout.
+    let required = (rows as u128 * width as u128).next_multiple_of(64);
+    let overflow = || crate::selected_copy::CopyError::backing_bytes(required).into_kernel();
+    let rounded = usize::try_from(required).map_err(|_| overflow())?;
+    Layout::from_size_align(rounded, ALIGNMENT).map_err(|_| overflow())?;
+    Ok(rounded)
 }
 
 pub(super) fn bitmap_extent(rows: usize) -> Result<(), KernelFailure> {
-    buffer_extent(rows.div_ceil(8))
+    rounded_extent(rows.div_ceil(8), 1).map(drop)
 }
 
 fn fixed_extent(rows: usize, width: usize) -> Result<(), KernelFailure> {
-    let values = rows
-        .checked_mul(width)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    buffer_extent(values)?;
+    rounded_extent(rows, width)?;
     bitmap_extent(rows)
 }
 
@@ -1292,13 +1289,13 @@ mod tests {
         let boundary = ALIGNMENT.max(64);
         let max = (isize::MAX as usize / boundary) * boundary / width;
         assert!(fixed_extent(max, width).is_ok());
-        assert!(matches!(
-            fixed_extent(max + 1, width),
-            Err(KernelFailure::ResourceExhausted)
-        ));
-        assert!(matches!(
-            fixed_extent(usize::MAX, width),
-            Err(KernelFailure::ResourceExhausted)
-        ));
+        use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+        for rows in [max + 1, usize::MAX] {
+            let error = fixed_extent(rows, width).unwrap_err();
+            assert_eq!(
+                error.failure_fact().representation().unwrap().boundary,
+                RepresentationBoundary::SingleOutput
+            );
+        }
     }
 }

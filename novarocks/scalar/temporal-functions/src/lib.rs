@@ -56,6 +56,8 @@ fn overload<S>(
         },
     };
     ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects: FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,

@@ -560,3 +560,30 @@ fn null_generic_items_retain_the_original_nominal_domain() {
         assert_eq!(as_doubles(&result), [Some(expected)]);
     }
 }
+
+#[test]
+fn fixed_output_distinguishes_broadcast_before_allocation() {
+    use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+    let input = vectors([Some(vec![Some(1.)])]);
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Float64),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::NoRowError,
+        ArrayLength,
+    );
+    let types = [FunctionValueType::new(input.data_type().clone(), true)];
+    let arguments = [EvaluatedArgument::Scalar(&input)];
+    let rows = isize::MAX as usize / size_of::<f64>() + 1;
+    let mut instance = instantiate(&catalog, &types, None);
+    let failure = instance
+        .evaluate(Selection::all(rows), &arguments, &Control)
+        .err()
+        .unwrap();
+    assert_eq!(
+        failure.failure_fact().representation().unwrap().boundary,
+        RepresentationBoundary::SingleOutput
+    );
+}
+inspect!(ArrayLength, Array<Double>, |array| {
+    Ok(RowResult::Value(array.unwrap().len() as f64))
+});

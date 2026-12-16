@@ -99,6 +99,8 @@ impl Profile {
         body: impl RowFunction,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(args, result),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,

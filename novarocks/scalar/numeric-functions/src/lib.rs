@@ -153,6 +153,8 @@ impl Profile {
         body: RowKernelFactory,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(arguments, result),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,

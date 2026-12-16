@@ -39,6 +39,8 @@ pub(super) fn contribute(
         "typeof",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
             effects: super::effects(
                 FunctionNullBehavior::CalledOnNull,

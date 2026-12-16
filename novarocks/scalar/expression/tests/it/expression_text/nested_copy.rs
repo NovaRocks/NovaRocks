@@ -86,6 +86,8 @@ static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
             description: "",
         },
         overloads: vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![array.clone(), array.clone()], array),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,

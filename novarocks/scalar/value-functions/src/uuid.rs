@@ -39,6 +39,8 @@ pub(super) fn contribute(
         "uuid",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![], TypeSpec::Uuid),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Volatile,

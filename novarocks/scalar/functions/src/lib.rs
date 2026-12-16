@@ -144,6 +144,7 @@ pub use frozen_writer_preparation::{
     prepare_frozen_writer_aggregate_with_empty_order_keys,
     prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in,
 };
+pub mod collection_arrow;
 pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
