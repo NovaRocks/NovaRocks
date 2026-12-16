@@ -806,11 +806,11 @@ impl novarocks_failure_types::FailureProjection for BigintAverageReproducibility
 
 impl novarocks_failure_types::OuterFailureProjection for BigintAverageReproducibilityUnproven {}
 
-pub(crate) const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN:
-    novarocks_failure_types::FailureReason = novarocks_failure_types::FailureReason::new(
-    novarocks_failure_types::domain::KERNEL,
-    std::num::NonZeroU16::new(613).unwrap(),
-);
+pub const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::FailureReason =
+    novarocks_failure_types::FailureReason::new(
+        novarocks_failure_types::domain::KERNEL,
+        std::num::NonZeroU16::new(613).unwrap(),
+    );
 
 #[derive(Debug)]
 struct DecimalAverageReproducibilityUnproven {

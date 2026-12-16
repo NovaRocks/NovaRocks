@@ -16,17 +16,14 @@
 // under the License.
 
 //! Trusted bindings for integral MIN/MAX signed reductions and repair decisions.
-use crate::builtin::mv_extremum_kernel::{
-    MvExtremumBuildKernel, SignedExtremumApplyKernel, SignedExtremumDeltaKernel,
-};
-use crate::builtin::mv_extremum_owner::MvExtremumKernel;
+use crate::builtin::mv_extremum_kernel::{MvExtremumBuildKernel, SignedExtremumDeltaKernel};
+
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::{
-    AggregateStateArgumentContract, ArgumentControl, CallEffects, CallProofScope,
-    CompileCheckpoints, CompilePhase, FunctionEffectDeclaration, FunctionInstanceState,
-    FunctionNullBehavior, ObservableEffects, PureCompileControl, ValueKind,
+    AggregateStateArgumentContract, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
+    FunctionEffectDeclaration, PureCompileControl, ValueKind,
 };
 use std::sync::Arc;
 
@@ -34,7 +31,6 @@ use std::sync::Arc;
 enum Lane {
     Value,
     Count,
-    Flag,
 }
 
 const fn delta_fields(positive: &'static str, negative: &'static str) -> [(&'static str, Lane); 6] {
@@ -50,23 +46,11 @@ const fn delta_fields(positive: &'static str, negative: &'static str) -> [(&'sta
 
 const MIN_DELTA: [(&str, Lane); 6] = delta_fields("_positive_min", "_negative_min");
 const MAX_DELTA: [(&str, Lane); 6] = delta_fields("_positive_max", "_negative_max");
-const APPLY: &[(&str, Lane)] = &[
-    ("_needs_repair", Lane::Flag),
-    ("_value", Lane::Value),
-    ("_multiplicity", Lane::Count),
-    ("_non_nulls", Lane::Count),
-];
-const APPEND_APPLY: &[(&str, Lane)] = &[
-    ("_value", Lane::Value),
-    ("_multiplicity", Lane::Count),
-    ("_non_nulls", Lane::Count),
-];
 impl Lane {
     fn ty(self, source: &FunctionValueType) -> &DataType {
         match self {
             Self::Value => source.data_type(),
             Self::Count => &DataType::Int64,
-            Self::Flag => &DataType::Boolean,
         }
     }
     fn nullable(self) -> bool {
@@ -76,12 +60,8 @@ impl Lane {
 
 fn noun(family: MvExtremumKernel) -> &'static str {
     match family {
-        MvExtremumKernel::MinDelta
-        | MvExtremumKernel::MinApply
-        | MvExtremumKernel::MinAppendApply => "min",
-        MvExtremumKernel::MaxDelta
-        | MvExtremumKernel::MaxApply
-        | MvExtremumKernel::MaxAppendApply => "max",
+        MvExtremumKernel::MinDelta => "min",
+        MvExtremumKernel::MaxDelta => "max",
         _ => unreachable!("complete extremum has its own binding owner"),
     }
 }
@@ -89,28 +69,13 @@ fn noun(family: MvExtremumKernel) -> &'static str {
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    for family in [
-        MvExtremumKernel::MinDelta,
-        MvExtremumKernel::MaxDelta,
-        MvExtremumKernel::MinApply,
-        MvExtremumKernel::MaxApply,
-        MvExtremumKernel::MinAppendApply,
-        MvExtremumKernel::MaxAppendApply,
-    ] {
+    for family in [MvExtremumKernel::MinDelta, MvExtremumKernel::MaxDelta] {
         let owner = Arc::new(SignedExtremumOwner::new(family)?);
-        let definition = match family.kind() {
-            FunctionKind::Aggregate => FunctionDefinition::try_new_pure_aggregate(
-                family.name(),
-                FunctionVisibility::Hidden,
-                owner,
-            ),
-            FunctionKind::Scalar => FunctionDefinition::try_new_pure_scalar(
-                family.name(),
-                FunctionVisibility::Hidden,
-                owner,
-            ),
-            _ => unreachable!(),
-        }
+        let definition = FunctionDefinition::try_new_pure_aggregate(
+            family.name(),
+            FunctionVisibility::Hidden,
+            owner,
+        )
         .map_err(registration_error)?;
         builder.register(definition)?;
     }
@@ -163,39 +128,16 @@ impl SignedExtremumOwner {
                 .map_err(registration_error)
             })
             .transpose()?;
-        let effects = if aggregate {
-            super::aggregate_extrema_owner::effects()
-        } else {
-            FunctionEffectDeclaration {
-                value_stability: FunctionVolatility::Immutable,
-                own_row_error: FunctionIntrinsicRowError::MayRaise,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                null_behavior: FunctionNullBehavior::CalledOnNull,
-                argument_control: ArgumentControl::Eager,
-                instance_state: FunctionInstanceState::None,
-                observable_effects: ObservableEffects::NONE,
-                environment_dependencies: Box::new([]),
-            }
-        };
-        let overload =
-            FunctionOverloadId::try_new(family.overload_id()).map_err(registration_error)?;
+        let effects = super::aggregate_extrema_owner::effects();
+        let overload = FunctionOverloadId::try_new(family.aggregate_overload_id())
+            .map_err(registration_error)?;
         let declaration = FunctionBindingDeclaration::try_new(
             FunctionId::try_new(family.function_id()).map_err(registration_error)?,
             kind,
             [FunctionOverloadDeclaration {
                 identity: overload.clone(),
-                argument_pattern: if aggregate {
-                    "(exact integral value, required BIGINT signed weight)"
-                } else {
-                    "(nullable old witness/counts/rows, exact signed receipt, required new rows)"
-                }
-                .into(),
-                result_pattern: if aggregate {
-                    "bounded signed witness row"
-                } else {
-                    "checked repair and updated witness row"
-                }
-                .into(),
+                argument_pattern: "(exact integral value, required BIGINT signed weight)".into(),
+                result_pattern: "bounded signed witness row".into(),
                 semantics: FunctionSemantics {
                     volatility: effects.value_stability,
                     argument_evaluation: FunctionArgumentEvaluation::Eager,
@@ -213,24 +155,15 @@ impl SignedExtremumOwner {
             }],
         )
         .map_err(registration_error)?;
-        let namespace = if aggregate {
-            "builtin.aggregate"
-        } else {
-            "builtin.scalar"
-        };
         Ok(Self {
             family,
             declaration,
             implementation: [PureImplementationDeclaration {
                 overload,
                 implementation: PureImplementationId::try_new(format!(
-                    "{namespace}/{name}/selected-v1"
+                    "builtin.aggregate/{name}/selected-v1"
                 ))?,
-                abi: if aggregate {
-                    PureKernelAbi::AggregateV1
-                } else {
-                    PureKernelAbi::ScalarV1
-                },
+                abi: PureKernelAbi::AggregateV1,
             }],
             exchange,
             ordinary: family.ordinary(),
@@ -239,30 +172,9 @@ impl SignedExtremumOwner {
 
     fn delta_shape(&self) -> &'static [(&'static str, Lane)] {
         match self.family {
-            MvExtremumKernel::MinDelta
-            | MvExtremumKernel::MinApply
-            | MvExtremumKernel::MinAppendApply => &MIN_DELTA,
-            MvExtremumKernel::MaxDelta
-            | MvExtremumKernel::MaxApply
-            | MvExtremumKernel::MaxAppendApply => &MAX_DELTA,
+            MvExtremumKernel::MinDelta => &MIN_DELTA,
+            MvExtremumKernel::MaxDelta => &MAX_DELTA,
             _ => unreachable!("signed owner cannot author a complete call"),
-        }
-    }
-
-    fn append_only(&self) -> bool {
-        matches!(
-            self.family,
-            MvExtremumKernel::MinAppendApply | MvExtremumKernel::MaxAppendApply
-        )
-    }
-
-    fn shape(&self) -> &'static [(&'static str, Lane)] {
-        if self.exchange.is_some() {
-            self.delta_shape()
-        } else if self.append_only() {
-            APPEND_APPLY
-        } else {
-            APPLY
         }
     }
 
@@ -300,7 +212,6 @@ impl SignedExtremumOwner {
     fn input<'a>(
         &self,
         request: FunctionBindingRequest<'a>,
-        work: &mut CompileCheckpoints<'_>,
     ) -> Result<&'a FunctionValueType, FunctionBindingError> {
         if request.logical_argument_count != request.arguments.len() {
             return Err(no_match());
@@ -317,51 +228,9 @@ impl SignedExtremumOwner {
         if !crate::aggregate_maintenance::signed_extremum_integral_input(source) {
             return Err(no_match());
         }
-        if self.exchange.is_some() {
-            if !matches!(rest, [FunctionArgument::Value { value_type: weight, .. }] if physical(weight, &DataType::Int64, false))
-            {
-                return Err(no_match());
-            }
-        } else {
-            let [
-                FunctionArgument::Value {
-                    value_type: count, ..
-                },
-                FunctionArgument::Value {
-                    value_type: total, ..
-                },
-                FunctionArgument::Value {
-                    value_type: rows, ..
-                },
-                FunctionArgument::Value {
-                    value_type: receipt,
-                    ..
-                },
-                FunctionArgument::Value {
-                    value_type: new_rows,
-                    ..
-                },
-                group_retractions @ ..,
-            ] = rest
-            else {
-                return Err(no_match());
-            };
-            let retraction_shape = if self.append_only() {
-                matches!(group_retractions,
-                    [FunctionArgument::Value { value_type, .. }] if physical(value_type, &DataType::Int64, false))
-            } else {
-                group_retractions.is_empty()
-            };
-            if !retraction_shape
-                || !source.nullable()
-                || [count, total, rows]
-                    .into_iter()
-                    .any(|ty| !physical(ty, &DataType::Int64, true))
-                || !physical(new_rows, &DataType::Int64, false)
-                || !self.matches_row(receipt, source, self.delta_shape(), work)?
-            {
-                return Err(no_match());
-            }
+        if !matches!(rest, [FunctionArgument::Value { value_type: weight, .. }] if physical(weight, &DataType::Int64, false))
+        {
+            return Err(no_match());
         }
         Ok(source)
     }
@@ -375,11 +244,9 @@ impl SignedExtremumOwner {
         checked
             .require_binding_author(self, input)
             .map_err(binding_failure)?;
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
+        let work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
-        let source = self
-            .input(input.request, &mut work)
-            .map_err(binding_failure)?;
+        let source = self.input(input.request).map_err(binding_failure)?;
         work.finish().map_err(compile_failure)?;
         let result = source
             .with_nullable(true)
@@ -454,10 +321,10 @@ impl FunctionBindingResolver for SignedExtremumOwner {
         }
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
-            let source = self.input(request, &mut work)?;
+            let source = self.input(request)?;
             work.flush()?;
             let fields = self
-                .shape()
+                .delta_shape()
                 .iter()
                 .map(|(name, lane)| {
                     Arc::new(Field::new(*name, lane.ty(source).clone(), lane.nullable()))
@@ -501,7 +368,7 @@ impl FunctionBindingResolver for SignedExtremumOwner {
     ) -> Result<(), FunctionBindingError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
-            let input = self.input(request, &mut work)?;
+            let input = self.input(request)?;
             if selected.overload != self.implementation[0].overload
                 || selected.argument_types.len() != request.arguments.len()
             {
@@ -531,7 +398,7 @@ impl FunctionBindingResolver for SignedExtremumOwner {
             let FunctionResultType::Scalar(row) = &selected.result_type else {
                 return Err(no_match());
             };
-            if !self.matches_row(row, input, self.shape(), &mut work)?
+            if !self.matches_row(row, input, self.delta_shape(), &mut work)?
                 || request
                     .expected_result_type
                     .is_some_and(|expected| expected != row)
@@ -539,7 +406,6 @@ impl FunctionBindingResolver for SignedExtremumOwner {
                 return Err(no_match());
             }
             match (&self.exchange, &selected.aggregate) {
-                (None, None) => Ok(()),
                 (Some(format), Some(state))
                     if &state.state_format == format
                         && state.state_argument_contract
@@ -670,39 +536,3 @@ impl PureAggregateImplementation for SignedExtremumOwner {
         prepare().map_err(CheckedOwnerFailure::Original)
     }
 }
-
-impl PureScalarImplementation for SignedExtremumOwner {
-    crate::register_checked_pure_preparation!(scalar, "mv-integral-extremum-apply-v1");
-
-    fn prepare_scalar(
-        &self,
-        _: CallEffectInput<'_>,
-        _: Arc<ScalarCallContract>,
-        _: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        Err(invalid(
-            "signed MV extrema require a sealed checked installation",
-        ))
-    }
-
-    fn prepare_scalar_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &CheckedCallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, CheckedOwnerFailure<KernelFailure>> {
-        let domain = self
-            .reconstruct(input, checked, control)
-            .map_err(CheckedOwnerFailure::Original)?;
-        Ok(Arc::new(SignedExtremumApplyKernel {
-            contract,
-            domain,
-            append_only: self.append_only(),
-        }))
-    }
-}
-
-#[cfg(test)]
-#[path = "mv_extremum_signed_tests.rs"]
-mod tests;

@@ -15,14 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::builtin::catalogue::builtin_engine_function_catalog;
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, StructArray};
+use arrow_schema::DataType;
+use novarocks_builtin_functions::builtin_engine_function_catalog;
+use novarocks_functions::testkit::CountingAllocator;
+use novarocks_functions::*;
+use novarocks_scalar_types::{CallProofScope, CompilePhase, PureCompileControl};
 use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
     ExpressionEffectContext, ExpressionUseId, RelationCallId, RelationEffectContext,
     SemanticParameters,
 };
+use std::sync::Arc;
 use std::{num::NonZeroUsize, time::Duration};
 
 struct Control;
@@ -168,7 +172,7 @@ fn selected_delta(
 fn open_state(handle: &PreparedAggregateHandle) -> AggregateStateColumn {
     let mut state = AggregateStateColumn::try_new(
         handle.clone(),
-        crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX),
+        Arc::new(CountingAllocator::new(usize::MAX)),
         NonZeroUsize::MIN,
     )
     .unwrap();
@@ -262,29 +266,17 @@ fn apply_with_group_retractions(
     let uses = (1..=arguments.len() as u32)
         .map(|id| Some(ExpressionUseId::new(id)))
         .collect::<Vec<_>>();
-    let specialized = catalog
-        .prepare_fresh(
-            CallEffectInput {
-                function_id: &bound.function_id,
-                kind: bound.kind,
-                selected: &selected,
-                request,
-                argument_uses: CallArgumentUses::SelectedChannels(&uses),
-                context: context.into(),
-                parameters: &SemanticParameters::try_new([]).unwrap(),
-                environment: &[],
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                proof_scope: CallProofScope::Unconditional,
-            },
-            selected.clone(),
-            PureCallPreparation::Scalar {
-                arguments: ScopedExpressionEffects::pure_value(context),
-            },
-            &Control,
-        )
-        .unwrap();
-    let PreparedPureKernel::Scalar(kernel) = specialized.prepared() else {
-        panic!("repair decision has a checked selected scalar kernel");
+    let input = CallEffectInput {
+        function_id: &bound.function_id,
+        kind: bound.kind,
+        selected: &selected,
+        request,
+        argument_uses: CallArgumentUses::SelectedChannels(&uses),
+        context: context.into(),
+        parameters: &SemanticParameters::try_new([]).unwrap(),
+        environment: &[],
+        decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+        proof_scope: CallProofScope::Unconditional,
     };
     let mut arrays = old
         .into_iter()
@@ -294,19 +286,13 @@ fn apply_with_group_retractions(
     if let Some(rows) = group_retractions {
         arrays.push(Arc::new(Int64Array::from(vec![rows])));
     }
-    let values = arrays
-        .iter()
-        .map(EvaluatedArgument::Column)
-        .collect::<Vec<_>>();
-    let host = crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX);
-    let mut instance =
-        ScalarEvaluationInstance::instantiate_with_allocator(kernel.clone(), Some(host.clone()))?;
-    let result = instance
-        .evaluate(Selection::all(1), &values, &Control)
-        .map(|output| output.values().clone());
-    drop(instance);
-    host.released();
-    result
+    super::mv_numeric::evaluate_maintenance_scalar(
+        catalog,
+        input,
+        selected.clone(),
+        context,
+        &arrays,
+    )
 }
 
 fn fields(out: &ArrayRef) -> (bool, Option<i64>, i64, i64) {

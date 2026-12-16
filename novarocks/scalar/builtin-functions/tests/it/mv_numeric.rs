@@ -15,15 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::builtin::catalogue::builtin_engine_function_catalog;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, StructArray,
 };
+use arrow_schema::{DataType, Field};
+use novarocks_builtin_functions::builtin_engine_function_catalog;
+use novarocks_functions::testkit::CountingAllocator;
+use novarocks_functions::*;
+use novarocks_scalar_types::{CallProofScope, CompilePhase, PureCompileControl};
 use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, ExpressionUseId, RelationCallId,
     RelationEffectContext, SemanticParameters,
 };
+use std::sync::Arc;
 use std::{num::NonZeroUsize, time::Duration};
 
 struct Control;
@@ -200,7 +204,7 @@ fn prepare_aggregate(
 fn run_build(handle: &PreparedAggregateHandle, values: &[ArrayRef], rows: usize) -> ArrayRef {
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
-        crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX),
+        Arc::new(CountingAllocator::new(usize::MAX)),
         NonZeroUsize::MIN,
     )
     .unwrap();
@@ -235,7 +239,7 @@ fn try_run_merge(
 ) -> Result<ArrayRef, EvaluationFailure> {
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
-        crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX),
+        Arc::new(CountingAllocator::new(usize::MAX)),
         NonZeroUsize::MIN,
     )
     .unwrap();
@@ -405,43 +409,152 @@ fn run_scalar_bound(
     let uses = (1..=arguments.len())
         .map(|id| Some(ExpressionUseId::new(id as u32)))
         .collect::<Vec<_>>();
-    let prepared = catalog
-        .prepare_fresh(
-            CallEffectInput {
-                function_id: &selected.function_id,
-                kind: selected.kind,
-                selected: &layout,
-                request,
-                argument_uses: CallArgumentUses::SelectedChannels(&uses),
-                context: context.into(),
-                parameters: &SemanticParameters::try_new([]).unwrap(),
-                environment: &[],
-                decimal_overflow_policy: policy,
-                proof_scope: CallProofScope::Unconditional,
-            },
+    let input = CallEffectInput {
+        function_id: &selected.function_id,
+        kind: selected.kind,
+        selected: &layout,
+        request,
+        argument_uses: CallArgumentUses::SelectedChannels(&uses),
+        context: context.into(),
+        parameters: &SemanticParameters::try_new([]).unwrap(),
+        environment: &[],
+        decimal_overflow_policy: policy,
+        proof_scope: CallProofScope::Unconditional,
+    };
+    evaluate_maintenance_scalar(catalog, input, layout.clone(), context, lanes)
+}
+
+pub(super) fn evaluate_maintenance_scalar(
+    catalog: &PureEngineFunctionCatalog,
+    input: CallEffectInput<'_>,
+    layout: Arc<FunctionBindingSelection>,
+    context: novarocks_scalar_types::ExpressionEffectContext,
+    lanes: &[ArrayRef],
+) -> Result<ArrayRef, KernelFailure> {
+    use novarocks_functions::testkit::{EvaluationRecorder, Injection};
+    let options = PureCallPreparation::Scalar {
+        arguments: ScopedExpressionEffects::pure_value(context),
+    };
+    let fresh = catalog
+        .prepare_fresh(input, layout.clone(), options.clone(), &Control)
+        .unwrap();
+    let frozen = catalog
+        .prepare_frozen(
+            input,
             layout.clone(),
-            PureCallPreparation::Scalar {
-                arguments: ScopedExpressionEffects::pure_value(context),
-            },
+            fresh.call_contract().effects(),
+            options,
             &Control,
         )
         .unwrap();
-    let PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
-        panic!("MV SUM finalizer prepares a scalar");
-    };
-    let host = crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX);
-    let mut instance =
-        ScalarEvaluationInstance::instantiate_with_allocator(kernel.clone(), Some(host.clone()))?;
     let values = lanes
         .iter()
         .map(EvaluatedArgument::Column)
         .collect::<Vec<_>>();
-    let result = instance
-        .evaluate(Selection::all(1), &values, &Control)
-        .map(|output| output.values().clone());
-    drop(instance);
-    host.released();
-    result
+    let [first, replay] = [fresh, frozen].map(|call| {
+        let PreparedPureKernel::Scalar(kernel) = call.into_prepared() else {
+            panic!("expected a prepared maintenance scalar");
+        };
+        assert!(kernel.requires_opaque_allocation_host());
+        assert!(kernel.invocation_resource_profile().is_none());
+        assert!(!kernel.permits_selected_row_reuse());
+        assert!((0..lanes.len()).all(|index| kernel.supports_scalar_broadcast(index)));
+        assert!(!kernel.supports_scalar_broadcast(lanes.len()));
+        assert!(matches!(
+            ScalarEvaluationInstance::instantiate(kernel.clone()),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
+        let denied = Arc::new(CountingAllocator::new(0));
+        assert!(matches!(
+            ScalarEvaluationInstance::instantiate_with_allocator(
+                kernel.clone(),
+                Some(denied.clone())
+            ),
+            Err(KernelFailure::ResourceExhausted)
+        ));
+        assert_eq!(denied.outstanding(), 0);
+        let host = Arc::new(CountingAllocator::new(usize::MAX));
+        let run = |control: &dyn KernelEvaluationControl| {
+            let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                kernel.clone(),
+                Some(host.clone()),
+            )
+            .unwrap();
+            assert!(instance.retained_bytes().unwrap() <= instance.retained_upper_bound());
+            let result = instance
+                .evaluate(Selection::all(1), &values, control)
+                .map(|output| output.values().clone());
+            assert!(instance.retained_bytes().unwrap() <= instance.retained_upper_bound());
+            drop(instance);
+            assert_eq!(host.outstanding(), 0);
+            result
+        };
+        let cancelled = EvaluationRecorder::new(
+            false,
+            Some(Injection {
+                position: 1,
+                cause: KernelFailure::Cancelled,
+            }),
+        );
+        assert!(matches!(run(&cancelled), Err(KernelFailure::Cancelled)));
+        assert!(cancelled.snapshot().violation.is_none());
+        let observed = EvaluationRecorder::new(false, None);
+        let result = run(&observed);
+        let trace = observed.snapshot();
+        assert!(trace.violation.is_none());
+        let transition = [
+            MvSketchKernel::TrinoAppendApply,
+            MvSketchKernel::TrinoSignedApply,
+        ]
+        .iter()
+        .any(|route| route.function_id() == input.function_id.as_str());
+        if transition && result.is_ok() {
+            // The initial grant pays for the instance only. Building an HLL
+            // must charge its own state against that same evaluation host.
+            let inline = kernel.instance_inline_allocation_bytes();
+            let (charged, refunded) = host.reservation_totals();
+            assert_eq!(charged, refunded);
+            assert!(charged > 2 * inline);
+            let constrained = Arc::new(CountingAllocator::new(inline));
+            let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                kernel.clone(),
+                Some(constrained.clone()),
+            )
+            .unwrap();
+            assert!(matches!(
+                instance.evaluate(Selection::all(1), &values, &Control),
+                Err(KernelFailure::ResourceExhausted)
+            ));
+            drop(instance);
+            assert_eq!(constrained.outstanding(), 0);
+
+            let position = trace.injectable_positions().next_back().unwrap();
+            assert!(position > 1);
+            let late = EvaluationRecorder::new(
+                false,
+                Some(Injection {
+                    position,
+                    cause: KernelFailure::Cancelled,
+                }),
+            );
+            assert!(matches!(run(&late), Err(KernelFailure::Cancelled)));
+            assert!(
+                late.snapshot()
+                    .matches_prefix(trace.prefix_at(position).unwrap())
+            );
+            assert!(late.snapshot().violation.is_none());
+        }
+        result
+    });
+    use novarocks_failure_types::FailureProjection;
+    let observe = |result: &Result<ArrayRef, KernelFailure>| {
+        result
+            .as_ref()
+            .map(|a| a.to_data())
+            .map_err(|error| error.failure_fact())
+    };
+    assert_eq!(observe(&first), observe(&replay));
+    first
 }
 
 #[test]
@@ -583,8 +696,8 @@ fn mv_numeric_exact_decimal_average_retains_scale_and_ordinary_rounding() {
 
 #[test]
 fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
-    use crate::aggregate_maintenance::MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN;
     use novarocks_failure_types::FailureProjection;
+    use novarocks_functions::MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN;
 
     let catalog = sealed();
     let original = value(DataType::Decimal128(20, 4), true);
@@ -884,141 +997,10 @@ fn mv_numeric_boolean_state_preserves_nulls_and_both_witness_counts() {
                     .unwrap_err()
                     .failure_fact()
                     .reason(),
-                    crate::aggregate_maintenance::MV_AGGREGATE_STATE_INCONSISTENT,
+                    novarocks_functions::MV_AGGREGATE_STATE_INCONSISTENT,
                 );
             }
         }
-    }
-}
-
-#[test]
-fn mv_numeric_bigint_avg_proof_keeps_original_bits_and_refuses_unproved_groups() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    let catalog = sealed();
-    let args = [
-        value(DataType::Float64, true),
-        value(DataType::Int64, false),
-        value(DataType::Decimal128(38, 0), true),
-    ];
-    let evaluate = |original, count, magnitude| {
-        let lanes = [
-            Arc::new(Float64Array::from(vec![original])) as ArrayRef,
-            single_count(Some(count)),
-            Arc::new(
-                Decimal128Array::from(vec![magnitude])
-                    .with_precision_and_scale(38, 0)
-                    .unwrap(),
-            ) as ArrayRef,
-        ];
-        run_scalar(
-            &catalog,
-            MvNumericKernel::AvgBigintProve,
-            &args,
-            DecimalOverflowPolicy::ReportError,
-            &lanes,
-        )
-    };
-    for (original, count, magnitude) in [
-        (None, 0, None),
-        (
-            Some(0.0),
-            2,
-            Some(9_007_199_254_740_993 + 9_007_199_254_740_992),
-        ),
-        (Some(-7.0 / 3.0), 3, Some(7)),
-    ] {
-        let output = evaluate(original, count, magnitude).unwrap();
-        let output = output.as_any().downcast_ref::<Float64Array>().unwrap();
-        assert_eq!(
-            (!output.is_null(0)).then(|| output.value(0).to_bits()),
-            original.map(f64::to_bits),
-        );
-    }
-    let failure = evaluate(Some(0.0), 3, Some((1_i128 << 53) + 1))
-        .unwrap_err()
-        .failure_fact();
-    assert_eq!(failure.class(), FailureClass::Unsupported);
-    assert_eq!(failure.reason(), MV_BIGINT_AVERAGE_REPRODUCIBILITY_UNPROVEN);
-    let inconsistent = evaluate(Some(0.0), 1, None).unwrap_err().failure_fact();
-    assert_eq!(inconsistent.reason(), MV_AGGREGATE_STATE_INCONSISTENT);
-}
-
-#[test]
-fn mv_numeric_boolean_transition_validates_combined_cardinality_before_storage() {
-    use novarocks_failure_types::FailureProjection;
-    let catalog = sealed();
-    let arguments = (0..8)
-        .map(|ordinal| value(DataType::Int64, ordinal < 3))
-        .collect::<Vec<_>>();
-    let apply = |counts: [Option<i64>; 8]| {
-        let lanes = counts.map(single_count);
-        run_scalar(
-            &catalog,
-            MvNumericKernel::BoolApply,
-            &arguments,
-            DecimalOverflowPolicy::ReportError,
-            &lanes,
-        )
-    };
-    let valid = apply([
-        Some(1),
-        Some(1),
-        Some(2),
-        Some(0),
-        Some(1),
-        Some(0),
-        Some(0),
-        Some(1),
-    ])
-    .unwrap();
-    let valid = valid.as_any().downcast_ref::<StructArray>().unwrap();
-    assert_eq!(
-        valid
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0),
-        0
-    );
-    assert_eq!(
-        valid
-            .column(1)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0),
-        1
-    );
-    for contradictions in [
-        // Each count individually fits the group, but the two counts together do not.
-        [
-            None,
-            None,
-            None,
-            Some(1),
-            Some(0),
-            Some(1),
-            Some(0),
-            Some(1),
-        ],
-        // A positive contribution cannot cover an excess old FALSE retraction.
-        [
-            Some(0),
-            Some(1),
-            Some(1),
-            Some(0),
-            Some(0),
-            Some(2),
-            Some(2),
-            Some(1),
-        ],
-    ] {
-        let error = apply(contradictions).unwrap_err();
-        assert_eq!(
-            error.failure_fact().reason(),
-            MV_AGGREGATE_STATE_INCONSISTENT
-        );
     }
 }
 
@@ -1091,80 +1073,6 @@ fn mv_numeric_signed_sum_preserves_retraction_evidence_across_exchange() {
     assert_eq!(
         final_row
             .column(1)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0),
-        2
-    );
-}
-
-#[test]
-fn mv_numeric_count_checks_absence_group_bounds_and_excess_before_netting() {
-    use novarocks_failure_types::FailureProjection;
-    let catalog = sealed();
-    let ordinary_group = [
-        value(DataType::Int64, true),
-        value(DataType::Int64, false),
-        value(DataType::Int64, false),
-    ];
-    let row = run_scalar(
-        &catalog,
-        MvNumericKernel::GroupCountApply,
-        &ordinary_group,
-        DecimalOverflowPolicy::ReportError,
-        &[
-            single_count(None),
-            single_count(Some(2)),
-            single_count(Some(0)),
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        row.as_any().downcast_ref::<Int64Array>().unwrap().value(0),
-        2
-    );
-    let err = run_scalar(
-        &catalog,
-        MvNumericKernel::GroupCountApply,
-        &ordinary_group,
-        DecimalOverflowPolicy::ReportError,
-        &[
-            single_count(Some(1)),
-            single_count(Some(2)),
-            single_count(Some(2)),
-        ],
-    )
-    .unwrap_err();
-    assert_eq!(err.failure_fact().reason(), MV_AGGREGATE_STATE_INCONSISTENT);
-
-    let ordinary_count = [
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-        value(DataType::Int64, false),
-        value(DataType::Int64, false),
-        value(DataType::Int64, false),
-    ];
-    let count = |next_rows| {
-        run_scalar(
-            &catalog,
-            MvNumericKernel::CountApply,
-            &ordinary_count,
-            DecimalOverflowPolicy::ReportError,
-            &[
-                single_count(Some(1)),
-                single_count(Some(2)),
-                single_count(Some(1)),
-                single_count(Some(0)),
-                single_count(Some(next_rows)),
-            ],
-        )
-    };
-    let err = count(1).unwrap_err();
-    assert_eq!(err.failure_fact().reason(), MV_AGGREGATE_STATE_INCONSISTENT);
-    assert_eq!(
-        count(2)
-            .unwrap()
             .as_any()
             .downcast_ref::<Int64Array>()
             .unwrap()
@@ -1264,152 +1172,6 @@ fn mv_extrema_complete_builder_keeps_byte_view_witness_and_empty_shape() {
             0
         );
     }
-}
-
-#[test]
-fn mv_distinct_repair_kernel_distinguishes_global_initial_and_repaired_rows() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-
-    let catalog = sealed();
-    let arguments = [
-        value(DataType::Boolean, false),
-        value(DataType::Int64, false),
-        value(DataType::Int64, false),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-    ];
-    let run = |global, counts: [Option<i64>; 7]| {
-        let mut lanes: Vec<ArrayRef> = vec![Arc::new(BooleanArray::from(vec![global]))];
-        lanes.extend(counts.into_iter().map(single_count));
-        run_scalar(
-            &catalog,
-            MvNumericKernel::DistinctRepairReceipt,
-            &arguments,
-            DecimalOverflowPolicy::ReportError,
-            &lanes,
-        )
-        .map(|output| {
-            output
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap()
-                .iter()
-                .next()
-                .unwrap()
-        })
-    };
-    assert_eq!(
-        run(true, [Some(0), Some(1), None, None, None, Some(0), Some(0)]),
-        Ok(None),
-    );
-    assert_eq!(
-        run(
-            true,
-            [
-                Some(1),
-                Some(1),
-                Some(0),
-                Some(1),
-                Some(1),
-                Some(0),
-                Some(0)
-            ]
-        ),
-        Ok(Some(0)),
-    );
-    assert_eq!(
-        run(
-            false,
-            [Some(1), Some(0), Some(0), Some(1), Some(1), None, None]
-        ),
-        Ok(Some(0)),
-    );
-    assert_eq!(
-        run(
-            false,
-            [Some(1), Some(0), Some(3), Some(2), Some(0), None, None]
-        ),
-        Ok(Some(2)),
-    );
-    for counts in [
-        [Some(1), Some(0), Some(3), Some(2), Some(1), None, None],
-        [
-            Some(1),
-            Some(1),
-            Some(3),
-            Some(2),
-            Some(1),
-            Some(2),
-            Some(1),
-        ],
-        [
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(2),
-            Some(1),
-            Some(3),
-            Some(1),
-        ],
-    ] {
-        assert_eq!(
-            run(false, counts).unwrap_err().failure_fact().class(),
-            FailureClass::Data,
-        );
-    }
-}
-
-#[test]
-fn mv_repair_rows_receipt_prepares_without_an_ordinary_aggregate() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-
-    let catalog = sealed();
-    let arguments = [
-        value(DataType::Boolean, false),
-        value(DataType::Int64, false),
-        value(DataType::Int64, false),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-        value(DataType::Int64, true),
-    ];
-    let run = |global, counts: [Option<i64>; 5]| {
-        let mut lanes: Vec<ArrayRef> = vec![Arc::new(BooleanArray::from(vec![global]))];
-        lanes.extend(counts.into_iter().map(single_count));
-        run_scalar(
-            &catalog,
-            MvNumericKernel::RepairRowsReceipt,
-            &arguments,
-            DecimalOverflowPolicy::ReportError,
-            &lanes,
-        )
-        .map(|output| {
-            output
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap()
-                .iter()
-                .next()
-                .unwrap()
-        })
-    };
-    assert_eq!(
-        run(false, [Some(1), Some(1), Some(3), Some(1), Some(3)]),
-        Ok(Some(1))
-    );
-    assert_eq!(
-        run(false, [Some(1), Some(0), Some(3), Some(0), None]),
-        Ok(Some(0))
-    );
-    assert_eq!(run(true, [Some(0), Some(1), None, None, Some(0)]), Ok(None));
-    let error = run(false, [Some(1), Some(0), Some(3), Some(1), None]).unwrap_err();
-    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    assert_eq!(
-        error.failure_fact().reason(),
-        crate::aggregate_maintenance::MV_AGGREGATE_STATE_INCONSISTENT
-    );
 }
 
 #[test]
@@ -1945,8 +1707,8 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
     let (accuracy, selected_accuracy) = trino_hll_test_accuracy(explicit);
     let (same_precision, foreign_accuracy) = trino_hll_test_accuracy(0.011);
     assert_eq!(
-        crate::builtin::approx_distinct_fixed_precision(2, Some(&accuracy)).unwrap(),
-        crate::builtin::approx_distinct_fixed_precision(2, Some(&same_precision)).unwrap(),
+        novarocks_functions::approx_distinct_fixed_precision(2, Some(&accuracy)).unwrap(),
+        novarocks_functions::approx_distinct_fixed_precision(2, Some(&same_precision)).unwrap(),
     );
     let inputs = [value(DataType::Int64, true), accuracy.clone()];
     let ordinary = catalog
@@ -2252,4 +2014,173 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
     assert!(checked(empty).is_ok());
     assert!(checked(corrupt).is_err());
     assert!(checked(new_null_array(&DataType::BinaryView, 1)).is_err());
+}
+
+#[test]
+fn mv_sum_finish_declares_invocation_data_and_does_not_publish_a_prefix() {
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_scalar_types::{
+        EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionEffects,
+        FunctionInstanceState, FunctionIntrinsicRowError, FunctionVolatility, ValueSchemaCreation,
+        ValueTypeStorageLifetime,
+    };
+    let catalog = sealed();
+    let arguments = [
+        value(DataType::FixedSizeBinary(32), false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        value(DataType::Decimal128(38, 2), true),
+    ];
+    let request = request(&arguments);
+    let binding = MvNumericKernel::SumFinalize
+        .bind(catalog.metadata(), request, &Control)
+        .unwrap();
+    let selected = Arc::new(binding.selected);
+    let declared = catalog
+        .installed_overload_observed(
+            &binding.function_id,
+            binding.kind,
+            &selected.overload,
+            &Control,
+        )
+        .unwrap()
+        .static_scalar_effects_observed(&binding.function_id, &selected, &Control)
+        .unwrap();
+    let own = declared.own_effects;
+    assert!(own.may_raise_invocation_data && own.may_raise_row_error);
+    assert_eq!(own.value_stability, FunctionVolatility::Immutable);
+    assert!(!own.has_instance_state);
+    let context = ExpressionEffectContext {
+        use_id: ExpressionUseId::new(9),
+        region: EvaluationRegionId::new(0),
+        demand: EvaluationDemand::Value,
+    };
+    let uses = [1, 2, 3, 4].map(|id| Some(ExpressionUseId::new(id)));
+    let parameters = SemanticParameters::default();
+    let max = 10_i128.pow(38) - 1;
+    let big = arrow_buffer::i256::from_i128(max);
+    let sums = arrow_array::FixedSizeBinaryArray::try_from_iter(
+        [arrow_buffer::i256::from_i128(17), big + big]
+            .map(|n| n.to_be_bytes())
+            .into_iter(),
+    )
+    .unwrap();
+    let lanes: [ArrayRef; 4] = [
+        Arc::new(sums),
+        Arc::new(Int64Array::from(vec![1, 2])),
+        Arc::new(Int64Array::from(vec![1, 2])),
+        Arc::new(
+            Decimal128Array::from(vec![None, None])
+                .with_precision_and_scale(38, 2)
+                .unwrap(),
+        ),
+    ];
+    let inputs = lanes.each_ref().map(EvaluatedArgument::Column);
+    for policy in [
+        DecimalOverflowPolicy::ReportError,
+        DecimalOverflowPolicy::OutputNull,
+    ] {
+        let input = CallEffectInput {
+            function_id: &binding.function_id,
+            kind: binding.kind,
+            selected: &selected,
+            request,
+            argument_uses: CallArgumentUses::SelectedChannels(&uses),
+            context: context.into(),
+            parameters: &parameters,
+            environment: &[],
+            decimal_overflow_policy: policy,
+            proof_scope: CallProofScope::Unconditional,
+        };
+        let prepare = PureCallPreparation::Scalar {
+            arguments: ScopedExpressionEffects::pure_value(context),
+        };
+        let fresh = catalog
+            .prepare_fresh(input, selected.clone(), prepare.clone(), &Control)
+            .unwrap();
+        let claim = fresh.call_contract().effects();
+        assert_eq!(claim.own_row_error, FunctionIntrinsicRowError::MayRaise);
+        assert_eq!(claim.instance_state, FunctionInstanceState::None);
+        let frozen = catalog
+            .prepare_frozen(input, selected.clone(), claim, prepare.clone(), &Control)
+            .unwrap();
+        let mut permit = |_| Ok::<(), &'static str>(());
+        let mut observe = |_| Ok(());
+        let mut creator =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut permit, &mut observe);
+        let created = catalog
+            .prepare_frozen_with_creator_in(
+                input,
+                selected.clone(),
+                claim,
+                prepare,
+                &mut creator,
+                &Control,
+            )
+            .unwrap();
+        let child = catalog
+            .prepare_fresh(
+                input,
+                selected.clone(),
+                PureCallPreparation::Scalar {
+                    arguments: ScopedExpressionEffects::primitive(
+                        context,
+                        ExpressionEffects {
+                            value_stability: FunctionVolatility::Volatile,
+                            ..ExpressionEffects::PURE_VALUE
+                        },
+                    ),
+                },
+                &Control,
+            )
+            .unwrap()
+            .effects()
+            .for_use(context)
+            .unwrap();
+        assert!(child.may_raise_invocation_data);
+        assert_eq!(child.value_stability, FunctionVolatility::Volatile);
+        for call in [fresh, frozen, created] {
+            assert!(Arc::ptr_eq(
+                call.call_contract().selected_owner(),
+                &selected
+            ));
+            assert_eq!(call.effects().for_use(context).unwrap(), own);
+            let PreparedPureKernel::Scalar(kernel) = call.into_prepared() else {
+                unreachable!()
+            };
+            assert!(kernel.invocation_resource_profile().is_none());
+            assert!(kernel.instance_inline_allocation_bytes() > 0);
+            assert!(!kernel.permits_selected_row_reuse());
+            assert!((0..4).all(|i| kernel.supports_scalar_broadcast(i)));
+            let host = Arc::new(CountingAllocator::new(usize::MAX));
+            for selection in [Selection::try_sparse(2, &[0]).unwrap(), Selection::all(2)] {
+                let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                    kernel.clone(),
+                    Some(host.clone()),
+                )
+                .unwrap();
+                let output = instance.evaluate(selection, &inputs, &Control);
+                if selection.len() == 2 && policy == DecimalOverflowPolicy::ReportError {
+                    assert_eq!(
+                        output.unwrap_err().failure_fact(),
+                        DataFailureReason::NumericOutOfRange.failure_fact()
+                    );
+                } else {
+                    let output = output.unwrap();
+                    assert!(output.errors().is_empty());
+                    let values = output
+                        .values()
+                        .as_any()
+                        .downcast_ref::<Decimal128Array>()
+                        .unwrap();
+                    assert_eq!(values.len(), selection.len());
+                    assert_eq!(values.value(0), 17);
+                    if selection.len() == 2 {
+                        assert!(values.is_null(1));
+                    }
+                }
+            }
+            assert_eq!(host.outstanding(), 0);
+        }
+    }
 }

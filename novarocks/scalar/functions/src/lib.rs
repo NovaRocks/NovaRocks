@@ -171,9 +171,7 @@ pub use aggregate_owned_state::OwnedAggregateState;
 pub use aggregate_state_column::*;
 pub use arithmetic::*;
 pub use binding::*;
-pub use builtin::mv_extremum_owner::MvExtremumKernel;
-pub use builtin::mv_numeric_owner::MvNumericKernel;
-pub use builtin::mv_sketch_owner::MvSketchKernel;
+mod maintenance_functions;
 pub use call_contract::*;
 pub use cast::*;
 pub use comparison::*;
@@ -193,6 +191,9 @@ pub use kernel_input::{
     validate_required_input_rows_observed, visit_selected_nulls,
 };
 pub use lambda_rows::*;
+pub use maintenance_functions::{
+    MaintenanceSumInput, MvExtremumKernel, MvNumericKernel, MvSketchKernel,
+};
 pub use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantOwnerResourceFacts, ConstantPolicy,
     ConstantPool, ConstantResourceFacts, ConstantValidation, ConstantValue,

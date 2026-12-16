@@ -131,10 +131,12 @@ fn prepare(
         return Err(invalid("MV numeric witness is not a scalar"));
     };
     let result = match route {
-        MvNumericKernel::SumApply | MvNumericKernel::AvgDecimalApply => sum_result(
-            sum_input(route, value_type)
-                .ok_or_else(|| invalid("MV transition lost its original input"))?,
-        )?,
+        MvNumericKernel::SumApply | MvNumericKernel::AvgDecimalApply => {
+            MaintenanceSumInput::result_type(
+                sum_input(route, value_type)
+                    .ok_or_else(|| invalid("MV transition lost its original input"))?,
+            )?
+        }
         _ => contract.result_type().clone(),
     };
     let maintenance = AggregateMaintenanceContract::from_validated_binding(
@@ -160,11 +162,11 @@ fn prepare(
     })
 }
 
-fn sum_input(route: MvNumericKernel, witness: &FunctionValueType) -> Option<SumInput> {
+fn sum_input(route: MvNumericKernel, witness: &FunctionValueType) -> Option<MaintenanceSumInput> {
     match route {
-        MvNumericKernel::AvgDecimalFinalize => SumInput::average(witness, true),
-        MvNumericKernel::AvgDecimalApply => SumInput::average(witness, false),
-        _ => SumInput::for_type(witness),
+        MvNumericKernel::AvgDecimalFinalize => MaintenanceSumInput::average(witness, true),
+        MvNumericKernel::AvgDecimalApply => MaintenanceSumInput::average(witness, false),
+        _ => MaintenanceSumInput::for_type(witness),
     }
 }
 
@@ -200,7 +202,7 @@ fn result_type(
             {
                 return Err(Mismatch);
             }
-            sum_result(sum).map_err(|_| Mismatch)
+            MaintenanceSumInput::result_type(sum).map_err(|_| Mismatch)
         }
         (BoolAndFinalize | BoolOrFinalize, [yes, no, rows, witness])
             if [yes, no, rows]
@@ -269,73 +271,6 @@ fn result_type(
         _ => Err(Mismatch),
     }
 }
-#[derive(Clone, Copy)]
-enum SumInput {
-    Integer,
-    LargeInt,
-    Decimal(i8),
-    DecimalAverage { precision: u8, scale: i8 },
-}
-
-impl SumInput {
-    fn average(ty: &FunctionValueType, complete_count_proof: bool) -> Option<Self> {
-        if ty.logical_type() != ValueLogicalType::Physical {
-            return None;
-        }
-        let DataType::Decimal128(precision, input_scale) = ty.data_type() else {
-            return None;
-        };
-        let DataType::Decimal128(output_precision, output_scale) =
-            novarocks_scalar_types::canonical_agg_decimal_type("avg", ty.data_type())?
-        else {
-            return None;
-        };
-        decimal_average_exact_for_count(
-            *precision,
-            *input_scale,
-            output_scale,
-            if complete_count_proof { 1 } else { i64::MAX },
-        )
-        .then_some(Self::DecimalAverage {
-            precision: output_precision,
-            scale: output_scale,
-        })
-    }
-
-    fn for_type(ty: &FunctionValueType) -> Option<Self> {
-        Some(match (ty.logical_type(), ty.data_type()) {
-            (
-                ValueLogicalType::Physical,
-                DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
-            ) => Self::Integer,
-            (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)) => Self::LargeInt,
-            (ValueLogicalType::Physical, DataType::Decimal128(_, scale)) => Self::Decimal(*scale),
-            _ => return None,
-        })
-    }
-    fn width(self) -> i32 {
-        match self {
-            Self::Integer => 16,
-            Self::LargeInt | Self::Decimal(_) | Self::DecimalAverage { .. } => 32,
-        }
-    }
-    fn result(self) -> (DataType, ValueLogicalType) {
-        match self {
-            Self::Integer => (DataType::Int64, ValueLogicalType::Physical),
-            Self::LargeInt => (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
-            Self::Decimal(scale) => (DataType::Decimal128(38, scale), ValueLogicalType::Physical),
-            Self::DecimalAverage { precision, scale } => (
-                DataType::Decimal128(precision, scale),
-                ValueLogicalType::Physical,
-            ),
-        }
-    }
-}
-fn sum_result(sum: SumInput) -> Result<FunctionValueType, KernelFailure> {
-    let (data, logical) = sum.result();
-    FunctionValueType::try_with_logical_type(data, true, logical).map_err(type_failure)
-}
-
 fn required_physical(typed: &FunctionValueType, data: &DataType) -> bool {
     physical(typed, data, false)
 }

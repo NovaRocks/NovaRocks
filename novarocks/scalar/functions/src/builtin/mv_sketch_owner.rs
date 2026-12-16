@@ -17,346 +17,19 @@
 //! Sealed carriers of the selected ordinary Trino approximate count.
 
 use super::approx_distinct_kernel::{ApproxProfile, fixed_distinct_precision};
-use super::mv_sketch_kernel::{
-    MvSketchBuild, MvSketchFinish, MvSketchRequireBinary, MvSketchTransition,
-};
-use crate::kernel_control::{compile_failure, invalid};
+use super::mv_sketch_kernel::MvSketchBuild;
+use crate::kernel_control::invalid;
 use crate::*;
-use arrow_schema::{DataType, Field};
+use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    AggregateStateArgumentContract, ArgumentControl, CallEffects, CallProofScope,
-    CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionEffectDeclaration,
-    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl, ValueKind,
-    ValueLogicalType,
+    AggregateStateArgumentContract, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
+    FunctionEffectDeclaration, PureCompileControl,
 };
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MvSketchKernel {
-    TrinoBuild,
-    TrinoDelta,
-    TrinoUnion,
-    TrinoAppendApply,
-    TrinoSignedApply,
-    TrinoRequireBinary,
-    TrinoFinish,
-}
-
-impl MvSketchKernel {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TrinoBuild => "__mv_trino_hll_build",
-            Self::TrinoDelta => "__mv_trino_hll_delta",
-            Self::TrinoUnion => "__mv_trino_hll_union",
-            Self::TrinoAppendApply => "__mv_trino_hll_append_apply",
-            Self::TrinoSignedApply => "__mv_trino_hll_signed_apply",
-            Self::TrinoRequireBinary => "__mv_trino_hll_require_binary",
-            Self::TrinoFinish => "__mv_trino_hll_finish",
-        }
-    }
-
-    pub const fn kind(self) -> FunctionKind {
-        match self {
-            Self::TrinoBuild | Self::TrinoDelta | Self::TrinoUnion => FunctionKind::Aggregate,
-            Self::TrinoFinish
-            | Self::TrinoAppendApply
-            | Self::TrinoSignedApply
-            | Self::TrinoRequireBinary => FunctionKind::Scalar,
-        }
-    }
-
-    pub const fn function_id(self) -> &'static str {
-        match self {
-            Self::TrinoBuild => "builtin.aggregate/__mv_trino_hll_build/v1",
-            Self::TrinoDelta => "builtin.aggregate/__mv_trino_hll_delta/v1",
-            Self::TrinoUnion => "builtin.aggregate/__mv_trino_hll_union/v1",
-            Self::TrinoAppendApply => "builtin.scalar/__mv_trino_hll_append_apply/v1",
-            Self::TrinoSignedApply => "builtin.scalar/__mv_trino_hll_signed_apply/v1",
-            Self::TrinoRequireBinary => "builtin.scalar/__mv_trino_hll_require_binary/v1",
-            Self::TrinoFinish => "builtin.scalar/__mv_trino_hll_finish/v1",
-        }
-    }
-
-    pub const fn overload_id(self) -> &'static str {
-        match self {
-            Self::TrinoBuild => "builtin.aggregate/__mv_trino_hll_build/derived-v2",
-            Self::TrinoDelta => "builtin.aggregate/__mv_trino_hll_delta/derived-v2",
-            Self::TrinoUnion => "builtin.aggregate/__mv_trino_hll_union/derived-v2",
-            Self::TrinoAppendApply => "builtin.scalar/__mv_trino_hll_append_apply/derived-v2",
-            Self::TrinoSignedApply => "builtin.scalar/__mv_trino_hll_signed_apply/derived-v2",
-            Self::TrinoRequireBinary => "builtin.scalar/__mv_trino_hll_require_binary/derived-v2",
-            Self::TrinoFinish => "builtin.scalar/__mv_trino_hll_finish/derived-v2",
-        }
-    }
-
-    /// The SQL owner must prove exact per-(group,value) cancellation for this
-    /// input equivalence before sending signed weights. The first signed
-    /// route has an exact integral representation at all four widths.
-    pub fn supports_trino_delta_input(value: &FunctionValueType) -> bool {
-        value.logical_type() == ValueLogicalType::Physical
-            && matches!(
-                value.value_type().kind(),
-                ValueKind::Scalar(
-                    DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-                )
-            )
-            && matches!(
-                value.data_type(),
-                DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-            )
-    }
-
-    pub fn ordinary_arguments<'a>(
-        self,
-        request: FunctionBindingRequest<'a>,
-    ) -> Result<&'a [FunctionArgument], FunctionBindingError> {
-        if request.arguments.len() != request.logical_argument_count {
-            return Err(no_match());
-        }
-        if self == Self::TrinoBuild {
-            return Ok(request.arguments);
-        }
-        if self == Self::TrinoDelta {
-            let [
-                ordinary @ ..,
-                FunctionArgument::Value {
-                    value_type: weight, ..
-                },
-            ] = request.arguments
-            else {
-                return Err(no_match());
-            };
-            if weight.data_type() != &DataType::Int64
-                || weight.logical_type() != ValueLogicalType::Physical
-                || weight.nullable()
-                || !matches!(ordinary.first(), Some(FunctionArgument::Value { value_type, .. })
-                    if Self::supports_trino_delta_input(value_type))
-            {
-                return Err(no_match());
-            }
-            return Ok(ordinary);
-        }
-        if matches!(self, Self::TrinoAppendApply | Self::TrinoSignedApply) {
-            let args = request.arguments;
-            let ordinary_start = if self == Self::TrinoSignedApply { 5 } else { 4 };
-            if !(ordinary_start + 1..=ordinary_start + 2).contains(&args.len()) {
-                return Err(no_match());
-            }
-            let value = |index| match &args[index] {
-                FunctionArgument::Value { value_type, .. } => Ok(value_type),
-                _ => Err(no_match()),
-            };
-            if !physical(value(0)?, &DataType::BinaryView, true)
-                || value(1)? != &signed_delta_type()
-                || !physical(value(2)?, &DataType::Int64, true)
-                || !physical(value(3)?, &DataType::Int64, false)
-                || (ordinary_start == 5 && !physical(value(4)?, &DataType::Int64, false))
-                || !physical(value(ordinary_start)?, &DataType::Int64, true)
-            {
-                return Err(no_match());
-            }
-            return Ok(&args[ordinary_start..]);
-        }
-        if self == Self::TrinoRequireBinary {
-            let [
-                FunctionArgument::Value {
-                    value_type: chosen, ..
-                },
-                FunctionArgument::Value {
-                    value_type: witness,
-                    ..
-                },
-                ..,
-            ] = request.arguments
-            else {
-                return Err(no_match());
-            };
-            if !physical(chosen, &DataType::BinaryView, true)
-                || !physical(witness, &DataType::Int64, true)
-            {
-                return Err(no_match());
-            }
-            return Ok(&request.arguments[1..]);
-        }
-        let [FunctionArgument::Value { value_type, .. }, witness, ..] = request.arguments else {
-            return Err(no_match());
-        };
-        if !required_sketch(value_type)
-            || !matches!(witness, FunctionArgument::Value { value_type, .. } if value_type.nullable())
-        {
-            return Err(no_match());
-        }
-        Ok(&request.arguments[1..])
-    }
-
-    /// Recover the optional accuracy from the exact ordered hidden call.
-    /// The SQL author compares this value to its rebound definition, including
-    /// the original bits when distinct literals select the same precision.
-    pub fn selected_accuracy<'a>(
-        self,
-        request: FunctionBindingRequest<'a>,
-    ) -> Result<Option<&'a FunctionArgument>, FunctionBindingError> {
-        Ok(self.ordinary_arguments(request)?.get(1))
-    }
-
-    /// Plan-time authoring checks the original persisted invocation before
-    /// freezing the separate program call. The checked owner
-    /// independently reconstructs the same ordinary overload from its inputs.
-    pub fn bind(
-        self,
-        catalog: &EngineFunctionCatalog,
-        original: &AggregateMaintenanceContract,
-        request: FunctionBindingRequest<'_>,
-        overflow: DecimalOverflowPolicy,
-        control: &dyn PureCompileControl,
-    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        let derived = ordinary_maintenance(
-            catalog,
-            self.ordinary_arguments(request)?,
-            overflow,
-            control,
-        )
-        .map_err(|error| match error {
-            KernelFailure::CompileControl(error) => FunctionBindingError::Control(error),
-            _ => FunctionBindingError::InvalidBinding(error.to_string().into()),
-        })?;
-        let (Some(original_value), Some(actual_value)) = (original.input(), derived.input()) else {
-            return Err(no_match());
-        };
-        let matched_input = if matches!(self, Self::TrinoBuild | Self::TrinoDelta) {
-            original_value.exactly_equals_observed::<FunctionBindingError>(actual_value, || {
-                control
-                    .checkpoint(CompilePhase::FunctionSpecialization, 1)
-                    .map_err(Into::into)
-            })?
-        } else {
-            // Source root nullability has no effect on the hash recipe. The
-            // author passes a typed NULL witness on already-built state reads.
-            original_value
-                .same_physical_binding_ignoring_root_nullability_observed::<FunctionBindingError>(
-                    actual_value,
-                    || {
-                        control
-                            .checkpoint(CompilePhase::FunctionSpecialization, 1)
-                            .map_err(Into::into)
-                    },
-                )?
-        };
-        if !matched_input
-            || original.ordinary() != derived.ordinary()
-            || original.format() != derived.format()
-            || original.result() != derived.result()
-            || original.components() != derived.components()
-        {
-            return Err(FunctionBindingError::InvalidBinding(
-                "MV sketch caller differs from its exact original persistent binding".into(),
-            ));
-        }
-        catalog.resolve_bound_trusted_at_overload(
-            &FunctionId::try_new(self.function_id()).expect("static MV sketch identity"),
-            self.kind(),
-            &FunctionOverloadId::try_new(self.overload_id()).expect("static MV sketch overload"),
-            request,
-            control,
-        )
-    }
-}
-
-fn physical(value: &FunctionValueType, data_type: &DataType, nullable: bool) -> bool {
-    value.data_type() == data_type
-        && value.logical_type() == ValueLogicalType::Physical
-        && value.nullable() == nullable
-}
-
-fn required_sketch(value: &FunctionValueType) -> bool {
-    physical(value, &DataType::BinaryView, false)
-}
-
-fn signed_delta_type() -> FunctionValueType {
-    FunctionValueType::new(
-        DataType::Struct(
-            [
-                Arc::new(Field::new("_sketch", DataType::BinaryView, false)),
-                Arc::new(Field::new("_needs_repair", DataType::Boolean, false)),
-            ]
-            .into(),
-        ),
-        false,
-    )
-}
-
-fn no_match() -> FunctionBindingError {
-    FunctionBindingError::NoMatchingOverload
-}
-
-fn binding_failure(error: FunctionBindingError) -> KernelFailure {
-    match error {
-        FunctionBindingError::Control(error) => compile_failure(error),
-        _ => invalid("MV sketch does not bind the exact installed aggregate"),
-    }
-}
-
-fn ordinary_maintenance(
-    catalog: &EngineFunctionCatalog,
-    arguments: &[FunctionArgument],
-    overflow: DecimalOverflowPolicy,
-    control: &dyn PureCompileControl,
-) -> Result<AggregateMaintenanceContract, KernelFailure> {
-    let function = FunctionId::try_new("builtin.aggregate/approx_distinct/v1")
-        .expect("static ordinary Trino identity");
-    let request = FunctionBindingRequest {
-        arguments,
-        logical_argument_count: arguments.len(),
-        expected_result_type: None,
-    };
-    let binding = catalog
-        .resolve_bound_trusted_by_id(&function, FunctionKind::Aggregate, request, control)
-        .map_err(binding_failure)?;
-    catalog
-        .validate_bound(&binding, request, control)
-        .map_err(binding_failure)?;
-    let installed = catalog
-        .pure_overload_declaration_observed(
-            &function,
-            FunctionKind::Aggregate,
-            &binding.selected.overload,
-            control,
-        )
-        .map_err(|error| match error {
-            FunctionSpecializationFailure::Control(cause) => compile_failure(cause),
-            FunctionSpecializationFailure::Binding(cause) => binding_failure(cause),
-            _ => invalid("ordinary approx_distinct overload has no installed pure kernel"),
-        })?;
-    installed
-        .admit_selected_lifecycle_observed(
-            &binding.selected,
-            arguments.len(),
-            PureCallLifecycle::Aggregate,
-            control,
-        )
-        .map_err(binding_failure)?;
-    if installed.implementation().abi != PureKernelAbi::AggregateV1 {
-        return Err(invalid(
-            "ordinary approx_distinct has a foreign installed ABI",
-        ));
-    }
-    let maintenance =
-        AggregateMaintenanceContract::for_binding(&binding, false, overflow, arguments.get(1))
-            .map_err(|_| {
-                invalid("ordinary approx_distinct has no exact selected sketch contract")
-            })?;
-    if maintenance.admission() != AggregateMaintenanceAdmission::Supported
-        || (maintenance.result().data_type() != &DataType::Int64
-            || maintenance.result().nullable()
-            || maintenance.result().logical_type() != ValueLogicalType::Physical)
-    {
-        return Err(invalid(
-            "ordinary approx_distinct cannot finish the persistent sketch",
-        ));
-    }
-    Ok(maintenance)
-}
-
+use crate::maintenance_functions::{
+    binding_failure, no_match, ordinary_maintenance, physical, signed_delta_type,
+};
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
@@ -364,25 +37,13 @@ pub(super) fn register(
         MvSketchKernel::TrinoBuild,
         MvSketchKernel::TrinoDelta,
         MvSketchKernel::TrinoUnion,
-        MvSketchKernel::TrinoAppendApply,
-        MvSketchKernel::TrinoSignedApply,
-        MvSketchKernel::TrinoRequireBinary,
-        MvSketchKernel::TrinoFinish,
     ] {
         let owner = Arc::new(MvSketchOwner::new(variant)?);
-        let definition = match variant.kind() {
-            FunctionKind::Aggregate => FunctionDefinition::try_new_pure_aggregate(
-                variant.name(),
-                FunctionVisibility::Hidden,
-                owner,
-            ),
-            FunctionKind::Scalar => FunctionDefinition::try_new_pure_scalar(
-                variant.name(),
-                FunctionVisibility::Hidden,
-                owner,
-            ),
-            _ => unreachable!(),
-        }
+        let definition = FunctionDefinition::try_new_pure_aggregate(
+            variant.name(),
+            FunctionVisibility::Hidden,
+            owner,
+        )
         .map_err(registration_error)?;
         builder.register(definition)?;
     }
@@ -408,25 +69,7 @@ impl MvSketchOwner {
     fn new(variant: MvSketchKernel) -> Result<Self, FunctionCatalogError> {
         let kind = variant.kind();
         let aggregate = kind == FunctionKind::Aggregate;
-        let effects = if aggregate {
-            super::aggregate_count_owner::effects()
-        } else {
-            FunctionEffectDeclaration {
-                value_stability: FunctionVolatility::Immutable,
-                own_row_error: FunctionIntrinsicRowError::MayRaise,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                null_behavior: FunctionNullBehavior::CalledOnNull,
-                argument_control: ArgumentControl::Eager,
-                instance_state: FunctionInstanceState::None,
-                observable_effects: ObservableEffects::NONE,
-                environment_dependencies: Box::new([]),
-            }
-        };
-        let namespace = if aggregate {
-            "builtin.aggregate"
-        } else {
-            "builtin.scalar"
-        };
+        let effects = super::aggregate_count_owner::effects();
         let name = variant.name();
         let exchange = aggregate
             .then(|| {
@@ -434,8 +77,8 @@ impl MvSketchOwner {
                     .map_err(registration_error)
             })
             .transpose()?;
-        let overload =
-            FunctionOverloadId::try_new(variant.overload_id()).map_err(registration_error)?;
+        let overload = FunctionOverloadId::try_new(variant.aggregate_overload_id())
+            .map_err(registration_error)?;
         let declaration = FunctionBindingDeclaration::try_new(
             FunctionId::try_new(variant.function_id()).map_err(registration_error)?,
             kind,
@@ -446,21 +89,14 @@ impl MvSketchOwner {
                     MvSketchKernel::TrinoDelta => {
                         "(integral value[, fixed DOUBLE accuracy], signed BIGINT weight)"
                     }
-                    MvSketchKernel::TrinoAppendApply => {
-                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, BIGINT witness[, fixed DOUBLE accuracy])"
-                    }
-                    MvSketchKernel::TrinoSignedApply => {
-                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, required checked next rows, BIGINT witness[, fixed DOUBLE accuracy])"
-                    }
-                    MvSketchKernel::TrinoRequireBinary => "(nullable chosen sketch, BIGINT witness[, fixed DOUBLE accuracy])",
                     _ => "(required VARBINARY sketch, type witness[, fixed DOUBLE accuracy])",
                 }
                 .into(),
                 result_pattern: match variant {
-                    MvSketchKernel::TrinoDelta | MvSketchKernel::TrinoSignedApply => {
+                    MvSketchKernel::TrinoDelta => {
                         "row(_sketch VARBINARY required, _needs_repair BOOLEAN required)"
                     }
-                    MvSketchKernel::TrinoFinish => "required BIGINT",
+
                     _ => "required VARBINARY",
                 }
                 .into(),
@@ -492,20 +128,14 @@ impl MvSketchOwner {
             implementations: [PureImplementationDeclaration {
                 overload,
                 implementation: PureImplementationId::try_new(format!(
-                    "{namespace}/{name}/selected-v2"
+                    "builtin.aggregate/{name}/selected-v2"
                 ))?,
-                abi: if aggregate {
-                    PureKernelAbi::AggregateV1
-                } else {
-                    PureKernelAbi::ScalarV1
-                },
+                abi: PureKernelAbi::AggregateV1,
             }],
             exchange,
             result: match variant {
-                MvSketchKernel::TrinoDelta | MvSketchKernel::TrinoSignedApply => {
-                    signed_delta_type()
-                }
-                MvSketchKernel::TrinoFinish => FunctionValueType::new(DataType::Int64, false),
+                MvSketchKernel::TrinoDelta => signed_delta_type(),
+
                 _ => FunctionValueType::new(DataType::BinaryView, false),
             },
         })
@@ -840,58 +470,5 @@ impl PureAggregateImplementation for MvSketchOwner {
             }))
         };
         prepare().map_err(CheckedOwnerFailure::Original)
-    }
-}
-
-impl PureScalarImplementation for MvSketchOwner {
-    crate::register_checked_pure_preparation!(scalar, "mv-trino-sketch-finish-v2");
-
-    fn prepare_scalar(
-        &self,
-        _: CallEffectInput<'_>,
-        _: Arc<ScalarCallContract>,
-        _: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        Err(invalid(
-            "MV sketch finalizer requires the sealed checked installation",
-        ))
-    }
-
-    fn prepare_scalar_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &CheckedCallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, CheckedOwnerFailure<KernelFailure>> {
-        let program = self
-            .program(input, checked, control)
-            .map_err(CheckedOwnerFailure::Original)?;
-        let accuracy = self
-            .accuracy_bits(input.request)
-            .map_err(CheckedOwnerFailure::Original)?;
-        if matches!(
-            self.variant,
-            MvSketchKernel::TrinoAppendApply | MvSketchKernel::TrinoSignedApply
-        ) {
-            return Ok(Arc::new(MvSketchTransition {
-                contract,
-                program,
-                signed: self.variant == MvSketchKernel::TrinoSignedApply,
-                accuracy,
-            }));
-        }
-        if self.variant == MvSketchKernel::TrinoRequireBinary {
-            return Ok(Arc::new(MvSketchRequireBinary {
-                contract,
-                program,
-                accuracy,
-            }));
-        }
-        Ok(Arc::new(MvSketchFinish {
-            contract,
-            program,
-            accuracy,
-        }))
     }
 }
