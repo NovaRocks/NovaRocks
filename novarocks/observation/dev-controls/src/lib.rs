@@ -110,6 +110,8 @@ pub enum QueryLifecycleFaultKind {
     TaskExecutionFailureHoldConvergence,
     /// Holds the exact original typed reader's asynchronous close.
     ConnectorReadReaderCloseHold,
+    /// Park the first cleanup phase of the selected original Root.
+    RootStagePending,
     /// Fails only a prepared Root Task after RUNNING and before data polling.
     RootTaskExecutionFailureBeforeData,
     /// Holds the second Root read until the exact runner activation after
@@ -210,7 +212,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -229,6 +231,7 @@ impl QueryLifecycleFaultKind {
         Self::TaskExecutionFailure,
         Self::TaskExecutionFailureHoldConvergence,
         Self::ConnectorReadReaderCloseHold,
+        Self::RootStagePending,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
         Self::RestartAfterEstablishParticipation,
@@ -275,6 +278,7 @@ impl QueryLifecycleFaultKind {
             Self::TaskExecutionFailure => "task-execution-failure",
             Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
             Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
+            Self::RootStagePending => "root-stage-pending",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
@@ -443,6 +447,8 @@ pub const ROLE_LIFECYCLE_DOMAIN: &str = "role-management-lifecycle";
 /// Suspend renewal after the first accepted announcement on a single-destination worker.
 pub const ROLE_AFTER_ANNOUNCEMENT: &str = "after-announcement";
 pub const ROLE_BEFORE_READY: &str = "before-ready";
+pub const ROLE_SHARED_PANIC: &str = "shared-panic";
+pub const ROLE_LISTENER_JOIN: &str = "listener-join";
 pub const ROLE_AFTER_WORKER_DRAIN: &str = "after-worker-drain";
 pub const ROLE_METRICS_GATHER: &str = "metrics-gather";
 pub const ROLE_METRICS_GATHER_HEADER: &str = "x-novarocks-role-observation";
@@ -977,3 +983,10 @@ pub use typed::*;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub const STATEMENT_WORK_HOLD_DOMAIN: &str = "statement-work-hold";
+pub const HOLD_FE_COMMAND: &str = "fe-command";
+pub const HOLD_REST_HANDOFF: &str = "rest-handoff";
+pub const HOLD_COMMITTED_CLEANUP: &str = "committed-cleanup";
+#[cfg(feature = "typed")]
+pub mod statement_work;

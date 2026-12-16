@@ -148,6 +148,47 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 `novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自沿原采样源。
 `novarocks_memory_observation_metadata_bytes` 报告进程仍持有的 Service 观测分片元数据，由 headroom 承担。
 
+## 查询停止后仍在运行的工作
+
+分别抓取 coordinator 和每个 worker 的 `/metrics`。两个指标按本进程的角色初始化，正常情况下读数为零。先确认目标存活、抓取成功且版本支持这些指标，再判断是否有工作未退出。
+
+| 指标 | 标签 | 如何判断 |
+| --- | --- | --- |
+| `novarocks_detached_work_current` | `kind` | 当前已分离且尚未确认退出的工作数。包括退出证据已失、保留到进程退出的原件 |
+| `novarocks_detached_work_total` | `kind`、`reason` | 进程启动以来首次分离的累计次数。迟到退出只降低在途量，重复取消和关停不重复计数 |
+
+coordinator 的 `kind` 有 `statement`、`publication`、`artifact_cleanup`、`success_residual`、`logical_cleanup`、`internal_compute` 和 `blocking`。worker 有 `task`、`participation` 和 `root_producer`。`reason` 取 `deadline`（终止期限到达）、`unproven_exit`（不能证明退出）或 `shutdown`（关闭时首次记录）。只计仍在执行或退出未决的工作。父项只在等同一个子项时，不另算一次。一次查询可能有多项工作，不能据此统计失败查询数。
+
+查看最近五分钟新增分离的目标、种类和原因。
+
+```promql
+sum by (job, instance, kind, reason) (
+  increase(novarocks_detached_work_total[5m])
+)
+```
+
+查看哪些种类在同一目标连续五分钟的所有采样中均有未退出工作。
+
+```promql
+min_over_time(novarocks_detached_work_current[5m]) > 0
+```
+
+窗口可按抓取间隔和[本地终止期限](distributed.md#本地终止期限)调整。累计量增加而在途量回零，说明期间有分离，之后已观察到退出。持续非零也可能由不同工作接续造成。用日志核对具体工作，留意进程重启会重置读数。
+
+### 按查询定位
+
+1. 在受影响实例的[应用日志](README.md#数据目录与日志)查 WARN `NOVAROCKS_DETACHED_WORK`。记录 `query_id`、`kind`、`reason`、`waited_ms` 和 `effects`。查询 ID 只进日志，不作 Prometheus 标签。分布式计算可在 FE 的 `Client statement logical execution reservation` 记录中，从 `client_query_id` 找到对应的执行 `query_id`，再查各 BE。一次语句可能涉及多段执行。
+2. 同一进程内按 ID、种类和时间查 INFO `NOVAROCKS_DETACHED_WORK_EXITED` 及 `outcome`。该记录表示本地工作已确认退出，不改变语句终态。若出现 `NOVAROCKS_PROCESS_STOP`，另按 `category`、`component`、`detail` 排查共享故障。
+3. 写入先查 FE 的 `effects`。查询历史中的终态与错误不能代替外部效果取证。已确认提交和 `CommitUnknown` 均禁止盲目重试。先核对实际表头、快照或文件删除结果。部分已确认删除可与后续批次结果未知并存。BE 的 `effects=none` 不代表 FE 未提交。
+4. 在途量不回落时对照 worker 的 `novarocks_memory_pool_accounted_bytes` 和 `novarocks_memory_pool_residual_bytes`。仍被工作引用的内存归原查询，最后一个 Scope 持有者退出后，剩余分配才转入 residual。二者不能相加。若工作和资源持续积累并影响服务，保存日志与指标，按[启停顺序](distributed.md#启停顺序)在维护窗口重启受影响进程。
+5. 在途量为零但查询无进展时，确认是否已进入终止阶段，再检查结果背压、准入队列、执行资源占用和共享线程栈。单次同步阻塞可能连计时调度都无法执行，零值不能单独证实或排除它。
+
+后台实例可以用下面的命令从日志筛选本次分离与迟到退出。将路径和 ID 换成目标角色实际使用的值。
+
+```bash
+grep -F 'NOVAROCKS_DETACHED_WORK' /path/to/server.log | grep -F 'query_id=<id> '
+```
+
 ## 发送与发布观测
 
 先按版本隔离抓取目标，再同步切换告警、面板和管理客户端。旧查询在新目标上会缺样本。缺样本不能当成零。下面的 PromQL 示例按五分钟窗口展示速率或增量，窗口可按抓取周期调整。

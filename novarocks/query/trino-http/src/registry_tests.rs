@@ -2160,3 +2160,52 @@ async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
     }
     host.wait_until_no_root_responsibilities().await;
 }
+
+// Pause time at the registry boundary to observe the outstanding reader before unmount.
+#[tokio::test(start_paused = true)]
+async fn drain_returns_the_original_error_to_a_long_poll_before_unmounting() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+    let registry = fixture.registry.clone();
+    let original = entry.clone();
+    let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
+    entered.wait().await;
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 1);
+    fixture.registry.begin_drain();
+    let decision = entry.registration().decision().unwrap();
+    assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
+    let cut = tokio::time::Instant::now();
+    fixture.registry.drain_readers(cut).await;
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 0);
+    assert!(decision.is_frozen());
+    let terminal = first_get.await.unwrap();
+    let wire = json(&terminal);
+    assert!(
+        wire["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("KnownCommitted"),
+        "{wire}"
+    );
+    release.wait().await;
+    fixture
+        .state
+        .host
+        .observation()
+        .wait_until_no_root_responsibilities()
+        .await;
+    fixture.registry.finalize().await;
+}

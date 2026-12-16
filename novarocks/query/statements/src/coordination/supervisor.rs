@@ -385,6 +385,11 @@ impl Drop for LogicalExecutionSupervisor {
 }
 
 impl LogicalExecutionSupervisor {
+    #[cfg(novarocks_dev_controls)]
+    pub fn inject_shared_panic(&self) {
+        self.statements.inject_shared_panic();
+    }
+
     /// Observe the original service task without joining or consuming its
     /// retained outcome. Role readiness must reject an already exited root.
     pub fn service_has_exited(&self) -> bool {

@@ -397,7 +397,7 @@ impl ParticipationHostRecord {
                 .work_registry
                 .as_ref()
                 .is_some_and(|registry| registry.has_independent_work());
-        work.set_own_activity(own);
+        work.set_own_activity(own, !child);
     }
 
     pub(super) fn requires_task_catalogs(&self) -> bool {

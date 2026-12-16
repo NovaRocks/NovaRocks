@@ -55,6 +55,9 @@ impl Owner {
 
 struct Observation {
     first: Option<Tick>,
+    // Only time newly runnable cleanup separately after a late child.
+    // The original deadline remains authoritative for process drain.
+    after_child: Option<Tick>,
     own: bool,
     exit_unknown: bool,
     detached: Option<DetachedWork>,
@@ -175,6 +178,7 @@ impl WorkerLocalActivity {
     fn register(&self, owner: Owner) -> WorkerLocalWork {
         let observation = Arc::new(Mutex::new(Observation {
             first: None,
+            after_child: None,
             own: true,
             exit_unknown: false,
             detached: None,
@@ -228,7 +232,14 @@ impl WorkerLocalActivity {
         let mut row = observation
             .lock()
             .expect("original termination observation");
-        if !row.finished && row.own && row.detached.is_none() && !root_pending {
+        if !row.finished
+            && row.own
+            && row.detached.is_none()
+            && !root_pending
+            && row
+                .after_child
+                .is_none_or(|start| self.deadline(start) <= now)
+        {
             let first = row.first.expect("scheduled termination");
             let reason = if row.exit_unknown {
                 DetachReason::UnprovenExit
@@ -304,7 +315,10 @@ impl WorkerLocalActivity {
         let schedule = self.0.schedule.lock().expect("local activity schedule");
         schedule.live.iter().any(|(&owner, state)| {
             let row = state.lock().expect("original termination observation");
-            row.own && row.detached.is_none() && !schedule.waiting_on_root(owner)
+            row.own
+                && row.detached.is_none()
+                && row.after_child.is_none()
+                && !schedule.waiting_on_root(owner)
         })
     }
 
@@ -361,16 +375,16 @@ impl WorkerLocalWork {
         }
         row.exit_unknown |= unknown;
         if let Some(first) = row.first {
-            if first <= now {
+            if first <= now && !(unknown && row.after_child.is_some()) {
                 return;
             }
-            schedule
-                .due
-                .remove(&(self.role.deadline(first), self.owner));
+            let old = row.after_child.take().unwrap_or(first);
+            schedule.due.remove(&(self.role.deadline(old), self.owner));
         }
-        row.first = Some(now);
+        let first = row.first.map_or(now, |first| first.min(now));
+        row.first = Some(first);
         self.role
-            .arm(&mut schedule, (self.role.deadline(now), self.owner));
+            .arm(&mut schedule, (self.role.deadline(first), self.owner));
         drop(row);
         drop(schedule);
         self.role.notify();
@@ -386,7 +400,7 @@ impl WorkerLocalWork {
 
     /// A Participation waiting only for original Task/Root exits keeps the
     /// initial timestamp but does not count the children's work again.
-    pub(crate) fn set_own_activity(&self, active: bool) {
+    pub(crate) fn set_own_activity(&self, active: bool, children_finished: bool) {
         let mut schedule = self
             .role
             .0
@@ -401,11 +415,23 @@ impl WorkerLocalWork {
             return;
         }
         row.own = active;
-        let key = (self.role.deadline(row.first.unwrap()), self.owner);
+        let first = row.first.unwrap();
         if active && row.detached.is_none() {
-            self.role.arm(&mut schedule, key);
+            // A late Task's receipt can first permit the host release and
+            // destructor to run. Charge only a stall of that new work. A
+            // concurrent callback or unresolved original keeps its first cut.
+            let now = self.role.now();
+            if children_finished && !row.exit_unknown && now >= self.role.deadline(first) {
+                row.after_child.get_or_insert(now);
+            }
+            let start = row.after_child.unwrap_or(first);
+            self.role
+                .arm(&mut schedule, (self.role.deadline(start), self.owner));
         } else {
-            schedule.due.remove(&key);
+            let start = row.after_child.unwrap_or(first);
+            schedule
+                .due
+                .remove(&(self.role.deadline(start), self.owner));
         }
         drop(row);
         drop(schedule);
@@ -428,7 +454,7 @@ impl WorkerLocalWork {
             return;
         }
         row.finished = true;
-        if let Some(first) = row.first {
+        if let Some(first) = row.after_child.or(row.first) {
             schedule
                 .due
                 .remove(&(self.role.deadline(first), self.owner));

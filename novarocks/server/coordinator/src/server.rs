@@ -1143,6 +1143,11 @@ async fn run_client_listeners_with_supervision(
             return Ok(());
         }
         emit_coordinator_trino_ready(management_server);
+        #[cfg(novarocks_dev_controls)]
+        if let Some(session) = host.test_session.as_ref()
+            && novarocks_native_adapter::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
+            host.inject_shared_panic();
+        }
         tokio::select! {
             biased;
             _ = shutdown.wait() => {
@@ -1158,9 +1163,10 @@ async fn run_client_listeners_with_supervision(
                     host.workload_observation().wait_until_no_root_responsibilities()).await;
                 crate::application::trace_shutdown_stage("client_root_grace_returned");
                 let end=if graceful.is_ok(){Instant::now().min(limit)}else{limit};
-                host.begin_final_stop(shutdown,end+cleanup_timeout,false);
+                let deadline=host.begin_final_stop(shutdown,end+cleanup_timeout,false);
                 if graceful.is_err() {
                     host.cancel_governed_work_at_drain_deadline();
+                    let _=tokio::time::timeout_at(deadline.into(),trino_server.drain_readers(end)).await;
                 }
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
                 host.mark_serving_stopping();
@@ -1192,6 +1198,15 @@ async fn run_client_listeners_with_supervision(
             .unwrap_or_else(Instant::now),
     );
     crate::application::trace_shutdown_stage("client_listener_join_started");
+    #[cfg(novarocks_dev_controls)]
+    if let Some(session) = host.test_session.as_ref() {
+        novarocks_native_adapter::role_test_control::hold(
+            session.scope(),
+            novarocks_dev_controls::ROLE_LISTENER_JOIN,
+        )
+        .await
+        .map_err(CoordinatorApplicationError::server)?;
+    }
     let stopped = trino_server
         .wait_stopped()
         .await

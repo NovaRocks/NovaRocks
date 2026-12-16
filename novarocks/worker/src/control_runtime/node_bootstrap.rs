@@ -770,6 +770,14 @@ pub struct WorkerNodeRuntime {
     clock: Arc<dyn crate::WorkerMonotonicClock>,
 }
 impl WorkerNodeRuntime {
+    #[cfg(novarocks_dev_controls)]
+    pub fn inject_shared_panic(&self) {
+        self.original
+            .node()
+            .panic_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.original.runtime().notify_pollers();
+    }
     pub fn start(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
         Self::start_observed(config, None, crate::WorkerServingState::Running)
     }

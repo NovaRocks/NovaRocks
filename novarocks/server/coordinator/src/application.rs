@@ -1769,6 +1769,13 @@ impl CoordinatorApplicationHost {
             .original_failure()
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_shared_panic(&self) {
+        self.execution_runtime_owner
+            .supervisor
+            .inject_shared_panic();
+    }
+
     /// Bind the same session-control owner before any statement or Ready cut.
     pub(crate) fn install_statement_control(
         &mut self,

@@ -1510,8 +1510,10 @@ Query cancellation and cleanup of canceled execution
 
 **System secondary**
 
+- `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 ### `query.memory`
@@ -1553,6 +1555,11 @@ Query recovery or explicit failure after execution participants exit
 - `system-scenario:membership/pre-ready-read-worker-replaced` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:query-recovery/no-effect-read-after-worker-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-recovery/write-after-worker-exit` · [definition](../system-test-runner/src/scenarios/write_after_worker_exit.rs)
+
+**System secondary**
+
+- `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+- `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `query.result`
 
@@ -1622,6 +1629,8 @@ Native role health discovery and endpoint behavior
 **System primary**
 
 - `system-scenario:deployment/role-health-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories/health.rs)
+- `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+- `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `row-type`
 
@@ -2046,6 +2055,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
+- `system-scenario:work-termination/root-stage-pending` · [definition](../system-test-runner/src/scenarios/root_stage_pending.rs)
 
 **System secondary**
 
@@ -2108,7 +2118,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System secondary**
 
+- `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

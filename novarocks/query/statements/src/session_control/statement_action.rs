@@ -1548,6 +1548,8 @@ impl Drop for StatementRetirementLoan {
 /// Weak back-link; action futures may therefore use the original Registry.
 #[doc(hidden)]
 pub struct StatementProgressSlot {
+    #[cfg(novarocks_dev_controls)]
+    panic_requested: AtomicBool,
     control: Mutex<Option<QueryControlService>>,
     accepting: AtomicBool,
     ready: AtomicBool,
@@ -1559,8 +1561,16 @@ pub(crate) struct StatementProgressCursor {
     active: bool,
 }
 impl StatementProgressSlot {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_shared_panic(&self) {
+        self.panic_requested.store(true, Ordering::Release);
+        self.wake.wake();
+    }
+
     pub(crate) fn empty() -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(novarocks_dev_controls)]
+            panic_requested: AtomicBool::new(false),
             control: Mutex::new(None),
             accepting: AtomicBool::new(true),
             ready: AtomicBool::new(false),
@@ -1617,6 +1627,10 @@ impl StatementProgressSlot {
         cx: &mut Context<'_>,
     ) -> Poll<()> {
         self.wake.register(cx.waker());
+        #[cfg(novarocks_dev_controls)]
+        if self.panic_requested.load(Ordering::Acquire) {
+            panic!("injected shared supervisor panic");
+        }
         if !cursor.active {
             if !self.ready.swap(false, Ordering::AcqRel) {
                 return Poll::Pending;

@@ -204,6 +204,7 @@ impl ParticipationHostRecord {
         tracing::debug!(query_high=self.identity.query_execution_id().query_id().high(),
             query_low=self.identity.query_execution_id().query_id().low(),
             attempt=self.identity.query_execution_id().attempt_id().get(),
+            backend=%self.identity.worker_process_id(),
             execution_scope=?scope.id(), "Worker Participation execution custody retired");
         self.resources.scope = None;
         self.finish_local_cleanup();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Design: ADR-0336 (docs/adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)
 //! The process supervisor never drives a role shutdown or waits on a
 //! Tokio timer. A blocked listener, executor, or the entire blocking pool
 //! cannot prevent receipt of the original absolute stop deadline.
@@ -142,7 +143,8 @@ impl ProcessOwner {
                     // second runtime join cannot supply a new cleanup window.
                     let status = i32::from(failed || until.is_none());
                     eprintln!(
-                        "Final role shutdown did not complete before process exit, status={status}"
+                        "{} status={status} Final role shutdown did not complete before process exit",
+                        novarocks_observation_markers::ROLE_FINAL_TIMEOUT
                     );
                     std::process::exit(status);
                 }

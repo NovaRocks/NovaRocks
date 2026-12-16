@@ -35,14 +35,15 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `REWRITE DATA FILES BY SORT ORDER` | ❌ | |
 | 自动 maintenance 调度器 | ❌ | |
 
-语句等待相应业务结果与原执行 Source 的实际退出。快照过期的物理回收与元数据提交各自取证。
+语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../deployment/distributed.md#本地终止期限)限制。
+未退出的工作仍由原执行来源或回收器持有。快照过期的物理回收与元数据提交各自取证。
 
 ## 执行边界
 
 - Frontend 的 governed Action 冻结语句开始时间、会话、准确表对象与 catalog generation，
-  并持有原执行 Source、查询许可与表级活动闸门。同表维护互斥，不同表可并行。
+  并通过原执行来源和表级活动闸门编排工作。语句结算时归还原查询许可。同表维护互斥，不同表可并行。
 - Iceberg Provider 持有 catalog、快照、文件、提交与回收事实。取消停止启动尚未派发的工作；
-  已派发的工作须实际退出。提交区分 KnownUncommitted、KnownCommitted 与 CommitUnknown。
+  已交接的工作仍可能在语句结算后生效。提交区分 KnownUncommitted、KnownCommitted 与 CommitUnknown。
 - 维护由本次语句授权。首次观察与其 StateStore Accelerator 已退役。并发提交仍依据 Catalog OCC，
   同表活动闸门约束本 FE 的维护。见 [ADR-0232](../../adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
   与 [ADR-0243](../../adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
@@ -172,8 +173,13 @@ S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端�
 | `deleted_files_count` | 已确认成功删除的文件数 |
 | `deleted_bytes` | 已确认删除的文件在列举时记录的字节数 |
 
-取消、超时或错误会停止启动新批次。已派发批次可能已对外生效，原 Source 等待其实际退出并保留
-已确认的部分删除事实。回执不足的批次结果记为未知。重新执行时从新的表元数据和列举重新判断。
+完成候选检查、本地 I/O 准入和原通知后，在交给文件系统前取得本次删除授权。批删按每批授权，包括尾批。逐文件删除时，
+即使文件在同一候选组中，也要逐次授权。取消或超期切断后不再交接后续调用。
+已交接的删除仍可能等待网络准入或签名，之后仍可完成。若首批已确认，次批在交接后尚无回执，保留首批确认的文件数、
+字节数与删除事实，同时标明次批结果未知。迟到回执不改写原终态。
+
+重新提交前先看[原查询的分离日志](../deployment/metrics-migration.md#按查询定位)，核对实际删除结果。
+重新执行时从新的表元数据和列举重新判断。详见 [ADR-0336](../../adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)。
 
 ## 旧 `CALL`、提交与其它清理
 
@@ -202,9 +208,9 @@ CTAS 在已证明未提交时清理本次 operation 拥有的对象。原请求�
 
 ### 发布、必要收尾与公开结果
 
-维护 Action 使用 Provider 原 publication journal 的准确派发前沿。取得来源、进入 Future 或开始
-结果形成不证明请求已派发；原 journal 仍能证明未派发时，结果保持 KnownUncommitted。
-一旦可能派发，只能观察和裁定同一次 publication，不能因取消或等待超时重发整个维护 SQL。
+REST 提交先构造请求并完成最后一次本地 I/O 准入，再领取本次变更授权并交给传输层。
+只领取 journal 或等待准入时还没有交接。分离先胜则不会发送该请求，保留 KnownUncommitted。
+交接后到冻结时仍无确定结果则保留 CommitUnknown，不能因取消或等待超时重发整个维护 SQL。
 KnownCommitted 后推进必要 finalize；晚到取消不抹掉既有提交效果。NoOp 也不能冒充真实提交。
 
 当前 Cleanup 原 Source 先保存 journal 的 disposition、Applied 与原失败原因，再形成 receipt；

@@ -588,6 +588,8 @@ struct RootSessionState {
     failure_reporter: Mutex<Option<RootFailureReporter>>,
     #[cfg(novarocks_dev_controls)]
     task_protocol_observer: OnceLock<Arc<dyn TestEventObserver>>,
+    #[cfg(novarocks_dev_controls)]
+    cleanup_hold: OnceLock<crate::test_controls::RpcFaultClaim>,
     #[cfg(test)]
     terminal_observations: Mutex<Vec<&'static str>>,
     #[cfg(test)]
@@ -873,6 +875,8 @@ impl RpcRootResultSession {
                 failure_reporter: Mutex::new(Some(failure_reporter)),
                 #[cfg(novarocks_dev_controls)]
                 task_protocol_observer: OnceLock::new(),
+                #[cfg(novarocks_dev_controls)]
+                cleanup_hold: OnceLock::new(),
                 #[cfg(test)]
                 terminal_observations: Mutex::new(Vec::new()),
                 #[cfg(test)]
@@ -934,7 +938,23 @@ impl RpcRootResultSession {
         &self.shared.channel
     }
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn bind_task_protocol_observer(&self, observer: Arc<dyn TestEventObserver>) {
+    pub(crate) fn bind_task_protocol_observer(
+        &self,
+        observer: Arc<dyn TestEventObserver>,
+        threads: usize,
+        hold: Option<crate::test_controls::RpcFaultClaim>,
+    ) {
+        if let Some(hold) = hold {
+            self.shared
+                .cleanup_hold
+                .set(hold)
+                .expect("one original Root cleanup hold");
+        }
+        observer.observe(&format!(
+            "{} {} threads={threads}",
+            novarocks_observation_markers::ROOT_STAGE_ASSIGNED,
+            self.shared.root_stage_identity()
+        ));
         let _ = self.shared.task_protocol_observer.set(observer);
     }
     /// Observe the pool's receipt without registering another watch owner.
@@ -1735,6 +1755,14 @@ impl RootProducerJob for RpcRootWork {
         if dispatch {
             let shared = self.shared.clone();
             return completion.defer(self.observation.clone(), move || {
+                #[cfg(novarocks_dev_controls)]
+                if phase == 0
+                    && let Some(claim) = shared.cleanup_hold.get()
+                {
+                    // The original completion is parked on the blocking executor.
+                    // No Root pool thread or session lock waits for the runner.
+                    return shared.hold_first_cleanup(claim, predecessors);
+                }
                 shared.cleanup_step(phase, predecessors)
             });
         }
@@ -1743,6 +1771,48 @@ impl RootProducerJob for RpcRootWork {
 }
 
 impl RootSessionState {
+    #[cfg(novarocks_dev_controls)]
+    fn root_stage_identity(&self) -> String {
+        let task = self.channel.spec().task;
+        let execution = task.query_execution_id();
+        let (slot, generation) = self.wake.slot_identity();
+        format!(
+            "backend={} execution_id={}:{}:{} generation={generation} slot={slot} stage={} task={}",
+            task.worker_process_id(),
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            task.stage_id().get(),
+            task.task_id().get()
+        )
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn hold_first_cleanup(
+        &self,
+        claim: &crate::test_controls::RpcFaultClaim,
+        predecessors: RootCleanupPredecessors,
+    ) -> RootCleanupProgress {
+        use novarocks_observation_markers::{ROOT_STAGE_COMPLETED, ROOT_STAGE_PENDING};
+        claim
+            .record_hit()
+            .expect("publish original Root cleanup hold");
+        let fields = format!(
+            "{} phase=0 token={}",
+            self.root_stage_identity(),
+            claim.token
+        );
+        eprintln!("{ROOT_STAGE_PENDING} {fields}");
+        tokio::runtime::Handle::current()
+            .block_on(claim.clone().wait_for_action_end())
+            .expect("release original Root cleanup hold");
+        let receipt = self.cleanup_step(0, predecessors);
+        if receipt == RootCleanupProgress::Exited {
+            eprintln!("{ROOT_STAGE_COMPLETED} {fields}");
+        }
+        receipt
+    }
+
     fn input_refusal(&self, state: &ProducerState) -> Option<ExecutionFailure> {
         if state.failed.is_some() {
             return Some(RootSessionFailure::ProducerClosed.into());

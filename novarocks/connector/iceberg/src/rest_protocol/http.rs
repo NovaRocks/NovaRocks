@@ -133,6 +133,17 @@ impl RestHttpClient {
         // catalog reads and post-send evidence use the same transport.
         if let Some(handoff) = &context.mutation {
             use novarocks_connector_api::connector::ConnectorOperationControl;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(hold) = &handoff.hold {
+                hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
+                    .await
+                    .map_err(|message| {
+                        novarocks_connector_types::ConnectorError::new(
+                            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                            message,
+                        )
+                    })?;
+            }
             context
                 .original
                 .as_ref()

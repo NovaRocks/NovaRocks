@@ -87,7 +87,7 @@ async fn only_the_root_is_counted_when_both_ancestors_wait_for_its_original_retu
     clock.advance(TIMEOUT * 2);
     assert_eq!(role.advance(role.now()), None);
     participation.begin_cleanup();
-    participation.set_own_activity(false);
+    participation.set_own_activity(false, false);
     host.begin_cleanup();
     root.begin_cleanup();
     assert_eq!(role.waiting_deadlines(), 2);
@@ -111,9 +111,64 @@ async fn only_the_root_is_counted_when_both_ancestors_wait_for_its_original_retu
     // A real child exit can unblock this Task while independent original
     // Participation callbacks remain. Keep their initial close time.
     host.exited();
-    participation.set_own_activity(true);
+    participation.set_own_activity(true, false);
     role.observe_deadline();
     assert_eq!(role.detached_count(WorkKind::Participation), 1);
     participation.exited();
     assert!(!role.has_active_local_work());
+}
+
+#[test]
+fn only_a_new_stall_after_a_late_task_can_charge_the_participation() {
+    for stalled in [false, true] {
+        let (clock, role, id, task) = fixture();
+        let participation = role.participation(id);
+        let child = role.task(task);
+        let first = role.now();
+        participation.begin_cleanup();
+        participation.set_own_activity(false, false);
+        child.begin_cleanup();
+        clock.advance(TIMEOUT);
+        role.observe_deadline();
+        assert_eq!(role.detached_count(WorkKind::Task), 1);
+        assert!(!role.has_active_local_work());
+
+        child.exited();
+        participation.set_own_activity(true, true);
+        participation.begin_cleanup();
+        assert_eq!(participation.observation.lock().unwrap().first, Some(first));
+        assert!(
+            !role.has_active_local_work(),
+            "drain cannot acquire a new timeout"
+        );
+        role.observe_deadline();
+        assert_eq!(role.detached_count(WorkKind::Task), 0);
+        assert_eq!(role.detached_count(WorkKind::Participation), 0);
+        clock.advance(TIMEOUT / 2);
+        participation.set_own_activity(true, true);
+        participation.begin_cleanup();
+        if stalled {
+            clock.advance(TIMEOUT / 2);
+            role.observe_deadline();
+            assert_eq!(role.detached_count(WorkKind::Participation), 1);
+        }
+        participation.exited();
+        assert_eq!(role.waiting_deadlines(), 0);
+        assert_eq!(role.detached_count(WorkKind::Participation), 0);
+    }
+}
+
+#[test]
+fn a_timely_child_cannot_postpone_the_original_participation_deadline() {
+    let (clock, role, id, _) = fixture();
+    let participation = role.participation(id);
+    participation.begin_cleanup();
+    participation.set_own_activity(false, false);
+    clock.advance(TIMEOUT / 2);
+    participation.set_own_activity(true, true);
+    assert!(role.has_active_local_work());
+    clock.advance(TIMEOUT / 2);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Participation), 1);
+    participation.exited();
 }

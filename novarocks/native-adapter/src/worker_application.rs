@@ -860,6 +860,35 @@ impl WorkerApplicationHost {
     }
 
     #[cfg(novarocks_dev_controls)]
+    pub async fn hold_listener_join(&mut self) -> Result<(), WorkerApplicationError> {
+        let point = novarocks_dev_controls::ROLE_LISTENER_JOIN;
+        if self
+            .test_session
+            .as_ref()
+            .is_some_and(|s| crate::role_test_control::has_point(s.scope(), point))
+        {
+            self.grpc_server.begin_stop();
+            self.control_grpc_server.begin_stop();
+            self.hold_role_test_point(point).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub async fn release_shared_panic(&self) -> Result<(), WorkerApplicationError> {
+        if let Some(session) = &self.test_session
+            && crate::role_test_control::release_shared_panic(session.scope())
+                .await
+                .map_err(|error| {
+                    WorkerApplicationError::new(WorkerApplicationErrorKind::Supervision, error)
+                })?
+        {
+            self.worker_node.inject_shared_panic();
+        }
+        Ok(())
+    }
+
+    #[cfg(novarocks_dev_controls)]
     pub async fn hold_role_test_point(
         &self,
         point: &'static str,
@@ -1528,13 +1557,19 @@ fn close_rpc_ingress(
 
 fn require_worker_drain<E: fmt::Display>(admission: Result<(), E>, ingress: &Result<(), String>) {
     if let Err(error) = admission {
-        tracing::error!(%error, "Worker Node refused process admission drain");
-        std::process::abort();
+        novarocks_process_stop::stop(
+            novarocks_process_stop::Category::SharedCorruption,
+            "worker_node",
+            &format!("Worker Node refused process admission drain: {error}"),
+        );
     }
     if let Err(error) = ingress {
         // The original Node can end replay retention only after real closure.
-        tracing::error!(%error, "RPC listener closure remains unproved");
-        std::process::abort();
+        novarocks_process_stop::stop(
+            novarocks_process_stop::Category::SharedCorruption,
+            "worker_node",
+            &format!("RPC listener closure remains unproved: {error}"),
+        );
     }
 }
 
@@ -1553,8 +1588,11 @@ fn shutdown_worker(
     worker_node
         .confirm_ingress_closed()
         .unwrap_or_else(|error| {
-            tracing::error!(%error, "Worker Node refused actual RPC ingress closure");
-            std::process::abort();
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "worker_node",
+                &format!("Worker Node refused actual RPC ingress closure: {error}"),
+            );
         });
     // All original input bodies have left; then join the producer/driver and
     // sink owners before collecting their completion facts from the Worker.

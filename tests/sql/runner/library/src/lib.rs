@@ -3448,7 +3448,33 @@ fn run_case(
             ),
         }
     } else {
-        run_case_observed(ctx, case, abort, &mut evidence)
+        let observe = || -> Result<_> {
+            ctx.cluster_owner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
+                .observe_detached_work()
+        };
+        let audit = ctx.suite_name == "query-lifecycle";
+        let before = audit.then(observe);
+        let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
+        if let Some(before) = before {
+            let after = observe();
+            evidence.diagnostics.push(serde_json::json!({"detached_work_before":before.as_ref().ok(),"detached_work_after":after.as_ref().ok()}));
+            let checked = (|| -> Result<()> {
+                match (before?, after?) {
+                    (Some(start), Some(end)) => start.assert_unchanged(&end),
+                    (None, None) => Ok(()),
+                    _ => bail!("missing detached work evidence for one case boundary"),
+                }
+            })();
+            if let Err(error) = checked {
+                outcome.status = CaseStatus::Fail;
+                abort.store(true, Ordering::Relaxed);
+                evidence.record_independent_failure(None, format!("detached work: {error:#}"));
+                let _ = writeln!(outcome.log, "    detached work: {error:#}");
+            }
+        }
+        outcome
     };
     let finished = dispatch.started.map(|_| Instant::now());
     // Covers setup failures and early breaks, as well as the ordinary cleanup

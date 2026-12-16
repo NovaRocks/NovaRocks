@@ -498,3 +498,51 @@ async fn successful_flush_does_not_close_a_later_idle_keepalive() {
         .unwrap();
     assert_eq!(exit, Exit::Finished);
 }
+
+// Only the real socket exposes the race between GET completion and write expiry.
+#[tokio::test]
+async fn pending_get_can_write_its_cancellation_at_the_original_drain_deadline() {
+    let (mut client, server, peer) = sockets().await;
+    let (stop, stopped) = watch::channel(Stop::default());
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let entered = started.clone();
+    let held = release.clone();
+    let router = Router::new().route(
+        "/",
+        get(move || async move {
+            entered.notify_one();
+            held.notified().await;
+            "cancelled"
+        }),
+    );
+    let connection = tokio::spawn(serve_connection(
+        server,
+        peer,
+        router,
+        stopped,
+        false,
+        options(Duration::ZERO),
+    ));
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    started.notified().await;
+    stop.send(Stop {
+        closing: false,
+        write_deadline: Some(Instant::now()),
+    })
+    .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::time::resume();
+    release.notify_one();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(3), client.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.ends_with(b"cancelled"));
+    assert_eq!(connection.await.unwrap(), Exit::Finished);
+}

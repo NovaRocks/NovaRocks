@@ -949,6 +949,10 @@ impl IcebergWriteSessionControl {
             receiving.publish(Arc::clone(needed))?;
             if deferred_cleanup.is_some() {
                 receiving.cleanup_permitted().await;
+                #[cfg(novarocks_dev_controls)]
+                if let Some(hold) = context.test_request_scope_extension::<novarocks_dev_controls::statement_work::StatementWorkHold>() {
+                    hold.wait(novarocks_dev_controls::HOLD_COMMITTED_CLEANUP).await.map_err(invalid)?;
+                }
             }
         }
         let mut outcome = Ok(outcome);

@@ -1084,6 +1084,19 @@ impl ConnectorRequestContext {
         self.vended_credential_lease_collection.as_ref()
     }
 
+    /// Inspect an already installed development grant without creating one.
+    #[cfg(novarocks_dev_controls)]
+    pub fn test_request_scope_extension<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.request_scope
+            .extensions
+            .lock()
+            .expect("connector request scope lock")
+            .get(&TypeId::of::<T>())
+            .cloned()?
+            .downcast::<T>()
+            .ok()
+    }
+
     /// Obtain provider-private state shared by all clones of this admitted
     /// attempt context. This is local process state only; it must not be put
     /// into connector handles, plans, or any transport payload.

@@ -250,6 +250,9 @@ fn first_original_reader_failure_sends_exact_peer_deletes_before_remaining_actua
         deadline,
         epoch,
         epoch.elapsed().as_micros(),
+        // The controlled peers have no management endpoint. The real scenario
+        // samples all four roles while this same barrier is held.
+        || Ok(()),
     );
     let mut server_errors = Vec::new();
     for (client, peer) in peers.iter_mut().enumerate() {

@@ -315,6 +315,14 @@ pub(crate) fn prepare(
         )
         .map_err(|e| e.to_string())?
         .with_io_admission(io.clone());
+    #[cfg(novarocks_dev_controls)]
+    if let Some(hold) = input
+        .observation
+        .as_ref()
+        .and_then(|handle| handle.selected_work_hold())
+    {
+        context.request_scope_extension_or_insert_with(|| hold);
+    }
     let session_receiving = Arc::new(Mutex::new(None));
     let begin_receiving = WriteBeginReceiving::for_statement(
         Arc::clone(&session_receiving),

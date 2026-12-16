@@ -70,6 +70,12 @@ pub async fn run_until_shutdown(
         .and_then(|()| decide_ready(&mut host, shutdown));
     #[cfg(not(novarocks_dev_controls))]
     let ready = decide_ready(&mut host, shutdown);
+    #[cfg(novarocks_dev_controls)]
+    let ready = if matches!(ready, Ok(true)) {
+        host.release_shared_panic().await.map(|()| true)
+    } else {
+        ready
+    };
     let primary = match ready {
         Err(error) => Err(error),
         Ok(false) => {
@@ -151,6 +157,11 @@ pub async fn run_until_shutdown(
         Instant::now().min(local_limit) + final_window,
         primary.is_err() || drain.is_err(),
     );
+    #[cfg(novarocks_dev_controls)]
+    let primary = match host.hold_listener_join().await {
+        Ok(()) => primary,
+        Err(error) => primary.and(Err(error)),
+    };
     let stopped = tokio::task::spawn_blocking(move || host.shutdown_before(Some(deadline)))
         .await
         .map_err(|error| {

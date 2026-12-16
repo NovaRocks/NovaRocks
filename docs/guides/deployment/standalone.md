@@ -151,9 +151,7 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 
 ## 停止与排障
 
-前台运行时按 `Ctrl-C`。后台运行时记录 PID 并优先发送 `SIGTERM`。coordinator 收到信号后先
-停止新 workload 准入，等待已准入工作最多 300 秒，再最多用 30 秒完成 teardown；all-in-one
-会先完成 coordinator drain，之后才停止本地 worker。
+前台运行时按 `Ctrl-C`，后台运行时记录 PID 并优先发送 `SIGTERM`。正常停止先让 coordinator 排空和清理，再停止本地 worker。两个角色各用自己的[排空和最终清理窗口](distributed.md#启停顺序)。同一进程只退出一次，任一角色发生致命共享故障都会影响整个进程。关闭前分别从两个角色的管理端口保存[分离工作指标](metrics-migration.md#查询停止后仍在运行的工作)。
 
 | 现象 | 处理方式 |
 | --- | --- |
@@ -167,4 +165,4 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
 | 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
 | 连接 Trino 失败或返回 403/401 | 核对 READY 主端口、CLI 用户名与认证方式。 |
-| Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |
+| Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `query.client.timeout` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |

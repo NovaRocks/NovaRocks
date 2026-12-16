@@ -210,11 +210,18 @@ async fn serve_connection(
         let writes = response_writes.clone();
         let monitor = monitor.clone();
         request.extensions_mut().insert(facts);
+        // An outstanding GET may be waiting for the very cancellation
+        // triggered at drain expiry. It does not own a response write yet.
+        writes.waiting_get.store(
+            request.method() == hyper::Method::GET,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         async move {
             tokio::select! {
                 biased;
                 _ = monitor.disconnected() => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
                 result = router.oneshot(request.map(Body::new)) => {
+                    writes.waiting_get.store(false, std::sync::atomic::Ordering::Relaxed);
                     Ok(writes.wrap(result.expect("HTTP router is infallible")))
                 }
             }
@@ -223,7 +230,7 @@ async fn serve_connection(
     let socket = ManagedSocket {
         stream,
         writes: writes.clone(),
-        accepted_after_deadline,
+        stop: stop.clone(),
     };
     let mut connection = std::pin::pin!(
         http1::Builder::new()
@@ -240,7 +247,15 @@ async fn serve_connection(
         }
         tokio::select! {
             biased;
-            _ = write_deadline(state, accepted_after_deadline) => break Exit::WriteDeadline,
+            _ = write_deadline(state, accepted_after_deadline || closing) => {
+                if state.closing || !writes.waiting_get.load(std::sync::atomic::Ordering::Relaxed) {
+                    break Exit::WriteDeadline;
+                }
+                // Give only this request the immediate-write policy of a new
+                // connection after the deadline. No more keepalive requests.
+                closing = true;
+                connection.as_mut().graceful_shutdown();
+            },
             _ = &mut idle => break Exit::Idle,
             _ = writes.expired() => break Exit::ResponseTimeout,
             result = &mut connection => break if result.is_ok() { Exit::Finished } else { Exit::Interrupted },
@@ -269,6 +284,7 @@ async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
 /// the connection share one observer; a management GET never starts a SQL timer.
 #[derive(Default)]
 struct ConnectionWrites {
+    waiting_get: std::sync::atomic::AtomicBool,
     observer: OnceLock<Box<dyn ResponseWrites>>,
     installed: Notify,
 }
@@ -301,12 +317,18 @@ impl ConnectionWrites {
 struct ManagedSocket {
     stream: Box<dyn HttpStream>,
     writes: Arc<ConnectionWrites>,
-    accepted_after_deadline: bool,
+    stop: watch::Receiver<Stop>,
 }
 
 impl ManagedSocket {
     fn check_write<T>(&self, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-        if self.accepted_after_deadline && result.is_pending() {
+        if result.is_pending()
+            && self
+                .stop
+                .borrow()
+                .write_deadline
+                .is_some_and(|at| at <= Instant::now())
+        {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "management HTTP write deadline elapsed",

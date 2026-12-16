@@ -95,6 +95,8 @@ impl CatalogSendCompletion {
 pub(crate) struct CatalogHandoff {
     operation: ConnectorPublication,
     issued: Arc<AtomicBool>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) hold: Option<Arc<novarocks_dev_controls::statement_work::StatementWorkHold>>,
 }
 
 impl CatalogHandoff {
@@ -105,6 +107,9 @@ impl CatalogHandoff {
         Ok(Self {
             operation: context.open_catalog_publication(id)?,
             issued: Arc::new(AtomicBool::new(false)),
+            // Evidence I/O runs with a fresh provider request scope.
+            #[cfg(novarocks_dev_controls)]
+            hold: context.test_request_scope_extension(),
         })
     }
 

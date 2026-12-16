@@ -64,6 +64,7 @@ impl RootCleanupPredecessors {
         self.all_exited
     }
 }
+// Design: ADR-0336 (docs/adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)
 pub(crate) trait RootProducerJob: Send + Sync {
     /// The admitted work's observation travels with the job across pool threads.
     #[cfg(not(test))]
@@ -703,6 +704,13 @@ fn spawn_worker(worker: Arc<Core>, stack_bytes: usize) -> std::io::Result<JoinHa
 }
 
 impl RootProducerPool {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn thread_count(&self) -> usize {
+        self.handles
+            .lock()
+            .expect("original Root producer handles")
+            .len()
+    }
     pub(crate) fn start(
         activity: novarocks_worker::WorkerLocalActivity,
         blocking: tokio::runtime::Handle,
@@ -1111,6 +1119,10 @@ impl Drop for RootProducerRegistration {
     }
 }
 impl RootProducerWake {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn slot_identity(&self) -> (usize, u64) {
+        (self.ticket.index, self.ticket.generation)
+    }
     pub(crate) fn begin_cleanup(&self) {
         let Some(core) = self.core.upgrade() else {
             return;

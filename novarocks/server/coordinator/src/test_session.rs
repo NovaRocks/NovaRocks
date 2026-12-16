@@ -75,6 +75,7 @@ impl CoordinatorTestSessionConfig {
         let scope = role.scope();
         let allowed = [
             "statement-observation",
+            novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN,
             "result-handoff",
             split_open::SplitOpenControl::DOMAIN,
             control_rpc::ControlRpc::DOMAIN,
@@ -117,6 +118,16 @@ impl CoordinatorTestSessionConfig {
         let statement = crate::preparation_diagnostics::StatementObservationOwner::from_grants(
             scope.grants_for("statement-observation"),
         )?;
+        let work_grants = scope.grants_for(novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN);
+        if !work_grants.is_empty() {
+            let holds = novarocks_dev_controls::statement_work::StatementWorkHolds::from_grants(
+                work_grants,
+            )?;
+            statement
+                .as_ref()
+                .ok_or("Statement holds require an exact statement nomination")?
+                .install_work_holds(holds)?;
+        }
         let result_handoff =
             result_handoff::ResultHandoffControl::from_grants(scope.grants_for("result-handoff"))?;
         let control_rpc = control_rpc::ControlRpc::from_grants(

@@ -265,6 +265,8 @@ pub(crate) struct WorkerNodeHost {
     metrics_ledger: novarocks_control_runtime::transaction::RuntimeLedger,
     preparation_usage: Arc<super::node_metrics::PreparationUsage>,
     poller_observation: OnceLock<PollerObservation>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) panic_requested: std::sync::atomic::AtomicBool,
     root_ready_scan: AtomicUsize,
     serving: Arc<WorkerDrainState>,
     directory: ParticipationDirectory,
@@ -1434,6 +1436,8 @@ impl WorkerNodeHost {
                 .unwrap_or_default(),
             poller_observation: OnceLock::new(),
             control: ControlHostCell::new(root),
+            #[cfg(novarocks_dev_controls)]
+            panic_requested: std::sync::atomic::AtomicBool::new(false),
             root_ready_scan: AtomicUsize::new(0),
             serving: Arc::new(WorkerDrainState::with_state(initial_serving)),
             participations,
@@ -1613,6 +1617,21 @@ impl WorkerNodeHost {
             command,
             true,
         )
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn report_selected_work_failure(
+        &self,
+        participation: ParticipationRef,
+    ) -> Result<(), &'static str> {
+        let address = self
+            .directory
+            .participation(participation)
+            .ok_or("selected Participation missing")?;
+        let host = address.lock().ok_or("selected Participation retired")?;
+        let notice = host.ready_notice().clone();
+        drop(host);
+        notice.work_failed();
+        Ok(())
     }
     fn submit_participation_selected(
         &self,
@@ -1997,6 +2016,8 @@ impl WorkerNodeHost {
         workers: usize,
     ) -> Result<PollerPool<WorkerActor>, std::io::Error> {
         let node = self.clone();
+        #[cfg(novarocks_dev_controls)]
+        let poller = self.clone();
         let activity = self.local_activity();
         PollerPool::start_with_host_timer(
             self.runtime.clone(),
@@ -2014,7 +2035,17 @@ impl WorkerNodeHost {
                     );
                 }
             },
-            move |now| activity.advance(now),
+            move |now| {
+                // A timer wake does not require a runnable protocol actor.
+                #[cfg(novarocks_dev_controls)]
+                if poller
+                    .panic_requested
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    panic!("injected shared control poller panic");
+                }
+                activity.advance(now)
+            },
         )
     }
 

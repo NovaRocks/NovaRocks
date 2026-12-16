@@ -75,6 +75,10 @@ impl TrinoService {
     pub fn begin_drain(&self) {
         self.registry.begin_drain();
     }
+    pub async fn drain_readers(&self, cut: std::time::Instant) {
+        self.registry.drain_readers(cut.into()).await;
+    }
+
     pub fn finalize(&self) {
         self.finalize_at(std::time::Instant::now());
     }

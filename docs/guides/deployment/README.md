@@ -28,6 +28,7 @@ under the License.
 - [可重建 coordinator 状态](disposable-frontend.md)
 - [物化视图刷新、启动与升级](mv-management-continuation.md)
 - [部署配置支持矩阵](config-support.md)
+- [本地终止期限](distributed.md#本地终止期限)与[分离工作排查](metrics-migration.md#查询停止后仍在运行的工作)
 
 ## 安装和启动
 

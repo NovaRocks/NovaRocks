@@ -62,6 +62,7 @@ mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
 mod role_startup;
+mod root_stage_pending;
 mod rpc;
 mod rpc_ingress;
 mod rpc_trust;
@@ -79,12 +80,15 @@ mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
+mod work_termination;
 mod worker_membership;
 mod write_after_worker_exit;
 mod writer_statement_actor;
 
 pub fn all() -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
+    scenarios.extend(work_termination::scenarios());
+    scenarios.extend(root_stage_pending::scenarios());
     scenarios.extend(worker_membership::scenarios());
     scenarios.extend(query_lifecycle::scenarios());
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());

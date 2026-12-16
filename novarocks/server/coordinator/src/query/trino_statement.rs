@@ -249,6 +249,16 @@ impl CoordinatorQuerySession {
                 )));
             }
         };
+        #[cfg(novarocks_dev_controls)]
+        if let Some(hold) = observation
+            .as_ref()
+            .and_then(|handle| handle.selected_work_hold())
+            && let Err(error) = hold.wait(novarocks_dev_controls::HOLD_FE_COMMAND).await
+        {
+            return Ok(CommandStart::Error(Box::new(
+                self.governed_typed_error(internal_error(error), statement),
+            )));
+        }
         let cancellation = statement.query_cancellation();
         let topology = self
             .service

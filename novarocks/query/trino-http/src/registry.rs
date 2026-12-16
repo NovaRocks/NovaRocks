@@ -57,7 +57,9 @@ struct LongPoll<'a>(&'a QueryEntry);
 impl Drop for LongPoll<'_> {
     fn drop(&mut self) {
         self.0.touch();
-        self.0.long_polls.fetch_sub(1, Ordering::AcqRel);
+        if self.0.long_polls.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.progress.notify_waiters();
+        }
     }
 }
 
@@ -365,6 +367,7 @@ impl TrinoQueryRegistry {
         token: u64,
     ) -> Result<Arc<Page>, StatusCode> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut long_poll = None;
         loop {
             let mut state = entry.state.lock().await;
             if matches!(state.phase, Phase::Expired) {
@@ -486,8 +489,12 @@ impl TrinoQueryRegistry {
             if wait && tokio::time::Instant::now() < deadline {
                 // Release the request lock. Recheck the token and immutable
                 // replay page on every wake, including concurrent DELETE.
-                entry.long_polls.fetch_add(1, Ordering::AcqRel);
-                let _request = LongPoll(entry);
+                // Retain this original poll across the wake and reconciliation.
+                // A wake alone does not mean its terminal page was obtained.
+                long_poll.get_or_insert_with(|| {
+                    entry.long_polls.fetch_add(1, Ordering::AcqRel);
+                    LongPoll(entry)
+                });
                 drop(state);
                 let _ = tokio::time::timeout_at(deadline, progress).await;
                 continue;
@@ -576,6 +583,35 @@ impl TrinoQueryRegistry {
         let _entries = self.entries.lock().expect("query registry");
         self.draining.store(true, Ordering::Release);
     }
+    /// Cancellation is already decided on the original roots. Shorten every
+    /// wait before waiting for any reader. Only in-flight requests can delay
+    /// unmounting the router, never an absent client's next GET.
+    pub(crate) async fn drain_readers(&self, cut: tokio::time::Instant) {
+        let entries = self
+            .entries
+            .lock()
+            .expect("query registry")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for entry in &entries {
+            if let Some(decision) = entry.registration().decision() {
+                decision.shorten_cleanup(cut);
+            }
+        }
+        for entry in entries {
+            loop {
+                let progress = entry.progress.notified();
+                tokio::pin!(progress);
+                progress.as_mut().enable();
+                if entry.long_polls.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                progress.await;
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn finalize(&self) {
         self.finalize_at(tokio::time::Instant::now()).await;

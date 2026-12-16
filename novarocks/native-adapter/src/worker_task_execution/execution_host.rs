@@ -1240,7 +1240,29 @@ impl RpcTaskExecutionHost {
                 })?
         {
             if let Some(root) = &root_session {
-                root.bind_task_protocol_observer(Arc::clone(&observer));
+                let hold = self
+                    .test_controls
+                    .as_ref()
+                    .map(|controls| {
+                        controls.claim_task(
+                            novarocks_dev_controls::QueryLifecycleFaultKind::RootStagePending,
+                            identity,
+                            false,
+                        )
+                    })
+                    .transpose()
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+                    .flatten();
+                root.bind_task_protocol_observer(
+                    Arc::clone(&observer),
+                    self.root_producer_pool.thread_count(),
+                    hold,
+                );
             }
             context = context.with_task_protocol_test_observer(observer);
         }

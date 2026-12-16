@@ -102,6 +102,7 @@ pub struct StatementCut {
     pub facts: PublicationFacts,
 }
 
+// Design: ADR-0336 (docs/adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)
 /// This capability is bound once at registration. It cannot be rebound to
 /// another generation through a session lookup or a replaced stop token.
 pub struct StatementDecision {
