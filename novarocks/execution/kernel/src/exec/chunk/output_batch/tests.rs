@@ -26,7 +26,10 @@ use crate::{
     runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState},
 };
 use arrow::{
-    array::{DictionaryArray, Int32Array, Int64Array, ListArray, StringArray, types::Int32Type},
+    array::{
+        DictionaryArray, Int32Array, Int64Array, ListArray, StringArray, StringViewArray,
+        types::Int32Type,
+    },
     datatypes::{DataType, Field},
 };
 use novarocks_functions::{FunctionValueType, KernelFailure};
@@ -347,49 +350,49 @@ fn nested_rows_keep_child_nulls_and_empty_lists() {
 }
 
 #[test]
-fn refused_optional_combination_leaves_each_prepared_prefix_deliverable() {
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+fn receiver_assembles_the_whole_prepared_prefix_even_when_the_pool_is_full() {
     use novarocks_memory::{
         AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
     };
-
-    let query = QueryId::new(97301, 97302);
-    let manager = LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 20).unwrap();
+    let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 20).unwrap();
     let context = manager
-        .open_query(
-            ExternalRef::new(query.high() as u64, query.low() as u64),
-            Some(1),
-        )
+        .open_query(ExternalRef::new(97301, 97302), None)
         .unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let scope = context
         .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
-
-    let factory = factory();
-    let mut builder = OutputBatchBuilder::new(policy(8, 1024));
-    let first = int_chunk(vec![Some(10)]);
-    let second = int_chunk(vec![Some(20)]);
-    let first_storage = first.columns()[0].clone();
-    let second_storage = second.columns()[0].clone();
-    append_all(&mut builder, first, factory.as_ref());
-    append_all(&mut builder, second, factory.as_ref());
-    let prefix = builder
-        .flush_for_receiver(factory.as_ref(), &Running, Some(&memory))
-        .unwrap()
-        .unwrap();
-    assert_eq!(ints(&prefix), [Some(10)]);
-    assert!(Arc::ptr_eq(&first_storage, &prefix.columns()[0]));
-    let suffix = builder
-        .flush_for_receiver(factory.as_ref(), &Running, Some(&memory))
-        .unwrap()
-        .unwrap();
-    assert_eq!(ints(&suffix), [Some(20)]);
-    assert!(Arc::ptr_eq(&second_storage, &suffix.columns()[0]));
-    assert!(builder.is_empty());
-    assert_eq!(attempt.status(), MemoryLimitStatus::Open);
+    let mut pressure = scope.growth();
+    for bytes in [0, 1 << 20] {
+        pressure.set_bytes(bytes).unwrap();
+        let factory = factory();
+        let mut builder = OutputBatchBuilder::new(policy(8, 1024));
+        scope
+            .run(|| {
+                for value in [10, 20] {
+                    let mut input = Some(int_chunk(vec![Some(value)]));
+                    assert_eq!(
+                        builder
+                            .append_for_receiver(
+                                &mut input,
+                                OutputBatchRows::ContiguousOrFlush(0..1),
+                                factory.as_ref(),
+                                &Running
+                            )
+                            .unwrap(),
+                        1
+                    );
+                    assert!(input.is_none());
+                }
+                let output = flush_receiver(&mut builder, factory.as_ref());
+                assert_eq!(ints(&output), [Some(10), Some(20)]);
+                assert!(builder.is_empty());
+            })
+            .unwrap();
+        assert_eq!(attempt.status(), MemoryLimitStatus::Open);
+        assert_eq!(context.accounted_bytes(), bytes as i64);
+    }
+    drop(pressure);
     assert_eq!(context.accounted_bytes(), 0);
 }
 
@@ -398,14 +401,13 @@ fn flush_receiver(
     factory: &dyn InputConstructionFactory,
 ) -> Chunk {
     builder
-        .flush_for_receiver(factory, &Running, None)
+        .flush_for_receiver(factory, &Running)
         .unwrap()
         .unwrap()
 }
 
 #[test]
 fn short_view_window_compacts_only_referenced_body() {
-    use arrow::array::StringViewArray;
     let factory = factory();
     let long = "x".repeat(4096);
     let tail = "last non-inline row";
@@ -431,7 +433,6 @@ fn short_view_window_compacts_only_referenced_body() {
                 OutputBatchRows::Contiguous(0..2),
                 factory.as_ref(),
                 &Running,
-                None,
             )
             .unwrap(),
         1,
@@ -454,7 +455,6 @@ fn short_view_window_compacts_only_referenced_body() {
                 OutputBatchRows::Contiguous(1..2),
                 factory.as_ref(),
                 &Running,
-                None,
             )
             .unwrap(),
         1,
@@ -503,7 +503,6 @@ fn buffered_receiver_prefix_flushes_before_splitting_a_fitting_unit() {
                 OutputBatchRows::ContiguousOrFlush(0..2),
                 factory.as_ref(),
                 &Running,
-                None,
             )
             .unwrap(),
         0,
@@ -520,7 +519,6 @@ fn buffered_receiver_prefix_flushes_before_splitting_a_fitting_unit() {
                 OutputBatchRows::ContiguousOrFlush(0..2),
                 factory.as_ref(),
                 &Running,
-                None,
             )
             .unwrap(),
         2,
@@ -653,7 +651,7 @@ fn sparse_appends_reuse_the_same_destination_buffers_and_obey_row_and_byte_bound
 #[test]
 fn sparse_views_release_each_source_before_seal_and_preserve_nested_validity() {
     use arrow::{
-        array::{GenericListArray, StringViewArray},
+        array::GenericListArray,
         buffer::{NullBuffer, OffsetBuffer},
     };
 
@@ -725,7 +723,6 @@ fn sparse_views_release_each_source_before_seal_and_preserve_nested_validity() {
 
 #[test]
 fn sparse_view_body_is_compact_and_moved_unchanged_at_seal() {
-    use arrow::array::StringViewArray;
     let factory = factory();
     let mut builder = OutputBatchBuilder::new(policy(8, 1024));
     let wide = "unused".repeat(8192);
@@ -946,7 +943,6 @@ fn representation_boundary_seals_before_combining_valid_borrowed_windows() {
                     OutputBatchRows::ContiguousOrFlush(0..1),
                     factory.as_ref(),
                     &Running,
-                    None,
                 )
             } else {
                 builder.append(

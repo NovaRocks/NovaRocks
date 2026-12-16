@@ -215,10 +215,6 @@ impl Default for ExecutionExchangeRegistry {
 }
 
 impl ExecutionExchangeRegistry {
-    pub fn poll_memory_pool_decrease(&self) {
-        self.unit_slots.poll_pool_refunds();
-    }
-
     pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
         self.unit_slots.try_flow_snapshot()
     }

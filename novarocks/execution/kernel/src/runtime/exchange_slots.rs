@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Cumulative receive credit and active backing for one exact Exchange input.
+//! Cumulative receive credit and independent Unit storage for one exact Exchange input.
 
 // Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
@@ -33,12 +33,10 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
 use novarocks_execution_types::{
     ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
-use novarocks_memory::{PoolDecreaseWait, lane::LaneShards};
+use novarocks_memory::lane::LaneShards;
 
 use super::exchange::ExchangeFailure;
-use super::exchange::online_unit::{
-    AlignedExchangeUnit, AlignedWireFunding, ExchangeFundingUnavailable, ExchangeRecipe,
-};
+use super::exchange::online_unit::{AlignedExchangeUnit, ExchangeRecipe};
 use super::execution_runtime::ExchangeFlowLimits;
 use super::observable::Observable;
 use super::query_memory::QueryMemoryBinding;
@@ -149,7 +147,7 @@ impl ExchangeSlotRegistration {
 }
 
 enum UnitPhase {
-    Reserved(Option<AlignedWireFunding>),
+    Reserved,
     Preparing,
     Ready(AlignedExchangeUnit),
     Claimed(u64),
@@ -312,35 +310,12 @@ struct Window {
     ready_units: usize,
     drained_streams: usize,
     retained_head: Option<ExchangeStreamIdentity>,
-    funded_bytes: u64,
+    granted_bytes: u64,
     queued_bytes: u64,
     granting: bool,
     refill_continuation: Option<RefillContinuation>,
-    waiting_for_pool: Option<(ExchangeStreamIdentity, GrantWait)>,
     closed: bool,
     refused: Option<crate::runtime::task::ExecutionFailure>,
-}
-
-struct GrantWait {
-    version: u64,
-    _registration: PoolDecreaseWait,
-}
-
-impl GrantWait {
-    fn moved(&self, pool_version: Option<u64>) -> bool {
-        pool_version.is_some_and(|now| now != self.version)
-    }
-
-    fn from_unavailable(
-        error: &ExchangeFundingUnavailable,
-        pool_wait: Option<Self>,
-    ) -> Option<Self> {
-        match error {
-            ExchangeFundingUnavailable::PoolPending => pool_wait,
-            ExchangeFundingUnavailable::Refused(_)
-            | ExchangeFundingUnavailable::PooledRefused(_) => None,
-        }
-    }
 }
 
 struct WindowPolicy {
@@ -392,14 +367,16 @@ enum RefillProgress {
 
 struct Candidate {
     stream: ExchangeStreamIdentity,
-    ranges: Vec<ExchangeUnitRange>,
+    count: usize,
+    records: usize,
+    capacity: usize,
     necessary: bool,
     occupied_bytes: u64,
 }
 
 impl Window {
     fn occupied_bytes(&self) -> u64 {
-        self.funded_bytes + self.queued_bytes
+        self.granted_bytes + self.queued_bytes
     }
 
     fn candidate(
@@ -453,7 +430,7 @@ impl Window {
         let mut prefix_bytes = 0_u64;
         let mut end = head.start_offset;
         let mut next = head.sequence.get();
-        let ranges = flow
+        let count = flow
             .advertised
             .iter()
             .copied()
@@ -469,10 +446,12 @@ impl Window {
                 next += 1;
                 true
             })
-            .collect();
+            .count();
         Some(Candidate {
             stream,
-            ranges,
+            count,
+            records: flow.units.len(),
+            capacity: flow.units.capacity(),
             necessary,
             occupied_bytes,
         })
@@ -555,13 +534,11 @@ struct Registry {
     observed: Mutex<HashMap<usize, Weak<Instance>>>,
     stale_observers: AtomicBool,
     listener: OnceLock<Arc<dyn ExchangeUnitStateListener>>,
-    funding_waiters: Mutex<HashMap<ExchangeReceiverKey, Weak<Instance>>>,
     observation: Option<LaneShards>,
     window_bytes: u64,
     replayed_items: AtomicU64,
     floor_grants: AtomicU64,
     reserved_heads: AtomicU64,
-    work_refused: AtomicU64,
     data_calls: AtomicU64,
     data_units: AtomicU64,
     data_wire_bytes: AtomicU64,
@@ -586,7 +563,6 @@ pub struct ExchangeFlowSnapshot {
     pub max_instance_window_used_bytes: u64,
     pub floor_grants: u64,
     pub reserved_heads: u64,
-    pub work_refused: u64,
     pub data_calls: u64,
     pub data_units: u64,
     pub data_wire_bytes: u64,
@@ -618,13 +594,11 @@ impl ExchangeSlotRegistry {
                 observed: Mutex::default(),
                 stale_observers: AtomicBool::new(false),
                 listener: OnceLock::new(),
-                funding_waiters: Mutex::default(),
                 observation,
                 window_bytes: limits.receive_window_bytes() as u64,
                 replayed_items: AtomicU64::new(0),
                 floor_grants: AtomicU64::new(0),
                 reserved_heads: AtomicU64::new(0),
-                work_refused: AtomicU64::new(0),
                 data_calls: AtomicU64::new(0),
                 data_units: AtomicU64::new(0),
                 data_wire_bytes: AtomicU64::new(0),
@@ -743,45 +717,6 @@ impl ExchangeSlotRegistry {
         page.into_values().collect()
     }
 
-    pub(super) fn poll_pool_refunds(&self) {
-        let waiters = {
-            let mut waiters = self
-                .core
-                .funding_waiters
-                .lock()
-                .expect("exchange pool waiters");
-            waiters.retain(|_, instance| instance.strong_count() != 0);
-            waiters
-                .values()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
-        for instance in waiters {
-            let owner = ExchangeSlotInstance {
-                core: Arc::clone(&self.core),
-                instance,
-            };
-            let mut state = owner.state();
-            if !state
-                .waiting_for_pool
-                .as_ref()
-                .is_some_and(|(_, wait)| wait.moved(owner.pool_version()))
-            {
-                continue;
-            }
-            state.waiting_for_pool = None;
-            self.core
-                .funding_waiters
-                .lock()
-                .expect("exchange pool waiters")
-                .remove(&owner.instance.key);
-            drop(state);
-            if owner.refill().is_err() {
-                owner.instance.observable.defer_notify().arm();
-            }
-        }
-    }
-
     pub fn try_flow_snapshot(&self) -> Option<ExchangeFlowSnapshot> {
         let mut observed = self.core.observed.try_lock().ok()?;
         observed.retain(|_, instance| instance.strong_count() != 0);
@@ -790,7 +725,6 @@ impl ExchangeSlotRegistry {
             replayed_items: self.core.replayed_items.load(Ordering::Relaxed),
             floor_grants: self.core.floor_grants.load(Ordering::Relaxed),
             reserved_heads: self.core.reserved_heads.load(Ordering::Relaxed),
-            work_refused: self.core.work_refused.load(Ordering::Relaxed),
             data_calls: self.core.data_calls.load(Ordering::Relaxed),
             data_units: self.core.data_units.load(Ordering::Relaxed),
             data_wire_bytes: self.core.data_wire_bytes.load(Ordering::Relaxed),
@@ -803,13 +737,13 @@ impl ExchangeSlotRegistry {
             snapshot.closed_instances += usize::from(window.closed);
             snapshot.granted_not_received_bytes = snapshot
                 .granted_not_received_bytes
-                .checked_add(window.funded_bytes)?;
+                .checked_add(window.granted_bytes)?;
             snapshot.received_not_claimed_bytes = snapshot
                 .received_not_claimed_bytes
                 .checked_add(window.queued_bytes)?;
             snapshot.max_instance_window_used_bytes = snapshot
                 .max_instance_window_used_bytes
-                .max(window.funded_bytes + window.queued_bytes);
+                .max(window.granted_bytes + window.queued_bytes);
             snapshot.decoding += instance.decoding.load(Ordering::Acquire);
             snapshot.preparing += instance.preparing.load(Ordering::Acquire);
             snapshot.pending_demands += window
@@ -840,6 +774,13 @@ impl Drop for ActiveExchangeDecode<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Release);
     }
+}
+
+fn record_allocation_refused(error: &ExchangeFailure) -> bool {
+    matches!(error, ExchangeFailure::Source(source) if matches!(
+        source.downcast_ref::<ExchangeSlotError>(),
+        Some(ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation { .. }))
+    ))
 }
 
 impl ExchangeSlotInstance {
@@ -874,20 +815,6 @@ impl ExchangeSlotInstance {
         Ok(step())
     }
 
-    fn funding(
-        &self,
-        range: ExchangeUnitRange,
-    ) -> Result<Option<AlignedWireFunding>, ExchangeFundingUnavailable> {
-        self.instance
-            .binding
-            .as_ref()
-            .and_then(QueryMemoryBinding::memory_scope)
-            .map(|scope| {
-                AlignedWireFunding::request(scope, &self.instance.recipe, range.wire_bytes)
-            })
-            .transpose()
-    }
-
     fn prepare_records(&self, capacity: usize) -> Result<VecDeque<Unit>, ExchangeFailure> {
         use std::alloc::Layout;
         let layout = Layout::array::<Unit>(capacity).map_err(|_| {
@@ -908,24 +835,12 @@ impl ExchangeSlotInstance {
         Ok(records)
     }
 
-    fn pool_version(&self) -> Option<u64> {
-        self.instance
-            .binding
-            .as_ref()
-            .and_then(QueryMemoryBinding::memory_scope)
-            .map(|scope| scope.query().pool().decrease_version())
-    }
-
     fn refill(&self) -> Result<(), ExchangeFailure> {
         self.refill_for(RefillCaller::Service).map(|_| ())
     }
 
     fn refill_for(&self, caller: RefillCaller) -> Result<RefillProgress, ExchangeFailure> {
-        self.refill_with(
-            caller,
-            |range| self.funding(range),
-            |capacity| self.prepare_records(capacity),
-        )
+        self.refill_with(caller, |capacity| self.prepare_records(capacity))
     }
 
     fn finish_data_refill(
@@ -945,9 +860,6 @@ impl ExchangeSlotInstance {
     fn refill_with(
         &self,
         caller: RefillCaller,
-        mut fund: impl FnMut(
-            ExchangeUnitRange,
-        ) -> Result<Option<AlignedWireFunding>, ExchangeFundingUnavailable>,
         mut prepare_records: impl FnMut(usize) -> Result<VecDeque<Unit>, ExchangeFailure>,
     ) -> Result<RefillProgress, ExchangeFailure> {
         let mut continuation = {
@@ -955,7 +867,6 @@ impl ExchangeSlotInstance {
             if state.closed
                 || state.granting
                 || state.refused.is_some()
-                || state.waiting_for_pool.is_some()
                 || match caller {
                     RefillCaller::DataContinuation => state.refill_continuation.is_none(),
                     RefillCaller::DataClaim => state.refill_continuation.is_some(),
@@ -995,155 +906,52 @@ impl ExchangeSlotInstance {
             let Some(candidate) = candidate else {
                 return Ok(RefillProgress::Continue);
             };
-            let pool = self
-                .instance
-                .binding
-                .as_ref()
-                .and_then(QueryMemoryBinding::memory_scope)
-                .map(|scope| scope.query().pool());
-            let pool_wait = pool.map(|pool| {
-                let registration = pool.register_decrease_wait();
-                GrantWait {
-                    version: pool.decrease_version(),
-                    _registration: registration,
-                }
-            });
-            let mut granted = VecDeque::new();
-            let mut error = None;
-            for range in candidate.ranges {
-                match fund(range) {
-                    Ok(funding) => {
-                        granted.push_back(Unit {
-                            range,
-                            phase: UnitPhase::Reserved(funding),
-                        });
-                    }
-                    Err(failure) => {
-                        self.core.work_refused.fetch_add(1, Ordering::Relaxed);
-                        error = Some((range, failure));
-                        break;
-                    }
-                }
-            }
-            let mut state = self.state();
-            if state.closed
-                || state.refused.is_some()
-                || state.streams[&candidate.stream].head().is_none()
-            {
-                // A stopped sender can annul the refusal, but the consumer
-                // still closes the step before funding another range.
-                if caller.ends_data_step() && error.is_some() {
-                    drop(state);
-                    drop(granted);
-                    let state = self.state();
-                    let continuation = (!state.closed && state.refused.is_none())
-                        .then_some(RefillContinuation::Recheck);
-                    return Ok(self.finish_data_refill(state, continuation));
-                }
-                drop(state);
-                drop(granted);
-                continue;
-            }
-            if granted.is_empty() {
-                // A concurrent claim or Stop could not start a second refill.
-                // The consumer keeps the original range for its next data step.
-                let (range, error) = error.expect("a nonempty candidate was refused");
-                let freed_window = state.occupied_bytes() < candidate.occupied_bytes;
-                if caller.ends_data_step() && (!candidate.necessary || freed_window) {
-                    let continuation =
-                        freed_window.then_some(RefillContinuation::Retry(candidate.stream, range));
-                    return Ok(self.finish_data_refill(state, continuation));
-                }
-                if freed_window {
-                    drop(state);
-                    continue;
-                }
-                state.granting = false;
-                if candidate.necessary {
-                    if let Some(wait) = GrantWait::from_unavailable(&error, pool_wait) {
-                        state.waiting_for_pool = Some((candidate.stream, wait));
-                        let watch = || {
-                            self.core
-                                .funding_waiters
-                                .lock()
-                                .expect("exchange pool waiters")
-                                .insert(self.instance.key, Arc::downgrade(&self.instance))
-                        };
-                        match &self.core.observation {
-                            Some(observation) => {
-                                observation.run_service(watch);
-                            }
-                            None => {
-                                watch();
-                            }
-                        }
-                        // A refund may beat waiter publication. Check the
-                        // same registered version again before parking.
-                        let moved = state
-                            .waiting_for_pool
-                            .as_ref()
-                            .is_some_and(|(_, wait)| wait.moved(self.pool_version()));
-                        if moved {
-                            state.waiting_for_pool = None;
-                            self.core
-                                .funding_waiters
-                                .lock()
-                                .expect("exchange funding waiters")
-                                .remove(&self.instance.key);
-                            if caller.ends_data_step() {
-                                return Ok(self.finish_data_refill(
-                                    state,
-                                    Some(RefillContinuation::Retry(candidate.stream, range)),
-                                ));
-                            }
-                            state.granting = true;
-                            drop(state);
-                            continue;
-                        }
-                        return Ok(if caller.ends_data_step() {
-                            RefillProgress::EndDataStep
-                        } else {
-                            RefillProgress::Continue
-                        });
-                    }
-                    let failure = ExchangeFailure::from(error).into_execution();
-                    state.refused = Some(failure.clone());
-                    return Err(ExchangeFailure::Execution(failure));
-                }
-                return Ok(RefillProgress::Continue);
-            }
-            let flow = &state.streams[&candidate.stream];
-            let records = flow.units.len();
-            let capacity = flow.units.capacity();
-            drop(state);
+            // Concurrent registrations may only extend the proven prefix.
+            // The single refiller can therefore use its length, without a
+            // second allocation proportional to the number of grants.
+            let mut granted = candidate.count;
+            let records = candidate.records;
+            let capacity = candidate.capacity;
             let prepared = loop {
-                let needed = records.saturating_add(granted.len());
+                let needed = records.saturating_add(granted);
                 if needed <= capacity {
                     break Ok(None);
                 }
                 let preferred = needed.max(capacity.saturating_mul(2));
                 let mut prepared = prepare_records(preferred);
-                if prepared.is_err() && preferred > needed {
+                if matches!(&prepared, Err(error) if record_allocation_refused(error))
+                    && preferred > needed
+                {
                     prepared = prepare_records(needed);
                 }
                 match prepared {
                     Ok(replacement) => break Ok(Some(replacement)),
-                    Err(error) if granted.len() == 1 => break Err(error),
+                    Err(error) if granted == 1 || !record_allocation_refused(&error) => {
+                        break Err(error);
+                    }
                     Err(_) => {
-                        self.core.work_refused.fetch_add(1, Ordering::Relaxed);
-                        granted.truncate(granted.len().div_ceil(2));
+                        granted = granted.div_ceil(2);
                     }
                 }
             };
             let mut state = self.state();
+            // A Task limit failure remains authoritative even if a consumer
+            // freed records or the sender stopped during preparation.
+            let prepared = match prepared {
+                Err(error) if !record_allocation_refused(&error) => {
+                    state.granting = false;
+                    let original = state.refused.get_or_insert_with(|| error.into_execution());
+                    return Err(ExchangeFailure::Execution(original.clone()));
+                }
+                result => result,
+            };
             if state.closed
                 || state.refused.is_some()
                 || state.streams[&candidate.stream].head().is_none()
             {
-                if caller.ends_data_step() && (error.is_some() || prepared.is_err()) {
+                if caller.ends_data_step() && prepared.is_err() {
                     drop(state);
                     drop(prepared);
-                    drop(granted);
                     let state = self.state();
                     let continuation = (!state.closed && state.refused.is_none())
                         .then_some(RefillContinuation::Recheck);
@@ -1151,33 +959,24 @@ impl ExchangeSlotInstance {
                 }
                 drop(state);
                 drop(prepared);
-                drop(granted);
                 continue;
             }
             let mut replacement = match prepared {
                 Ok(replacement) => replacement,
                 Err(failure) => {
-                    self.core.work_refused.fetch_add(1, Ordering::Relaxed);
                     let released_records = state.occupied_bytes() < candidate.occupied_bytes
                         || state.streams[&candidate.stream].units.len() < records;
                     if caller.ends_data_step() && (!candidate.necessary || released_records) {
-                        drop(state);
-                        drop(granted);
-                        let state = self.state();
-                        let continuation = if state.closed || state.refused.is_some() {
-                            None
-                        } else if let Some(range) = state.streams[&candidate.stream].head() {
-                            let released = state.occupied_bytes() < candidate.occupied_bytes
-                                || state.streams[&candidate.stream].units.len() < records;
-                            released.then_some(RefillContinuation::Retry(candidate.stream, range))
-                        } else {
-                            Some(RefillContinuation::Recheck)
-                        };
+                        let continuation = released_records.then(|| {
+                            let range = state.streams[&candidate.stream]
+                                .head()
+                                .expect("checked stream head");
+                            RefillContinuation::Retry(candidate.stream, range)
+                        });
                         return Ok(self.finish_data_refill(state, continuation));
                     }
                     if released_records {
                         drop(state);
-                        drop(granted);
                         continue;
                     }
                     state.granting = false;
@@ -1189,35 +988,28 @@ impl ExchangeSlotInstance {
                     return Ok(RefillProgress::Continue);
                 }
             };
-            let freed_window = state.occupied_bytes() < candidate.occupied_bytes;
             let flow = state
                 .streams
                 .get_mut(&candidate.stream)
                 .expect("candidate roster");
-            assert!(
-                flow.advertised
-                    .iter()
-                    .zip(&granted)
-                    .all(|(advertised, unit)| *advertised == unit.range)
-            );
-            let growth = granted
-                .iter()
-                .map(|unit| unit.range.wire_bytes)
-                .sum::<u64>();
             let credit = flow
                 .credit
-                .extend(granted.iter().map(|unit| unit.range))
+                .extend(flow.advertised.iter().take(granted).copied())
                 .expect("the chosen prefix is contiguous");
+            let growth = credit.end_offset() - flow.facts.credit_end_offset;
             if let Some(new) = &mut replacement {
                 new.append(&mut flow.units);
                 std::mem::swap(&mut flow.units, new);
             }
-            flow.advertised.drain(..granted.len());
-            flow.units.append(&mut granted);
+            flow.units
+                .extend(flow.advertised.drain(..granted).map(|range| Unit {
+                    range,
+                    phase: UnitPhase::Reserved,
+                }));
             flow.credit = credit;
             flow.facts.credit_end_offset = credit.end_offset();
             let facts = flow.facts;
-            state.funded_bytes += growth;
+            state.granted_bytes += growth;
             state.last_grant = Some(candidate.stream);
             state.retained_head = None;
             if candidate.necessary {
@@ -1226,19 +1018,6 @@ impl ExchangeSlotInstance {
             self.core
                 .credit_publications
                 .fetch_add(1, Ordering::Relaxed);
-            if caller.ends_data_step()
-                && let Some((range, _)) = error
-            {
-                if freed_window {
-                    state.refill_continuation =
-                        Some(RefillContinuation::Retry(candidate.stream, range));
-                }
-                state.granting = false;
-                drop(state);
-                drop(replacement);
-                self.publish(candidate.stream, facts);
-                return Ok(RefillProgress::EndDataStep);
-            }
             drop(state);
             drop(replacement);
             self.publish(candidate.stream, facts);
@@ -1317,31 +1096,18 @@ impl ExchangeSlotInstance {
         flow.facts.sender_stopped = true;
         let facts = flow.facts;
         flow.advertised.clear();
-        let mut dropped = Vec::new();
-        flow.units.retain_mut(|unit| {
-            if let UnitPhase::Reserved(funding) = &mut unit.phase {
-                dropped.push((unit.range.wire_bytes, funding.take()));
+        let mut released = 0;
+        flow.units.retain(|unit| {
+            if matches!(unit.phase, UnitPhase::Reserved) {
+                released += unit.range.wire_bytes;
                 false
             } else {
                 true
             }
         });
-        state.funded_bytes -= dropped.iter().map(|(bytes, _)| *bytes).sum::<u64>();
-        if state
-            .waiting_for_pool
-            .as_ref()
-            .is_some_and(|(candidate, _)| *candidate == stream)
-        {
-            state.waiting_for_pool = None;
-            self.core
-                .funding_waiters
-                .lock()
-                .expect("exchange pool waiters")
-                .remove(&self.instance.key);
-        }
+        state.granted_bytes -= released;
         state.refresh_stream(stream);
         drop(state);
-        drop(dropped);
         self.publish(stream, facts);
         self.refill()?;
         Ok(facts)
@@ -1367,7 +1133,7 @@ impl ExchangeSlotInstance {
         if range.wire_bytes != payload.len() as u64 {
             return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::InvalidWireBytes).into());
         }
-        let funding = {
+        {
             let mut state = self.state();
             if let Some(failure) = &state.refused {
                 return Err(ExchangeFailure::Execution(failure.clone()));
@@ -1397,16 +1163,14 @@ impl ExchangeSlotInstance {
             if unit.range != range {
                 return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::UnitConflict).into());
             }
-            if let UnitPhase::Reserved(funding) = &mut unit.phase {
-                let funding = funding.take();
+            if matches!(unit.phase, UnitPhase::Reserved) {
                 unit.phase = UnitPhase::Preparing;
                 self.instance.preparing.fetch_add(1, Ordering::Release);
-                funding
             } else {
                 self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
                 return Ok(ExchangeAdmissionVerdict::Idempotent);
             }
-        };
+        }
         let obligation = CustodyObligation {
             owner: self,
             stream,
@@ -1414,9 +1178,7 @@ impl ExchangeSlotInstance {
             settled: false,
         };
         let backing = self
-            .in_task_memory(|| {
-                AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding)
-            })
+            .in_task_memory(|| AlignedExchangeUnit::copy_from(payload, &self.instance.recipe))
             .and_then(|result| result);
         obligation.complete(backing, measurements)
     }
@@ -1618,7 +1380,6 @@ impl ExchangeSlotInstance {
         }
         state.closed = true;
         state.refill_continuation = None;
-        state.waiting_for_pool = None;
         let mut retired = Vec::new();
         let mut changed = Vec::new();
         let mut preparing_bytes = 0;
@@ -1636,16 +1397,11 @@ impl ExchangeSlotInstance {
             retired.push(std::mem::take(&mut flow.units));
             drop(std::mem::take(&mut flow.advertised));
         }
-        state.funded_bytes = preparing_bytes;
+        state.granted_bytes = preparing_bytes;
         state.queued_bytes = 0;
         state.ready_units = 0;
         state.ready_streams.clear();
         drop(state);
-        self.core
-            .funding_waiters
-            .lock()
-            .expect("exchange pool waiters")
-            .remove(&self.instance.key);
         self.core
             .directory
             .lock()
@@ -1679,7 +1435,7 @@ impl CustodyObligation<'_> {
         let mut state = self.owner.state();
         self.settled = true;
         if state.closed {
-            state.funded_bytes -= self.range.wire_bytes;
+            state.granted_bytes -= self.range.wire_bytes;
             return Ok(ExchangeAdmissionVerdict::Idempotent);
         }
         let previous_failure = state.refused.clone();
@@ -1693,7 +1449,7 @@ impl CustodyObligation<'_> {
             ))?;
         if let Some(failure) = previous_failure {
             flow.units.remove(index);
-            state.funded_bytes -= self.range.wire_bytes;
+            state.granted_bytes -= self.range.wire_bytes;
             return Err(ExchangeFailure::Execution(failure));
         }
         let result = match backing {
@@ -1716,7 +1472,7 @@ impl CustodyObligation<'_> {
                 Err(ExchangeFailure::Execution(failure))
             }
         };
-        state.funded_bytes -= self.range.wire_bytes;
+        state.granted_bytes -= self.range.wire_bytes;
         drop(state);
         let facts = result?;
         self.owner.publish(self.stream, facts);
@@ -1735,7 +1491,7 @@ impl Drop for CustodyObligation<'_> {
         }
         let mut state = self.owner.state();
         if state.closed {
-            state.funded_bytes -= self.range.wire_bytes;
+            state.granted_bytes -= self.range.wire_bytes;
             return;
         }
 
@@ -1746,7 +1502,7 @@ impl Drop for CustodyObligation<'_> {
             .position(|unit| unit.range == self.range && matches!(unit.phase, UnitPhase::Preparing))
         {
             flow.units.remove(index);
-            state.funded_bytes -= self.range.wire_bytes;
+            state.granted_bytes -= self.range.wire_bytes;
         }
     }
 }

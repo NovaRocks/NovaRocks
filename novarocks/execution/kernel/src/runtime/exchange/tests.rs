@@ -3091,7 +3091,7 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
     let scope = query
         .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
     let streams = UnitFixture::streams_for(key, 1, identity);
     let stream = streams[0];
     registry
@@ -3107,12 +3107,35 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
         )
         .unwrap();
 
-    let rejection = registry
+    let grant = registry
         .register_unit_demand(
             key,
             ExchangeDemandEntry::test_backlog(stream, 1, 0, wire_bytes),
         )
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(grant.facts.credit_end_offset, wire_bytes);
+    assert_eq!(owner.pending_len(), 0);
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(wire_bytes as usize, 64).unwrap();
+    let frame = ExchangeUnitReceiverFrame::test_single_unit(
+        stream,
+        1,
+        1,
+        0,
+        bytes::Bytes::from(vec![0; layout.size()]),
+        false,
+    );
+    // The ordinary kernel target has no global hook. Inject a physical report
+    // at delivery, after credit is published, and observe the route stop.
+    // SAFETY: the nonempty allocation has exactly one matching release below.
+    let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!block.is_null());
+    let rejection = registry.receive_unit(key, frame).unwrap_err();
+    // SAFETY: the block is live and retains its original layout.
+    unsafe { allocator.dealloc(block, layout) };
+    assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(owner.pending_len(), 1);
     assert!(owner.accepted().is_none());
     assert_eq!(rejection.failure_fact(), EXCHANGE_ROUTE_FAILURE_STOP);

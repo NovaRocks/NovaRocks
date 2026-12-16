@@ -32,8 +32,8 @@ use novarocks_scalar_types::{
 };
 use std::alloc::Layout;
 
-#[path = "unit_funding.rs"]
-mod funding;
+#[path = "aligned_unit.rs"]
+mod aligned_unit;
 #[path = "online_window.rs"]
 mod window;
 
@@ -41,7 +41,7 @@ mod window;
 #[path = "online_unit_tests.rs"]
 mod tests;
 
-pub(crate) use funding::{AlignedExchangeUnit, AlignedWireFunding, ExchangeFundingUnavailable};
+pub(crate) use aligned_unit::AlignedExchangeUnit;
 
 pub(crate) struct ExchangeRecipe {
     pub(super) value: BatchRecipe,
@@ -590,7 +590,7 @@ pub(crate) fn decode(
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
 ) -> Result<Vec<Chunk>, ExchangeFailure> {
-    let wire = AlignedExchangeUnit::copy_from(bytes, recipe, None)?;
+    let wire = AlignedExchangeUnit::copy_from(bytes, recipe)?;
     let decoded = decode_chunk(recipe, &wire, expected, factory, None)?;
     Ok(vec![decoded.chunk])
 }
