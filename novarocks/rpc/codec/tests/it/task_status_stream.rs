@@ -375,3 +375,67 @@ fn revision_quiesce_frames_preserve_the_original_fence_on_state_changes() {
         assert!(decode_revision_status_event(&decoded, path.clone()).is_err());
     }
 }
+
+#[test]
+fn local_memory_limit_round_trip_keeps_signed_detail_target_and_delta() {
+    use novarocks_execution_types::task_execution::status::{TaskFailure, TerminationDetail};
+
+    use novarocks_execution_types::{
+        failure::{
+            FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
+            memory_reason,
+        },
+        local_memory::{LocalMemoryConsumers, LocalMemoryLimitFacts},
+    };
+
+    fn limit_fact(
+        requested: u64,
+        growth: Option<u64>,
+        committed: Option<u64>,
+        request: bool,
+    ) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: request.then_some(ResourceScope::Request),
+            constraint_scope: Some(ResourceScope::Query),
+            dimension: ResourceDimension::Bytes,
+            requested: Some(requested),
+            required_growth: growth,
+            limit: Some(1024),
+            live: None,
+            committed,
+        })
+    }
+
+    let (_, task) = participation_and_task();
+    let fact = limit_fact(1152, Some(896), None, true);
+    let detail = SafeDetail::new("local-memory-consumers-v1;-264;s1:256;").unwrap();
+    let original = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Failed,
+        Some(TerminationDetail::Failed(TaskFailure::new(fact, detail))),
+        TaskOutputFacts::default(),
+    )
+    .unwrap();
+    let bytes = encode_task_status(&original).encode_to_vec();
+    let wire = novarocks_proto::novarocks::TaskStatus::decode(bytes.as_slice()).unwrap();
+    let status = decode_task_status(&wire, FieldPath::root("task")).unwrap();
+    assert_eq!(original, status);
+    let Some(TerminationDetail::Failed(error)) = status.termination() else {
+        panic!("missing failure")
+    };
+    let detail = error.detail().as_str();
+    assert_eq!(
+        LocalMemoryLimitFacts::from_failure(error.fact(), detail),
+        Some(LocalMemoryLimitFacts {
+            limit_bytes: 1024,
+            allocated_bytes: -264,
+            delta_bytes: 896,
+        })
+    );
+    assert_eq!(LocalMemoryConsumers::decode(detail).unwrap()[0].bytes, 256);
+}

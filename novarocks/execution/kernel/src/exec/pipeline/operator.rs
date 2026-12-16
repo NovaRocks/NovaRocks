@@ -234,6 +234,15 @@ pub trait OperatorLifecycle: Send {
         None
     }
 
+    /// Preparation that needs independent storage may open this instance's
+    /// scope before allocation. Ordinary preparation remains Task-attributed.
+    fn prepare_with_memory(
+        &mut self,
+        _memory: Option<&Arc<crate::runtime::query_memory::OperatorMemory>>,
+    ) -> ExecutionResult<()> {
+        self.prepare()
+    }
+
     fn prepare(&mut self) -> ExecutionResult<()> {
         Ok(())
     }

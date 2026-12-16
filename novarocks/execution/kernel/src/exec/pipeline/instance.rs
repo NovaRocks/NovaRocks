@@ -55,6 +55,7 @@ pub(super) enum BufferedInputAdmission<'a> {
 }
 
 pub(crate) struct OperatorInstance {
+    pub(super) memory: Option<Arc<crate::runtime::query_memory::OperatorMemory>>,
     pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     ordinal: usize,
     inner: OwnedOperator,
@@ -79,6 +80,7 @@ impl OperatorInstance {
         let mut inner = OwnedOperator::new(inner);
         inner.install_control();
         Self {
+            memory: None,
             measurement: None,
             ordinal,
             inner,

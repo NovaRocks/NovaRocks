@@ -17,6 +17,7 @@
 //! Carries the original query's memory scope and allocation observation.
 use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
+use super::task_measurements::OperatorMeasurement;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::TaskIdentity;
 #[cfg(test)]
@@ -25,8 +26,7 @@ use novarocks_memory::{
     CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
     lane::CoverageError,
 };
-#[cfg(test)]
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryMemoryBindingError {
@@ -68,6 +68,7 @@ impl std::error::Error for QueryMemoryBindingError {
 pub struct QueryMemoryBinding {
     execution: QueryExecutionId,
     owner: QueryMemoryOwner,
+    operator: Option<Arc<OperatorMemory>>,
     observation: novarocks_memory::lane::LaneShards,
 }
 
@@ -81,7 +82,63 @@ enum QueryMemoryOwner {
     },
 }
 
+/// One instance owns at most one independent scope. The measurement keeps
+/// only passive observations, so a final snapshot cannot extend its lifetime.
+pub struct OperatorMemory {
+    task: MemoryScope,
+    scope: OnceLock<Result<MemoryScope, CoverageError>>,
+    measurement: Option<Arc<OperatorMeasurement>>,
+}
+
+impl OperatorMemory {
+    pub(crate) fn new(
+        task: MemoryScope,
+        measurement: Option<Arc<OperatorMeasurement>>,
+    ) -> Arc<Self> {
+        if let Some(row) = &measurement {
+            row.register_instance();
+        }
+        Arc::new(Self {
+            task,
+            scope: OnceLock::new(),
+            measurement,
+        })
+    }
+
+    pub fn scope(&self) -> Result<&MemoryScope, CoverageError> {
+        self.scope
+            .get_or_init(|| {
+                let scope = self.task.open_child("Operator")?;
+                if let Some(row) = &self.measurement {
+                    row.observe_instance(scope.observe());
+                }
+                Ok(scope)
+            })
+            .as_ref()
+            .map_err(|error| *error)
+    }
+
+    pub(crate) fn peak_bytes(&self) -> Option<u64> {
+        match self.scope.get() {
+            None => Some(0),
+            Some(Ok(scope)) => Some(scope.peak_bytes()),
+            Some(Err(_)) => None,
+        }
+    }
+}
+
 impl QueryMemoryBinding {
+    pub(crate) fn for_operator(mut self, measurement: Option<Arc<OperatorMeasurement>>) -> Self {
+        self.operator = self
+            .memory_scope()
+            .map(|task| OperatorMemory::new(task.clone(), measurement));
+        self
+    }
+
+    pub fn operator_memory(&self) -> Option<&Arc<OperatorMemory>> {
+        self.operator.as_ref()
+    }
+
     #[cfg(test)]
     pub fn try_new(
         execution: QueryExecutionId,
@@ -94,6 +151,7 @@ impl QueryMemoryBinding {
         let observation = account.create_lane_shards();
         Ok(Self {
             execution,
+            operator: None,
             owner: QueryMemoryOwner::Fixture { authority, account },
             observation,
         })
@@ -118,12 +176,14 @@ impl QueryMemoryBinding {
         }
         Ok(Self {
             execution,
+            operator: None,
             owner: QueryMemoryOwner::Worker(scope),
             observation: manager.create_service_observation(),
         })
     }
 
     pub fn for_task(mut self, stage: u32) -> Result<Self, CoverageError> {
+        self.operator = None;
         match &mut self.owner {
             QueryMemoryOwner::Worker(scope) => {
                 *scope = scope.open_peer(MemoryConsumer::Stage(stage))?

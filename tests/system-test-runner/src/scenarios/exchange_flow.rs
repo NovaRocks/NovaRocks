@@ -532,7 +532,7 @@ impl QueryJob {
                     "the node query limit did not originate in the held attempt on its Worker: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
-                super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
+                super::execution_failure::assert_node_query_memory_fact(fact, terminal.failure_detail.as_deref(), limit)?;
                 let resource = fact.resource().expect("checked node query limit resources");
                 ensure!(
                     terminal.worker_participations_converged,

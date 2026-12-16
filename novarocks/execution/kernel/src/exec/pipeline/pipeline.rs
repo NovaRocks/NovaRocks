@@ -148,6 +148,25 @@ impl Pipeline {
                     }
                     sink_idx = Some(idx);
                 }
+                let control = ctx.runtime_state().error_state();
+                let measurement = control.execution_measurements().and_then(|measurements| {
+                    let identity = factory.compiled_operator_profile()?;
+                    let node = identity.single_plan_node_id()?;
+                    measurements.driver_operator(
+                        node,
+                        factory.measurement_operator_name()?,
+                        &identity.label,
+                    )
+                });
+                let binding = ctx
+                    .runtime_state()
+                    .query_memory()
+                    .cloned()
+                    .map(|binding| binding.for_operator(measurement.clone()));
+                let memory = binding
+                    .as_ref()
+                    .and_then(|binding| binding.operator_memory())
+                    .cloned();
                 let mut op = factory.create(self.dop, i);
                 let operator_mem_tracker = mem_root.as_ref().map(|root| {
                     MemTracker::new_child(format!("operator {}: {}", idx, op.name()), root)
@@ -157,9 +176,7 @@ impl Pipeline {
                 }
                 // Keep the original-input root edge outside ordinary input
                 // construction. Its permit and actual-exit owner stay intact.
-                let construction_factory = if op.creates_typed_storage()
-                    && operator_mem_tracker.is_some()
-                {
+                let construction_factory = if op.creates_typed_storage() {
                     Some(try_task_input_construction_factory(
                         representation_construction_profile().map_err(ConstructionFailure::from)?,
                         operator_mem_tracker.clone(),
@@ -196,22 +213,20 @@ impl Pipeline {
                             CompiledSchemaSite::FinalResult => program.graph().root(),
                         };
                         let layout = program.graph().nodes()[node.index()].output_layout();
-                        observer.prepare(&program, site, layout, &mut || op.prepare())?;
+                        observer.prepare(&program, site, layout, &mut || {
+                            op.prepare_with_memory(memory.as_ref())
+                        })?;
                     }
-                    _ => op.prepare()?,
+                    _ => op.prepare_with_memory(memory.as_ref())?,
                 }
-                op.bind_runtime_state(ctx.runtime_state())?;
-                let control = ctx.runtime_state().error_state();
-                let measurement = control.execution_measurements().and_then(|measurements| {
-                    let identity = factory.compiled_operator_profile()?;
-                    let node = identity.single_plan_node_id()?;
-                    measurements.driver_operator(
-                        node,
-                        factory.measurement_operator_name()?,
-                        &identity.label,
-                    )
-                });
+                let state = ctx
+                    .runtime_state()
+                    .as_ref()
+                    .clone()
+                    .with_query_memory(binding);
+                op.bind_runtime_state(&state)?;
                 let mut instance = OperatorInstance::new(idx, op, operator_mem_tracker, control);
+                instance.memory = memory;
                 instance.measurement = measurement;
                 operators.push(instance);
             }

@@ -89,6 +89,83 @@ impl FailureProjection for ExceededMemoryLimitFailure {
 }
 
 #[derive(Debug)]
+pub struct GrowthFailure(pub novarocks_memory::GrowthError);
+
+impl std::fmt::Display for GrowthFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use novarocks_memory::GrowthError;
+        match self.0 {
+            GrowthError::Exceeded(cause) => ExceededMemoryLimitFailure(cause).fmt(f),
+            GrowthError::QueryLimit {
+                requested,
+                required_growth,
+                allocated,
+                limit,
+            } => write!(
+                f,
+                "per-node query memory limit {limit} bytes refused target {requested} from {allocated} allocated bytes (delta {required_growth})"
+            ),
+            GrowthError::Unrepresentable => {
+                f.write_str("memory growth exceeds signed accounting range")
+            }
+        }
+    }
+}
+impl std::error::Error for GrowthFailure {}
+impl novarocks_failure_types::OuterFailureProjection for GrowthFailure {}
+
+impl FailureProjection for GrowthFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use novarocks_memory::GrowthError;
+        match self.0 {
+            GrowthError::Exceeded(cause) => ExceededMemoryLimitFailure(cause).failure_fact(),
+            GrowthError::QueryLimit {
+                requested,
+                required_growth,
+                allocated,
+                limit,
+            } => FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Query),
+                dimension: ResourceDimension::Bytes,
+                requested: Some(requested),
+                required_growth: Some(required_growth),
+                limit: Some(limit),
+                live: None,
+                committed: u64::try_from(allocated).ok(),
+            }),
+            GrowthError::Unrepresentable => fact(FailureClass::Invariant, 6),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CoverageFailure(pub novarocks_memory::lane::CoverageError);
+
+impl std::fmt::Display for CoverageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "memory source binding failed: {:?}", self.0)
+    }
+}
+impl std::error::Error for CoverageFailure {}
+impl novarocks_failure_types::OuterFailureProjection for CoverageFailure {}
+
+impl FailureProjection for CoverageFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use novarocks_memory::lane::CoverageError;
+        match self.0 {
+            CoverageError::RecordStoreExhausted { .. }
+            | CoverageError::RecordStorageUnavailable => fact(FailureClass::Resource, 5),
+            _ => fact(FailureClass::Invariant, 6),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct PooledFundingFailure(pub novarocks_memory::PooledFundingError);
 
 impl std::fmt::Display for PooledFundingFailure {

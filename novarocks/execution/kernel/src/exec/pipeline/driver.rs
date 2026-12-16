@@ -2372,20 +2372,24 @@ impl PipelineDriver {
         if self.profiler.is_none() {
             return;
         }
-        let Some(tracker) = self
-            .operators
-            .get(operator_idx)
-            .and_then(OperatorInstance::tracker)
-            .filter(|tracker| tracker.tracks_bytes())
-        else {
+        let Some(counters) = self.operator_counters.get(operator_idx) else {
             return;
         };
-        if operator_idx >= self.operator_counters.len() {
+        let Some(instance) = self.operators.get(operator_idx) else {
             return;
+        };
+        if let Some(peak) = instance
+            .memory
+            .as_ref()
+            .and_then(|memory| memory.peak_bytes())
+        {
+            counters
+                .mem_peak
+                .set(i64::try_from(peak).expect("signed memory accounting"));
         }
-        let counters = &self.operator_counters[operator_idx];
-        counters.mem_peak.set(tracker.peak());
-        counters.mem_allocated.set(tracker.allocated());
+        if let Some(tracker) = instance.tracker().filter(|tracker| tracker.tracks_bytes()) {
+            counters.mem_allocated.set(tracker.allocated());
+        }
     }
 
     fn drive_dataflow(

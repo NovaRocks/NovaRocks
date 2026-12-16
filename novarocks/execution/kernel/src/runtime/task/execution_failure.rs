@@ -107,6 +107,7 @@ struct TaskMemoryLimitFailure {
 #[derive(Debug)]
 enum TaskMemoryLimitSource {
     Reported(novarocks_memory_failure::ExceededMemoryLimitFailure),
+    Growth(novarocks_memory_failure::GrowthFailure),
     Prepaid(novarocks_memory_failure::PooledFundingFailure),
 }
 
@@ -114,6 +115,7 @@ impl fmt::Display for TaskMemoryLimitFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.source {
             TaskMemoryLimitSource::Reported(source) => source.fmt(f),
+            TaskMemoryLimitSource::Growth(source) => source.fmt(f),
             TaskMemoryLimitSource::Prepaid(source) => source.fmt(f),
         }
     }
@@ -126,6 +128,9 @@ impl novarocks_failure_types::FailureProjection for TaskMemoryLimitFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match &self.source {
             TaskMemoryLimitSource::Reported(source) => {
+                novarocks_failure_types::FailureProjection::failure_fact(source)
+            }
+            TaskMemoryLimitSource::Growth(source) => {
                 novarocks_failure_types::FailureProjection::failure_fact(source)
             }
             TaskMemoryLimitSource::Prepaid(source) => {
@@ -169,6 +174,44 @@ impl ExecutionFailure {
                 exceeded,
             )),
         ))
+    }
+
+    fn growth_limit(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::GrowthError,
+    ) -> Result<TaskMemoryLimitFailure, novarocks_memory_failure::GrowthFailure> {
+        use novarocks_memory::GrowthError;
+        let source = novarocks_memory_failure::GrowthFailure(cause);
+        let allocated = match cause {
+            GrowthError::Exceeded(report) => report.allocated_bytes,
+            GrowthError::QueryLimit { allocated, .. } => allocated,
+            GrowthError::Unrepresentable => return Err(source),
+        };
+        Ok(Self::memory_limit(
+            scope,
+            allocated,
+            TaskMemoryLimitSource::Growth(source),
+        ))
+    }
+
+    pub fn growth_refusal(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::GrowthError,
+    ) -> Self {
+        match Self::growth_limit(scope, cause) {
+            Ok(cause) => Self::from_domain(cause),
+            Err(cause) => Self::from_domain(cause),
+        }
+    }
+
+    pub fn growth_kernel_refusal(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::GrowthError,
+    ) -> KernelFailure {
+        match Self::growth_limit(scope, cause) {
+            Ok(cause) => KernelFailure::from_domain(cause),
+            Err(cause) => KernelFailure::from_domain(cause),
+        }
     }
 
     pub fn pooled_memory_refusal(
@@ -1465,3 +1508,6 @@ mod source_retention_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod growth_tests;

@@ -3377,6 +3377,7 @@ pub(super) mod ordinary_preparation_test_support;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod compiled_aggregate;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -7658,6 +7659,15 @@ pub(crate) mod tests {
             Self::with_settings(query, 1, 256 * 1024 * 1024, true)
         }
         fn with_settings(query: i64, dop: i32, legacy_root_bytes: usize, profile: bool) -> Self {
+            Self::with_host(query, dop, legacy_root_bytes, profile, |_| {})
+        }
+        fn with_host(
+            query: i64,
+            dop: i32,
+            legacy_root_bytes: usize,
+            profile: bool,
+            configure: impl FnOnce(&mut RpcTaskExecutionHost),
+        ) -> Self {
             let backend = novarocks_cluster_types::testkit::worker_process_id();
             let facts = Arc::new(StubParticipationFacts::default());
             facts.set_participation_dop(dop);
@@ -7675,6 +7685,7 @@ pub(crate) mod tests {
                 inner.result_retained_limits.per_process().get(),
             )
             .unwrap();
+            configure(&mut inner);
             let counting = Arc::new(CountingHost::from_rpc_host(inner));
             let node = super::super::tests::node_fixture::RpcNodeFixture::start(
                 backend,
@@ -9267,7 +9278,7 @@ pub(crate) mod tests {
             interpreter_with_functions(Arc::new(sealed_rand_subset()))
         }
 
-        fn interpreter_with_functions(
+        pub(super) fn interpreter_with_functions(
             functions: Arc<PureEngineFunctionCatalog>,
         ) -> CompiledPackageInterpreter<std::convert::Infallible> {
             let providers = PureProviderProgramCatalog::<std::convert::Infallible>::try_new(

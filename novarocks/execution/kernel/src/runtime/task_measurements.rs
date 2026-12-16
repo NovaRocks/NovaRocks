@@ -334,6 +334,7 @@ pub struct OperatorMeasurement {
     published: Counter,
     received: Counter,
     profile_alias: OnceLock<SafeDetail>,
+    instances: Mutex<Option<Vec<novarocks_memory::MemoryScopeObservation>>>,
 }
 
 fn attach_diagnostics(
@@ -405,6 +406,22 @@ impl Counter {
 }
 
 impl OperatorMeasurement {
+    pub(crate) fn register_instance(&self) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .get_or_insert_with(Vec::new);
+    }
+
+    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryScopeObservation) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .as_mut()
+            .expect("registered operator instance")
+            .push(sample);
+    }
+
     pub(crate) fn input_rows(&self, rows: u64) {
         self.input.add(rows);
     }
@@ -431,6 +448,14 @@ impl OperatorMeasurement {
 
     fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStatistics {
         let mut row = OperatorStatistics::new(node, label);
+        if let Some(instances) = self.instances.lock().expect("operator instances").as_ref() {
+            let peak = instances
+                .iter()
+                .map(|scope| scope.peak_bytes())
+                .max()
+                .unwrap_or(0);
+            row = row.with_peak_memory_bytes(peak);
+        }
         if let Ok(Some(value)) = self.input.final_value() {
             row = row.with_input_rows(value);
         }
@@ -590,3 +615,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod instance_tests;
