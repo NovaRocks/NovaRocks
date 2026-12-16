@@ -236,9 +236,11 @@ fn run_fixture(
             held[target_index].payload
         );
         let proxy = context.handle().rpc_fault_proxy(target)?;
-        proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Drop);
-        proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Drop);
-        proxy.disconnect_all();
+        // Block all traffic to this live process, including cleanup. Closing
+        // sockets here would also inject connection loss and force redials
+        // unrelated to whether an unadmitted sender can delay Root success.
+        proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Paused);
+        proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Paused);
         let restore = RestoreProxy(proxy);
         context.action(format!(
             "partitioned live BE[{target}] process={process} with {identity} still held before Worker; root BE[{root_backend}] remains reachable"
