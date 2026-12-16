@@ -66,6 +66,7 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
   NOVA_ENV_REST_ENV_FILE=retained-env
   NOVA_ENV_RUNTIME_DIR=retained-runtime
   NOVA_ENV_TRINO_PORT=1
+  NOVA_ENV_FE_HTTP_PORT=1
   NOVAROCKS_ICEBERG_REST_URI=retained-rest
   NOVAROCKS_ICEBERG_REST_MV_URI=retained-mv
   prepare_runtime
