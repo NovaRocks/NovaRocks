@@ -842,6 +842,9 @@ pub fn start_coordinator_management_server(
                 use tower::ServiceExt;
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
+                if installed.is_some() && request.method() == axum::http::Method::GET {
+                    novarocks_native_adapter::management_http::mark_result_poll(&request);
+                }
                 async move {
                     match installed {
                         Some(routes) => tokio::select! {
