@@ -24,7 +24,7 @@ use crate::{
     scalar_construction::{
         Failure, ResolutionFailure, borrow_creator, with_binding_creation, with_resolution_creation,
     },
-    signature::{BindMode, Bindings, JsonGroups, Signature, TypeSpec},
+    signature::{BindMode, Bindings, JsonGroups, NestedRule, Signature, TypeSpec},
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
@@ -204,6 +204,22 @@ impl ScalarValueSignatureDecision<'_> {
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
+            if let Some(NestedRule::MapProjection(step)) = self.signature.nested_rule
+                && matches!(actual.data_type(), DataType::Map(..))
+            {
+                // Only the projected child must match the copy layout. Keep
+                // the other child intact, including its comparison carrier.
+                let ordinal = usize::from(step == crate::signature::TypeStep::Value);
+                if let Some(source) = actual.typed_binding().borrowed().child_at(ordinal)
+                    && let Some(target) = bound.typed_binding().borrowed().child_at(ordinal)
+                    && source
+                        .same_physical_binding_ignoring_root_nullability_observed(target, || {
+                            work.step()
+                        })?
+                {
+                    *bound = actual.clone();
+                }
+            }
             // Design: ADR-0330 (docs/adr/ADR-0330-commit-nested-scalar-output-at-the-parent-row.md)
             // Only direct ARRAY(T) permits retaining a required element.
             // The template still owns the result declaration. A fixed element
@@ -258,7 +274,32 @@ impl ScalarValueSignatureDecision<'_> {
                 let value = self.argument_types.get(index).ok_or_else(|| {
                     Failure::Rule("scalar result recipe references a missing argument".into())
                 })?;
+                if self.signature.nested_rule == Some(NestedRule::DirectArray(index)) {
+                    let result = creation.ordinary_layout(value)?;
+                    return creation.nullable(&result, nullable);
+                }
                 creation.nullable(value, nullable)
+            }
+            ScalarResultType::Child { path, nullable } => {
+                let child = path.materialize(&self.argument_types, creation)?;
+                let child = creation.ordinary_layout(&child)?;
+                creation.nullable(&child, nullable)
+            }
+            ScalarResultType::Array { element, nullable } => {
+                let child = element.materialize(&self.argument_types, creation)?;
+                let child = creation.ordinary_layout(&child)?;
+                crate::signature::declared_list_exact_with_construction(&child, nullable, creation)
+            }
+            ScalarResultType::Map {
+                key,
+                value,
+                nullable,
+            } => {
+                let key = key.materialize(&self.argument_types, creation)?;
+                let value = value.materialize(&self.argument_types, creation)?;
+                let key = creation.ordinary_layout(&key)?;
+                let value = creation.ordinary_layout(&value)?;
+                crate::signature::declared_map_with_construction(&key, &value, nullable, creation)
             }
             ScalarResultType::Temporal { ty, nullable } => creation.temporal(ty, nullable),
             ScalarResultType::Decimal128 {
@@ -291,16 +332,187 @@ impl ScalarValueSignatureDecision<'_> {
     }
 }
 
+impl Signature {
+    fn needs_originals(&self) -> bool {
+        matches!(
+            self.nested_rule,
+            Some(NestedRule::ArrayConstructor | NestedRule::CommonMaps)
+        )
+    }
+}
+
+/// Recheck the original overload without entering overload competition.
+pub(crate) fn authored_decision_at_overload<'a, H>(
+    signature: &'a Signature,
+    identity: &crate::FunctionOverloadId,
+    arguments: ScalarTypes<'_>,
+    mut creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ScalarValueSignatureDecision<'a>, FunctionBindingCreationFailure<H>> {
+    if signature.needs_originals() {
+        return original_collection_decision(signature, identity, arguments, creation, work);
+    }
+    match borrow_creator(&mut creation) {
+        Some(creator) => scalar_value_decision_at_overload_with_creator_in(
+            || Ok(signature),
+            arguments,
+            creator,
+            work.control(),
+        )
+        .map_err(crate::scalar_construction::into_binding_creation),
+        None => scalar_value_decision_at_overload(|| Ok(signature), arguments, work.control())
+            .map_err(|error| binding_resolution_error(error).into()),
+    }
+}
+
+fn original_collection_decision<'a, H>(
+    signature: &'a Signature,
+    identity: &crate::FunctionOverloadId,
+    arguments: ScalarTypes<'_>,
+    mut creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ScalarValueSignatureDecision<'a>, FunctionBindingCreationFailure<H>> {
+    use crate::signature::{
+        declared_map_exact_values_with_construction, declared_map_with_construction,
+    };
+    use novarocks_scalar_types::{ArrayCommonRuleFailure as Rule, ArrayCommonTypeFailure};
+
+    if !check_arity(signature, arguments.len()) {
+        return Err(FunctionBindingError::NoMatchingOverload.into());
+    }
+    let constructing_array = signature.nested_rule == Some(NestedRule::ArrayConstructor);
+    let (result, target) = if constructing_array {
+        // Ordinary variable unification can anonymize unequal ROW labels.
+        // The constructor must see the untouched argument list first.
+        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+            cx.array::<&FunctionValueType>(arguments.len())
+        })?;
+        let mut sources = Vec::with_capacity(arguments.len());
+        for source in arguments.iter() {
+            work.step()?;
+            sources.push(source);
+        }
+        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+            let result = novarocks_scalar_types::array_constructor_result_with_construction(
+                &sources,
+                cx.storage(),
+                cx.observer(),
+            )
+            .map_err(|error| match error {
+                ArrayCommonTypeFailure::Construction(error) => error,
+                ArrayCommonTypeFailure::Rule(reason) => {
+                    let reason = match reason {
+                        Rule::IncompatibleDomains | Rule::IncompatibleScalarTypes => {
+                            FunctionBindingError::NoMatchingOverload
+                        }
+                        Rule::UnreviewedHeterogeneousFamily
+                        | Rule::UnreviewedLayoutReconciliation => {
+                            FunctionBindingError::UnavailableImplementation(identity.clone())
+                        }
+                        Rule::NonnullableUnknown | Rule::MissingListChild => {
+                            FunctionBindingError::InvalidBinding(
+                                "ARRAY common source has contradictory type facts".into(),
+                            )
+                        }
+                    };
+                    Failure::Observer(reason.into())
+                }
+            })?;
+            let target = cx
+                .child(&result, 0)?
+                .ok_or_else(|| Failure::Rule("array constructor result has no element".into()))?;
+            Ok((result, target))
+        })?
+    } else {
+        let mut sources = arguments.iter();
+        let mut common = sources
+            .next()
+            .expect("common MAP signature has two required arguments")
+            .clone();
+        if !matches!(common.data_type(), DataType::Map(..) | DataType::Null) {
+            return Err(FunctionBindingError::NoMatchingOverload.into());
+        }
+        for source in sources {
+            work.step()?;
+            if !matches!(source.data_type(), DataType::Map(..) | DataType::Null) {
+                return Err(FunctionBindingError::NoMatchingOverload.into());
+            }
+            common = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+                cx.trino_common(&common, source)
+            })?
+            .ok_or(FunctionBindingError::NoMatchingOverload)?;
+        }
+        let result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+            if common.data_type() == &DataType::Null {
+                return declared_map_with_construction(&common, &common, true, cx);
+            }
+            let missing = || Failure::Rule("common MAP is missing a child".into());
+            let key = cx.child(&common, 0)?.ok_or_else(missing)?;
+            let value = cx.child(&common, 1)?.ok_or_else(missing)?;
+            declared_map_exact_values_with_construction(&key, &value, common.nullable(), cx)
+        })?;
+        (result.clone(), result)
+    };
+    binding_control::value_type(&result, work)?;
+    with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+        cx.array::<FunctionValueType>(arguments.len())
+    })?;
+    let mut argument_types = Vec::with_capacity(arguments.len());
+    for source in arguments.iter() {
+        work.step()?;
+        let formal = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+            cx.nullable(&target, source.nullable())
+        })?;
+        if constructing_array {
+            if formal.value_type().contains_number_leaf() {
+                if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
+                    source,
+                    &formal,
+                    || work.step(),
+                )? {
+                    return Err(FunctionBindingError::NoMatchingOverload.into());
+                }
+            } else {
+                with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+                    crate::value_conversion::conversion_intermediate_type_with_construction(
+                        source, &formal, cx,
+                    )
+                    .map_err(crate::scalar_construction::binding_owner_failure)
+                })?;
+            }
+        }
+        argument_types.push(formal);
+    }
+    if !signature.admits_nested(&argument_types, work)? {
+        return Err(FunctionBindingError::NoMatchingOverload.into());
+    }
+    Ok(ScalarValueSignatureDecision {
+        argument_types,
+        signature,
+        bindings: Bindings::default(),
+        checked_return_type: result,
+    })
+}
+
 pub(crate) fn select_overload_observed(
     candidates: &[OverloadCandidate<'_>],
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), ResolveError> {
-    select_overload_with(candidates, arguments, work, |error| error, |_, _, _| Ok(()))
-        .map(|(index, decision)| (index, decision.into_signature()))
+    select_overload_with(
+        candidates,
+        arguments,
+        work,
+        |error| error,
+        |candidate, pass, work| {
+            value_signature_decision_in_pass(candidate.signature, arguments, pass, work)
+        },
+    )
+    .map(|(index, decision)| (index, decision.into_signature()))
 }
 
-pub(crate) fn select_authored_overload_observed(
+pub(crate) fn select_authored_overload_observed<'id>(
+    identity: impl Fn(usize) -> &'id crate::FunctionOverloadId,
     candidates: &[OverloadCandidate<'_>],
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
@@ -310,7 +522,31 @@ pub(crate) fn select_authored_overload_observed(
         arguments,
         work,
         binding_resolution_error,
-        |candidate, decision, work| {
+        |candidate, pass, work| {
+            let signature = candidate.signature;
+            let mut decision = if signature.needs_originals() {
+                match original_collection_decision::<std::convert::Infallible>(
+                    signature,
+                    identity(candidate.index),
+                    arguments,
+                    None,
+                    work,
+                )
+                .map_err(FunctionBindingCreationFailure::into_pure)
+                {
+                    Ok(decision) => decision,
+                    Err(FunctionBindingError::NoMatchingOverload) => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                let Some(decision) =
+                    value_signature_decision_in_pass(signature, arguments, pass, work)
+                        .map_err(binding_resolution_error)?
+                else {
+                    return Ok(None);
+                };
+                decision
+            };
             decision
                 .finish_candidate::<std::convert::Infallible>(
                     arguments,
@@ -318,7 +554,8 @@ pub(crate) fn select_authored_overload_observed(
                     None,
                     work,
                 )
-                .map_err(FunctionBindingCreationFailure::into_pure)
+                .map_err(FunctionBindingCreationFailure::into_pure)?;
+            Ok(Some(decision))
         },
     )?;
     decision.apply_result_layout(arguments, work)?;
@@ -330,11 +567,11 @@ fn select_overload_with<'a, E>(
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
     map_error: impl Fn(ResolveError) -> E,
-    mut finish: impl FnMut(
-        &OverloadCandidate<'_>,
-        &mut ScalarValueSignatureDecision<'_>,
+    mut instantiate: impl FnMut(
+        &OverloadCandidate<'a>,
+        MatchPass,
         &mut CompileCheckpoints<'_>,
-    ) -> Result<(), E>,
+    ) -> Result<Option<ScalarValueSignatureDecision<'a>>, E>,
 ) -> Result<(usize, ScalarValueSignatureDecision<'a>), E> {
     validate_value_arguments(arguments, work).map_err(&map_error)?;
     for pass in [MatchPass::Exact, MatchPass::Generic, MatchPass::Coercion] {
@@ -354,11 +591,7 @@ fn select_overload_with<'a, E>(
             {
                 continue;
             }
-            if let Some(mut decision) =
-                value_signature_decision_in_pass(signature, arguments, pass, work)
-                    .map_err(&map_error)?
-            {
-                finish(candidate, &mut decision, work)?;
+            if let Some(decision) = instantiate(candidate, pass, work)? {
                 matches.push((candidate.index, decision));
             }
         }
@@ -665,6 +898,26 @@ fn value_signature_decision_with_creation<'a, H>(
         if preserve_arrays {
             continue;
         }
+        if signature.nested_rule == Some(NestedRule::Range)
+            && index < 2
+            && let TypeSpec::Timestamp(name) = signature.args[0]
+        {
+            // A leading UNKNOWN does not impose its default precision on a
+            // known endpoint. Ordinary clock templates keep their own rule.
+            if index == 0
+                && !with_resolution_creation(borrow_creator(&mut creation), work, |cx| {
+                    bindings.bind_common_endpoints(
+                        name,
+                        actual,
+                        arguments.get(1).expect("range endpoint"),
+                        cx,
+                    )
+                })?
+            {
+                return Ok(None);
+            }
+            continue;
+        }
         let spec = signature_spec_at(signature, index, arguments.len());
         if signature.json_groups.is_some() {
             // Constructors consume already lowered inputs. A typed NULL
@@ -754,6 +1007,21 @@ fn value_signature_decision_with_creation<'a, H>(
         if !applies {
             return Ok(None);
         }
+        if (signature.nested_rule == Some(NestedRule::DirectArray(index))
+            || signature.nested_rule == Some(NestedRule::ArrayOfRows))
+            && matches!(
+                actual.data_type(),
+                DataType::List(_) | DataType::LargeList(_)
+            )
+            && novarocks_scalar_types::trino_same_type(
+                actual.value_type(),
+                target.value_type(),
+                work,
+            )?
+        {
+            argument_types.push(actual.clone());
+            continue;
+        }
         // Direct byte readers accept an exact offset input. This does not
         // select the result layout or participate in a shared type variable.
         // Compound targets and semantic coercions keep their full recipes.
@@ -805,7 +1073,11 @@ fn value_signature_decision_with_creation<'a, H>(
         }
         argument_types.push(target);
     }
-    if !signature.admits_pair_or_sequence(&argument_types, work)? {
+    if !signature.admits_pair_or_sequence(&argument_types, work)?
+        || !signature
+            .admits_nested(&argument_types, work)
+            .map_err(binding_to_resolution)?
+    {
         return Ok(None);
     }
     work.flush()?;
@@ -820,12 +1092,25 @@ fn value_signature_decision_with_creation<'a, H>(
         || argument_types.iter().any(FunctionValueType::nullable);
     let checked_return_type =
         with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
-            super::scalar_type_recipe::ScalarTypeRecipe::new(
-                result_spec,
-                &bindings,
-                result_nullable,
-            )
-            .materialize_with_construction(creation)
+            use super::scalar_type_recipe::ScalarTypeRecipe;
+            if matches!(
+                signature.nested_rule,
+                Some(NestedRule::Range | NestedRule::ArrayOfRows)
+            ) {
+                let TypeSpec::List(element) = result_spec else {
+                    return Err(Failure::Rule("collection result requires a List".into()));
+                };
+                let item = ScalarTypeRecipe::new(element, &bindings, false)
+                    .materialize_with_construction(creation)?;
+                return crate::signature::declared_list_exact_with_construction(
+                    &item,
+                    signature.nested_rule == Some(NestedRule::ArrayOfRows)
+                        || argument_types.iter().any(FunctionValueType::nullable),
+                    creation,
+                );
+            }
+            ScalarTypeRecipe::new(result_spec, &bindings, result_nullable)
+                .materialize_with_construction(creation)
         })?;
     binding_control::value_type(&checked_return_type, work).map_err(binding_to_resolution)?;
     Ok(Some(ScalarValueSignatureDecision {
@@ -901,6 +1186,7 @@ mod tests {
         value_resolution_scope(crate::binding_test_control(), |work| {
             let arguments = ScalarTypes::from_values(inputs);
             let (_, bound) = select_authored_overload_observed(
+                |_| unreachable!("ordinary test signature"),
                 &[OverloadCandidate {
                     index: 0,
                     signature,

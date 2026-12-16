@@ -325,18 +325,19 @@ fn null_lift_retains_the_whole_target_only_for_empty_active_rows() {
         nominal(DataType::LargeBinary, ValueLogicalType::Json),
         nested::map_type(T::Timestamp(P::NANOSECONDS)),
     ] {
-        let mut execution = instance(&prepare(NullLift, &source, &target, ReportError));
-        let control = EvaluationRecorder::new(false, None);
-        let result = execution
-            .evaluate(Selection::try_sparse(2, &[]).unwrap(), &args, &control)
-            .unwrap();
-        assert_eq!(result.values().data_type(), target.data_type());
-        assert!(result.values().is_empty());
-        assert!(result.errors().is_empty());
-        assert!(matches!(
-            execution.evaluate(Selection::all(2), &args, &control),
-            Err(KernelFailure::InvalidProgram(_))
-        ));
+        for mut execution in instances(&prepare(NullLift, &source, &target, ReportError)) {
+            let control = EvaluationRecorder::new(false, None);
+            let result = execution
+                .evaluate(Selection::try_sparse(2, &[]).unwrap(), &args, &control)
+                .unwrap();
+            assert_eq!(result.values().data_type(), target.data_type());
+            assert!(result.values().is_empty());
+            assert!(result.errors().is_empty());
+            assert!(matches!(
+                execution.evaluate(Selection::all(2), &args, &control),
+                Err(KernelFailure::InvalidProgram(_))
+            ));
+        }
         reject(NullLift, &source, &target.with_nullable(false).unwrap());
     }
 }
@@ -349,6 +350,11 @@ fn exact_binding_and_preparation_preserve_all_compile_refusals() {
             ArrayCommon,
             ty(DataType::Decimal128(20, 1)),
             ty(DataType::Float64),
+        ),
+        (
+            TemporalWriteAssignment,
+            nested::map_type(T::Timestamp(P::PICOSECONDS)),
+            nested::map_type(T::Timestamp(P::MICROSECONDS)),
         ),
         (TextLargeInt, ty(DataType::Utf8View), large_type()),
         (SignedLargeInt, ty(DataType::Int32), large_type()),
@@ -386,4 +392,63 @@ fn exact_binding_and_preparation_preserve_all_compile_refusals() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn nested_conversion_replay_requires_the_original_purpose_ports_and_target_layout() {
+    let catalog = catalog();
+    let metadata = catalog.metadata();
+    let control = CompileRecorder::new(None);
+    let bytes = |layout| {
+        ty(DataType::List(Arc::new(arrow_schema::Field::new(
+            "item", layout, true,
+        ))))
+    };
+    let view = bytes(DataType::Utf8View);
+    let offset = bytes(DataType::Utf8);
+    let wide = bytes(DataType::LargeUtf8);
+    let original = nested::map_type(T::Timestamp(P::PICOSECONDS));
+    let micros = nested::map_type(T::Timestamp(P::MICROSECONDS));
+    let millis = nested::map_type(T::Timestamp(P::DEFAULT));
+    for (op, source, target, other, foreign) in [
+        (ArrayCommon, &view, &offset, &wide, TemporalWriteAssignment),
+        (
+            TemporalWriteAssignment,
+            &original,
+            &micros,
+            &millis,
+            ArrayCommon,
+        ),
+    ] {
+        let pair = prepare(op, source, target, ReportError);
+        let args = argument(source);
+        let bound = pair.bound();
+        let validate = |selection, target| {
+            metadata.validate_frozen_selection(
+                &bound.function_id,
+                FunctionKind::Scalar,
+                selection,
+                request(&args, target),
+                &control,
+            )
+        };
+        validate(&bound.selected, target).unwrap();
+        assert!(validate(&bound.selected, other).is_err());
+        let mut forged = (*bound.selected).clone();
+        forged.result_type = FunctionResultType::Scalar(other.clone());
+        assert!(validate(&forged, target).is_err());
+        let mut forged = (*bound.selected).clone();
+        forged.overload = ExactPattern::Conversion(foreign).identity().unwrap();
+        assert!(validate(&forged, target).is_err());
+    }
+    reject(ArrayCommon, &view, &bytes(DataType::Binary));
+    reject(
+        ArrayCommon,
+        &nominal(DataType::LargeBinary, ValueLogicalType::Json),
+        &ty(DataType::BinaryView),
+    );
+    reject(ArrayCommon, &ty(DataType::Int64), &ty(DataType::Int32));
+    reject(ArrayCommon, &original, &micros);
+    reject(TemporalWriteAssignment, &original, &original);
+    reject(TemporalWriteAssignment, &view, &wide);
 }

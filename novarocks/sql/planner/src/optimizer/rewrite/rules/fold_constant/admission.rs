@@ -97,8 +97,7 @@ pub(super) fn compiled_unit_can_fold(
     for call in compiled.calls().values() {
         work.step()?;
         match call.prepared() {
-            PreparedPureKernel::Scalar(kernel)
-                if kernel.instance_inline_allocation_bytes() == 0 => {}
+            PreparedPureKernel::Scalar(kernel) if !kernel.requires_opaque_allocation_host() => {}
             PreparedPureKernel::ControlIntrinsic(_) => {}
             PreparedPureKernel::Membership(prepared)
                 if !prepared.comparison().requires_comparison_allocator() => {}

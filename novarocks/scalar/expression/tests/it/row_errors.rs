@@ -180,3 +180,111 @@ fn eager_rng_child_keeps_row_errors_when_parent_strict_digits_are_null() {
     );
     assert!(actual.errors().is_empty());
 }
+#[test]
+fn map_projection_compares_large_text_keys_only_when_needed() {
+    use super::expression_text::{batch, column, compile, context, evaluate};
+    use arrow::{
+        array::{
+            ArrayRef, Int32Array, LargeStringArray, ListArray, MapArray, StringViewArray,
+            StructArray,
+        },
+        buffer::OffsetBuffer,
+        datatypes::{DataType, Field},
+    };
+    use novarocks_expression_types::ExprKind;
+    use std::sync::Arc;
+    let entries = StructArray::from(vec![
+        (
+            Arc::new(Field::new("key", DataType::LargeUtf8, false)),
+            Arc::new(LargeStringArray::from(vec!["x", "b", "a"])) as ArrayRef,
+        ),
+        (
+            Arc::new(Field::new("value", DataType::Int32, true)),
+            Arc::new(Int32Array::from(vec![9, 2, 1])) as ArrayRef,
+        ),
+    ]);
+    let maps = Arc::new(MapArray::new(
+        Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+        OffsetBuffer::new(vec![0, 0, 1, 3].into()),
+        entries,
+        None,
+        false,
+    ));
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let context = context(&functions, &parameters);
+    let columns = [column("m", 1, maps.data_type().clone(), false)];
+    for sql in ["map_keys(m)", "map_values(m)", "TRY(map_values(m))"] {
+        let typed = compile(sql, &columns, &context);
+        let definitions = typed.unit().definitions();
+        let cast_targets = definitions
+            .iter()
+            .filter_map(|node| match &node.kind {
+                ExprKind::Cast {
+                    target, cast_mode, ..
+                } => {
+                    assert_eq!(*cast_mode, novarocks_scalar_types::TrinoCastMode::Implicit);
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if sql == "map_keys(m)" {
+            let [DataType::Map(entries, false)] = cast_targets.as_slice() else {
+                panic!("only map_keys converts its projected child")
+            };
+            let DataType::Struct(fields) = entries.data_type() else {
+                panic!("map entries")
+            };
+            assert_eq!(fields[0].data_type(), &DataType::Utf8View);
+            assert_eq!(fields[1].data_type(), &DataType::Int32);
+        } else {
+            assert!(cast_targets.is_empty());
+        }
+        for count in [2, 3] {
+            let data = batch(&columns, vec![Arc::new(maps.slice(0, count))]);
+            let result = evaluate(&typed, &data).batch;
+            let lists = result.values.as_any().downcast_ref::<ListArray>().unwrap();
+            assert_eq!(lists.value_length(0), 0);
+            assert!(lists.is_valid(0));
+            assert_eq!(lists.value_length(1), 1);
+            if sql == "map_keys(m)" {
+                let keys = lists
+                    .values()
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap();
+                assert_eq!(keys.value(0), "x");
+                if count == 3 {
+                    assert_eq!([keys.value(1), keys.value(2)], ["a", "b"]);
+                }
+            } else {
+                assert_eq!(
+                    lists
+                        .values()
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap()
+                        .value(0),
+                    9
+                );
+                if count == 3 {
+                    assert!(lists.is_null(2));
+                }
+            }
+            // TRY does not catch an unsupported key layout (InvalidValue).
+            if count == 3 && sql != "map_keys(m)" {
+                assert_eq!(result.errors.len(), 1);
+                assert_eq!(result.errors[0].selected_ordinal(), 2);
+                assert_eq!(
+                    result.errors[0].reason(),
+                    novarocks_functions::DataFailureReason::InvalidValue
+                );
+                assert!(result.errors[0].message().contains("LargeUtf8"));
+            } else {
+                assert!(result.errors.is_empty());
+            }
+        }
+    }
+}

@@ -126,8 +126,8 @@ pub(super) fn evaluate_collection_cardinality<'a>(
         let collection = collection?;
         let selection = input.selection();
         let mut observer = |event| match event {
-            super::array_literal_core::CollectionObservation::Step => work.borrow_mut().step(),
-            super::array_literal_core::CollectionObservation::OpaqueBoundary => {
+            super::collection_arrow::CollectionObservation::Step => work.borrow_mut().step(),
+            super::collection_arrow::CollectionObservation::OpaqueBoundary => {
                 work.borrow_mut().flush()
             }
         };

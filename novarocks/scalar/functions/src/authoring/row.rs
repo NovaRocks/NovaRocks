@@ -42,14 +42,17 @@ use crate::{
     KernelFailure, PreparedScalarKernel, RowDataError, ScalarCallContract,
 };
 
+pub use crate::aggregate_scalar::ExtremaDirection;
 pub use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, kernel_reason,
 };
+pub use novarocks_scalar_types::KeyComparison;
 
 /// Work in the current invocation's original evaluation scope.
 pub struct RowWork<'control> {
     pub(super) checkpoints: RefCell<EvaluationCheckpoints<'control>>,
     host: Option<&'control Arc<dyn AggregateStateAllocator>>,
+    operations: Option<&'control nested::PreparedOperations>,
     pattern: Option<&'control RefCell<crate::like::LikePatternStorage>>,
 }
 
@@ -140,7 +143,9 @@ mod private {
 
 mod body;
 mod comparison;
+mod index;
 pub use comparison::ComparisonPair;
+pub use index::{RowBuffer, RowIndex};
 mod bytes;
 mod fixed;
 mod json;
@@ -151,7 +156,11 @@ pub use json::{
 mod specialized;
 pub use specialized::{ByteWord, LikePattern};
 mod nested;
-pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
+pub use nested::{
+    ArgumentValues, Array, ArrayView, ConversionNode, ConversionStep, KeyColumn, Map, MapView,
+    Nested, NestedArguments, NestedValue, NestedWriter, RecursiveConversion, Row, RowKeys, RowView,
+    SeriesValue, TemporaryColumn,
+};
 mod runtime;
 mod values;
 
@@ -179,6 +188,17 @@ pub enum TextPreflight {
     Total,
 }
 
+/// Array authors may declare the complete geometry before any children
+/// are built. Measure returns a length per successful row using the same
+/// readers and control as evaluate. Arguments counts every argument slot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ArrayPreflight {
+    #[default]
+    None,
+    Arguments,
+    Measure,
+}
+
 /// A row body reads its typed arguments and immutable state. A variable
 /// result writes through the supplied writer. A primitive returns its value.
 pub trait RowFunction: Send + Sync + 'static {
@@ -186,10 +206,12 @@ pub trait RowFunction: Send + Sync + 'static {
     type Output: RowOutput + runtime::Output;
     type State: Send + Sync + 'static;
 
+    const ARRAY_PREFLIGHT: ArrayPreflight = ArrayPreflight::None;
+
     /// Use a preflight only for results whose original layout needs it.
     const TEXT_PREFLIGHT: TextPreflight = TextPreflight::None;
 
-    /// Measure a successful value before constructing an offset output. A row
+    /// Measure a successful byte value or array length before constructing output. A row
     /// error or NULL here is final and the row body will not run for it.
     fn measure<'batch, 'row, 'control: 'row>(
         &self,
@@ -252,6 +274,7 @@ pub trait StatefulRowFunction: Send + Sync + 'static {
 }
 
 type PrepareRowKernel = dyn Fn(
+        &[(super::TypePath, super::NestedOperation)],
         Arc<ScalarCallContract>,
         FunctionBindingRequest<'_>,
         &dyn PureCompileControl,
@@ -293,10 +316,11 @@ impl RowKernelFactory {
             validate_layout: Box::new(move |inputs, result, work| {
                 (validate(inputs, result)?.validate_layout)(inputs, result, work)
             }),
-            prepare: Box::new(move |contract, request, control| {
+            prepare: Box::new(move |operations, contract, request, control| {
                 let inputs =
                     &contract.selected().argument_types[..contract.value_argument_types().len()];
-                select(inputs, contract.result_type())?.prepare(contract, request, control)
+                select(inputs, contract.result_type())?
+                    .prepare_with_operations(operations, contract, request, control)
             }),
         }
     }
@@ -324,7 +348,17 @@ impl RowKernelFactory {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        (self.prepare)(contract, request, control)
+        self.prepare_with_operations(&[], contract, request, control)
+    }
+
+    pub(super) fn prepare_with_operations(
+        &self,
+        operations: &[(super::TypePath, super::NestedOperation)],
+        contract: Arc<ScalarCallContract>,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+        (self.prepare)(operations, contract, request, control)
     }
 }
 

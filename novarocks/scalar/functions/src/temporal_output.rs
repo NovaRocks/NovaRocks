@@ -117,22 +117,6 @@ impl TemporalOutputBuilder {
         Ok(())
     }
 
-    pub(crate) fn date(&mut self, value: i32) -> Result<(), KernelFailure> {
-        let Self::Date(out) = self else {
-            return Err(internal("unexpected date result"));
-        };
-        out.append_value(value);
-        Ok(())
-    }
-
-    pub(crate) fn bigint(&mut self, value: i64) -> Result<(), KernelFailure> {
-        let Self::I64(out) = self else {
-            return Err(internal("unexpected BIGINT result"));
-        };
-        out.append_value(value);
-        Ok(())
-    }
-
     pub(crate) fn null(&mut self) {
         match self {
             Self::Date(out) => out.append_null(),

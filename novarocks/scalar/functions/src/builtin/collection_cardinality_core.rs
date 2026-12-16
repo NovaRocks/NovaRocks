@@ -16,7 +16,7 @@
 // under the License.
 //! Original CARDINALITY Map-first/List-second classification and sole shared offset body.
 use super::{
-    array_literal_core::CollectionObservation,
+    collection_arrow::CollectionObservation,
     collection_offset_count::{self, OffsetCountFailure},
 };
 use arrow_array::{Array, ArrayRef, ListArray, MapArray};

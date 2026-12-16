@@ -3288,6 +3288,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "novarocks-collection-functions",
  "novarocks-conversion-functions",
  "novarocks-functions",
  "novarocks-json-functions",
@@ -3383,6 +3384,18 @@ dependencies = [
  "serde_json",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-collection-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]

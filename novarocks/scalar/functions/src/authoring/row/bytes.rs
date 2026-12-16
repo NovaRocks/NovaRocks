@@ -1116,6 +1116,7 @@ mod tests {
         for (fail, measured) in [(true, false), (false, false), (false, true)] {
             // A representation refusal is terminal for its invocation.
             let work = RowWork {
+                operations: None,
                 host: None,
                 pattern: None,
                 checkpoints: std::cell::RefCell::new(crate::EvaluationCheckpoints::new(&Control)),

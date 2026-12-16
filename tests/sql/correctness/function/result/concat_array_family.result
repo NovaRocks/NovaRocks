@@ -47,3 +47,8 @@ combined	prepended	appended
 -- types	bigint	bigint
 rows_seen	matching
 1	1
+
+-- query 16
+-- types	varchar	varchar	varchar
+null_text	null_array	joined
+""	NULL	a,,b

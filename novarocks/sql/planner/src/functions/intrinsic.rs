@@ -20,8 +20,8 @@
 #[cfg(test)]
 mod tests {
     use novarocks_functions::{
-        FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
-        FunctionValueType,
+        FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBundleContributor,
+        FunctionKind, FunctionValueType,
         builtin::{
             collection_lambda,
             intrinsic::{BuiltinDisposition, builtin_disposition, builtin_dispositions},
@@ -32,7 +32,14 @@ mod tests {
     #[test]
     fn every_declared_builtin_has_one_explicit_disposition_and_unknown_has_none() {
         let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-        let collection_lambdas = catalog
+        // Only the legacy contributor owns entries in the disposition manifest.
+        // A mixed definition can carry a collection lambda in the full catalogue.
+        let mut builder = novarocks_functions::EngineFunctionCatalogBuilder::new();
+        novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions
+            .contribute(&mut builder)
+            .unwrap();
+        let legacy = builder.seal_bound().unwrap();
+        let collection_lambdas = legacy
             .definitions()
             .iter()
             .filter(|definition| definition.kind() == FunctionKind::Scalar)
@@ -88,6 +95,22 @@ mod tests {
             let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
             assert!(definition.binding_declaration().is_some(), "{name}");
         }
+        assert!(!declared.contains("array_sort"));
+        let sort = catalog
+            .definition("array_sort", FunctionKind::Scalar)
+            .unwrap();
+        let overloads = sort.binding_declaration().unwrap().overloads();
+        let comparator = collection_lambda::signature("array_sort")
+            .unwrap()
+            .overload();
+        assert_eq!(overloads.len(), 2);
+        assert_eq!(
+            overloads
+                .iter()
+                .filter(|o| o.identity == comparator)
+                .count(),
+            1
+        );
         // The retired registry spellings retain explicit SQL diagnostics.
         for (name, expected) in [
             ("negative", BuiltinDisposition::LoweredOnly),

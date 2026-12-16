@@ -409,10 +409,17 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/scalar/string-functions/src/**` 登记普通文本、二进制、URL、隐藏谓词与拼接。
   `functions/src/authoring/row/{runtime,values,bytes}.rs` 按选中实参绑定读器，
-  先筛严格 NULL，再按成功载荷写出，实际展开字典时重验布局。数组拼接仍由
-  `functions/src/builtin/array_concat_owner.rs` 贡献同名整批重载。正则保持源值、
+  先筛严格 NULL，再按成功载荷写出，实际展开字典时重验布局。文本包登记
+  `split_to_map`，数组拼接由集合包贡献同名重载。正则保持源值、
   模式和后项的求值顺序。见 [ADR-0331](docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)。
   跨族选择和冻结重验见 `novarocks/scalar/builtin-functions/tests/it/mixed_catalogue.rs`。
+
+- `novarocks/scalar/collection-functions/src/**` 登记数组和 MAP 的逐行计算。
+  `order.rs` 同时接入自然排序和原高阶比较器，后者保留独立的 lambda 绑定和请求。
+  `functions/src/authoring/row/nested/operations.rs` 准备元素比较、排序和文本转换。
+  可选常量折叠须核对实际宿主需求。递归共同转换与时间写入位于
+  `conversion-functions/src/{array_common,temporal_assignment}.rs`。见
+  [ADR-0333](docs/adr/ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md)。
 
 - `novarocks/scalar/expression/src/typing.rs` 拥有节点级定型、转换和原重载定稿。
   `novarocks/sql/parser/src/syntax_call.rs` 投影特殊语法的原实参，SQL 使用原语句准入并发射已定型转换。

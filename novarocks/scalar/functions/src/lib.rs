@@ -64,8 +64,10 @@ mod binding;
 mod binding_control;
 pub mod bitmap_value;
 pub mod builtin;
+mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
+mod position_order;
 mod scalar_construction;
 mod scalar_type_recipe;
 mod session_scalar;
@@ -91,6 +93,7 @@ pub mod decimal256_digits;
 pub mod decimal_text;
 mod effect_metadata;
 mod effect_refinement;
+mod element_text;
 pub mod json_sql;
 mod json_sql_selected;
 mod scoped_relation_effects;
@@ -1664,6 +1667,21 @@ impl EngineFunctionCatalogBuilder {
             return Err(error.clone());
         }
         self.partial_scalars.register(bundle, part)
+    }
+
+    /// Contribute a higher-order shape alongside ordinary scalar declarations.
+    /// A missing callback keeps the declaration visible to installation checks.
+    pub fn register_partial_collection_lambda(
+        &mut self,
+        bundle: &'static str,
+        signature: builtin::collection_lambda::CollectionLambdaSignature,
+        prepare: Option<builtin::collection_lambda::PrepareCollectionLambda>,
+    ) -> Result<(), FunctionCatalogError> {
+        if let Some(error) = &self.partial_scalar_finish_error {
+            return Err(error.clone());
+        }
+        self.partial_scalars
+            .register_lambda(bundle, signature, prepare)
     }
 
     /// Finish builtin author registration before adding Provider definitions

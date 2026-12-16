@@ -71,3 +71,8 @@ FROM pairs;
 -- query 15
 -- @skip_result_check=true
 DROP TABLE ${case_db}.concat_sources;
+
+-- query 16
+SELECT concat_ws(',', CAST(NULL AS VARCHAR)) AS null_text,
+       concat_ws(',', CAST(NULL AS ARRAY(VARCHAR))) AS null_array,
+       concat_ws(',', ARRAY['a', NULL, '', 'b']) AS joined;

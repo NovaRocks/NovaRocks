@@ -813,12 +813,8 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         };
         assert!(kernel.permits_selected_row_reuse());
         for position in 0..types.len() {
-            let broadcast = implementation == "array-selected-v1"
-                || (implementation == "selected-v1"
-                    && !types.iter().any(|ty| matches!(ty, DataType::List(_))));
-            assert_eq!(
+            assert!(
                 kernel.supports_scalar_broadcast(position),
-                broadcast,
                 "{name} {types:?}"
             );
         }
@@ -1286,8 +1282,8 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
                 panic!("expected scalar")
             };
-            let migrated = name != "reverse";
-            let suffix = if migrated {
+            let is_array_reverse = name == "reverse";
+            let suffix = if !is_array_reverse {
                 "selected-v1"
             } else {
                 "array-selected-v1"
@@ -1301,7 +1297,7 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
             assert_eq!(
                 effects.own_row_error,
-                if migrated {
+                if !is_array_reverse {
                     FunctionIntrinsicRowError::MayRaise
                 } else {
                     FunctionIntrinsicRowError::NoRowError
@@ -1312,9 +1308,9 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
             assert_eq!(effects.instance_state, FunctionInstanceState::None);
             assert!(effects.observable_effects.is_empty() && effects.environment.is_empty());
-            assert_eq!(k.permits_selected_row_reuse(), migrated);
+            assert!(k.permits_selected_row_reuse());
             for ordinal in 0..args.len() {
-                assert_eq!(k.supports_scalar_broadcast(ordinal), migrated);
+                assert!(k.supports_scalar_broadcast(ordinal));
             }
         }
     };
@@ -1524,4 +1520,630 @@ fn timezone_offsets_select_and_replay_distinct_public_and_syntax_formals() {
             .unwrap();
         PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
     }
+}
+#[test]
+fn public_array_constructor_uses_original_row_fields_and_accepts_empty_input() {
+    use novarocks_functions::{FunctionBindingError, FunctionResultType};
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let name = "__array_literal";
+    let bind = |args: &[FunctionArgument]| {
+        CallCase::scalar(name, &catalogue, CallBinding::User(name), args).bind(&control)
+    };
+    let empty = bind(&[]).unwrap();
+    let FunctionResultType::Scalar(result) = &empty.selected.result_type else {
+        panic!("array")
+    };
+    assert!(!result.nullable());
+    assert_eq!(
+        result.data_type(),
+        &DataType::List(Arc::new(Field::new_list_field(DataType::Null, true)))
+    );
+    let row = |name| FunctionArgument::Value {
+        value_type: FunctionValueType::new(
+            DataType::Struct(vec![Field::new(name, DataType::Int32, false)].into()),
+            false,
+        ),
+        constant: None,
+    };
+    let same = bind(&[row("QuotedField"), row("QuotedField")]).unwrap();
+    let FunctionResultType::Scalar(result) = &same.selected.result_type else {
+        panic!("array")
+    };
+    assert_eq!(
+        result.child_at(0).unwrap().data_type(),
+        &DataType::Struct(vec![Field::new("QuotedField", DataType::Int32, false)].into())
+    );
+    assert!(
+        matches!(bind(&[row("QuotedField"),row("other")]),Err(FunctionBindingError::UnavailableImplementation(id)) if id==same.selected.overload)
+    );
+}
+
+#[test]
+fn collection_signatures_expose_user_helpers_and_keep_strict_subscripts_hidden() {
+    use novarocks_functions::{FunctionBindingError, FunctionBindingRequest};
+    use novarocks_scalar_types::OperatorFunction;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let signatures = |name: &str| {
+        catalogue
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .map(|row| (row.argument_types, row.return_type))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(signatures("__array_literal"), [("T...", "array(T)")]);
+    let sequence = signatures("sequence");
+    assert_eq!(sequence.len(), 7);
+    for (first, result) in [
+        ("date", "array(date)"),
+        ("timestamp(p)", "array(timestamp(p))"),
+    ] {
+        for (step, expected) in [
+            ("interval year(q) to month", result),
+            (
+                "interval day(q) to second(r)",
+                if first == "date" {
+                    result
+                } else {
+                    "array(timestamp(max(p,r)))"
+                },
+            ),
+        ] {
+            assert!(sequence.contains(&(format!("{first}, {first}, {step}").as_str(), expected)));
+        }
+    }
+    let zip = signatures("zip");
+    assert_eq!(zip.len(), 4);
+    for arity in 2..=5 {
+        assert!(
+            zip.iter()
+                .any(|(args, _)| args.matches("array(").count() == arity)
+        );
+    }
+    let list = DataType::List(Arc::new(Field::new_list_field(DataType::Int32, true)));
+    let map = DataType::Map(
+        Arc::new(Field::new(
+            "entries",
+            DataType::Struct(
+                vec![
+                    Field::new("key", DataType::Int32, false),
+                    Field::new("value", DataType::Int32, true),
+                ]
+                .into(),
+            ),
+            false,
+        )),
+        false,
+    );
+    for (name, source, index, hidden) in [
+        ("__array_element_at", list.clone(), DataType::Int32, false),
+        ("__array_element_at", list.clone(), DataType::Int64, false),
+        ("__map_element_at", map.clone(), DataType::Int32, false),
+        (
+            OperatorFunction::ArraySubscript.catalog_name(),
+            list,
+            DataType::Int64,
+            true,
+        ),
+        ("__map_subscript", map, DataType::Int32, true),
+    ] {
+        let args = [source, index].map(|ty| FunctionArgument::Value {
+            value_type: FunctionValueType::new(ty, true),
+            constant: None,
+        });
+        let request = FunctionBindingRequest {
+            arguments: &args,
+            expected_result_type: None,
+            logical_argument_count: args.len(),
+        };
+        let bound =
+            catalogue
+                .metadata()
+                .resolve_bound_user(name, FunctionKind::Scalar, request, &control);
+        if hidden {
+            assert!(matches!(bound, Err(FunctionBindingError::HiddenFunction)));
+            assert!(signatures(name).is_empty());
+            catalogue
+                .metadata()
+                .resolve_bound_trusted(name, FunctionKind::Scalar, request, &control)
+                .unwrap();
+        } else {
+            let bound = bound.unwrap();
+            assert!(
+                catalogue
+                    .public_function_overloads()
+                    .any(|row| row.name == name && *row.overload_id == bound.selected.overload)
+            );
+        }
+    }
+}
+
+#[test]
+fn prepared_comparisons_respect_json_reuse_restrictions() {
+    use novarocks_functions::PreparedPureKernel;
+    use novarocks_scalar_types::{
+        ValueLogicalType, ValueTypeStorageLifetime, list_value_type_with_construction,
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let list = |ty: &FunctionValueType| {
+        list_value_type_with_construction::<std::convert::Infallible>(
+            ty,
+            true,
+            ValueTypeStorageLifetime::pure(),
+            None,
+        )
+        .unwrap()
+    };
+    let row = {
+        use novarocks_scalar_types::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
+        let storage = ValueTypeStorageLifetime::pure();
+        let kind = ValueKind::Struct(Box::new([ValueField::new(
+            "j",
+            json.value_type().clone(),
+            storage.clone(),
+        )]));
+        let layout = DataType::Struct(vec![Field::new("j", DataType::LargeBinary, true)].into());
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+            ValueLayout::try_new(&layout, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    for (item, reuse) in [
+        (json, false),
+        (row, false),
+        (FunctionValueType::new(DataType::Int64, true), true),
+    ] {
+        for name in ["contains", "array_position", "arrays_overlap"] {
+            let left = list(&item);
+            let right = if name == "arrays_overlap" {
+                left.clone()
+            } else {
+                item.clone()
+            };
+            let args = [left, right].map(|value_type| FunctionArgument::Value {
+                value_type,
+                constant: None,
+            });
+            let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &args);
+            let bound = call.bind(&control).unwrap();
+            let fresh = call.prepare_fresh(&bound, &control).unwrap();
+            let frozen = call
+                .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+                .unwrap();
+            for prepared in [fresh, frozen] {
+                let PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
+                    panic!("scalar relation")
+                };
+                assert_eq!(kernel.permits_selected_row_reuse(), reuse, "{name}");
+                for pos in 0..2 {
+                    assert_eq!(kernel.supports_scalar_broadcast(pos), reuse, "{name}");
+                }
+            }
+        }
+    }
+}
+
+fn check_collection_rows(name: &str, inputs: &[ArrayRef], output: ArrayRef, nullable: bool) {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let arguments = inputs
+        .iter()
+        .map(|array| FunctionArgument::Value {
+            value_type: FunctionValueType::new(array.data_type().clone(), true),
+            constant: None,
+        })
+        .collect::<Vec<_>>();
+    let runtime = inputs
+        .iter()
+        .map(EvaluatedArgument::Column)
+        .collect::<Vec<_>>();
+    let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+    let ty = FunctionValueType::new(output.data_type().clone(), nullable);
+    let rows = (0..output.len())
+        .map(|i| {
+            if output.is_null(i) {
+                ExpectedRow::SqlNull
+            } else {
+                ExpectedRow::Value
+            }
+        })
+        .collect::<Vec<_>>();
+    check_scalar(&ScalarCase::new(
+        call,
+        output.len(),
+        &runtime,
+        &ty,
+        Some(&output),
+        &rows,
+    ))
+    .unwrap();
+}
+
+fn numbered_rows(items: &[i64]) -> ArrayRef {
+    Arc::new(ListArray::new(
+        Arc::new(Field::new_list_field(DataType::Int64, true)),
+        OffsetBuffer::from_lengths([items.len(); 4]),
+        Arc::new(Int64Array::from(items.repeat(4))),
+        None,
+    ))
+}
+
+#[test]
+fn array_relations_and_order_replay_on_selected_rows() {
+    let input = numbered_rows(&[3, 1, 3, 2]);
+    let two = numbered_rows(&[1, 3]);
+    let one = Arc::new(Int64Array::from(vec![1; 4])) as ArrayRef;
+    let three = Arc::new(Int64Array::from(vec![3; 4])) as ArrayRef;
+    let yes = Arc::new(arrow_array::BooleanArray::from(vec![true; 4])) as ArrayRef;
+    for (name, right, expected) in [
+        ("contains", one.clone(), yes.clone()),
+        (
+            "array_position",
+            one.clone(),
+            Arc::new(Int64Array::from(vec![2; 4])),
+        ),
+        ("array_remove", three.clone(), numbered_rows(&[1, 2])),
+        ("contains_sequence", two.clone(), yes.clone()),
+        ("arrays_overlap", two.clone(), yes),
+        ("array_intersect", two, numbered_rows(&[3, 1])),
+    ] {
+        check_collection_rows(name, &[input.clone(), right], expected, true);
+    }
+    for (name, expected) in [
+        ("array_min", one),
+        ("array_max", three),
+        ("array_distinct", numbered_rows(&[3, 1, 2])),
+        ("array_sort", numbered_rows(&[1, 2, 3, 3])),
+    ] {
+        check_collection_rows(name, std::slice::from_ref(&input), expected, true);
+    }
+}
+
+#[test]
+fn array_generation_and_structure_replay_on_selected_rows() {
+    let int = |n| Arc::new(Int64Array::from(vec![n; 4])) as ArrayRef;
+    let series = |items: &[i64]| {
+        Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(DataType::Int64, false)),
+            OffsetBuffer::from_lengths([items.len(); 4]),
+            Arc::new(Int64Array::from(items.repeat(4))),
+            None,
+        )) as ArrayRef
+    };
+    check_collection_rows("sequence", &[int(3), int(1)], series(&[3, 2, 1]), true);
+    check_collection_rows(
+        "sequence",
+        &[int(1), int(5), int(2)],
+        series(&[1, 3, 5]),
+        true,
+    );
+    check_collection_rows("repeat", &[int(9), int(2)], numbered_rows(&[9, 9]), true);
+    check_collection_rows(
+        "__array_literal",
+        &[int(9), int(2)],
+        numbered_rows(&[9, 2]),
+        false,
+    );
+    check_collection_rows(
+        "slice",
+        &[numbered_rows(&[9, 2, 7]), int(-2), int(i64::MAX)],
+        numbered_rows(&[2, 7]),
+        true,
+    );
+    let inner = numbered_rows(&[3, 4]);
+    let outer = Arc::new(ListArray::new(
+        Arc::new(Field::new_list_field(inner.data_type().clone(), true)),
+        OffsetBuffer::from_lengths([1; 4]),
+        inner.clone(),
+        None,
+    ));
+    check_collection_rows("flatten", &[outer], inner.clone(), true);
+    check_collection_rows("element_at", &[inner, int(-1)], int(4), true);
+}
+
+#[test]
+fn text_array_calls_replay_on_selected_rows() {
+    let text = |value: &str| Arc::new(StringViewArray::from(vec![value; 4])) as ArrayRef;
+    let item = Arc::new(Field::new_list_field(DataType::Utf8View, true));
+    let input = Arc::new(ListArray::new(
+        item,
+        OffsetBuffer::from_lengths([3; 4]),
+        Arc::new(StringViewArray::from(
+            [Some("a"), None, Some("b")].repeat(4),
+        )),
+        None,
+    )) as ArrayRef;
+    check_collection_rows("array_join", &[input.clone(), text(",")], text("a,b"), true);
+    check_collection_rows(
+        "array_join",
+        &[input.clone(), text(","), text("?")],
+        text("a,?,b"),
+        true,
+    );
+    check_collection_rows("concat_ws", &[text(","), input], text("a,b"), true);
+}
+
+#[test]
+fn array_concat_forms_preserve_argument_order_on_selected_rows() {
+    let scalar = Arc::new(Int64Array::from(vec![5; 4])) as ArrayRef;
+    let array = numbered_rows(&[4, 3]);
+    for (inputs, output) in [
+        (
+            [array.clone(), numbered_rows(&[2, 1])],
+            numbered_rows(&[4, 3, 2, 1]),
+        ),
+        ([scalar.clone(), array.clone()], numbered_rows(&[5, 4, 3])),
+        ([array, scalar], numbered_rows(&[4, 3, 5])),
+    ] {
+        check_collection_rows("concat", &inputs, output, true);
+    }
+}
+
+#[test]
+fn temporal_sequences_preserve_the_declared_interval_and_required_elements() {
+    use arrow_array::{Date32Array, Int32Array, TimestampMicrosecondArray};
+    use novarocks_functions::{FunctionArgumentType, FunctionResultType};
+    use novarocks_scalar_types::{
+        IntervalField, IntervalQualifier, TemporalPrecision as P, TemporalType,
+        ValueTypeStorageLifetime, list_value_type_with_construction,
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let stamp = temporal_type(TemporalType::Timestamp(P::MICROSECONDS));
+    let midnight: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![0; 4]));
+    let epoch: ArrayRef = Arc::new(Date32Array::from(vec![0; 4]));
+    for (endpoint, input) in [(date, epoch), (stamp, midnight)] {
+        let result = list_value_type_with_construction::<std::convert::Infallible>(
+            &endpoint,
+            false,
+            ValueTypeStorageLifetime::pure(),
+            None,
+        )
+        .unwrap();
+        let expected: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(input.data_type().clone(), false)),
+            OffsetBuffer::from_lengths([1; 4]),
+            input.clone(),
+            None,
+        ));
+        for field in [None, Some(IntervalField::Month), Some(IntervalField::Day)] {
+            if field.is_none() && endpoint.data_type() != &DataType::Date32 {
+                continue;
+            }
+            let mut types = vec![endpoint.clone(); 2];
+            let mut columns = vec![input.clone(); 2];
+            if let Some(field) = field {
+                let qualifier = IntervalQualifier::new(
+                    field,
+                    field,
+                    field.max_leading_precision(),
+                    P::WHOLE_SECONDS,
+                )
+                .unwrap();
+                types.push(temporal_type(TemporalType::Interval(qualifier)));
+                columns.push(if field == IntervalField::Day {
+                    Arc::new(Int64Array::from(vec![86_400_000_000_i64; 4]))
+                } else {
+                    Arc::new(Int32Array::from(vec![1; 4]))
+                });
+            }
+            let args = types
+                .iter()
+                .cloned()
+                .map(|value_type| FunctionArgument::Value {
+                    value_type,
+                    constant: None,
+                })
+                .collect::<Vec<_>>();
+            let call =
+                CallCase::scalar("sequence", &catalogue, CallBinding::User("sequence"), &args);
+            let bound = call.bind(&control).unwrap();
+            assert_eq!(
+                bound.selected.argument_types.as_ref(),
+                types
+                    .into_iter()
+                    .map(FunctionArgumentType::Value)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                bound.selected.result_type,
+                FunctionResultType::Scalar(result.clone())
+            );
+            let actual = columns
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>();
+            check_scalar(&ScalarCase::new(
+                call,
+                4,
+                &actual,
+                &result,
+                Some(&expected),
+                &[const { ExpectedRow::Value }; 4],
+            ))
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn zip_preserves_anonymous_field_order_and_pads_short_inputs() {
+    use arrow_array::{Array, BooleanArray, Float64Array, Int32Array, StructArray};
+    let pair = |column: ArrayRef, n| {
+        Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(column.data_type().clone(), true)),
+            OffsetBuffer::from_lengths([n; 4]),
+            column,
+            None,
+        )) as ArrayRef
+    };
+    let full = Arc::new(Int64Array::from([1, 2].repeat(4))) as ArrayRef;
+    let inputs = [
+        pair(full.clone(), 2),
+        pair(Arc::new(Int32Array::from(vec![42; 4])), 1),
+        pair(Arc::new(BooleanArray::from(vec![true; 4])), 1),
+        pair(Arc::new(StringViewArray::from(vec!["x"; 4])), 1),
+        pair(Arc::new(Float64Array::from(vec![0.5; 4])), 1),
+    ];
+    let expected = [
+        full,
+        Arc::new(Int32Array::from([Some(42), None].repeat(4))),
+        Arc::new(BooleanArray::from([Some(true), None].repeat(4))),
+        Arc::new(StringViewArray::from([Some("x"), None].repeat(4))),
+        Arc::new(Float64Array::from([Some(0.5), None].repeat(4))),
+    ];
+    for arity in 2..=5 {
+        let fields = expected[..arity]
+            .iter()
+            .map(|child| Field::new("", child.data_type().clone(), true))
+            .collect::<Vec<_>>();
+        let rows = StructArray::new(fields.into(), expected[..arity].to_vec(), None);
+        let out = Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(rows.data_type().clone(), false)),
+            OffsetBuffer::from_lengths([2; 4]),
+            Arc::new(rows),
+            None,
+        ));
+        check_collection_rows("zip", &inputs[..arity], out, true);
+    }
+}
+
+#[test]
+fn map_lookup_merge_and_projection_replay_on_selected_rows() {
+    use arrow_array::{Array, MapArray, StructArray};
+    let maps = |keys: ArrayRef, values: ArrayRef, width: usize| -> ArrayRef {
+        let entries = StructArray::from(vec![
+            (
+                Arc::new(Field::new("key", keys.data_type().clone(), false)),
+                keys,
+            ),
+            (
+                Arc::new(Field::new("value", values.data_type().clone(), true)),
+                values,
+            ),
+        ]);
+        Arc::new(MapArray::new(
+            Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+            OffsetBuffer::from_lengths([width; 4]),
+            entries,
+            None,
+            false,
+        ))
+    };
+    let ints = |items: &[i64]| Arc::new(Int64Array::from(items.repeat(4))) as ArrayRef;
+    let input = maps(ints(&[2, 1]), ints(&[8, 9]), 2);
+    check_collection_rows(
+        "map",
+        &[numbered_rows(&[2, 1]), numbered_rows(&[8, 9])],
+        input.clone(),
+        true,
+    );
+    check_collection_rows(
+        "map_keys",
+        std::slice::from_ref(&input),
+        numbered_rows(&[1, 2]),
+        true,
+    );
+    check_collection_rows(
+        "map_values",
+        std::slice::from_ref(&input),
+        numbered_rows(&[9, 8]),
+        true,
+    );
+    for name in ["element_at", "__map_element_at"] {
+        check_collection_rows(name, &[input.clone(), ints(&[1])], ints(&[9]), true);
+    }
+    check_collection_rows(
+        "map_concat",
+        &[input, maps(ints(&[1, 3]), ints(&[5, 6]), 2)],
+        maps(ints(&[2, 1, 3]), ints(&[8, 5, 6]), 3),
+        true,
+    );
+    let text = |items: &[&str]| Arc::new(StringViewArray::from(items.repeat(4))) as ArrayRef;
+    check_collection_rows(
+        "split_to_map",
+        &[text(&["x=1;y=2"]), text(&[";"]), text(&["="])],
+        maps(text(&["x", "y"]), text(&["1", "2"]), 2),
+        true,
+    );
+}
+
+#[test]
+fn slice_and_map_lookup_replay_the_original_source_and_coerced_probe() {
+    use novarocks_functions::FunctionArgumentType;
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let value = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let typed = |ty, nullable| FunctionValueType::new(ty, nullable);
+    let map = |key, item| {
+        super::collection_binding::declared_map(&typed(key, false), &typed(item, true), true)
+            .unwrap()
+    };
+    for (name, source, nullable) in [
+        (
+            "slice",
+            FunctionValueType::new(
+                DataType::List(Arc::new(Field::new_list_field(DataType::Int32, true))),
+                true,
+            ),
+            false,
+        ),
+        (
+            "__map_element_at",
+            map(DataType::Int64, DataType::Utf8View),
+            true,
+        ),
+    ] {
+        let mut args = vec![
+            value(source.clone()),
+            value(typed(DataType::Int32, nullable)),
+        ];
+        let mut expected = vec![
+            FunctionArgumentType::Value(source),
+            FunctionArgumentType::Value(typed(DataType::Int64, nullable)),
+        ];
+        if name == "slice" {
+            let length = typed(DataType::Int64, true);
+            args.push(value(length.clone()));
+            expected.push(FunctionArgumentType::Value(length));
+        }
+        let bound = CallCase::scalar(name, &catalog, CallBinding::User(name), &args)
+            .bind(&control)
+            .unwrap();
+        assert_eq!(bound.selected.argument_types, expected.into());
+        args[1] = value(typed(DataType::Int64, nullable));
+        let exact = CallBinding::Exact {
+            function: &bound.function_id,
+            overload: &bound.selected.overload,
+        };
+        assert_eq!(
+            CallCase::scalar(name, &catalog, exact, &args)
+                .bind(&control)
+                .unwrap()
+                .selected,
+            bound.selected
+        );
+    }
+    let name = "__map_element_at";
+    let args = [
+        value(map(DataType::Int32, DataType::Utf8)),
+        value(typed(DataType::Int64, false)),
+    ];
+    assert!(
+        CallCase::scalar(name, &catalog, CallBinding::User(name), &args)
+            .bind(&control)
+            .is_err()
+    );
 }

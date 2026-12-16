@@ -24,6 +24,7 @@ use novarocks_functions::{
     FunctionCatalogError, builtin::catalogue::LegacyBuiltinFunctions,
 };
 
+use novarocks_collection_functions::CollectionFunctions;
 use novarocks_conversion_functions::ConversionFunctions;
 use novarocks_json_functions::JsonFunctions;
 use novarocks_numeric_functions::NumericFunctions;
@@ -42,6 +43,7 @@ pub fn contribute_builtin_functions(
     // names. Review the selected bindings when changing this order.
     NumericFunctions.contribute(builder)?;
     StringFunctions.contribute(builder)?;
+    CollectionFunctions.contribute(builder)?;
     TemporalFunctions.contribute(builder)?;
     ValueFunctions.contribute(builder)?;
     ConversionFunctions.contribute(builder)?;

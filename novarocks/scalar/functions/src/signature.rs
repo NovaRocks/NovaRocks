@@ -25,8 +25,11 @@
 
 mod constraints;
 mod display;
+mod nested;
 pub use constraints::{DecimalResult, IntervalPattern};
 pub use display::{render_value_type, write_type_name};
+pub(crate) use nested::NestedRule;
+pub use nested::{NestedOperation, TypePath, TypeStep};
 pub use novarocks_scalar_types::ComparisonDomain;
 use std::sync::Arc;
 
@@ -103,6 +106,13 @@ pub enum TypeSpec {
     IntervalDifference(&'static str),
     Timestamp(&'static str),
     TimestampWithTimeZone(&'static str),
+    /// A timestamp result widened to the fractional precision of a bound interval.
+    TimestampWithStep {
+        precision: &'static str,
+        interval: &'static str,
+    },
+    /// Anonymous result fields, each nullable independently of the ROW itself.
+    AnonymousRow(Vec<TypeSpec>),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
     /// `DataType::Decimal128(_, _)` without binding an argument variable.
     #[allow(
@@ -159,6 +169,8 @@ pub struct Signature {
     pub args: Vec<TypeSpec>,
     pub ret: TypeSpec,
     pub variadic: bool,
+    pub(crate) nested_rule: Option<NestedRule>,
+    pub(crate) operations: Vec<(TypePath, NestedOperation)>,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
     compact_public_arguments: bool,
     pub(crate) explicit_result_layout: bool,
@@ -179,6 +191,8 @@ impl Signature {
             ret,
             variadic: false,
             requirement: None,
+            nested_rule: None,
+            operations: Vec::new(),
             compact_public_arguments: false,
             explicit_result_layout: false,
             exact_inputs: false,
@@ -355,6 +369,21 @@ impl TypeSpec {
             | Self::TimeWithTimeZone(_)
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
+            Self::TimestampWithStep { precision, .. } => {
+                output.push_str("timestamp(max(");
+                output.push_str(precision);
+                output.push_str(",r))");
+            }
+            Self::AnonymousRow(fields) => {
+                output.push_str("row(");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    field.write_public_sql(output);
+                }
+                output.push(')');
+            }
             Self::Interval(pattern, _) => output.push_str(pattern.public_sql()),
             Self::IntervalDifference(_) => output.push_str("interval day(9) to second(r)"),
             Self::Comparison(_) => output.push('T'),
@@ -450,6 +479,26 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
+            Self::TimestampWithStep {
+                precision,
+                interval,
+            } => {
+                output.push_str("timestamp-max<");
+                output.push_str(precision);
+                output.push(',');
+                output.push_str(interval);
+                output.push('>');
+            }
+            Self::AnonymousRow(fields) => {
+                output.push_str("row<");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    field.write_canonical(output);
+                }
+                output.push('>');
+            }
             Self::Interval(pattern, name) => {
                 output.push_str(pattern.key());
                 output.push('<');
@@ -699,6 +748,8 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         | TypeSpec::TimeWithTimeZone(_)
         | TypeSpec::Interval(..)
         | TypeSpec::IntervalDifference(_)
+        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::TimestampWithStep { .. }
         | TypeSpec::Comparison(_)
         | TypeSpec::Extrema(_)
         | TypeSpec::DecimalResult(_)
@@ -925,13 +976,7 @@ impl Bindings<'_> {
                 | DataType::List(_)
                 | DataType::LargeList(_)
                 | DataType::Struct(_)
-                | DataType::Map(_, _) => FunctionValueType::try_from_typed_binding(
-                    ty.typed_binding()
-                        .with_ordinary_execution_layout_with_construction(
-                            creation.storage(),
-                            creation.observer(),
-                        )?,
-                )?,
+                | DataType::Map(_, _) => creation.ordinary_layout(ty)?,
                 _ => ty.clone(),
             };
             creation.push(&self.entries)?;
@@ -1366,7 +1411,10 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::Extrema(name) => {
             bindings.bind_value_with_construction(name, ty, BindMode::TrinoCoercion, creation)?
         }
-        TypeSpec::DecimalResult(_) | TypeSpec::IntervalDifference(_) => {
+        TypeSpec::DecimalResult(_)
+        | TypeSpec::IntervalDifference(_)
+        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::TimestampWithStep { .. } => {
             return Err(ConstructionFailure::Rule(
                 "a derived result cannot be a parameter".into(),
             ));
@@ -1763,5 +1811,27 @@ mod tests {
         let b = Bindings::default();
         let spec = TypeSpec::Any("T");
         assert!(realize(&spec, &b).is_err());
+    }
+
+    #[test]
+    fn uninhabited_map_key_carrier_constraint_refuses_nullable_key_and_entries() {
+        for (key_nullable, entries_nullable) in [(true, false), (false, true), (true, true)] {
+            let carrier = DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", DataType::Null, key_nullable),
+                            Field::new("value", DataType::Int32, true),
+                        ]
+                        .into(),
+                    ),
+                    entries_nullable,
+                )),
+                false,
+            );
+            assert!(!has_uninhabited_map_key_carrier(&carrier));
+        }
+        assert!(!has_uninhabited_map_key_carrier(&DataType::Null));
     }
 }

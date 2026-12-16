@@ -237,6 +237,15 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.with_nullable_with_construction(nullable, storage, self.observer())
     }
+    pub(crate) fn ordinary_layout(
+        &mut self,
+        source: &FunctionValueType,
+    ) -> Result<FunctionValueType, Failure<E>> {
+        let binding = source
+            .typed_binding()
+            .with_ordinary_execution_layout_with_construction(self.storage(), self.observer())?;
+        Ok(FunctionValueType::try_from_typed_binding(binding)?)
+    }
     pub(crate) fn child(
         &mut self,
         source: &FunctionValueType,
@@ -245,13 +254,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.child_at_with_construction(index, storage, self.observer())
     }
-    pub(crate) fn wider(
-        &mut self,
-        left: &DataType,
-        right: &DataType,
-    ) -> Result<DataType, Failure<E>> {
-        novarocks_scalar_types::wider_type_with_construction(left, right, self.observer())
-    }
+
     pub(crate) fn trino_common(
         &mut self,
         left: &FunctionValueType,

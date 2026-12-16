@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::{DataFailureReason, Selection};
+use allocator_api2::alloc::{Allocator, Global};
 use arrow_array::{ArrayRef, MapArray, StructArray};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use novarocks_scalar_types::{KeyComparison, KeyRelation, ValueKind};
@@ -26,7 +27,7 @@ use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::{KeyPreparationFailure, KeyRows, PreparedKeyOperations},
 };
-use std::{alloc::Layout, cell::RefCell, collections::HashMap, ops::Range, sync::Arc};
+use std::{alloc::Layout, ops::Range, sync::Arc};
 
 pub(super) fn evaluate_row(
     recipe: &PreparedCastRecipe,
@@ -74,7 +75,7 @@ pub(super) fn evaluate_row(
     }
     for position in 0..count {
         if logical_is_null(key_output.values().as_ref(), position, 1, work)? {
-            return Ok(Err(row_error(ordinal, "map key is null")));
+            return Ok(Err(null_map_key_error(ordinal)));
         }
     }
     work.flush()?;
@@ -137,6 +138,9 @@ pub(crate) fn duplicate_map_key_error(ordinal: usize) -> RowDataError {
     row_error(ordinal, "duplicate keys")
 }
 
+pub(crate) fn null_map_key_error(ordinal: usize) -> RowDataError {
+    row_error(ordinal, "map key is null")
+}
 fn row_error(ordinal: usize, detail: &'static str) -> RowDataError {
     RowDataError::with_reason(
         ordinal,
@@ -160,8 +164,32 @@ pub(crate) fn converted_keys_have_duplicate(
     ) {
         return Err(invalid("nonempty map CAST has unknown keys"));
     }
-    let mut latest = HashMap::new();
-    let mut previous = Vec::new();
+    let mut observe = |units| {
+        for _ in 0..units {
+            work.step()?;
+        }
+        Ok::<_, KernelFailure>(())
+    };
+    let operations =
+        PreparedKeyOperations::prepare_observed(declaration, KeyRelation::Identical, &mut observe)
+            .map_err(|error| match error {
+                KeyPreparationFailure::Caller(failure) => failure,
+                KeyPreparationFailure::Unsupported(_) => {
+                    internal("map CAST key relation differs from prepared type")
+                }
+            })?;
+    duplicate_with_prepared_keys(&operations, keys, rows, work, &Global)
+}
+
+pub(crate) fn duplicate_with_prepared_keys<A: Allocator + Clone>(
+    operations: &PreparedKeyOperations,
+    keys: &ArrayRef,
+    rows: Range<usize>,
+    work: &mut EvaluationCheckpoints<'_>,
+    allocator: &A,
+) -> Result<bool, KernelFailure> {
+    let mut latest = hashbrown::HashMap::new_in(allocator.clone());
+    let mut previous = allocator_api2::vec::Vec::new_in(allocator.clone());
     Layout::array::<Option<usize>>(rows.len()).map_err(|_| KernelFailure::ResourceExhausted)?;
     work.flush()?;
     latest
@@ -171,22 +199,13 @@ pub(crate) fn converted_keys_have_duplicate(
         .try_reserve_exact(rows.len())
         .map_err(|_| KernelFailure::ResourceExhausted)?;
 
-    let work = RefCell::new(work);
     let mut observe = |units: usize| {
-        for _ in 0..units {
-            work.borrow_mut().step()?;
+        if units == 0 {
+            work.flush()
+        } else {
+            work.advance(units)
         }
-        Ok(())
     };
-    let mut growth = |_| work.borrow_mut().flush();
-    let operations =
-        PreparedKeyOperations::prepare_observed(declaration, KeyRelation::Identical, &mut observe)
-            .map_err(|error| match error {
-                KeyPreparationFailure::Caller(failure) => failure,
-                KeyPreparationFailure::Unsupported(_) => {
-                    internal("map CAST key relation differs from prepared type")
-                }
-            })?;
     let bound = operations
         .bind_observed(keys, KeyRows::Range(rows.clone()), &mut observe)
         .map_err(value_failure)?;
@@ -199,7 +218,7 @@ pub(crate) fn converted_keys_have_duplicate(
         let mut candidate = head;
         while let Some(prior) = candidate {
             match operations
-                .compare_observed(&bound, prior, &bound, row, &mut growth, &mut observe)
+                .compare_in_observed(&bound, &bound, (prior, row), allocator, &mut observe)
                 .map_err(value_failure)?
             {
                 KeyComparison::True => return Ok(true),
