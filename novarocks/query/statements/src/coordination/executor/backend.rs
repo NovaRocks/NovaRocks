@@ -497,9 +497,6 @@ impl BackendExecutor {
     fn causes(&self, execution: QueryExecutionId, kind: u8) -> Arc<FutureCauses> {
         Arc::clone(self.lock().causes.entry((execution, kind)).or_default())
     }
-    fn absolute(&self, deadline: MonotonicInstant) -> Instant {
-        absolute_deadline(self.clock.as_ref(), deadline)
-    }
     pub(crate) fn take_rows(
         &self,
         activation: AttemptActivationIdentity,

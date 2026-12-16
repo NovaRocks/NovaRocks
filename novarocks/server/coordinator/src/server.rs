@@ -598,6 +598,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         ),
     );
     let query_service = crate::query::CoordinatorQueryService::new(
+        host.write_data_runtime(),
         session_catalog_resolver,
         host.session_properties(),
         host.required_constant_interpreter(),
@@ -1646,6 +1647,7 @@ mod tests {
 
     pub(crate) async fn with_statement_service(
         limits: novarocks_workload_control::WorkloadConfig,
+        termination_timeout: Duration,
         run: impl AsyncFnOnce(
             crate::query::CoordinatorQueryService,
             novarocks_workload_control::WorkloadObservationHandle,
@@ -1668,6 +1670,7 @@ mod tests {
                     builtin_function_catalog(),
                     crate::application::test_constant_policy(),
                 )
+                .with_termination_timeout(termination_timeout)
                 .with_statement_limits(limits),
                 coordinator_backend_open_config(),
                 Vec::new(),

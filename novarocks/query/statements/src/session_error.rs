@@ -72,6 +72,7 @@ enum QueryServiceErrorBody {
 /// These facts grant no publication, cancellation or execution authority.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DiagnosticFacts {
+    execution_effect: Option<novarocks_coordination_types::ExecutionEffect>,
     publication_terminal: Option<LakePublicationTerminal>,
     // Only Message/User need a base after their first effect attachment.
     // Execution reconstructs from its original typed descriptor and terminal.
@@ -102,7 +103,8 @@ impl QueryServiceError {
 
     fn remove_empty_diagnostics(&mut self) {
         if self.diagnostics.as_deref().is_some_and(|facts| {
-            facts.publication_terminal.is_none()
+            facts.execution_effect.is_none()
+                && facts.publication_terminal.is_none()
                 && facts.compile_control.is_none()
                 && facts.compile_provenance.is_none()
                 && facts.external_effect_message_base.is_none()
@@ -328,13 +330,16 @@ impl QueryServiceError {
     /// Forward cumulative facts supplied by the original Action. Preserve the
     /// source, code, location and independent publication terminal unchanged.
     pub fn attach_external_effect_disposition(
-        mut self,
+        self,
         disposition: StatementExternalEffectDisposition,
     ) -> Self {
         let combined = StatementExternalEffectDisposition::combine(
             self.external_effect_disposition,
             Some(disposition),
         );
+        self.set_external_effect(combined)
+    }
+    fn set_external_effect(mut self, combined: Option<StatementExternalEffectDisposition>) -> Self {
         if combined == self.external_effect_disposition {
             return self;
         }
@@ -392,6 +397,25 @@ impl QueryServiceError {
             companion,
             execution_detail: Some(detail),
         }
+    }
+
+    pub fn execution_effect(&self) -> Option<novarocks_coordination_types::ExecutionEffect> {
+        self.diagnostics
+            .as_ref()
+            .and_then(|facts| facts.execution_effect)
+    }
+
+    pub(crate) fn with_statement_facts(mut self, facts: crate::api::PublicationFacts) -> Self {
+        if facts.confirmed_deletion {
+            self.diagnostic_facts_mut().execution_effect =
+                Some(novarocks_coordination_types::ExecutionEffect::External);
+        }
+        // The statement has already combined distinct operations. Do not
+        // combine an operation's provisional disposition with its own verdict.
+        if let Some(disposition) = facts.disposition {
+            self = self.set_external_effect(Some(disposition));
+        }
+        self
     }
 
     pub fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {

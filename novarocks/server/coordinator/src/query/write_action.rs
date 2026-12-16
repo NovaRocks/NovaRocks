@@ -419,6 +419,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 Poll::Ready(Ok(())) => {}
             }
         }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
+        }
         if self.selected.is_some() && self.ready.is_none() {
             // Refusal retains both actual CPU and observers until
             // their original exits; it cannot authorize an early abort.
@@ -449,7 +452,13 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             self.fail(cancellation_error(reason));
         }
         let session = self.session();
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
+        }
         let abort = self.selected.is_some();
+        if let Some(decision) = cancellation.decision() {
+            decision.waiting_for_publication(abort);
+        }
         let context = self.context.as_ref().expect("original write context");
         if self
             .publication
@@ -467,6 +476,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                     .unwrap()
                     .select(cancellation.reason()),
             );
+        }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
         }
         self.publication.as_mut().unwrap().freeze_terminal()?;
         #[cfg(novarocks_dev_controls)]
@@ -640,6 +652,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
             return Ok(());
         }
         let mut residual = Box::new(WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: None,
             continuation_error: None,
@@ -674,6 +687,7 @@ fn health(detail: &'static str) -> StatementBackendHealthFailure {
     )
 }
 struct WriteCleanupResidual {
+    local_pending: bool,
     // Original stage amount only; never a new grant. Consumed after actual
     // Action destruction and Provider/MIO retirement, before unknown custody.
     publication: Option<StatementPublication>,
@@ -684,10 +698,14 @@ struct WriteCleanupResidual {
     io: Option<Arc<MetadataIoAdmission>>,
 }
 impl GovernedStatementResidual for WriteCleanupResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if let Some(io) = &self.io {
             if let Err(error) = io.poll_continuing(cx) {
                 self.continuation_error = Some(error);
@@ -699,7 +717,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
         }
         let mut pending = false;
         if let Some(publication) = self.publication.as_mut() {
-            pending |= publication.poll_retirement(cx).is_pending();
+            self.local_pending = publication.poll_retirement(cx).is_pending();
             if let Some(health) = publication.local_health_failure() {
                 return Poll::Ready(Err(health));
             }
@@ -712,18 +730,24 @@ impl GovernedStatementResidual for WriteCleanupResidual {
             }
             pending = true;
         }
-        if pending {
+        if self.local_pending {
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
             match io.poll_quiescent_continuing(cx) {
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    self.local_pending = true;
+                    return Poll::Pending;
+                }
                 Poll::Ready(Err(error)) => {
                     self.continuation_error = Some(error);
                     return Poll::Ready(Err(self.health.clone()));
                 }
                 Poll::Ready(Ok(())) => {}
             }
+        }
+        if pending {
+            return Poll::Pending;
         }
         match self
             .session
@@ -755,6 +779,7 @@ pub(super) mod tests {
         tail: StatementTail,
     ) -> Box<dyn GovernedStatementResidual> {
         Box::new(WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: Some(tail),
             continuation_error: None,
@@ -836,6 +861,7 @@ pub(super) mod tests {
         );
         let same = Arc::downgrade(&fixture.session);
         let mut residual = WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: None,
             continuation_error: None,

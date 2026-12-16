@@ -128,45 +128,49 @@ impl CoordinatorQuerySession {
                     self.execute_trino_session_action(source, action, parameters, statement_time)
                         .await
                 }
-                TrinoStatementAction::Product(command) => {
-                    let plan = product_plan(&command)?;
-                    let kind = plan.admission.kind;
-                    let result = match self
-                        .start_trino_command(
-                            &source,
-                            plan,
-                            statement_started_at,
-                            statement_time,
-                            parameters,
-                        )
-                        .await?
-                    {
-                        CommandStart::Ready(entry) => {
-                            self.execute_trino_product(command, *entry).await?
+                command @ (TrinoStatementAction::Product(_) | TrinoStatementAction::Prepare(_)) => {
+                    let plan = match &command {
+                        TrinoStatementAction::Product(command) => product_plan(command)?,
+                        TrinoStatementAction::Prepare(preparation) => {
+                            preparation_plan(preparation)?
                         }
-                        CommandStart::Error(result) => *result,
+                        _ => unreachable!(),
                     };
-                    Ok(QuerySessionStatement::output_owned(result, kind))
-                }
-                TrinoStatementAction::Prepare(preparation) => {
-                    let plan = preparation_plan(&preparation)?;
                     let kind = plan.admission.kind;
-                    let result = match self
-                        .start_trino_command(
-                            &source,
-                            plan,
-                            statement_started_at,
-                            statement_time,
-                            parameters,
-                        )
-                        .await?
-                    {
-                        CommandStart::Ready(entry) => {
-                            self.execute_trino_preparation(source, preparation, *entry)
+                    let (statement, state, deadline) = self.admit_command(&source, &plan).await?;
+                    let decision = statement.decision().clone();
+                    let session = self.command_context(&state, plan.admission);
+                    let result = self
+                        .run_command(decision, async move {
+                            let entry = match session
+                                .enter_command(
+                                    &source,
+                                    plan,
+                                    statement_started_at,
+                                    statement_time,
+                                    parameters,
+                                    statement,
+                                    state,
+                                    deadline,
+                                )
                                 .await?
-                        }
-                        CommandStart::Error(result) => *result,
-                    };
+                            {
+                                CommandStart::Ready(entry) => *entry,
+                                CommandStart::Error(result) => return Ok(*result),
+                            };
+                            match command {
+                                TrinoStatementAction::Product(command) => {
+                                    session.execute_trino_product(command, entry).await
+                                }
+                                TrinoStatementAction::Prepare(preparation) => {
+                                    session
+                                        .execute_trino_preparation(source, preparation, entry)
+                                        .await
+                                }
+                                _ => unreachable!(),
+                            }
+                        })
+                        .await?;
                     Ok(QuerySessionStatement::output_owned(result, kind))
                 }
                 TrinoStatementAction::Describe(description) => {
@@ -187,16 +191,19 @@ impl CoordinatorQuerySession {
             .map_err(|error| error.with_trino_statement_source(statement_source))
     }
 
-    async fn start_trino_command(
+    async fn admit_command(
         &self,
         source: &Arc<str>,
-        plan: CommandPlan,
-        statement_started_at: std::time::SystemTime,
-        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
-        parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-    ) -> Result<CommandStart, QueryServiceError> {
-        self.admission.publish(plan.admission);
-        *self.output_shape.lock().map_err(poisoned_state)? = Some(plan.admission.shape);
+        plan: &CommandPlan,
+    ) -> Result<
+        (
+            GovernedQueryStatementOwner,
+            SessionSqlState,
+            Option<Instant>,
+        ),
+        QueryServiceError,
+    > {
+        self.publish_admission(plan.admission)?;
         let state = self.state.lock().map_err(poisoned_state)?.clone();
         let (deadline, timeout_ms) = governed_query_deadline(&state)?;
         let token = self.token()?;
@@ -213,6 +220,20 @@ impl CoordinatorQuerySession {
             )
             .await
             .map_err(|error| self.governed_statement_begin_error(error))?;
+        Ok((statement, state, deadline))
+    }
+
+    async fn enter_command(
+        &self,
+        source: &Arc<str>,
+        plan: CommandPlan,
+        statement_started_at: std::time::SystemTime,
+        statement_time: novarocks_scalar_types::StatementTimeEnvironment,
+        parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
+        statement: GovernedQueryStatementOwner,
+        state: SessionSqlState,
+        deadline: Option<Instant>,
+    ) -> Result<CommandStart, QueryServiceError> {
         #[cfg(novarocks_dev_controls)]
         let observation = match self
             .service
@@ -254,6 +275,11 @@ impl CoordinatorQuerySession {
                 )));
             }
         };
+        if let Some(reason) = cancellation.reason() {
+            return Ok(CommandStart::Error(Box::new(
+                self.governed_typed_error(cancellation_error(reason), statement),
+            )));
+        }
         let presentation = state.presentation().copied();
         let statement_time = state.statement_time(statement_time);
         let (catalog, database, settings, mut optimizer, semantics, properties) =
@@ -564,7 +590,7 @@ impl CoordinatorQuerySession {
         let execution_owner = statement
             .take_execution_owner()
             .expect("SQL command has one execution owner");
-        let mut worker = Box::pin(execute_product_statement(
+        let worker = Box::pin(execute_product_statement(
             router,
             command,
             input.request,
@@ -572,7 +598,7 @@ impl CoordinatorQuerySession {
             execution_owner,
             statement.take_control_timing(),
         )) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 
@@ -610,7 +636,7 @@ impl CoordinatorQuerySession {
         let engine = Arc::clone(&self.service.truncate_engine);
         let prepare_dml = Arc::clone(&dml);
         let prepare_engine = Arc::clone(&engine);
-        let mut worker = Box::pin(execute_prepared_dml_statement(
+        let worker = Box::pin(execute_prepared_dml_statement(
             self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
@@ -639,8 +665,7 @@ impl CoordinatorQuerySession {
         self.finish_command_worker_with_unknown_count(
             statement,
             input.cancellation,
-            input.deadline,
-            &mut worker,
+            worker,
             count_projection,
         )
         .await
@@ -1036,6 +1061,39 @@ enum TrinoViewInput {
 }
 
 impl CoordinatorQuerySession {
+    /// Both preparation steps run before an Action or mutation can own
+    /// the statement. A late CPU result returns its original owner but
+    /// never gives a cancelled statement the right to start another step.
+    async fn prepare_command_stage<T: Send + 'static>(
+        &self,
+        statement: &mut GovernedQueryStatementOwner,
+        window: ResultWindowAlias,
+        prepare: impl FnOnce() -> Result<T, RoutedExecutionError> + Send + 'static,
+    ) -> Result<(Result<T, RoutedExecutionError>, Option<ResultWindowAlias>), QueryServiceError>
+    {
+        let cancellation = statement.query_cancellation();
+        let (result, owner, window) = execute_synchronous_stage(
+            self.service.dispatch_executor.clone(),
+            cancellation.clone(),
+            statement
+                .take_execution_owner()
+                .expect("original preparation owner"),
+            Some(window),
+            None,
+            prepare,
+        )
+        .await?;
+        statement.restore_execution_owner(owner);
+        let result = if let Some(reason) = cancellation.reason() {
+            Err(RoutedExecutionError::Application(cancellation_error(
+                reason,
+            )))
+        } else {
+            result
+        };
+        Ok((result, window))
+    }
+
     async fn execute_trino_write(
         &self,
         source: Arc<str>,
@@ -1076,15 +1134,8 @@ impl CoordinatorQuerySession {
             );
             let query = (*node.query).clone();
             let argument_source = source.clone();
-            let (completed, owner, _window) = execute_synchronous_stage(
-                self.service.dispatch_executor.clone(),
-                input.cancellation.clone(),
-                statement
-                    .take_execution_owner()
-                    .expect("original INSERT preparation owner"),
-                Some(window),
-                None,
-                move || {
+            let (completed, _window) = self
+                .prepare_command_stage(&mut statement, window, move || {
                     super::session_property_computation::complete_prepared_context(
                         parameters,
                         &query,
@@ -1092,10 +1143,8 @@ impl CoordinatorQuerySession {
                         &argument_source,
                     )
                     .map_err(RoutedExecutionError::Application)
-                },
-            )
-            .await?;
-            statement.restore_execution_owner(owner);
+                })
+                .await?;
             match completed {
                 Ok(parameters) => {
                     input.request = input.request.with_prepared_parameters(Some(parameters));
@@ -1244,7 +1293,9 @@ impl CoordinatorQuerySession {
             .expect("one original materialized view definition owner");
         let context = input.command.connector_context().clone();
         let timing = statement.take_control_timing();
-        let mut worker = Box::pin(async move {
+        let execution_owner =
+            super::command_task::CommandRoot::new(execution_owner, &input.cancellation);
+        let worker = Box::pin(async move {
             if let Some(timing) = timing
                 && input.command.scope().check().is_ok()
             {
@@ -1256,9 +1307,9 @@ impl CoordinatorQuerySession {
             .await
             .map(|result| StatementResult::Local(result, None))
             .map_err(RoutedExecutionError::Application);
-            Ok((result, execution_owner))
+            Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 
@@ -1280,7 +1331,9 @@ impl CoordinatorQuerySession {
         let view = self.service.command_executor.view.clone();
         let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
-        let mut worker = Box::pin(async move {
+        let execution_owner =
+            super::command_task::CommandRoot::new(execution_owner, &input.cancellation);
+        let worker = Box::pin(async move {
             let body = move |request: &RequestContext, context: &CommandContext| {
                 let command = match &command {
                     TrinoViewInput::Create(node) => {
@@ -1310,9 +1363,9 @@ impl CoordinatorQuerySession {
             let result = execute_product_command_edge(executor, input.request, input.command, body)
                 .await
                 .map_err(product_command_error);
-            Ok((result, execution_owner))
+            Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 
@@ -1359,7 +1412,9 @@ impl CoordinatorQuerySession {
             .expect("one original CALL owner");
         let specialized = self.service.command_executor.clone();
         let timing = statement.take_control_timing();
-        let mut worker = Box::pin(async move {
+        let execution_owner =
+            super::command_task::CommandRoot::new(execution_owner, &input.cancellation);
+        let worker = Box::pin(async move {
             if let Some(timing) = timing
                 && input.command.scope().check().is_ok()
             {
@@ -1376,9 +1431,9 @@ impl CoordinatorQuerySession {
                         )
                     })
                 });
-            Ok((result, execution_owner))
+            Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 }
@@ -1465,7 +1520,7 @@ impl CoordinatorQuerySession {
         let engine = self.service.iceberg_ref_command.clone();
         let connector = input.command.connector_context().clone();
         let prepare_connector = connector.clone();
-        let mut worker = Box::pin(execute_prepared_dml_statement(
+        let worker = Box::pin(execute_prepared_dml_statement(
             self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
@@ -1486,7 +1541,7 @@ impl CoordinatorQuerySession {
             },
             move |prepared| prepared.execute(&connector).map_err(product_command_error),
         )) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 }
@@ -1533,15 +1588,8 @@ impl CoordinatorQuerySession {
         let equality_source = source.clone();
         #[cfg(novarocks_dev_controls)]
         let observation = input.observation.clone();
-        let (result, execution_owner, window) = execute_synchronous_stage(
-            self.service.dispatch_executor.clone(),
-            input.cancellation.clone(),
-            statement
-                .take_execution_owner()
-                .expect("one original table-procedure owner"),
-            Some(window),
-            None,
-            move || {
+        let (result, window) = self
+            .prepare_command_stage(&mut statement, window, move || {
                 prepare_trino_table_execute(
                     &maintenance,
                     &source,
@@ -1554,10 +1602,8 @@ impl CoordinatorQuerySession {
                     observation,
                 )
                 .map_err(product_command_error)
-            },
-        )
-        .await?;
-        statement.restore_execution_owner(execution_owner);
+            })
+            .await?;
         let resolved = match result {
             Ok(PreparedTrinoTableExecute::Action(action)) => {
                 return self
@@ -1572,7 +1618,7 @@ impl CoordinatorQuerySession {
                 let cancellation = input.cancellation.clone();
                 let connector = input.command.connector_context().clone();
                 let timing = statement.take_control_timing();
-                let mut worker = Box::pin(async move {
+                let worker = Box::pin(async move {
                     execute_synchronous_stage(
                         executor,
                         cancellation,
@@ -1585,12 +1631,7 @@ impl CoordinatorQuerySession {
                     .map(|(result, owner, _window)| (result, owner))
                 }) as TypedCommandWorker;
                 return self
-                    .finish_command_worker(
-                        statement,
-                        input.cancellation,
-                        input.deadline,
-                        &mut worker,
-                    )
+                    .finish_command_worker(statement, input.cancellation, worker)
                     .await;
             }
             Ok(PreparedTrinoTableExecute::AddFiles(resolved)) => resolved,
@@ -1637,7 +1678,7 @@ impl CoordinatorQuerySession {
         };
         let planning_cancellation = input.cancellation.clone();
         let dispatch_cancellation = input.cancellation.clone();
-        let mut worker = Box::pin(execute_prepared_dml_statement(
+        let worker = Box::pin(execute_prepared_dml_statement(
             self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             statement
@@ -1678,7 +1719,7 @@ impl CoordinatorQuerySession {
                     })
             },
         )) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 }
@@ -1919,6 +1960,7 @@ async fn queued_missing_table_does_not_reach_the_catalog_until_granted() {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, workload, request| {
             service.topology = super::tests::ready_statement_topology();
             let catalog = Arc::new(AtomicUsize::new(0));
@@ -2010,6 +2052,232 @@ async fn queued_missing_table_does_not_reach_the_catalog_until_granted() {
             second.close();
             assert_eq!(workload.snapshot().admitted_queries, 0);
             assert_eq!(workload.snapshot().queued_queries, 0);
+        },
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancelled_use_cannot_replace_the_next_generation_or_its_output() {
+    use novarocks_query::sql::catalog::SessionCatalogPort;
+    use novarocks_query::sql::session::registry::{
+        SessionCatalogPropertyAdmission, SessionCatalogPropertyPort,
+    };
+    use novarocks_workload_control::WorkloadConfig;
+    use tokio::sync::Notify;
+    #[derive(Default)]
+    struct Catalog {
+        entered: Notify,
+        release: Notify,
+        exited: Notify,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl SessionCatalogPropertyPort for Catalog {
+        fn session_property_catalog(
+            &self,
+            _: &str,
+        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+            panic!("USE does not need session properties")
+        }
+    }
+    #[async_trait::async_trait]
+    impl SessionCatalogPort for Catalog {
+        fn database_exists(&self, name: &str) -> Result<bool, QueryServiceError> {
+            Ok(name == "next_db")
+        }
+        fn require_external_catalog_ready(&self, catalog: &str) -> Result<(), QueryServiceError> {
+            assert_eq!(catalog, "lake");
+            Ok(())
+        }
+        async fn external_namespace_exists(
+            &self,
+            _: novarocks_connector_api::connector::ConnectorRequestContext,
+            _: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+            catalog: &str,
+            database: &str,
+        ) -> Result<bool, QueryServiceError> {
+            assert_eq!((catalog, database), ("lake", "old_db"));
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.exited.notify_one();
+            Ok(true)
+        }
+    }
+    crate::server::with_statement_service(
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        Duration::from_millis(20),
+        async |mut service, workload, request| {
+            let catalog = Arc::new(Catalog::default());
+            service.session_catalog_resolver = catalog.clone();
+            service.topology = super::tests::ready_statement_topology();
+            let first = request(&service.query_control, "root");
+            let admission = first.admission();
+            let session = service.open_coordinator_statement_session(first).unwrap();
+            let use_old = session.execute_trino_one_statement(Arc::from("USE lake.old_db"));
+            tokio::pin!(use_old);
+            tokio::select! {
+                _ = catalog.entered.notified() => (),
+                _ = &mut use_old => panic!("USE escaped its original lookup"),
+            }
+            let first_shape = admission.current().unwrap();
+            tokio::time::pause();
+            session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+            assert!(futures::poll!(&mut use_old).is_pending());
+            // Check both sides of the configured cut. Resume the host clock
+            // before joining unrelated state-store and supervisor services.
+            let tick = Duration::from_millis(1);
+            tokio::time::advance(service.query_control.termination_timeout() - tick).await;
+            assert!(futures::poll!(&mut use_old).is_pending());
+            tokio::time::advance(tick).await;
+            tokio::time::resume();
+            assert!(use_old.await.is_err());
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_ne!(
+                session.state.lock().unwrap().explicit_database(),
+                Some("old_db")
+            );
+
+            let (result, terminal) = session
+                .execute_trino_one_statement(Arc::from("USE default_catalog.next_db"))
+                .await
+                .unwrap()
+                .into_parts();
+            let StatementResult::GovernedCompletion(completed) = result else {
+                panic!("second USE must succeed")
+            };
+            let (_, mut owner) = completed.into_parts();
+            let _ = owner.complete();
+            terminal.complete();
+            assert_eq!(
+                session.state.lock().unwrap().explicit_database(),
+                Some("next_db")
+            );
+            let (result, terminal) = session
+                .execute_trino_one_statement(Arc::from(
+                    "SELECT * FROM system.runtime.no_such_relation",
+                ))
+                .await
+                .unwrap()
+                .into_parts();
+            let StatementResult::GovernedError(failed) = result else {
+                panic!("expected missing table")
+            };
+            let (error, mut owner) = failed.into_parts();
+            assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "sql.analyze.unknown_table"
+            );
+            assert_ne!(
+                session.admission.lock().unwrap().current().unwrap().shape,
+                first_shape.shape
+            );
+            assert_eq!(admission.current(), Some(first_shape));
+            catalog.release.notify_one();
+            catalog.exited.notified().await;
+            let _ = owner.fail();
+            terminal.complete();
+            session.close();
+            workload.wait_until_no_root_responsibilities().await;
+            assert_eq!(
+                session.state.lock().unwrap().explicit_database(),
+                Some("next_db")
+            );
+            assert_eq!(workload.snapshot().admitted_queries, 0);
+            assert_eq!(catalog.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        },
+    )
+    .await;
+}
+
+/// The exact transition from command preparation to another domain owner
+/// is private. Keep a real admitted statement and its DispatchExecutor job
+/// on either side of that transition for both result window classes.
+#[tokio::test]
+async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
+    use novarocks_query::sql::trino_admission::admit_trino_statement;
+    use novarocks_workload_control::WorkloadConfig;
+
+    crate::server::with_statement_service(
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        Duration::from_millis(20),
+        async |service, workload, request| {
+            for sql in [
+                "INSERT INTO t SELECT 1",
+                "ALTER TABLE t EXECUTE expire_snapshots(retention_threshold => '7d')",
+            ] {
+                for cancel in [true, false] {
+                    let parsed = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
+                    let TrinoStatementAction::Prepare(preparation) =
+                        admit_trino_statement(sql, parsed).unwrap()
+                    else {
+                        panic!("expected preparation")
+                    };
+                    let plan = preparation_plan(&preparation).unwrap();
+                    let session = service
+                        .open_coordinator_statement_session(request(&service.query_control, "root"))
+                        .unwrap();
+                    let (mut statement, state, _) =
+                        session.admit_command(&Arc::from(sql), &plan).await.unwrap();
+                    let decision = statement.decision().clone();
+                    let window = statement.result_window_alias().unwrap();
+                    let context = session.command_context(&state, plan.admission);
+                    let (entered, started) = tokio::sync::oneshot::channel();
+                    let (release, gate) = std::sync::mpsc::channel();
+                    let (advanced, after) = tokio::sync::oneshot::channel();
+                    let call = session.run_command(decision.clone(), async move {
+                        let (result, _) = context
+                            .prepare_command_stage(&mut statement, window, move || {
+                                entered.send(()).unwrap();
+                                gate.recv().unwrap();
+                                Ok(17)
+                            })
+                            .await?;
+                        let _ = advanced.send(result.is_ok());
+                        result.map_err(routed_execution_service_error)?;
+                        Ok(statement)
+                    });
+                    tokio::pin!(call);
+                    tokio::select! {
+                        result = started => result.unwrap(),
+                        _ = &mut call => panic!("command returned before CPU release"),
+                    }
+                    assert_eq!(workload.snapshot().admitted_queries, 1);
+                    if cancel {
+                        tokio::time::pause();
+                        session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+                        assert!(futures::poll!(&mut call).is_pending());
+                        // Check both sides of the configured cut. Resume the host clock
+                        // before joining unrelated state-store and supervisor services.
+                        let tick = Duration::from_millis(1);
+                        tokio::time::advance(service.query_control.termination_timeout() - tick)
+                            .await;
+                        assert!(futures::poll!(&mut call).is_pending());
+                        tokio::time::advance(tick).await;
+                        tokio::time::resume();
+                        assert!(call.await.is_err());
+                        assert!(decision.is_frozen());
+                        assert_eq!(workload.snapshot().admitted_queries, 0);
+                        release.send(()).unwrap();
+                        assert!(!after.await.unwrap());
+                    } else {
+                        release.send(()).unwrap();
+                        let owner = call.await.unwrap();
+                        assert!(after.await.unwrap());
+                        let _ = owner.finish();
+                    }
+                    session.close();
+                    workload.wait_until_no_root_responsibilities().await;
+                    assert_eq!(workload.snapshot().admitted_queries, 0);
+                }
+            }
         },
     )
     .await;

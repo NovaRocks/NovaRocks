@@ -49,7 +49,7 @@ impl CoordinatorQuerySession {
             .expect("original kill_query command owns its Work");
         let control = self.service.query_control.clone();
         let parameters = input.request.execution().prepared_parameters().cloned();
-        let mut worker = Box::pin(execute_prepared_dml_statement(
+        let worker = Box::pin(execute_prepared_dml_statement(
             self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             root,
@@ -74,7 +74,7 @@ impl CoordinatorQuerySession {
                 Ok(StatementResult::Ok)
             },
         )) as TypedCommandWorker;
-        self.finish_command_worker(statement, input.cancellation, input.deadline, &mut worker)
+        self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }
 }

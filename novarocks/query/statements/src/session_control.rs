@@ -490,6 +490,18 @@ impl QueryControlService {
         self.reclaimer.as_ref()
     }
 
+    /// The command observer calls this after selecting its terminal cause.
+    /// An action, if installed, still owns its own registration.
+    pub fn command_joined(&self, decision: &crate::cancellation::StatementDecision) {
+        if let Some(client_settles) = decision.joined() {
+            if !client_settles {
+                decision.freeze_silent();
+                decision.publish_settlement();
+            }
+            let _ = self.port.fail_governed_statement(decision.token());
+        }
+    }
+
     /// Remove only the same registered generation. A source caller retains
     /// its original Arc and owns cleanup if and only if the cut wins.
     pub fn cut_statement(
@@ -581,6 +593,19 @@ impl QueryControlService {
     ) {
         if let Ok(lifecycle) = self.client_query_lifecycle() {
             lifecycle.touch_client_query(registration, time);
+        }
+    }
+
+    /// Only interrupt the statement named by the original registration.
+    pub fn interrupt_client_statement(
+        &self,
+        registration: &ClientQueryRegistration,
+        reason: CancellationReason,
+    ) {
+        if let Some(decision) = registration.decision() {
+            let _ = self
+                .port
+                .cancel_governed_statement(decision.token(), reason);
         }
     }
 
@@ -1843,6 +1868,12 @@ impl GovernedQueryStatementOwner {
 impl Drop for GovernedQueryStatementOwner {
     fn drop(&mut self) {
         if !self.finished {
+            if self.registration.decision.preserve_command_root(
+                &mut self.execution_owner,
+                Some(self.registration.client_settles),
+            ) {
+                return;
+            }
             if self.success_visibility_sealed {
                 self.finished = true;
                 self.complete_local_owner_after_terminal();

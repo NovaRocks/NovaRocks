@@ -158,6 +158,9 @@ impl MetadataMaintenanceAction {
                     )));
                 }
             };
+            if let Some(decision) = cancellation.decision() {
+                decision.waiting_for_publication(false);
+            }
             match self.call.poll_result(execution, cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => self.result = Some(result),

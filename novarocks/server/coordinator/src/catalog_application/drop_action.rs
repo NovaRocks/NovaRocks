@@ -516,6 +516,13 @@ impl GovernedStatementAction for Action {
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         let state = self.0.as_mut().expect("same Iceberg DROP action");
         std::task::ready!(state.start(owner, cx))?;
+        if let Some(Err(error)) = &state.outcome {
+            owner
+                .query_cancellation()
+                .fail(&product_command_service_error(error.clone()));
+        } else if let Some(error) = &state.progress_failure {
+            owner.query_cancellation().fail(error);
+        }
         if let Err(failure) = std::task::ready!(state.poll_close(cx)) {
             state.health = Some(failure);
             return Poll::Pending;
@@ -552,6 +559,9 @@ impl GovernedStatementAction for Action {
 }
 
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

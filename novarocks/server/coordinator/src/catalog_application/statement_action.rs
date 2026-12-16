@@ -247,6 +247,9 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

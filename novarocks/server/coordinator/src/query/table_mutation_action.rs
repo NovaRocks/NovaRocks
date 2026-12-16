@@ -769,6 +769,15 @@ impl GovernedStatementAction for Action {
         if source.resolved.is_none() && source.before_call_failure.is_none() {
             return Poll::Pending;
         }
+        if let Some(error) = &source.before_call_failure {
+            owner.query_cancellation().fail(error);
+        } else if let Some(resolved) = source.resolved.clone()
+            && let Err(error) = present_catalog_mutation_command_result(resolved)
+        {
+            owner
+                .query_cancellation()
+                .fail(&product_command_service_error(error));
+        }
         std::task::ready!(source.poll_closed(cx));
         self.effect = source.effect();
         self.delivered = true;
@@ -776,6 +785,9 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Source {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

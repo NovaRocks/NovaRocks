@@ -356,12 +356,6 @@ impl BackendExecutor {
         })
     }
 
-    /// Convert the immutable original failure deadline once when its cleanup
-    /// owner starts. Reusing this returned instant never renews the budget.
-    pub fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
-        self.absolute(deadline)
-    }
-
     /// Request and settle the SAME Registry ingress after original owner
     /// failure. This does not join/retire the Registry or report a local exit.
     pub fn close_registry_ingress_after_owner_failure(

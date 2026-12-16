@@ -58,6 +58,13 @@ struct State {
     current: BTreeMap<u64, Operation>,
     completed: PublicationFacts,
     frozen: Option<PublicationFacts>,
+    settled_at: Option<Instant>,
+    jobs: Vec<Arc<crate::cpu::bounded_worker::BoundedWorkerActualExit>>,
+    cleanup_kind: Option<crate::reclaim::QueryWorkKind>,
+    join_pending: bool,
+    command_returned: bool,
+    abandoned: Option<bool>,
+    root: Option<novarocks_workload_control::WorkOwner>,
 }
 
 impl State {
@@ -106,6 +113,13 @@ pub struct StatementDecision {
     pub(crate) place: Arc<StatementPlace>,
     state: Mutex<State>,
     changed: Notify,
+}
+
+pub struct CommandReturn(Arc<StatementDecision>);
+impl Drop for CommandReturn {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().command_returned = true;
+    }
 }
 
 impl StatementDecision {
@@ -182,6 +196,135 @@ impl StatementDecision {
         won
     }
 
+    /// Select the original primary failure without losing facts that only
+    /// became known while the provider was closing.
+    pub fn select_error(&self, observed: QueryServiceError) -> QueryServiceError {
+        let mut selected = match self.first().map(|first| first.cause) {
+            Some(StatementFailure::Error(error)) => (*error).clone(),
+            Some(StatementFailure::Cancellation(reason)) => {
+                crate::session_outcome::governed_cancellation_error(reason)
+            }
+            None => observed.clone(),
+        };
+        if selected.compile_control_error().is_none() && observed.compile_control_error().is_some()
+        {
+            selected = selected.with_compile_control(observed.compile_control_error());
+        }
+        if let Some(terminal) = observed.publication_terminal() {
+            selected = selected.attach_publication_terminal(terminal.clone());
+        }
+        if let Some(disposition) = observed.external_effect_disposition() {
+            selected = selected.attach_external_effect_disposition(disposition);
+        }
+        selected.with_statement_facts(self.facts())
+    }
+
+    pub fn terminal_error(&self) -> QueryServiceError {
+        self.select_error(QueryServiceError::new(
+            crate::session_error::QueryServiceErrorKind::Internal,
+            "statement returned after terminal delivery",
+        ))
+    }
+
+    /// Attribute the current wait to the actual call, independently of SQL kind.
+    pub fn waiting_for_publication(&self, abort: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.frozen.is_none() {
+            state.cleanup_kind = Some(if abort {
+                crate::reclaim::QueryWorkKind::ArtifactCleanup
+            } else {
+                crate::reclaim::QueryWorkKind::Publication
+            });
+        }
+    }
+    pub(crate) fn cleanup_kind(&self) -> crate::reclaim::QueryWorkKind {
+        self.state
+            .lock()
+            .unwrap()
+            .cleanup_kind
+            .unwrap_or(crate::reclaim::QueryWorkKind::Statement)
+    }
+
+    /// Only the original task publishes its return. Arrival at a deadline
+    /// and return use the same lock, independently of when the join wakes.
+    pub fn start_command(self: &Arc<Self>) -> CommandReturn {
+        self.state.lock().unwrap().join_pending = true;
+        CommandReturn(self.clone())
+    }
+
+    // A task can unwind before its join reports the typed panic. In that
+    // window neither the root nor its registration may select OwnerDropped.
+    pub fn preserve_command_root(
+        &self,
+        owner: &mut Option<novarocks_workload_control::WorkOwner>,
+        client_settles: Option<bool>,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !state.join_pending {
+            return false;
+        }
+        if client_settles.is_some() {
+            state.abandoned = client_settles;
+        }
+        if owner.is_some() {
+            debug_assert!(state.root.is_none());
+            state.root = owner.take();
+        }
+        true
+    }
+
+    pub(crate) fn joined(&self) -> Option<bool> {
+        let (root, abandoned) = {
+            let mut state = self.state.lock().unwrap();
+            state.join_pending = false;
+            (state.root.take(), state.abandoned.take())
+        };
+        if let Some(owner) = root {
+            owner.complete_after_terminal_cancel_settled();
+        }
+        abandoned
+    }
+
+    pub fn observe_command_job<T>(&self, receipt: &crate::cpu::ExecutorJobReceipt<T>) {
+        self.state.lock().unwrap().jobs.push(receipt.exit.clone());
+    }
+
+    /// Called only by the observer of the original command join. The
+    /// command cannot submit another CPU job after the join has returned.
+    pub fn take_command_exits(&self) -> Vec<crate::reclaim::RemainingQueryWork> {
+        let jobs = std::mem::take(&mut self.state.lock().unwrap().jobs);
+        jobs.into_iter()
+            .map(|job| -> crate::reclaim::RemainingQueryWork {
+                Box::pin(async move {
+                    match std::future::poll_fn(|cx| job.poll(cx)).await {
+                        Ok(()) => Ok("exited"),
+                        Err(_) => Err(Box::new(job) as Box<dyn Send>),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    pub async fn cleanup_due(&self, local: Instant) -> Instant {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let settled = self.state.lock().unwrap().settled_at;
+            if let Some(at) = settled {
+                let start = at.max(local);
+                tokio::select! {
+                    first = self.due() => return first.at,
+                    _ = tokio::time::sleep_until(start + self.timeout) => return start,
+                }
+            }
+            tokio::select! {
+                first = self.due() => return first.at,
+                _ = changed => (),
+            }
+        }
+    }
+
     pub fn first(&self) -> Option<FirstFailure> {
         self.state.lock().unwrap().first(&self.view)
     }
@@ -245,12 +388,16 @@ impl StatementDecision {
         if state.frozen.is_some() {
             return None;
         }
+        if state.join_pending && state.command_returned {
+            return None;
+        }
         let first = state.first(&self.view)?;
         if Instant::now() < self.cut(&state, &first) {
             return None;
         }
         let facts = state.facts();
         state.failure = Some(first.clone());
+        state.settled_at = Some(Instant::now());
         state.frozen = Some(facts);
         Some(StatementCut { first, facts })
     }
@@ -286,6 +433,7 @@ impl StatementDecision {
         let facts = state.facts();
         let first = state.first(&self.view);
         state.failure = first.clone();
+        state.settled_at = Some(Instant::now());
         state.frozen = Some(facts);
         Some((first, facts))
     }

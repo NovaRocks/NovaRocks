@@ -1672,6 +1672,63 @@ fn cancel_and_abandon_receipts_keep_original_effect_without_count_or_cause_infer
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn delivery_deadline_releases_original_permit_and_replays_before_late_driver_panic() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+    let registry = fixture.registry.clone();
+    let original = entry.clone();
+    let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
+    entered.wait().await;
+    let decision = entry.registration().decision().unwrap();
+    assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
+    decision.shorten_cleanup(tokio::time::Instant::now() + Duration::from_millis(20));
+    tokio::time::advance(Duration::from_millis(19)).await;
+    fixture.assert_retained_original();
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let terminal = first_get.await.unwrap();
+    let wire = json(&terminal);
+    assert!(wire.get("nextUri").is_none(), "{wire}");
+    assert!(
+        wire["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("KnownCommitted"),
+        "{wire}"
+    );
+    assert!(decision.is_frozen());
+    let snapshot = fixture.state.host.observation().snapshot();
+    assert_eq!(snapshot.admitted_queries, 0);
+    assert_eq!(snapshot.root_responsibilities, 1);
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert!(Arc::ptr_eq(&terminal, &replay));
+    release.wait().await;
+    fixture
+        .state
+        .host
+        .observation()
+        .wait_until_no_root_responsibilities()
+        .await;
+    assert!(Arc::ptr_eq(
+        &terminal,
+        &get(&fixture.registry, &entry, 0).await
+    ));
+    assert_eq!(json(&terminal), wire);
+    fixture.registry.finalize().await;
+}
+
 #[tokio::test]
 async fn caught_post_handoff_panic_keeps_original_error_effect_and_actual_resource_exit() {
     let fixture = Fixture::configured(

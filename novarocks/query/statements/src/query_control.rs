@@ -448,7 +448,10 @@ impl QueryControlPort for QueryApplicationControl {
             (Some(original), Some(source)) if Arc::ptr_eq(original, source) => {}
             _ => return None,
         }
-        let cut = decision.cut_if_due()?;
+        let cut = match source {
+            Some(source) => source.cut_if_due(decision)?,
+            None => decision.cut_if_due()?,
+        };
         let retired = entry.active.take();
         if entry.unregister_pending {
             state.remove_session(token.session().key());
@@ -529,10 +532,9 @@ impl QueryControlPort for QueryApplicationControl {
             .ok_or(QueryControlError::StatementBusy)?;
         if active.action.is_some()
             || active.success_visibility_sealed
-            || active
-                .decision
-                .as_ref()
-                .is_none_or(|d| !Arc::ptr_eq(original.decision(), d) || d.is_frozen())
+            || active.decision.as_ref().is_none_or(|d| {
+                !Arc::ptr_eq(original.decision(), d) || d.is_frozen() || d.first().is_some()
+            })
         {
             return Err(QueryControlError::StatementBusy);
         }
@@ -565,7 +567,7 @@ impl QueryControlPort for QueryApplicationControl {
     ) -> bool {
         let retired = {
             let mut state = self.lock();
-            if !source.can_retire() {
+            if !source.can_retire() && !source.is_detached() {
                 return false;
             }
             let Some(retired) = state.statement_sources.remove(&Arc::as_ptr(source).addr()) else {
@@ -2304,6 +2306,206 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn command_return_and_cut_have_one_winner_before_join_is_observed() {
+        let (control, service, workload) = governed_control();
+        let session = register(&control, "root");
+        let begin = || {
+            service
+                .begin_governed_query_statement(
+                    session,
+                    &workload.root_admission(),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+        };
+        for returned_first in [true, false] {
+            let owner = begin();
+            let decision = owner.decision().clone();
+            let returned = decision.start_command();
+            decision.fail(crate::session_error::QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "original command failure",
+            ));
+            let mut returned = Some(returned);
+            if returned_first {
+                drop(returned.take());
+            }
+            tokio::time::advance(service.termination_timeout()).await;
+            assert_eq!(
+                service.cut_statement(&decision, None).is_none(),
+                returned_first
+            );
+            drop(returned);
+            drop(owner);
+            service.command_joined(&decision);
+            assert!(decision.is_frozen());
+            assert!(service.cut_statement(&decision, None).is_none());
+        }
+        let owner = begin();
+        let decision = owner.decision().clone();
+        let returned = decision.start_command();
+        let failure = tokio::spawn(async move {
+            let _returned = returned;
+            let _original = owner;
+            panic!("original task panic");
+        })
+        .await
+        .unwrap_err();
+        assert!(failure.is_panic());
+        assert!(
+            decision.first().is_none(),
+            "unwind cannot publish OwnerDropped"
+        );
+        let cause = crate::cpu::ExecutorJobFailure::panicked(failure.into_panic());
+        let error = crate::session_error::QueryServiceError::from_failure_cause(
+            novarocks_failure_types::SharedFailureCause::new(cause),
+        );
+        assert!(decision.fail(error.clone()));
+        service.command_joined(&decision);
+        assert_eq!(decision.terminal_error(), error);
+        let next = begin();
+        assert!(next.cancellation().reason().is_none());
+        assert!(matches!(
+            next.finish(),
+            GovernedStatementFinishOutcome::Completed
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_cut_observes_a_borrowed_turn_returning_before_or_after_registration() {
+        use crate::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+        use crate::session_control::{
+            GovernedActionContext, GovernedStatementAction, StatementActionValue,
+            StatementCompletionProjection,
+        };
+        use futures::FutureExt;
+        use std::sync::{
+            Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::task::{Context, Poll};
+        #[derive(Default)]
+        struct Receiver(Mutex<Option<RemainingQueryWork>>);
+        impl QueryReclaimer for Receiver {
+            fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
+                assert!(self.0.lock().unwrap().replace(original).is_none());
+            }
+            fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("the original action can still make progress")
+            }
+        }
+        struct Loan {
+            gate: OriginalStatementGate,
+            entered: Option<Arc<Barrier>>,
+            release: Arc<Barrier>,
+        }
+        impl GovernedStatementAction for Loan {
+            fn poll_action(
+                &mut self,
+                owner: &mut GovernedActionContext<'_>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<StatementActionValue, crate::session_error::QueryServiceError>>
+            {
+                if let Some(event) = self.entered.take() {
+                    event.wait();
+                    self.release.wait();
+                }
+                self.gate.poll_action(owner, cx)
+            }
+        }
+        for returned_first in [true, false] {
+            let (control, service, workload) = governed_control();
+            let receiver = Arc::new(Receiver::default());
+            let service = service.with_reclaimer(receiver.clone());
+            let session = register(&control, "root");
+            let slot = crate::session_control::StatementProgressSlot::empty();
+            slot.install(service.clone()).unwrap();
+            let begin = || {
+                service
+                    .begin_governed_query_statement(
+                        session,
+                        &workload.root_admission(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+            };
+            let mut owner = Some(begin());
+            let decision = owner.as_ref().unwrap().decision().clone();
+            let entered = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let (finish, gate) = futures::channel::oneshot::channel();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Loan {
+                gate: OriginalStatementGate {
+                    gate,
+                    drops: drops.clone(),
+                },
+                entered: Some(entered.clone()),
+                release: release.clone(),
+            }));
+            let mut waiter = None;
+            let family = novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: false,
+                    variant_binary: false,
+                    number: false,
+                },
+            );
+            service
+                .publish_statement_action_in(
+                    &mut owner,
+                    &mut action,
+                    StatementCompletionProjection::new(
+                        crate::session::StatementOutputShape::Empty,
+                        family,
+                    ),
+                    &mut waiter,
+                )
+                .unwrap()
+                .finish()
+                .unwrap();
+            let waiter = waiter.unwrap();
+            let root = slot.clone();
+            let original = std::thread::spawn(move || drive_original_statement_actions(&root));
+            entered.wait();
+            decision.fail(crate::session_error::QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "original error",
+            ));
+            tokio::time::advance(service.termination_timeout()).await;
+            assert!(waiter.monitor().now_or_never().is_some());
+            let mut remaining = receiver.0.lock().unwrap().take().unwrap();
+            assert!(!slot.has_sources());
+            assert!(waiter.now_or_never().unwrap().is_err());
+            let successor = begin();
+            assert_ne!(successor.token(), decision.token());
+            if !returned_first {
+                assert!(remaining.as_mut().now_or_never().is_none());
+            }
+            release.wait();
+            original.join().unwrap();
+            assert!(remaining.as_mut().now_or_never().is_none());
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            finish.send(()).unwrap();
+            drive_original_statement_actions(&slot);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(remaining.await.ok(), Some("retired"));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(successor.cancellation().reason().is_none());
+            assert!(matches!(
+                successor.finish(),
+                GovernedStatementFinishOutcome::Completed
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn original_statement_source_keeps_owner_until_actual_action_drop_and_protocol_take() {
         let (control, service, workload) = governed_control();
@@ -2573,10 +2775,11 @@ mod tests {
         );
         let source = control.next_statement_action(None).unwrap().1;
         drop(failure);
-        source.dispose_poisoned_for_test(&service);
-        drop(source);
-        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert!(source.detach_failed(&service));
+        assert!(!slot.has_sources());
+        let _retained = std::mem::ManuallyDrop::new(source);
+        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(workload.snapshot().root_responsibilities, 1);
     }
 
     #[test]
@@ -2709,11 +2912,12 @@ mod tests {
             assert_eq!(polls.load(Ordering::SeqCst), 1);
             let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
-            source.dispose_poisoned_for_test(&service);
-            drop(source);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
+            assert!(!slot.has_sources());
+            let _retained = std::mem::ManuallyDrop::new(source);
+            assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+            assert_eq!(workload.snapshot().root_responsibilities, 1);
         }
     }
 
@@ -2904,10 +3108,11 @@ mod tests {
             assert_eq!(polls.load(Ordering::SeqCst), 1);
             let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
-            source.dispose_poisoned_for_test(&service);
-            drop(source);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
+            assert!(!slot.has_sources());
+            let _retained = std::mem::ManuallyDrop::new(source);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(workload.snapshot().root_responsibilities, 1);
         }
     }
 
@@ -3199,11 +3404,15 @@ mod tests {
         let waiting = wait.lock().unwrap().take();
         drop(waiting);
         drop(failure);
-        source.dispose_poisoned_for_test(&service);
-        drop(source);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert!(source.detach_failed(&service));
+        assert!(!slot.has_sources());
+        let _retained = std::mem::ManuallyDrop::new(source);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            workload.snapshot().businesses,
+            1,
+            "unproven owner retains its original non-query test grant"
+        );
     }
     struct OriginalLocalExplainGate {
         gate: futures::channel::oneshot::Receiver<()>,
@@ -3827,7 +4036,7 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn original_residual_outlives_business_and_session_without_holding_result_window() {
         use crate::session_control::{
             GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
@@ -3835,13 +4044,29 @@ mod tests {
         use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass};
         use std::sync::atomic::{AtomicUsize, Ordering};
         type DuringRetirement = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+        use crate::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+        use futures::FutureExt;
+        #[derive(Default)]
+        struct Receiver(Mutex<Vec<RemainingQueryWork>>);
+        impl QueryReclaimer for Receiver {
+            fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
+                self.0.lock().unwrap().push(original);
+            }
+            fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("the original residual can progress")
+            }
+        }
         struct Tail {
+            local: bool,
             during_retirement: DuringRetirement,
             gate: futures::channel::oneshot::Receiver<()>,
             dropped: Arc<AtomicUsize>,
             control: std::sync::Weak<QueryApplicationControl>,
         }
         impl GovernedStatementResidual for Tail {
+            fn local_cleanup_pending(&self) -> bool {
+                self.local
+            }
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
@@ -3913,7 +4138,9 @@ mod tests {
             }
         }
         let control = Arc::new(QueryApplicationControl::default());
-        let service = QueryControlService::new(control.clone());
+        let receiver = Arc::new(Receiver::default());
+        let service = QueryControlService::new(control.clone()).with_reclaimer(receiver.clone());
+        let mut monitors = Vec::new();
         let config = WorkloadConfig {
             query_concurrency_limit: 1,
             ..WorkloadConfig::default()
@@ -3956,6 +4183,7 @@ mod tests {
             let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Action {
                 window: owner.as_ref().unwrap().result_window_alias(),
                 tail: Some(Box::new(Tail {
+                    local: index == 1,
                     during_retirement: during_retirement.clone(),
                     gate,
                     dropped: tail_drops.clone(),
@@ -3985,6 +4213,7 @@ mod tests {
                 .unwrap()
                 .finish()
                 .unwrap();
+            monitors.push(Box::pin(waiter.as_ref().unwrap().monitor()));
             // Let the first business observer run exactly while the supervisor
             // holds the pending residual. The residual may need client progress
             // before it can send its own next wake.
@@ -4019,6 +4248,10 @@ mod tests {
                 .unwrap();
             let ready = ready.take().unwrap();
             assert!(ready.result.is_ok());
+            // Even local GC cannot time out before success is settled.
+            let observer = monitors.last_mut().unwrap();
+            tokio::time::advance(service.termination_timeout()).await;
+            assert!(observer.as_mut().now_or_never().is_none());
             ready.owner.finish();
             assert_eq!(
                 capacity.snapshot().held_positions,
@@ -4034,6 +4267,17 @@ mod tests {
             assert!(slot.has_sources());
         }
         assert_eq!(control.lock().statement_sources.len(), 3);
+        tokio::time::advance(service.termination_timeout()).await;
+        for (index, observer) in monitors.iter_mut().enumerate() {
+            assert_eq!(observer.as_mut().now_or_never().is_some(), index == 1);
+        }
+        assert_eq!(
+            control.lock().statement_sources.len(),
+            2,
+            "only active local GC can detach"
+        );
+        let mut detached = receiver.0.lock().unwrap().pop().unwrap();
+        assert!(detached.as_mut().now_or_never().is_none());
         control.unregister_session(session);
         assert!(
             slot.has_sources(),
@@ -4047,6 +4291,8 @@ mod tests {
             release.send(()).unwrap();
         }
         drive_original_statement_actions(&slot);
+        assert_eq!(tail_drops.load(Ordering::SeqCst), 2);
+        assert_eq!(detached.await.ok(), Some("retired"));
         assert_eq!(tail_drops.load(Ordering::SeqCst), 3);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
         assert!(
@@ -4182,18 +4428,17 @@ mod tests {
         drive_original_statement_actions(&slot);
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         let source = control.next_statement_action(None).unwrap().1;
-        source.dispose_poisoned_for_test(&service);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert!(source.detach_failed(&service));
         assert!(!slot.has_sources());
-        assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+        let _retained = std::mem::ManuallyDrop::new(source);
         drop(packet);
-        assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-        drop(source);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(workload.snapshot().root_responsibilities, 1);
         workload.close_admission();
         assert!(
-            workload.shutdown().is_ok(),
-            "explicit actual test disposition must drain the same WC"
+            workload.shutdown().is_err(),
+            "unproven work still owns the original root"
         );
     }
 
@@ -4360,18 +4605,17 @@ mod tests {
             assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
             assert_eq!(workload.snapshot().root_responsibilities, 1);
             assert!(Arc::ptr_eq(&packet, &slot.failure().unwrap()));
-            source.dispose_poisoned_for_test(&service);
-            assert_eq!(tail_drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
             assert!(!slot.has_sources());
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+            let _retained = std::mem::ManuallyDrop::new(source);
             drop(packet);
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-            drop(source);
+            assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
+            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+            assert_eq!(workload.snapshot().root_responsibilities, 1);
             workload.close_admission();
             assert!(
-                workload.shutdown().is_ok(),
-                "explicit same-owner disposition drains WC"
+                workload.shutdown().is_err(),
+                "unproven work still owns the original root"
             );
         }
     }

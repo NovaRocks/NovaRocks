@@ -46,6 +46,8 @@ pub(crate) struct Page {
 }
 #[derive(Default)]
 pub(crate) struct Production {
+    pub(crate) closed: bool,
+    pub(crate) delivering: bool,
     pub(crate) pipeline: Option<PagePipeline>,
     pub(crate) columns: Option<Bytes>,
     pub(crate) outcome: Option<Outcome>,
@@ -74,6 +76,7 @@ impl Production {
             return None;
         }
         let mut outcome = self.outcome.take().expect("original terminal outcome");
+        self.closed = true;
         if let Some(pipeline) = self.pipeline.take() {
             outcome.replay_usage = Some(pipeline.window.replay_usage());
         }
@@ -142,6 +145,7 @@ pub(crate) struct QueryEntry {
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
     pub(crate) touched: Mutex<Instant>,
+    pub(crate) long_polls: std::sync::atomic::AtomicUsize,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
@@ -182,6 +186,10 @@ impl QueryEntry {
         &self,
         effect: Option<novarocks_query::api::StatementExternalEffectDisposition>,
     ) {
+        let production = self.production.lock().expect("query pipeline");
+        if production.closed {
+            return;
+        }
         let mut retained = self
             .external_effect
             .lock()

@@ -442,6 +442,9 @@ impl GovernedStatementAction for DeleteChoice {
                 }
             }
         }
+        if let Some(Err(error)) = &self.answer {
+            owner.query_cancellation().fail(error);
+        }
         let mut exit = None;
         if !self.bootstrap_ready {
             match self.io.withdraw_unstarted_in() {

@@ -221,10 +221,6 @@ pub fn governed_cancellation_failure_input(
     )
 }
 
-pub fn cancellation_requires_statement_fence(reason: &QueryCancellationReason) -> bool {
-    matches!(reason, QueryCancellationReason::ExplicitKill { .. })
-}
-
 fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
@@ -668,18 +664,5 @@ mod tests {
             protocol.message(),
             "query protocol ownership failed while handling execution error: application start failed",
         );
-    }
-
-    #[test]
-    fn only_kill_query_fences_the_successor_statement() {
-        assert!(cancellation_requires_statement_fence(
-            &QueryCancellationReason::ExplicitKill {
-                requester_session: crate::session_control::ClientSessionKey::new(8)
-                    .expect("nonzero fixture requester")
-            }
-        ));
-        assert!(!cancellation_requires_statement_fence(
-            &QueryCancellationReason::ClientDisconnected
-        ));
     }
 }

@@ -143,6 +143,14 @@ impl QueryCancellationView {
         view
     }
 
+    /// The business author has selected a final failure. Report it before
+    /// any close or residual poll, without waiting for the HTTP observer.
+    pub fn fail(&self, error: &crate::session_error::QueryServiceError) {
+        if let Some(decision) = &self.decision {
+            decision.fail(error.clone());
+        }
+    }
+
     pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
         self.decision.as_ref()
     }

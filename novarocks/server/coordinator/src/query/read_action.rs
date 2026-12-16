@@ -589,7 +589,12 @@ impl ReadStatementAction {
                 self.preparation_started = true;
                 match future.as_mut().poll(cx) {
                     Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Ok(value)) => self.prepared = Some(value),
+                    Poll::Ready(Ok(value)) => {
+                        if let Err(error) = &value {
+                            owner.query_cancellation().fail(error);
+                        }
+                        self.prepared = Some(value);
+                    }
                     Poll::Ready(Err(health)) => {
                         self.preparation_health = Some(health);
                         return Poll::Pending;
@@ -696,6 +701,9 @@ impl ReadStatementAction {
                 }
                 Err(e) => self.error = Some(governed_query_execution_error(e)),
             }
+        }
+        if let Some(error) = self.error.as_ref() {
+            owner.query_cancellation().fail(error);
         }
         if self.error.is_some() {
             // A preparation F which has ever been polled is not timeout-exit.

@@ -553,7 +553,12 @@ impl ExplainStatementAction {
             self.preparation_started = true;
             match future.as_mut().poll(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(value)) => self.prepared = Some(value),
+                Poll::Ready(Ok(value)) => {
+                    if let Err(error) = &value {
+                        owner.query_cancellation().fail(error);
+                    }
+                    self.prepared = Some(value);
+                }
                 Poll::Ready(Err(health)) => {
                     self.preparation_health = Some(health);
                     return Poll::Pending;
@@ -744,6 +749,9 @@ impl ExplainStatementAction {
                     }
                 }
             }
+        }
+        if let Some(error) = self.error.as_ref() {
+            owner.query_cancellation().fail(error);
         }
         if self.error.is_some() || self.local.is_some() {
             if let Some(tail) = self.tail.as_mut() {

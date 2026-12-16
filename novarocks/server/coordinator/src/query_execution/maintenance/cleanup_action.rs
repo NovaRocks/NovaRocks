@@ -336,6 +336,9 @@ impl State {
             drop(body);
             self.future = Some(Box::pin(run_product(self.body.clone())));
         }
+        if let Some(decision) = owner.decision() {
+            decision.waiting_for_publication(false);
+        }
         if self.poll_product(cx).is_pending() {
             // Physical I/O is progressed even after a business stop. Its
             // ordinary refusal is not an actual-exit/health verdict.
@@ -493,6 +496,9 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
@@ -595,6 +601,7 @@ async fn execute_cleanup(
     original: Arc<tokio::sync::Mutex<Body>>,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     let mut body = original.lock().await;
+    let cancellation = body.engine.execution.cancellation().clone();
     let Body {
         context,
         target,
@@ -645,16 +652,22 @@ async fn execute_cleanup(
 
     let output = std::future::poll_fn(|cx| source.poll_output(cx)).await;
     let (disposition, applied) = wake.publication_fact();
-    // Keep the Product guard through actual source exit. An ordinary business
-    // failure in the output is not proof that its physical future exited.
-    let exit = std::future::poll_fn(|cx| source.poll_closed(cx)).await;
     let output = output.map_err(|error| {
         super::iceberg::retention_format_error(
             source_terminal(error, disposition, applied),
             "remove_orphan_files",
             target,
         )
-    })?;
+    });
+    if let Err(error) = &output {
+        let cause = super::iceberg::invalid_procedure_error(error)
+            .unwrap_or_else(|| super::rewrite_job::computation_service_error(error.clone()));
+        cancellation.fail(&cause);
+    }
+    // Keep the Product guard through actual source exit. An ordinary business
+    // failure in the output is not proof that its physical future exited.
+    let exit = std::future::poll_fn(|cx| source.poll_closed(cx)).await;
+    let output = output?;
     exit.map_err(|error| source_terminal(error, disposition, applied))?;
     let metrics = output
         .metrics
