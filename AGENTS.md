@@ -878,7 +878,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `QueryExecutionId`: `novarocks/execution/types/src/query_identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
 
-- `QueryContext` / `MemoryTrackingContext`（[ADR-0338](docs/adr/ADR-0338-name-memory-contexts-by-lifetime.md)）
+- `QueryContext` / `MemoryTrackingContext`（[ADR-0339](docs/adr/ADR-0339-name-memory-contexts-by-lifetime.md)）
   `novarocks/resource/memory/src/query_pool/**` 按 Worker 和 QueryId 汇总用量。
   `InstalledParticipation` 持有本次尝试的首因槽与 RuntimeFilter 内存上下文。
   `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。

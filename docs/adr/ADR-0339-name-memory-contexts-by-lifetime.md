@@ -1,5 +1,5 @@
 ---
-id: ADR-0338
+id: ADR-0339
 title: "Name memory contexts by lifetime and responsibility"
 domain: [architecture-vocabulary, memory-governance]
 status: active

@@ -51,7 +51,7 @@ fn key(record: RecordRef) -> ConsumerKey {
     (record.index, record.generation)
 }
 
-// Design: ADR-0338 (docs/adr/ADR-0338-name-memory-contexts-by-lifetime.md)
+// Design: ADR-0339 (docs/adr/ADR-0339-name-memory-contexts-by-lifetime.md)
 /// Cloneable accounting context shared across execution turns.
 #[derive(Clone, Debug)]
 pub struct MemoryTrackingContext(Arc<ContextOwner>);

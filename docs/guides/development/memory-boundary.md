@@ -31,7 +31,7 @@ driver 通过 `run_with_boundaries` 借用 `MemoryContextGuard`，在步界读�
 见 [增长与嵌套绑定测试](../../../novarocks/resource/memory/tests/it/query_context.rs)、
 [异步绑定测试](../../../novarocks/resource/memory/tests/it/attribution_future_scope.rs)、
 [实例峰值测试](../../../novarocks/execution/kernel/src/runtime/task_measurements/instance_tests.rs)
-与 [ADR-0338](../../adr/ADR-0338-name-memory-contexts-by-lifetime.md)。
+与 [ADR-0339](../../adr/ADR-0339-name-memory-contexts-by-lifetime.md)。
 
 ## 稳定归属与残留
 
