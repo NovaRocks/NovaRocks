@@ -70,7 +70,6 @@ fn overload<S>(
             environment_dependencies: dependencies.into(),
         },
         implementation_id: implementation_id.clone(),
-        support_version: "temporal-profile-v1",
         result_type,
         static_row_error: None,
         refine_effects: None,

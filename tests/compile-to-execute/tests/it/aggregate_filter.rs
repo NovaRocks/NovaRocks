@@ -487,7 +487,7 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap();
-    let (installed, _) = entry.checked_installation().unwrap();
+    let installed = entry.checked_installation().unwrap().identity();
     assert_eq!(
         installed.aggregate_state_format.as_ref().unwrap(),
         &partial_state.state_format

@@ -51,7 +51,6 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
         signature: Signature::new(vec![ty.clone()], ty),
         effects: effects.clone(),
         implementation_id: implementation_id.clone(),
-        support_version: "string-reverse-profile-v1",
         result_type: None,
         static_row_error: None,
         refine_effects: None,

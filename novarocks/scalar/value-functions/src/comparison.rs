@@ -113,7 +113,6 @@ fn register_predicate(
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v1"
             ))?,
-            support_version: "binary-operator-profile-v1",
             result_type: Some(result_type),
             static_row_error: if equality { Some(equality_error) } else { None },
             refine_effects: None,

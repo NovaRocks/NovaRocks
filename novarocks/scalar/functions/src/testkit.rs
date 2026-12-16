@@ -117,8 +117,8 @@ fn install_pure_definitions(
         .unwrap()
 }
 
-/// A minimal identity author for catalogue and preparation tests. Only the
-/// checked support profile changes when preparation is disabled.
+/// A minimal identity author for catalogue and preparation tests. The two
+/// variants have the same metadata and differ in actual admission.
 pub fn identity_scalar(
     name: &'static str,
     visibility: crate::FunctionVisibility,
@@ -184,11 +184,6 @@ pub fn identity_scalar(
                     environment_dependencies: Box::new([]),
                 },
                 implementation_id: PureImplementationId::try_new("test/identity/v1").unwrap(),
-                support_version: if refuse_preparation {
-                    "identity-denied-v1"
-                } else {
-                    "identity-v1"
-                },
                 result_type: Some(|arguments, _, _| {
                     Ok(crate::authoring::ScalarResultType::Declared {
                         nullable: arguments[0].nullable(),
@@ -273,7 +268,6 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
                     environment_dependencies: Box::new([]),
                 },
                 implementation_id: PureImplementationId::try_new("test/text_identity/v1").unwrap(),
-                support_version: "text-identity-v1",
                 result_type: Some(|arguments, _, _| {
                     Ok(crate::authoring::ScalarResultType::Declared {
                         nullable: arguments[0].nullable(),

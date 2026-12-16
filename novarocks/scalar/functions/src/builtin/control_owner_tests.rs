@@ -204,7 +204,7 @@ fn actual_catalogue_attaches_exact_control_records_without_scalar_instances() {
             crate::binding_test_control(),
         )
         .unwrap();
-    let (installed, _) = in_group.checked_installation().unwrap();
+    let installed = in_group.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.abi,
         PureKernelAbi::ControlIntrinsicV1

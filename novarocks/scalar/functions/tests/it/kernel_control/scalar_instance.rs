@@ -140,7 +140,6 @@ fn prepare(
                     refine_effects: None,
                     dependencies: vec![],
                     may_raise_invocation_data: false,
-                    support_version: "fixture-v1",
                     implementation_id: PureImplementationId::try_new(
                         "fixture/scalar-instance/body-v1",
                     )

@@ -76,7 +76,6 @@ pub(super) fn contribute(
         signature: Signature::new(vec![input], TypeSpec::Date),
         effects: effects.clone(),
         implementation_id: implementation_id.clone(),
-        support_version: "date-shift-profile-v1",
         result_type: Some(result_type),
         static_row_error: None,
         refine_effects: None,

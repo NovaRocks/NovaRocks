@@ -63,14 +63,7 @@ pub(super) fn contribute(
         ("floor", Math::Floor),
         ("sign", Math::Sign),
     ] {
-        let profile = Profile::new(
-            name,
-            if op == Math::Abs {
-                "abs-profile-v1"
-            } else {
-                "numeric-unary-profile-v1"
-            },
-        )?;
+        let profile = Profile::new(name)?;
         macro_rules! integer {
             ($ty:ident,$arrow:ty) => {
                 profile.overload(
@@ -137,7 +130,7 @@ pub(super) fn contribute(
     }
     macro_rules! double {
         ($name:literal,$method:ident) => {{
-            let profile = Profile::new($name, "numeric-unary-profile-v1")?;
+            let profile = Profile::new($name)?;
             profile.register(
                 builder,
                 Public,
@@ -164,7 +157,7 @@ pub(super) fn contribute(
     double!("atan", atan);
     double!("radians", to_radians);
     double!("degrees", to_degrees);
-    let log = Profile::new("log", "numeric-elementary-profile-v1")?;
+    let log = Profile::new("log")?;
     log.register(
         builder,
         Public,
@@ -176,7 +169,7 @@ pub(super) fn contribute(
         )],
     )?;
     for (name, constant) in [("e", std::f64::consts::E), ("pi", std::f64::consts::PI)] {
-        let profile = Profile::new(name, "numeric-elementary-profile-v1")?;
+        let profile = Profile::new(name)?;
         profile.register(
             builder,
             Public,

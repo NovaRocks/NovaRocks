@@ -126,7 +126,6 @@ fn factory_catalogue(
             signature,
             effects,
             implementation_id: PureImplementationId::try_new("test/row-body/v1").unwrap(),
-            support_version: "test-v1",
             result_type,
             static_row_error: None,
             refine_effects: None,

@@ -219,12 +219,6 @@ pub(crate) trait ScalarRegistration:
     fn may_raise_invocation_data(&self, _overload: &crate::FunctionOverloadId) -> bool {
         false
     }
-    fn scalar_support_version(
-        &self,
-        _overload: &crate::FunctionOverloadId,
-    ) -> Option<&'static str> {
-        None
-    }
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

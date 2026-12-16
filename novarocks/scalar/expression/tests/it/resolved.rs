@@ -517,7 +517,6 @@ impl ScalarFixture {
             effects: declared,
             implementation_id: code(profile),
             may_raise_invocation_data: false,
-            support_version: "fixture-v1",
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
             refine_effects: None,

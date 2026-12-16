@@ -38,7 +38,6 @@ pub(super) fn register(
         ($variant:ident, $signature:literal, $body:expr) => {{
             MaintenanceScalar {
                 name: $variant.name(),
-                profile: "mv-trino-sketch-finish-v2",
                 implementation: "selected-v2",
                 signature: ValueRelation::Maintenance {
                     canonical: $signature,

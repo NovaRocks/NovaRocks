@@ -100,7 +100,8 @@ impl<'a> FunctionDependencies<'a> {
                     _ => invalid("function dependency has no installed implementation"),
                 })?;
             let installation = declaration
-                .installed_identity()
+                .checked_installation()
+                .map(crate::CheckedPureInstallation::identity)
                 .ok_or_else(|| invalid("function dependency requires a checked installation"))?;
             declaration
                 .admit_selected_lifecycle_observed(

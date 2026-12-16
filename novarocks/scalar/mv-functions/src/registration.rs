@@ -29,7 +29,6 @@ use novarocks_functions::{
 
 pub(super) struct MaintenanceScalar {
     pub name: &'static str,
-    pub profile: &'static str,
     pub implementation: &'static str,
     pub signature: ValueRelation,
     pub dependency: Option<FunctionDependency>,
@@ -58,7 +57,6 @@ impl MaintenanceScalar {
                         "builtin.scalar/{}/{}",
                         self.name, self.implementation
                     ))?,
-                    support_version: self.profile,
                     effects: FunctionEffectDeclaration {
                         value_stability: FunctionVolatility::Immutable,
                         own_row_error: FunctionIntrinsicRowError::MayRaise,

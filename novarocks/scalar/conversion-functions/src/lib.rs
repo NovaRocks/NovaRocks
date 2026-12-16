@@ -122,7 +122,6 @@ impl FunctionBundleContributor for ConversionFunctions {
                     implementation_id: PureImplementationId::try_new(
                         "builtin.scalar/__value_domain_conversion/selected-v2",
                     )?,
-                    support_version: "value-conversion-profile-v2",
                     result_type: None,
                     static_row_error: if decimal {
                         Some(largeint::decimal_error)

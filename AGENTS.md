@@ -396,7 +396,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   [ADR-0239](docs/adr/ADR-0239-expression-evaluation-and-host-admission.md)。
 
 - `novarocks/scalar/functions/src/authoring.rs`、`signature.rs` 和 `overload_selection.rs`
-  提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批工厂，
+  提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批算法。
+  `authoring/batch.rs` 从本次受检目录解析声明的函数依赖，向算法交付实际安装身份与绑定。
+  `pure_catalogue.rs` 核对 ScalarV1 的真实安装，只有其他 ABI 携带独立支持版本。
+  `collection-functions` 登记 ROW 与集合投影，`system-functions` 登记 sleep 与内部断言，
+  `mv-functions` 登记隐藏维护标量。
   `novarocks/scalar/builtin-functions/src/lib.rs` 按函数包顺序组合 builtin。
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
   [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。

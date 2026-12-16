@@ -46,7 +46,6 @@ pub(super) fn register(
             });
             MaintenanceScalar {
                 name: route.name(),
-                profile: "mv-numeric-finalize-v1",
                 implementation: "selected-v1",
                 signature: ValueRelation::Maintenance {
                     canonical: $relation,

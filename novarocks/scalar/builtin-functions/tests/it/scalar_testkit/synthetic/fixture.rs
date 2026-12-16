@@ -168,7 +168,6 @@ impl Fixture {
                             "fixture/scalar-testkit/body-v1",
                         )
                         .unwrap(),
-                        support_version: "fixture-v1",
                         effects: declaration,
                         result_type: None,
                         static_row_error: None,

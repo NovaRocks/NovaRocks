@@ -244,29 +244,19 @@ pub struct PureOverloadDeclaration<'a> {
     effects: &'a FunctionEffectDeclaration,
 }
 impl<'a> PureOverloadDeclaration<'a> {
-    pub(crate) fn installed_identity(&self) -> Option<&'a InstalledPureKernel> {
-        self.attachment
-            .checked_entry(self.implementation_index)
-            .map(|entry| &entry.identity)
-    }
-
     pub fn implementation(&self) -> &PureImplementationDeclaration {
-        self.checked_entry()
+        self.checked_installation()
             .map(|entry| &entry.identity.implementation)
             .unwrap_or(&self.attachment.implementations[self.implementation_index])
     }
-    fn checked_entry(&self) -> Option<&CheckedPureInstallation> {
-        self.attachment.checked_entry(self.implementation_index)
-    }
-
     fn adapter(&self) -> &dyn InstalledPureOwner {
-        self.checked_entry()
+        self.checked_installation()
             .map(|entry| entry.adapter.as_ref())
             .unwrap_or(self.attachment.owner.as_ref())
     }
 
     fn profile(&self) -> &dyn PureFunctionMetadataOwner {
-        if let Some(entry) = self.checked_entry() {
+        if let Some(entry) = self.checked_installation() {
             return entry
                 .adapter
                 .overload_profile(&entry.identity.implementation.overload)
@@ -275,9 +265,8 @@ impl<'a> PureOverloadDeclaration<'a> {
         self.attachment.metadata_owner.as_ref()
     }
 
-    pub fn checked_installation(&self) -> Option<(&InstalledPureKernel, &'static str)> {
-        self.checked_entry()
-            .map(|entry| (&entry.identity, entry.support_version))
+    pub fn checked_installation(&self) -> Option<&'a CheckedPureInstallation> {
+        self.attachment.checked_entry(self.implementation_index)
     }
 
     pub const fn effects(&self) -> &FunctionEffectDeclaration {
@@ -955,16 +944,24 @@ trait InstalledPureOwner: Send + Sync {
     }
 }
 
+/// The installation is present in both cases. Ordinary scalar support
+/// is determined by the installed declaration and its admission checks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstallationSupport {
+    RegisteredScalar,
+    Versioned(&'static str),
+}
+
 struct CheckedInstallationProfile {
     implementation: PureImplementationDeclaration,
-    support_version: &'static str,
+    support: InstallationSupport,
     state_format: Option<AggregateStateFormatIdentity>,
 }
 
 #[derive(Clone)]
 pub struct CheckedPureInstallation {
     identity: InstalledPureKernel,
-    support_version: &'static str,
+    support: InstallationSupport,
     adapter: Arc<dyn InstalledPureOwner>,
     profile: Arc<dyn PureFunctionMetadataOwner>,
     declaration: Arc<FunctionBindingDeclaration>,
@@ -976,8 +973,8 @@ impl CheckedPureInstallation {
         &self.identity
     }
 
-    pub fn support_version(&self) -> &'static str {
-        self.support_version
+    pub fn support(&self) -> InstallationSupport {
+        self.support
     }
 }
 
@@ -1139,7 +1136,7 @@ impl<O: PureFunctionMetadataOwner> RegisteredOwner<O> {
                 abi,
                 ..original.clone()
             },
-            support_version: route?.support_version(),
+            support: InstallationSupport::Versioned(route?.support_version()),
             state_format,
         })
     }
@@ -1542,10 +1539,7 @@ impl<O: PureFunctionMetadataOwner + ScalarRegistration> InstalledPureOwner for S
         self.0.owner.checked_effect_refinement()?;
         Some(CheckedInstallationProfile {
             implementation: implementation.clone(),
-            support_version: self
-                .0
-                .owner
-                .scalar_support_version(&implementation.overload)?,
+            support: InstallationSupport::RegisteredScalar,
             state_format: None,
         })
     }
@@ -2478,7 +2472,7 @@ fn attach_definition<O: PureFunctionMetadataOwner + 'static>(
                         implementation: profile.implementation,
                         aggregate_state_format: profile.state_format,
                     },
-                    support_version: profile.support_version,
+                    support: profile.support,
                     adapter: adapter.clone(),
                     profile: registered.owner.clone(),
                     declaration: registered.declaration.clone(),
@@ -2853,10 +2847,18 @@ impl EngineFunctionCatalogBuilder {
                         "checked implementation identity, ABI or state format differs from the declaration",
                     ));
                 }
-                crate::validate_stable_identity(
-                    "checked pure support rule",
-                    entry.support_version,
-                )?;
+                match (implementation.abi, entry.support) {
+                    (PureKernelAbi::ScalarV1, InstallationSupport::RegisteredScalar) => {}
+                    (PureKernelAbi::ScalarV1, _) | (_, InstallationSupport::RegisteredScalar) => {
+                        return Err(installation_mismatch(
+                            key,
+                            "support declaration differs from the installed ABI",
+                        ));
+                    }
+                    (_, InstallationSupport::Versioned(version)) => {
+                        crate::validate_stable_identity("checked pure support rule", version)?;
+                    }
+                }
                 if entry.declaration.as_ref() != binding.declaration.as_ref()
                     || validated
                         .first()
@@ -3423,7 +3425,9 @@ pub(crate) fn digest_pure_attachment(
     if attachment.checked_seal {
         hasher.update(b"checked-pure-execution-v1\0");
         for entry in attachment.checked_entries.iter() {
-            digest_text(hasher, entry.support_version);
+            if let InstallationSupport::Versioned(version) = entry.support {
+                digest_text(hasher, version);
+            }
             if let Some(format) = &entry.identity.aggregate_state_format {
                 hasher.update([1]);
                 digest_text(hasher, format.as_str());

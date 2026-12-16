@@ -160,7 +160,6 @@ fn overload(signature: Signature, implementation: ScalarImplementation) -> Scala
         effects: effects(),
         implementation,
         implementation_id: PureImplementationId::try_new(implementation_id).unwrap(),
-        support_version: "test-v1",
         result_type: None,
         static_row_error: None,
         refine_effects: None,
@@ -407,8 +406,12 @@ fn assert_prepared_capabilities(
             &Control,
         )
         .unwrap();
-    let (installed, support) = overload.checked_installation().unwrap();
-    assert_eq!(support, "test-v1");
+    let installation = overload.checked_installation().unwrap();
+    assert_eq!(
+        installation.support(),
+        novarocks_functions::InstallationSupport::RegisteredScalar
+    );
+    let installed = installation.identity();
     let declared = overload
         .static_scalar_effects_observed(&bound.function_id, &bound.selected, &Control)
         .unwrap();
@@ -1628,7 +1631,6 @@ fn exact_metadata_with(
                 effects,
                 implementation: implementation(),
                 implementation_id: PureImplementationId::try_new("test/exact-batch/v1").unwrap(),
-                support_version: "test-v1",
                 result_type: None,
                 static_row_error: None,
                 refine_effects: None,
@@ -2884,7 +2886,6 @@ fn row_field_signature_uses_the_original_constant_at_every_binding() {
                     signature: ValueRelation::RowField,
                     implementation: batch(),
                     implementation_id: PureImplementationId::try_new("test/field/v1").unwrap(),
-                    support_version: "test-v1",
                     effects: effects(),
                     result_type: None,
                     static_row_error: None,

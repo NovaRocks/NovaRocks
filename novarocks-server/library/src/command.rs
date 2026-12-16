@@ -743,15 +743,18 @@ mod tests {
                     &novarocks_sql::compiler::SqlCompileControl::unbounded(),
                 )
                 .expect("actual process installs the original Theta pure attachment");
-            let (record, version) = installed
+            let theta = installed
                 .checked_installation()
                 .expect("Theta has a registered checked preparation");
+            let record = theta.identity();
             assert_eq!(record.function, *declaration.function_id());
             assert_eq!(
                 record.aggregate_state_format.as_ref().unwrap().as_str(),
                 novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
             );
-            assert!(!version.is_empty());
+            assert!(
+                matches!(theta.support(), novarocks_functions::InstallationSupport::Versioned(version) if !version.is_empty())
+            );
             assert_eq!(installed.implementation().overload, overload.identity);
             assert_eq!(
                 installed.implementation().abi,
@@ -764,12 +767,12 @@ mod tests {
             assert!(installed.effects().environment_dependencies.is_empty());
         }
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        for (name, count, support) in [
-            ("atan2", 1, "numeric-binary-profile-v1"),
-            ("pow", 1, "numeric-binary-profile-v1"),
-            ("power", 1, "numeric-binary-profile-v1"),
-            ("reverse", 3, "string-reverse-profile-v1"),
-            ("last_day_of_month", 3, "date-shift-profile-v1"),
+        for (name, count) in [
+            ("atan2", 1),
+            ("pow", 1),
+            ("power", 1),
+            ("reverse", 3),
+            ("last_day_of_month", 3),
         ] {
             let scalar = catalog.definition(name, FunctionKind::Scalar).unwrap();
             let declaration = scalar.binding_declaration().unwrap();
@@ -784,8 +787,12 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let (kernel, version) = installed.checked_installation().unwrap();
-                assert_eq!(version, support);
+                let installation = installed.checked_installation().unwrap();
+                assert_eq!(
+                    installation.support(),
+                    novarocks_functions::InstallationSupport::RegisteredScalar
+                );
+                let kernel = installation.identity();
                 assert_eq!(kernel.implementation.overload, overload.identity);
                 assert_eq!(
                     kernel.implementation.abi,

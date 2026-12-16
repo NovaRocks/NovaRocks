@@ -53,7 +53,6 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
             environment_dependencies: Box::new([]),
         },
         implementation_id: id.clone(),
-        support_version: "string-split-profile-v1",
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
         static_row_error: None,
         refine_effects: None,

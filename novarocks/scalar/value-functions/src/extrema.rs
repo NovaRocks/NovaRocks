@@ -56,7 +56,6 @@ pub(super) fn contribute(
                 implementation_id: PureImplementationId::try_new(format!(
                     "builtin.scalar/{name}/selected-v2"
                 ))?,
-                support_version: "scalar-extrema-profile-v1",
                 result_type: Some(|arguments, _, work| {
                     for argument in arguments {
                         work.step()?;

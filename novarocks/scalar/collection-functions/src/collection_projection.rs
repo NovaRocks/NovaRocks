@@ -44,7 +44,7 @@ use crate::Profile;
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let lengths = Profile::new("cardinality", "collection-cardinality-profile-v1")?;
+    let lengths = Profile::new("cardinality")?;
     let length =
         |argument| Signature::new(vec![argument], TypeSpec::Int64).with_collection_length_input();
     let array = length(TypeSpec::List(Box::new(TypeSpec::Any("T"))));
@@ -61,10 +61,9 @@ pub(super) fn register(
         ],
     )?;
 
-    for (name, version, visibility, signature, null_behavior, implementation) in [
+    for (name, visibility, signature, null_behavior, implementation) in [
         (
             "map_entries",
-            "map-entries-profile-v1",
             Public,
             ValueRelation::MapEntries,
             FunctionNullBehavior::Strict,
@@ -72,7 +71,6 @@ pub(super) fn register(
         ),
         (
             "row",
-            "row-profile-v1",
             Hidden,
             ValueRelation::Row,
             FunctionNullBehavior::CalledOnNull,
@@ -80,7 +78,6 @@ pub(super) fn register(
         ),
         (
             "__row_field",
-            "row-profile-v1",
             Hidden,
             ValueRelation::RowField,
             FunctionNullBehavior::CalledOnNull,
@@ -98,7 +95,7 @@ pub(super) fn register(
             }),
         ),
     ] {
-        let profile = Profile::new(name, version)?;
+        let profile = Profile::new(name)?;
         builder.register_partial_scalar(
             "collection-functions",
             ScalarPartialDefinition {
@@ -111,7 +108,6 @@ pub(super) fn register(
                     signature,
                     implementation,
                     implementation_id: profile.implementation_id,
-                    support_version: profile.support_version,
                     effects: FunctionEffectDeclaration {
                         value_stability: FunctionVolatility::Immutable,
                         own_row_error: NoRowError,

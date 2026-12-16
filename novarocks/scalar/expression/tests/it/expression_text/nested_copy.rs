@@ -98,7 +98,6 @@ static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: PureImplementationId::try_new("test/copy-array-items/v1").unwrap(),
-            support_version: "test-v1",
             result_type: None,
             static_row_error: None,
             refine_effects: None,

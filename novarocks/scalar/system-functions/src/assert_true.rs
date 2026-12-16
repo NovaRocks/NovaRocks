@@ -60,7 +60,6 @@ pub(super) fn register(
             environment_dependencies: Box::new([]),
         },
         implementation_id: implementation_id.clone(),
-        support_version: "scalar-rows-profile-v1",
         dependencies: Vec::new(),
         may_raise_invocation_data: false,
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),

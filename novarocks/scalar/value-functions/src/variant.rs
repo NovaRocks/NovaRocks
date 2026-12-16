@@ -49,7 +49,6 @@ pub(super) fn contribute(
             implementation_id: PureImplementationId::try_new(
                 "builtin.scalar/variant_is_null/selected-v1",
             )?,
-            support_version: "scalar-rows-profile-v1",
             result_type: Some(|arguments, _, _| {
                 Ok(ScalarResultType::Declared {
                     nullable: arguments[0].nullable(),
@@ -72,7 +71,6 @@ pub(super) fn contribute(
             FunctionIntrinsicRowError::MayRaise,
         ),
         implementation_id: implementation.clone(),
-        support_version: "scalar-rows-profile-v1",
         result_type: Some(result_type),
         static_row_error: None,
         refine_effects: None,

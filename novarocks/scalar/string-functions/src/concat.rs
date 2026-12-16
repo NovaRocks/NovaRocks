@@ -36,7 +36,7 @@ use novarocks_functions::{
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let concat = Profile::new("concat", "string-concat-profile-v1")?;
+    let concat = Profile::new("concat")?;
     let mut text = concat.row(
         vec![TypeSpec::Utf8; 3],
         TypeSpec::Utf8,
@@ -61,7 +61,7 @@ pub(super) fn register(
         CharConcat,
     );
     concat.install(builder, Public, vec![text, binary, char_pair])?;
-    let ws = Profile::new("concat_ws", "string-concat-ws-profile-v1")?;
+    let ws = Profile::new("concat_ws")?;
     let mut separated = ws.row(vec![TypeSpec::Utf8; 3], TypeSpec::Utf8, MayRaise, Separated);
     separated.signature.variadic = true;
     separated.effects.null_behavior = FunctionNullBehavior::StrictPositions(Box::new([0]));

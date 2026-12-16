@@ -1156,13 +1156,6 @@ impl ScalarRegistration for AuthoredScalar {
             .any(|o| &o.identity == key && o.definition.may_raise_invocation_data)
     }
 
-    fn scalar_support_version(&self, overload: &FunctionOverloadId) -> Option<&'static str> {
-        self.overloads
-            .iter()
-            .find(|entry| &entry.identity == overload)
-            .map(|entry| entry.definition.support_version)
-    }
-
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

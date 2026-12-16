@@ -62,7 +62,6 @@ pub(super) fn register(
                 implementation_id: PureImplementationId::try_new(
                     "builtin.scalar/sleep/selected-v1",
                 )?,
-                support_version: "sleep-profile-v1",
                 dependencies: Vec::new(),
                 may_raise_invocation_data: false,
                 result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),

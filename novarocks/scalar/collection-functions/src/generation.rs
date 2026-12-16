@@ -38,12 +38,11 @@ use novarocks_functions::{
 // Trino scalar limits (ADR-0266), independent of the sequence table function.
 const MAX_REPEAT: i64 = 100_000;
 const MAX_SEQUENCE: i128 = 10_000;
-const SUPPORT: &str = "array-generation-profile-v1";
 
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let sequence = Profile::new("sequence", SUPPORT)?;
+    let sequence = Profile::new("sequence")?;
     let day = Some(TypeSpec::Interval(IntervalPattern::DayTimeStep, "q"));
     let month = Some(TypeSpec::Interval(IntervalPattern::YearMonthStep, "q"));
     let stamp = TypeSpec::Timestamp("p");
@@ -71,7 +70,7 @@ pub(super) fn register(
     }
     sequence.install(builder, Public, ranges)?;
 
-    let repeat = Profile::new("repeat", SUPPORT)?;
+    let repeat = Profile::new("repeat")?;
     let item = TypeSpec::Any("T");
     let mut row = repeat.row(
         Signature::new(

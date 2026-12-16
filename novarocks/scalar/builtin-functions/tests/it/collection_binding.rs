@@ -511,7 +511,7 @@ fn sealed_map_key_profile_retains_the_original_comparable_domain() {
             control,
         )
         .unwrap();
-    let (installed, _) = entry.checked_installation().unwrap();
+    let installed = entry.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.abi,
         novarocks_functions::PureKernelAbi::ScalarV1

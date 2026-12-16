@@ -37,7 +37,6 @@ pub(super) fn register(
             let ordinary = $variant.ordinary();
             MaintenanceScalar {
                 name: $variant.name(),
-                profile: "mv-integral-extremum-apply-v1",
                 implementation: "selected-v1",
                 signature: ValueRelation::Maintenance {
                     canonical: $pattern,

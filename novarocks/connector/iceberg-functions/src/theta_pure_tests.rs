@@ -1305,7 +1305,7 @@ fn theta_pure_attachment_keeps_original_family_resolver_and_rejects_metadata_dri
                 &CompileControl::default(),
             )
             .unwrap();
-        let (record, _) = installed.checked_installation().unwrap();
+        let record = installed.checked_installation().unwrap().identity();
         assert_eq!(record.implementation.abi, PureKernelAbi::AggregateV1);
         assert_eq!(
             record.implementation.implementation.as_str(),

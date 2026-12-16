@@ -46,16 +46,17 @@ fn natural_sort_and_comparator_have_separate_installed_abis() {
         .filter(|row| row.name == "array_sort")
         .collect();
     assert_eq!(overloads.len(), 2);
-    for (signature, abi, version) in [
+    use novarocks_functions::InstallationSupport;
+    for (signature, abi, support) in [
         (
             "array(T)",
             PureKernelAbi::ScalarV1,
-            "array-order-profile-v1",
+            InstallationSupport::RegisteredScalar,
         ),
         (
             "array(T), function(T,T,integer)",
             PureKernelAbi::HigherOrderV1,
-            "array-sort-comparator-profile-v1",
+            InstallationSupport::Versioned("array-sort-comparator-profile-v1"),
         ),
     ] {
         let row = overloads
@@ -66,9 +67,10 @@ fn natural_sort_and_comparator_have_separate_installed_abis() {
         let installed = catalogue()
             .installed_overload_observed(row.function_id, row.kind, row.overload_id, &control)
             .unwrap();
-        let (identity, support) = installed.checked_installation().unwrap();
+        let entry = installed.checked_installation().unwrap();
+        let identity = entry.identity();
         assert_eq!(identity.implementation.abi, abi);
-        assert_eq!(support, version);
+        assert_eq!(entry.support(), support);
     }
     let source = FunctionValueType::new(
         DataType::List(Arc::new(Field::new_list_field(DataType::Int32, true))),

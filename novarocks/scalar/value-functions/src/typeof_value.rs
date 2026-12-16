@@ -47,7 +47,6 @@ pub(super) fn contribute(
                 FunctionIntrinsicRowError::NoRowError,
             ),
             implementation_id: PureImplementationId::try_new("builtin.scalar/typeof/selected-v1")?,
-            support_version: "scalar-rows-profile-v1",
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
             static_row_error: None,
             refine_effects: None,
