@@ -822,6 +822,47 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 }
 
 #[tokio::test]
+async fn root_first_producer_turn_reports_the_original_limit_before_end() {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let execution = task().query_execution_id();
+    let id = execution.query_id();
+    let manager = LocalMemoryManager::for_worker(32 << 20, 0, 8 << 20).unwrap();
+    let scope = manager
+        .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+        .unwrap()
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
+    let turns = Arc::new(AtomicUsize::new(0));
+    let observed = turns.clone();
+    *fixture.session.shared.before_pool_turn.lock().unwrap() = Some(Arc::new(move || {
+        if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+            let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(8 << 20, 8).unwrap();
+            let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+            assert!(!block.is_null());
+            unsafe { allocator.dealloc(block, layout) };
+        }
+    }));
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    let RootProducerState::Failed(failure) = fixture.session.producer_state() else {
+        panic!("first producer turn must fail before End");
+    };
+    assert_eq!(
+        failure.fact().reason(),
+        novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    assert_eq!(turns.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.channel.snapshot().produced_through, 0);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
 async fn root_after_the_last_input_completes_or_reports_the_original_query_refusal() {
     use novarocks_execution_types::failure::ResourceScope;
 

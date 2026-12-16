@@ -21,11 +21,93 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 const UNASSIGNED_SHARD: u8 = u8::MAX;
+/// Installed only inside with_growth. The stack guard borrows the open
+/// scope and restores the previous operation even when allocation unwinds.
+#[derive(Clone, Copy)]
+struct ActiveGrowth {
+    query: *const crate::QueryContext,
+    remaining: u64,
+    consumed: u64,
+}
+
+impl ActiveGrowth {
+    fn settle(&mut self) {
+        if self.consumed != 0 {
+            // SAFETY: the binding cannot escape the synchronous scope borrow.
+            unsafe { &*self.query }.consume_growth(std::mem::take(&mut self.consumed));
+        }
+    }
+
+    fn charge(&mut self, bytes: i64) -> i64 {
+        if bytes <= 0 {
+            return bytes;
+        }
+        let covered = self.remaining.min(bytes as u64);
+        self.remaining -= covered;
+        self.consumed += covered;
+        if self.consumed >= crate::lane::SLOT_QUANTUM_BYTES || self.remaining == 0 {
+            self.settle();
+        }
+        bytes - covered as i64
+    }
+}
+
+fn swap_growth(next: Option<ActiveGrowth>) -> Option<ActiveGrowth> {
+    STATE.with(|cell| {
+        let mut state = cell.get();
+        let mut old = std::mem::replace(&mut state.growth, next);
+        if let Some(active) = &mut old {
+            active.settle();
+        }
+        cell.set(state);
+        old
+    })
+}
+
+pub(crate) fn with_growth<T>(
+    scope: &crate::MemoryScope,
+    remaining: &mut u64,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore<'a> {
+        previous: Option<ActiveGrowth>,
+        remaining: &'a mut u64,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            *self.remaining = swap_growth(self.previous).unwrap().remaining;
+        }
+    }
+    let previous = swap_growth(Some(ActiveGrowth {
+        query: std::ptr::from_ref(scope.query()),
+        remaining: std::mem::take(remaining),
+        consumed: 0,
+    }));
+    let _restore = Restore {
+        previous,
+        remaining,
+    };
+    run()
+}
+
+pub(crate) fn record_growth(task: RecordRef, delta: i64) {
+    STATE.with(|cell| {
+        let mut state = cell.get();
+        if state.task == task {
+            state.memory_growth += i128::from(delta);
+            cell.set(state);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 struct ThreadState {
     ambient: RecordRef,
     explicit: RecordRef,
     memory: RecordRef,
+    task: RecordRef,
+    query: *const (),
+    growth: Option<ActiveGrowth>,
     memory_growth: i128,
     slot: SlotCore,
     shard: u8,
@@ -37,6 +119,9 @@ impl ThreadState {
             ambient: RecordRef::NONE,
             explicit: RecordRef::NONE,
             memory: RecordRef::NONE,
+            task: RecordRef::NONE,
+            query: std::ptr::null(),
+            growth: None,
             memory_growth: 0,
             slot: SlotCore::new(),
             shard: UNASSIGNED_SHARD,
@@ -91,19 +176,17 @@ pub(crate) fn effective_owner() -> RecordRef {
 }
 /// Reports the exact origin retained in the tagged allocation footer.
 pub(crate) unsafe fn add_tagged(source: RecordRef, bytes: i64, count: i64) {
-    if bytes != 0
-        && let Some(record) = global_store().resolve_hook(source)
-        && let Some(funding) = unsafe { record.funded_origin() }
-    {
-        let small_delta = RESIZE_SMALL_DELTA
-            .try_with(|cell| {
-                let (origin, small_delta) = cell.get();
-                if source == origin { small_delta } else { 0 }
-            })
-            .unwrap_or(0);
-        funding.change_live(bytes + small_delta);
+    let small_delta = RESIZE_SMALL_DELTA
+        .try_with(|cell| {
+            let (origin, delta) = cell.get();
+            if source == origin { delta } else { 0 }
+        })
+        .unwrap_or(0);
+    let charge = bytes + small_delta;
+    unsafe {
+        adjust_funded_bytes(source, charge);
+        add_inner(source, bytes, 0, count, charge, false);
     }
-    unsafe { add(source, bytes, 0, count) };
 }
 
 /// Apply the small side of an explicit resize together with its sole tagged
@@ -161,49 +244,67 @@ pub(crate) fn set_thread_role(role: u8) -> bool {
 /// Caller holds a live owner, genuine allocation, or the slot pin; identity alone
 /// is insufficient. The production global store is the only supported store.
 pub(crate) unsafe fn add(reference: RecordRef, tagged: i64, small: i64, count: i64) {
-    unsafe { add_inner(reference, tagged, small, count, false) };
+    unsafe { add_inner(reference, tagged, small, count, tagged + small, false) };
 }
 pub(crate) unsafe fn add_transfer(reference: RecordRef, tagged: i64, small: i64, count: i64) {
-    unsafe { add_inner(reference, tagged, small, count, true) };
+    unsafe { add_inner(reference, tagged, small, count, 0, true) };
 }
-unsafe fn add_inner(reference: RecordRef, tagged: i64, small: i64, count: i64, transfer: bool) {
+unsafe fn add_inner(
+    reference: RecordRef,
+    tagged: i64,
+    small: i64,
+    count: i64,
+    charge: i64,
+    transfer: bool,
+) {
     access();
     if STATE
         .try_with(|cell| {
             let mut state = cell.get();
-            let buffered = state.buffered(reference);
-            if buffered && state.memory == reference && !transfer {
-                state.memory_growth += i128::from(tagged) + i128::from(small);
+            let mut net = charge;
+            if state.memory == reference
+                && let Some(growth) = &mut state.growth
+            {
+                net = growth.charge(charge);
             }
-            // SAFETY: caller's lifetime capability protects the new reference; the
-            // copied slot is used exactly once and immediately replaced in the Cell.
+            if net != 0
+                && state.task.is_record()
+                && (state.memory == reference
+                    || global_store()
+                        .resolve(reference)
+                        .and_then(|record| unsafe { record.task_root() })
+                        == Some(state.task))
+            {
+                state.memory_growth += i128::from(net);
+            }
+            let buffered = state.buffered(reference);
+            // SAFETY: the caller protects the source through this event.
             unsafe {
-                if transfer {
-                    state.slot.add_transfer(
-                        global_store(),
-                        reference,
-                        tagged,
-                        small,
-                        count,
-                        buffered,
-                    );
-                } else {
-                    state
-                        .slot
-                        .add(global_store(), reference, tagged, small, count, buffered);
-                }
-            };
+                state.slot.add_inner(
+                    global_store(),
+                    reference,
+                    tagged,
+                    small,
+                    count,
+                    buffered,
+                    net,
+                    transfer,
+                );
+            }
             cell.set(state);
         })
         .is_err()
     {
-        // SAFETY: same caller lifetime capability, no TLS slot involved.
         unsafe {
-            if transfer {
-                SlotCore::direct_transfer(global_store(), reference, tagged, small, count);
-            } else {
-                SlotCore::direct(global_store(), reference, tagged, small, count);
-            }
+            SlotCore::direct_inner(
+                global_store(),
+                reference,
+                tagged,
+                small,
+                count,
+                charge,
+                transfer,
+            )
         };
     }
 }
@@ -252,15 +353,30 @@ pub(crate) fn try_replace(
 pub(crate) struct RestoreMemory {
     ambient: RecordRef,
     memory: RecordRef,
+    task: RecordRef,
+    query: *const (),
+    growth: Option<ActiveGrowth>,
     memory_growth: i128,
 }
 
-pub(crate) fn install_memory(reference: RecordRef) -> Option<RestoreMemory> {
+pub(crate) fn install_memory(
+    reference: RecordRef,
+    task: RecordRef,
+    query: *const (),
+) -> Option<RestoreMemory> {
     access();
     STATE
         .try_with(|cell| {
             let mut state = cell.get();
+            if state.memory != reference
+                && let Some(growth) = &mut state.growth
+            {
+                growth.settle();
+            }
             let previous = RestoreMemory {
+                task: state.task,
+                query: state.query,
+                growth: state.growth,
                 ambient: state.ambient,
                 memory: state.memory,
                 memory_growth: state.memory_growth,
@@ -268,10 +384,15 @@ pub(crate) fn install_memory(reference: RecordRef) -> Option<RestoreMemory> {
             if state.memory != reference {
                 // The saved slot owns its pin, and both scope owners are alive.
                 unsafe { state.slot.flush(global_store()) };
+                state.growth = None;
+            }
+            if state.task != task {
+                state.task = task;
                 state.memory_growth = 0;
             }
             state.ambient = reference;
             state.memory = reference;
+            state.query = query;
             cell.set(state);
             previous
         })
@@ -284,10 +405,15 @@ pub(crate) fn restore_memory(previous: &RestoreMemory) {
         let mut state = cell.get();
         if state.memory != previous.memory {
             unsafe { state.slot.flush(global_store()) };
+            state.growth = previous.growth;
+        }
+        if state.task != previous.task {
+            state.task = previous.task;
             state.memory_growth = previous.memory_growth;
         }
         state.ambient = previous.ambient;
         state.memory = previous.memory;
+        state.query = previous.query;
         cell.set(state);
     });
 }
@@ -299,7 +425,7 @@ pub(crate) fn without_memory<T>(run: impl FnOnce() -> T) -> T {
             restore_memory(&self.0);
         }
     }
-    let _restore = install_memory(RecordRef::NONE).map(Restore);
+    let _restore = install_memory(RecordRef::NONE, RecordRef::NONE, std::ptr::null()).map(Restore);
     run()
 }
 
@@ -317,14 +443,13 @@ pub(crate) fn memory_growth(reference: RecordRef) -> i128 {
         .unwrap_or(0)
 }
 
-pub(crate) fn memory_delta(reference: RecordRef) -> i64 {
+/// The active memory binding retains this Query generation. Only its slot
+/// may contain live query bytes, since foreign sources publish directly.
+pub(crate) fn memory_delta(query: &crate::QueryContext) -> i64 {
     STATE
         .try_with(|cell| {
             let state = cell.get();
-            if state.memory == reference
-                && state.buffered(reference)
-                && state.slot.bound() == reference
-            {
+            if state.query == query.identity() && state.slot.bound() == state.memory {
                 state.slot.signed_bytes()
             } else {
                 0

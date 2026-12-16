@@ -638,3 +638,372 @@ fn exact_thread_growth_is_read_only_and_restores_nested_task_bindings() {
     assert_eq!(other.accounted_bytes(), 0);
     assert_eq!(pool.accounted_bytes(), 0);
 }
+
+fn growth_task(capacity: u64, limit: u64) -> novarocks_memory::MemoryScope {
+    LocalMemoryManager::for_worker(capacity, 0, limit)
+        .unwrap()
+        .open_query(QUERY, None)
+        .unwrap()
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap()
+}
+
+fn check_balances(task: &novarocks_memory::MemoryScope, accounted: i64, outstanding: u64) {
+    let query = task.query();
+    assert_eq!(query.accounted_bytes(), accounted);
+    assert_eq!(query.pool().accounted_bytes(), accounted);
+    assert_eq!(query.pool().residual_bytes(), 0);
+    assert_eq!(query.outstanding_growth_bytes(), outstanding);
+    assert_eq!(query.pool().outstanding_growth_bytes(), outstanding);
+}
+
+fn charged_layout(bytes: u64) -> Layout {
+    Layout::from_size_align(bytes as usize - 8, 8).unwrap()
+}
+
+#[test]
+fn replacing_storage_accounts_both_blocks_and_only_the_uncovered_excess() {
+    let allocator = AttributingAllocator::new(System);
+    let unit = 1024;
+    for actual in [80, 112] {
+        let task = growth_task(256 * unit, 200 * unit);
+        let child = task.open_child("Aggregation").unwrap();
+        let old_layout = charged_layout(64 * unit);
+        let new_layout = charged_layout(actual * unit);
+        let old = child
+            .run(|| unsafe { allocator.alloc(old_layout) })
+            .unwrap();
+        assert!(!old.is_null());
+        check_balances(&task, 64 * 1024, 0);
+        task.run_with_boundaries(|turn| {
+            let mut operation = child.growth();
+            operation.set_bytes(96 * unit).unwrap();
+            operation.set_bytes(96 * unit).unwrap();
+            check_balances(&task, 160 * 1024, 96 * unit);
+            let new = operation
+                .run(|| unsafe { allocator.alloc(new_layout) })
+                .unwrap();
+            assert!(!new.is_null());
+            let (peak, remaining) = if actual == 80 { (160, 16) } else { (176, 0) };
+            check_balances(&task, peak * 1024, remaining * unit);
+            assert_eq!(operation.remaining_bytes(), remaining * unit);
+            drop(operation);
+            check_balances(&task, (64 + actual as i64) * 1024, 0);
+            unsafe { allocator.dealloc(old, old_layout) };
+            assert_eq!(child.peak_bytes(), peak as u64 * unit);
+            assert_eq!(turn.take_step_growth(), (i128::from(actual) - 64) * 1024);
+            check_balances(&task, actual as i64 * 1024, 0);
+            unsafe { allocator.dealloc(new, new_layout) };
+            assert_eq!(turn.take_step_growth(), -i128::from(actual) * 1024);
+        })
+        .unwrap();
+        check_balances(&task, 0, 0);
+    }
+}
+
+#[test]
+fn growth_resumes_on_another_thread_and_publishes_consumption_before_exit() {
+    let task = growth_task(4 * MIB, 3 * MIB);
+    let layout = charged_layout(MIB / 2);
+    let allocator = AttributingAllocator::new(System);
+    for split in [false, true] {
+        let mut op = task.growth();
+        task.run_with_boundaries(|turn| {
+            op.set_bytes(2 * MIB).unwrap();
+            assert_eq!(turn.take_step_growth(), 2 * i128::from(MIB));
+        })
+        .unwrap();
+        let (first, second) = std::thread::scope(|threads| {
+            let task = &task;
+            let allocator = &allocator;
+            threads
+                .spawn(move || {
+                    task.run_with_boundaries(|turn| {
+                        let allocate = || {
+                            let ptr = unsafe { allocator.alloc(layout) };
+                            assert!(!ptr.is_null());
+                            Transfer(ptr)
+                        };
+                        let blocks = if split {
+                            let first = op.run(allocate).unwrap();
+                            assert_eq!(op.remaining_bytes(), 3 * MIB / 2);
+                            check_balances(task, 2 * MIB as i64, 3 * MIB / 2);
+                            (first, op.run(allocate).unwrap())
+                        } else {
+                            op.run(|| {
+                                let first = allocate();
+                                check_balances(task, 2 * MIB as i64, 2 * MIB);
+                                let second = allocate();
+                                check_balances(task, 2 * MIB as i64, MIB);
+                                (first, second)
+                            })
+                            .unwrap()
+                        };
+                        assert_eq!(turn.take_step_growth(), 0);
+                        assert_eq!(op.remaining_bytes(), MIB);
+                        drop(op);
+                        assert_eq!(turn.take_step_growth(), -i128::from(MIB));
+                        blocks
+                    })
+                    .unwrap()
+                })
+                .join()
+                .unwrap()
+        });
+        check_balances(&task, MIB as i64, 0);
+        first.release(&allocator, layout);
+        second.release(&allocator, layout);
+        check_balances(&task, 0, 0);
+    }
+}
+
+#[test]
+fn nested_growth_settles_even_with_zero_net_charge_and_unwind() {
+    let task = growth_task(4 * MIB, 3 * MIB);
+    let allocator = AttributingAllocator::new(System);
+    let half = charged_layout(MIB / 2);
+    let large = charged_layout(3 * MIB / 2);
+    let mut outer = task.growth();
+    outer.set_bytes(2 * MIB).unwrap();
+    let (first, second) = outer
+        .run(|| {
+            let first = unsafe { allocator.alloc(large) };
+            assert!(!first.is_null());
+            check_balances(&task, 2 * MIB as i64, MIB / 2);
+            let second = unsafe { allocator.alloc(half) };
+            assert!(!second.is_null());
+            check_balances(&task, 2 * MIB as i64, 0);
+            (first, second)
+        })
+        .unwrap();
+    unsafe {
+        allocator.dealloc(first, large);
+        allocator.dealloc(second, half);
+    }
+    check_balances(&task, 0, 0);
+    outer.set_bytes(MIB).unwrap();
+    outer
+        .run(|| {
+            let first = unsafe { allocator.alloc(half) };
+            assert!(!first.is_null());
+            unsafe { allocator.dealloc(first, half) };
+            let mut inner = task.growth();
+            inner.set_bytes(2 * 520).unwrap();
+            let small = charged_layout(520);
+            let inner_task = &task;
+            let allocator_ref = &allocator;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                inner
+                    .run(|| {
+                        assert_eq!(
+                            inner_task.query().outstanding_growth_bytes(),
+                            MIB / 2 + 1040
+                        );
+                        let p = unsafe { allocator_ref.alloc(small) };
+                        assert!(!p.is_null());
+                        unsafe { allocator_ref.dealloc(p, small) };
+                        panic!("unwind after partial growth");
+                    })
+                    .unwrap()
+            }));
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"unwind after partial growth")
+            );
+            let last = unsafe { allocator.alloc(half) };
+            assert!(!last.is_null());
+            assert_eq!(task.query().outstanding_growth_bytes(), 0);
+            unsafe { allocator.dealloc(last, half) };
+        })
+        .unwrap();
+    assert_eq!(outer.remaining_bytes(), 0);
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn growth_checks_the_full_target_even_after_a_remote_free() {
+    use novarocks_memory::GrowthError;
+    let task = growth_task(4096, 1024);
+    let allocator = AttributingAllocator::new(System);
+    let layout = charged_layout(520);
+    task.run(|| {
+        let block = Transfer(unsafe { allocator.alloc(layout) });
+        assert!(!block.0.is_null());
+        std::thread::scope(|threads| {
+            threads
+                .spawn(|| block.release(&allocator, layout))
+                .join()
+                .unwrap();
+            threads
+                .spawn(|| {
+                    let mut op = task.growth();
+                    for (prior, before) in [(0, -520), (256, -264)] {
+                        op.set_bytes(prior).unwrap();
+                        let peak = task.peak_bytes();
+                        assert_eq!(
+                            op.set_bytes(1152),
+                            Err(GrowthError::QueryLimit {
+                                requested: 1152,
+                                required_growth: 1152 - prior,
+                                allocated: before,
+                                limit: 1024,
+                            })
+                        );
+                        assert!(!op.try_set_bytes(1152).unwrap());
+                        assert_eq!(op.remaining_bytes(), prior);
+                        check_balances(&task, before, prior);
+                        assert_eq!(task.peak_bytes(), peak);
+                        task.check_limit().unwrap();
+                    }
+                    assert!(op.try_set_bytes(1024).unwrap());
+                    check_balances(&task, 504, 1024);
+                })
+                .join()
+                .unwrap();
+        });
+    })
+    .unwrap();
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn growth_delivers_the_real_limit_before_optional_or_required_refusal() {
+    use novarocks_memory::{ExceededMemoryLimit, GrowthError};
+    let task = growth_task(256 * 1024, 100 * 1024);
+    let allocator = AttributingAllocator::new(System);
+    let first = charged_layout(90 * 1024);
+    let next = charged_layout(20 * 1024);
+    let old = task.run(|| unsafe { allocator.alloc(first) }).unwrap();
+    assert!(!old.is_null());
+    let failure = ExceededMemoryLimit {
+        allocated_bytes: 90 * 1024,
+        delta_bytes: 20 * 1024,
+        limit_bytes: 100 * 1024,
+    };
+    let mut growth = task.growth();
+    assert!(!growth.try_set_bytes(11 * 1024).unwrap());
+    check_balances(&task, 90 * 1024, 0);
+    task.run(|| {
+        let p = unsafe { allocator.alloc(next) };
+        assert!(!p.is_null());
+        assert_eq!(
+            growth.try_set_bytes(8 * 1024),
+            Err(GrowthError::Exceeded(failure))
+        );
+        unsafe { allocator.dealloc(p, next) };
+    })
+    .unwrap();
+    unsafe { allocator.dealloc(old, first) };
+    assert_eq!(
+        growth.set_bytes(8 * 1024),
+        Err(GrowthError::Exceeded(failure))
+    );
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn explicit_cross_band_resize_charges_the_difference_only() {
+    let task = growth_task(1024, 520);
+    let owner = task.explicit_owner();
+    let allocator = AttributingAllocator::new(System);
+    let small = Layout::from_size_align(511, 8).unwrap();
+    let large = Layout::from_size_align(512, 8).unwrap();
+    let block = owner
+        .allocate_with(small, || {
+            std::ptr::NonNull::new(unsafe { allocator.alloc(small) }).ok_or(())
+        })
+        .unwrap();
+    check_balances(&task, 511, 0);
+    let mut growth = task.growth();
+    growth.set_bytes(9).unwrap();
+    let resize = |block: std::ptr::NonNull<u8>, old, new: Layout| unsafe {
+        owner
+            .resize_with(old, new, || {
+                std::ptr::NonNull::new(allocator.realloc(block.as_ptr(), old, new.size())).ok_or(())
+            })
+            .unwrap()
+    };
+    let block = growth.run(|| resize(block, small, large)).unwrap();
+    check_balances(&task, 520, 0);
+    task.check_limit().unwrap();
+    let block = resize(block, large, small);
+    check_balances(&task, 511, 0);
+    unsafe { owner.deallocate_with(small, || allocator.dealloc(block.as_ptr(), small)) };
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn required_growth_ignores_pool_pressure_while_optional_growth_preserves_its_balance() {
+    let manager = LocalMemoryManager::for_worker(4096, 0, 4096).unwrap();
+    let open = |id| {
+        manager
+            .open_query(id, None)
+            .unwrap()
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let task = open(QUERY);
+    let other = open(ExternalRef::new(1, 2));
+    let allocator = AttributingAllocator::new(System);
+    let layout = charged_layout(4096);
+    let held = other.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!held.is_null());
+    let mut a = task.growth();
+    let mut b = task.open_child("Aggregation").unwrap().growth();
+    a.set_bytes(400).unwrap();
+    b.set_bytes(600).unwrap();
+    assert!(!b.try_set_bytes(700).unwrap());
+    assert_eq!(task.query().outstanding_growth_bytes(), 1000);
+    assert_eq!(task.query().pool().accounted_bytes(), 5096);
+    unsafe { allocator.dealloc(held, layout) };
+    let mut c = other.growth();
+    c.set_bytes(100).unwrap();
+    assert_eq!(other.query().outstanding_growth_bytes(), 100);
+    assert_eq!(task.query().pool().outstanding_growth_bytes(), 1100);
+    assert!(b.try_set_bytes(300).unwrap());
+    drop((a, b, c));
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn growth_flushes_pending_bytes_of_its_own_query_only() {
+    let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
+    let open = |id| {
+        manager
+            .open_query(id, None)
+            .unwrap()
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let task = open(QUERY);
+    let other = open(ExternalRef::new(2, 3));
+    let child = task.open_child("Aggregation").unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = charged_layout(520);
+    task.run(|| {
+        let block = unsafe { allocator.alloc(layout) };
+        assert!(!block.is_null());
+        let mut foreign = other.growth();
+        foreign.set_bytes(64).unwrap();
+        assert_eq!(task.accounted_bytes(), 0);
+        assert_eq!(binding::pending_bytes(), 520);
+        let mut operation = child.growth();
+        assert!(!operation.try_set_bytes(505).unwrap());
+        assert_eq!(task.accounted_bytes(), 520);
+        assert_eq!(binding::pending_bytes(), 0);
+        unsafe { allocator.dealloc(block, layout) };
+        operation.set_bytes(1024).unwrap();
+        assert_eq!(task.accounted_bytes(), 1024);
+    })
+    .unwrap();
+    check_balances(&task, 0, 0);
+}

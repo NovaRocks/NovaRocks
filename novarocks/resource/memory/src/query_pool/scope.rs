@@ -74,6 +74,7 @@ struct QueryRoute {
 #[derive(Debug)]
 pub(crate) struct RecordRoute {
     pool: Arc<MemoryPool>,
+    pub(crate) task_root: RecordRef,
     in_flight: AtomicU64,
     direct: AtomicI64,
     subtree: AtomicI64,
@@ -86,9 +87,10 @@ pub(crate) struct RecordRoute {
 unsafe impl Sync for RecordRoute {}
 
 impl RecordRoute {
-    fn new(pool: Arc<MemoryPool>, query: QueryRoute) -> Self {
+    fn new(pool: Arc<MemoryPool>, task_root: RecordRef, query: QueryRoute) -> Self {
         Self {
             pool,
+            task_root,
             in_flight: AtomicU64::new(0),
             direct: AtomicI64::new(0),
             subtree: AtomicI64::new(0),
@@ -159,6 +161,7 @@ fn query_pool_remote_release_racing_seal_leaves_no_old_writer() {
         let pool = manager.pool_handle().unwrap();
         let route = Arc::new(RecordRoute::new(
             pool.clone(),
+            RecordRef::NONE,
             QueryRoute {
                 query: query.clone(),
                 attempt: Arc::new(AttemptMemoryLimit::new()),
@@ -277,6 +280,9 @@ impl QueryContext {
         )?;
         let route = Arc::new(RecordRoute::new(
             self.0.pool.clone(),
+            parent
+                .as_ref()
+                .map_or(record.reference(), |scope| scope.0.route.task_root),
             QueryRoute {
                 query: self.clone(),
                 attempt: attempt.clone(),
@@ -339,6 +345,27 @@ impl MemoryScope {
     fn query_route(&self) -> &QueryRoute {
         // SAFETY: this open owner excludes close for the duration of the borrow.
         unsafe { &*self.0.route.query.get() }.as_ref().unwrap()
+    }
+
+    pub fn same_scope(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn attempt(&self) -> &AttemptMemoryLimit {
+        &self.query_route().attempt
+    }
+
+    pub(super) fn account_growth(&self, delta: i64) {
+        if delta < 0 {
+            self.0.route.report(delta);
+        } else {
+            // The conditional Query update has already committed these bytes.
+            self.0.route.direct.fetch_add(delta, Ordering::AcqRel);
+            self.0.route.add_subtree(delta);
+            self.query_route().report_ancestors(delta);
+        }
+        #[cfg(not(loom))]
+        crate::attribution::tls::record_growth(self.0.route.task_root, delta);
     }
 
     pub fn open_peer(&self, consumer: MemoryConsumer) -> Result<MemoryScope, CoverageError> {
@@ -427,7 +454,11 @@ impl MemoryScope {
     #[cfg(not(loom))]
     fn enter(&self) -> Result<ActiveMemoryScope<'_>, CoverageError> {
         use crate::attribution::tls;
-        let Some(binding) = tls::install_memory(self.record_ref()) else {
+        let Some(binding) = tls::install_memory(
+            self.record_ref(),
+            self.0.route.task_root,
+            self.query().identity(),
+        ) else {
             return Err(CoverageError::BindingUnavailable);
         };
         Ok(ActiveMemoryScope {
@@ -463,7 +494,7 @@ impl MemoryScope {
             MemoryLimitStatus::Open => {}
             outcome => return outcome,
         }
-        let pending = crate::attribution::tls::memory_delta(self.record_ref());
+        let pending = crate::attribution::tls::memory_delta(self.query());
         if pending > 0
             && i128::from(route.query.accounted_bytes()) + i128::from(pending)
                 > i128::from(route.query.limit_bytes())
@@ -478,7 +509,7 @@ impl MemoryScope {
     pub fn check_limit(&self) -> Result<(), ExceededMemoryLimit> {
         match self.limit_status() {
             MemoryLimitStatus::Exceeded(cause) => Err(cause),
-            MemoryLimitStatus::Open | MemoryLimitStatus::Publishing => Ok(()),
+            MemoryLimitStatus::Open => Ok(()),
         }
     }
 }

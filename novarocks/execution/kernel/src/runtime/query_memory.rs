@@ -143,21 +143,12 @@ impl QueryMemoryBinding {
     }
 
     pub fn check_live_limit(&self) -> crate::runtime::task::ExecutionResult<()> {
-        self.live_limit_pending().map(|_| ())
-    }
-
-    pub(crate) fn live_limit_pending(&self) -> crate::runtime::task::ExecutionResult<bool> {
-        use novarocks_memory::MemoryLimitStatus;
-        let Some(scope) = self.memory_scope() else {
-            return Ok(false);
-        };
-        match scope.limit_status() {
-            MemoryLimitStatus::Open => Ok(false),
-            MemoryLimitStatus::Publishing => Ok(true),
-            MemoryLimitStatus::Exceeded(cause) => Err(
-                crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause),
-            ),
+        if let Some(scope) = self.memory_scope() {
+            scope.check_limit().map_err(|cause| {
+                crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause)
+            })?;
         }
+        Ok(())
     }
 
     pub const fn execution(&self) -> QueryExecutionId {

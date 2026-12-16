@@ -27,9 +27,19 @@ pub struct ExplicitOwner {
 }
 #[derive(Clone, Debug)]
 enum ExplicitRecord {
+    Scope(crate::MemoryScope),
     Lane(Lane),
     Prepaid(crate::sync::Arc<crate::lane::RecordOwner>),
 }
+impl crate::MemoryScope {
+    /// Holds the original scope until the container releases its storage.
+    pub fn explicit_owner(&self) -> ExplicitOwner {
+        ExplicitOwner {
+            lane: Some(ExplicitRecord::Scope(self.clone())),
+        }
+    }
+}
+
 impl Lane {
     /// Bind explicit allocator facts to this original lane without opening
     /// a writer or authorizing growth.
@@ -69,6 +79,7 @@ impl ExplicitOwner {
     /// This diagnostic identity grants no access after the owner is dropped.
     pub fn reference(&self) -> Option<RecordRef> {
         self.lane.as_ref().map(|owner| match owner {
+            ExplicitRecord::Scope(scope) => scope.record_ref(),
             ExplicitRecord::Lane(lane) => lane.reference(),
             ExplicitRecord::Prepaid(record) => record.reference(),
         })

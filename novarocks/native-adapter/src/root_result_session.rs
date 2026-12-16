@@ -1202,13 +1202,9 @@ impl RootSessionState {
             state.channel_sealed = true;
             return Ok(RootProducerTurn::Complete);
         }
-        if self
-            .channel
-            .memory_publication_pending()
-            .map_err(|cause| cause.into_execution())?
-        {
-            return Ok(RootProducerTurn::Yielded);
-        }
+        self.channel
+            .check_memory_limit()
+            .map_err(|cause| cause.into_execution())?;
         if let Some(input) = state.input.as_mut() {
             if self.spec().contract.kind() == RootOutputKind::CountOnly {
                 let requested = input.chunk().len();

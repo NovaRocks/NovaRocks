@@ -1531,23 +1531,16 @@ impl RootResultChannel {
     }
 
     pub fn check_memory_limit(&self) -> Result<(), RootChannelError> {
-        self.memory_publication_pending().map(|_| ())
-    }
-
-    pub fn memory_publication_pending(&self) -> Result<bool, RootChannelError> {
-        use novarocks_memory::MemoryLimitStatus;
         if let Some(scope) = self.memory_scope() {
-            return match scope.limit_status() {
-                MemoryLimitStatus::Open => Ok(false),
-                MemoryLimitStatus::Publishing => Ok(true),
-                MemoryLimitStatus::Exceeded(cause) => Err(RootChannelError::Execution(
+            scope.check_limit().map_err(|cause| {
+                RootChannelError::Execution(
                     novarocks_execution::runtime::task::ExecutionFailure::task_memory_limit(
                         scope, cause,
                     ),
-                )),
-            };
+                )
+            })?;
         }
-        Ok(false)
+        Ok(())
     }
 
     pub fn try_reserve_metadata(
@@ -2227,11 +2220,8 @@ impl RootResultChannel {
                 })
                 .map(|_| RootEndAcknowledged { _private: () });
             let outcome = (|| {
-                if read.wanted().is_some()
-                    && state.failed.is_none()
-                    && self.memory_publication_pending()?
-                {
-                    return Ok(RootReadOutcome::NotReady);
+                if read.wanted().is_some() && state.failed.is_none() {
+                    self.check_memory_limit()?;
                 }
                 Ok(match read.wanted() {
                     None => RootReadOutcome::AckOnly,
@@ -3753,6 +3743,35 @@ mod tests {
         RootResultChannel::core_metadata_layout(task())
             .unwrap()
             .owned_bytes as u64
+    }
+
+    #[tokio::test]
+    async fn ack_retires_the_delivered_prefix_before_the_next_read_reports_the_limit() {
+        use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        let (channel, budget, binding) = governed_channel(4 << 20, 8 << 20);
+        let scope = binding.memory_scope().unwrap();
+        publish(&channel, b"a", false);
+        drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
+        let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(8 << 20, 8).unwrap();
+        let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!block.is_null());
+        unsafe { allocator.dealloc(block, layout) };
+        let failure = scope.check_limit().unwrap_err();
+        let writable = channel.writable_observable();
+        let before = writable.generation();
+        let reply = channel.read(&read(&channel, Some(2), 1)).await;
+        assert!(matches!(reply, Err(RootChannelError::Execution(error))
+            if error.failure_fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT));
+        assert_eq!(scope.check_limit(), Err(failure));
+        assert_eq!(channel.snapshot().consumed_through, 1);
+        assert_eq!(channel.snapshot().data_positions, 0);
+        assert_ne!(writable.generation(), before);
+        assert_eq!(budget.retained_bytes_for_test(), ROOT_FIXED_BYTES as usize);
+        let ack = channel.read(&read(&channel, None, 1)).await.unwrap();
+        assert_eq!(ack.reply().accepted_consumed, 1);
+        assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
     }
 
     #[tokio::test]

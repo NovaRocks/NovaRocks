@@ -55,10 +55,10 @@ pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSn
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
 pub use policy::{LimitDimension, LimitUnit, PolicyInstallOutcome, PolicyLimit};
 pub use query_pool::{
-    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
-    MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
-    PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
-    QueryMemoryError, WorkBackingCredit,
+    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, Growth, GrowthError,
+    LocalMemoryManager, MemoryConsumer, MemoryConsumerBytes, MemoryLimitStatus, MemoryPool,
+    MemoryScope, MemoryScopeObservation, PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory,
+    PrepaidMemoryError, QueryContext, QueryMemoryError, WorkBackingCredit,
 };
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
 

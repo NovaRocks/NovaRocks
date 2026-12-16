@@ -147,6 +147,15 @@ impl LaneRecord {
         unsafe { self.accounting_with_flags(self.flags.load(Ordering::Acquire)) }
     }
 
+    /// Caller retains the source generation through the comparison.
+    #[cfg(not(loom))]
+    pub(crate) unsafe fn task_root(&self) -> Option<super::RecordRef> {
+        match unsafe { self.accounting() }? {
+            RecordAccounting::Live(route) => Some(route.task_root),
+            RecordAccounting::Prepaid(_) => None,
+        }
+    }
+
     pub(crate) fn has_live_route(&self) -> bool {
         self.flags.load(Ordering::Acquire) & LIVE_ROUTE != 0
     }

@@ -230,7 +230,6 @@ struct ControlPass {
 
 enum DataflowRound {
     Complete,
-    MemoryPublicationPending,
     ControlChanged,
     SliceExpired,
     NeedsFunding,
@@ -243,7 +242,6 @@ enum ScopedTurn {
 
 enum ControlProgress {
     Complete,
-    MemoryPublicationPending,
     SliceExpired,
     NeedsFunding,
 }
@@ -1231,15 +1229,10 @@ impl PipelineDriver {
         self.process_inner(&mut scope)
     }
 
-    fn live_limit_pending(&self) -> ExecutionResult<bool> {
+    fn check_live_limit(&self) -> ExecutionResult<()> {
         self.query_memory
             .as_ref()
-            .map_or(Ok(false), |memory| memory.live_limit_pending())
-    }
-
-    fn yield_for_memory_publication(&mut self) -> ScopedTurn {
-        self.state = DriverState::Ready;
-        ScopedTurn::End(DriverState::Ready)
+            .map_or(Ok(()), |memory| memory.check_live_limit())
     }
 
     fn process_inner(
@@ -1249,20 +1242,13 @@ impl PipelineDriver {
         if let Some(err) = self.runtime_state.error() {
             return ScopedTurn::End(self.finish_with_state(DriverState::Failed(err)));
         }
-        match self.live_limit_pending() {
-            Ok(true) => return self.yield_for_memory_publication(),
-            Ok(false) => {}
-            Err(error) => {
-                return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
-            }
+        if let Err(error) = self.check_live_limit() {
+            return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
         }
         if self.activated && self.pending_finish_state.is_some() {
             let generation = self.sample_control_generation();
             match self.poll_operator_controls(generation, true, scope) {
                 Ok(ControlProgress::NeedsFunding) => return ScopedTurn::NeedsFunding,
-                Ok(ControlProgress::MemoryPublicationPending) => {
-                    return self.yield_for_memory_publication();
-                }
                 Ok(_) => {}
                 Err(error) => {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
@@ -1317,9 +1303,6 @@ impl PipelineDriver {
                     return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
                 }
             };
-            if matches!(controls, ControlProgress::MemoryPublicationPending) {
-                return self.yield_for_memory_publication();
-            }
             if matches!(controls, ControlProgress::NeedsFunding) {
                 return ScopedTurn::NeedsFunding;
             }
@@ -1327,12 +1310,8 @@ impl PipelineDriver {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
             }
             if self.is_finished() {
-                match self.live_limit_pending() {
-                    Ok(true) => return self.yield_for_memory_publication(),
-                    Ok(false) => {}
-                    Err(error) => {
-                        return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
-                    }
+                if let Err(error) = self.check_live_limit() {
+                    return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
                 }
                 return ScopedTurn::End(self.finish_with_state(DriverState::Finished));
             }
@@ -1386,9 +1365,6 @@ impl PipelineDriver {
             self.sync_source_backpressure();
             if let Some(error) = self.runtime_state.error() {
                 return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
-            }
-            if matches!(round, DataflowRound::MemoryPublicationPending) {
-                return self.yield_for_memory_publication();
             }
             if self.is_finished() && !matches!(round, DataflowRound::NeedsFunding) {
                 continue;
@@ -1555,10 +1531,10 @@ impl PipelineDriver {
                 self.turn_work.record_step();
                 self.check_step_boundary(scope, ordinal, start.elapsed())
             } else {
-                Ok(false)
+                Ok(())
             };
             let outcome = result?;
-            let publication_pending = boundary?;
+            boundary?;
             if matches!(outcome, ControlStep::PagePending) {
                 if !allow_page {
                     self.control_pass = Some(pass);
@@ -1572,10 +1548,6 @@ impl PipelineDriver {
                 }
             } else {
                 pass.next_operator += 1;
-            }
-            if publication_pending {
-                self.control_pass = Some(pass);
-                return Ok(ControlProgress::MemoryPublicationPending);
             }
             if visited && self.turn_work.funding.has_pending() {
                 self.control_pass = Some(pass);
@@ -1680,14 +1652,14 @@ impl PipelineDriver {
         scope: &mut Option<&mut novarocks_memory::ActiveMemoryScope<'_>>,
         ordinal: usize,
         elapsed: Duration,
-    ) -> ExecutionResult<bool> {
-        let publication_pending = self.live_limit_pending()?;
+    ) -> ExecutionResult<()> {
+        self.check_live_limit()?;
         let growth = scope
             .as_deref_mut()
             .map(novarocks_memory::ActiveMemoryScope::take_step_growth);
         record_operator_step(self.operator_counters.get(ordinal), elapsed);
         let Some(growth) = growth else {
-            return Ok(publication_pending);
+            return Ok(());
         };
         if growth < 0 {
             self.released_ordinary_bytes = self
@@ -1707,7 +1679,7 @@ impl PipelineDriver {
             });
             self.refresh_source_drain(&mut false)?;
         }
-        Ok(publication_pending)
+        Ok(())
     }
 
     fn refresh_source_drain(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
@@ -2489,9 +2461,7 @@ impl PipelineDriver {
             if !end_round {
                 self.dataflow_position = successor;
             }
-            if boundary? {
-                return Ok(DataflowRound::MemoryPublicationPending);
-            }
+            boundary?;
             if end_round {
                 break;
             }
