@@ -207,7 +207,7 @@ impl FragmentCallRequests {
         )
     }
     /// Construct the same table through its actual caller's original ports.
-    /// Known Arc layout and locked BTree operation bounds remain distinct.
+    /// Shared record payloads and ordered lookup work remain distinct.
     pub fn try_new_created_in<H>(
         fragment: &Fragment,
         entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,

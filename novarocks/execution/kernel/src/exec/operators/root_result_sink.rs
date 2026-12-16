@@ -124,8 +124,7 @@ impl RootResultSinkFactory {
         let shared_exit = exit_backing
             .checked_add(std::mem::size_of::<Observable>())
             .and_then(|n| n.checked_add(std::mem::size_of::<RootPhysicalExitWake>()))
-            // Two Arc headers, both types have pointer alignment.
-            .and_then(|n| n.checked_add(4 * std::mem::size_of::<usize>()))
+            .and_then(|n| n.checked_add(std::mem::size_of::<AtomicI32>()))
             .ok_or(RootReceiverFailure::MetadataExtent)?;
         let per_driver = std::mem::size_of::<RootResultSink>()
             + std::mem::size_of::<Option<(usize, RootInputPermit)>>()
@@ -133,13 +132,16 @@ impl RootResultSinkFactory {
             // is bounded but owns a String allocation independently of Self.
             + std::mem::size_of::<RootProducerState>()
             + novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES
-            // Driver sink/finish callbacks and their Arc registrations,
-            // driver sink/finish forwarding, live slots and notify snapshots.
-            + 32 * std::mem::size_of::<usize>();
+            // Control and finish each retain one weak forwarding target,
+            // one watch entry, and at most one notification snapshot.
+            + 2 * (std::mem::size_of::<std::sync::Weak<Observable>>()
+                + std::mem::size_of::<crate::runtime::observable::ObserverSubscription>()
+                + std::mem::size_of::<Arc<Observable>>()
+                + Observable::snapshot_payload_bytes());
         dop.checked_mul(per_driver)
             .and_then(|bytes| {
                 bytes
-                    .checked_add(std::mem::size_of::<Self>() + 4 * std::mem::size_of::<usize>())
+                    .checked_add(std::mem::size_of::<Self>())
                     .and_then(|n| n.checked_add(shared_exit))
             })
             .ok_or(RootReceiverFailure::MetadataExtent)

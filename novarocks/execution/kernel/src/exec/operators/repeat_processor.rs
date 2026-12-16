@@ -204,8 +204,7 @@ where
             .checked_add(ids.len())
             .ok_or(LayoutResourceError::Arithmetic)?;
     }
-    // std HashSet delegates to hashbrown HashMap<T, ()>. The explicit one-shot
-    // reserve uses the sole locked RawTable author, not a private layout mirror.
+    // Charge one inline key per possible member before reserving the set.
     let table = hashmap::fresh_table_layout::<SlotId, ()>(occurrences)
         .map_err(|source| E::from(crate::exec::chunk::ChunkConstructionFailure::from(source)))?;
     if let Some(layout) = table.layout {

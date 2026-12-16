@@ -749,11 +749,6 @@ fn cap(
     Ok(())
 }
 
-/// The shared locked author uses these actual key/value member layouts.
-fn table_node_layout() -> Result<Layout, Error> {
-    crate::btree_resources_v2::node_layout::<ConstantPoolId, ConstantPool>().map_err(shape)
-}
-
 fn initial_facts(
     count: usize,
     source: usize,
@@ -805,26 +800,11 @@ fn initial_parts(count: usize) -> Result<(usize, usize, usize, usize), Error> {
     let storage = Layout::array::<PreparedRecord<'_, '_, '_>>(count)
         .map_err(|_| shape("constant namespace prepared storage layout is unrepresentable"))?
         .size();
-    // Only insertion occurs. Every retained node has at least one entry; no
-    // node is removed or reallocated. Cumulative node requests <= input count.
-    let table = mul(table_node_layout()?.size(), count)?;
+    let entries = crate::btree_resources_v2::insertion_only::<ConstantPoolId, ConstantPool>(count)
+        .map_err(|error| shape(error.message()))?;
+    let table = entries.request_bytes_upper_bound;
     let requests = add(storage, table)?;
-    let levels = if count == 0 {
-        0
-    } else {
-        (usize::BITS - count.leading_zeros()) as usize + 1
-    };
-    let per_level = add(
-        mul(
-            11,
-            add(
-                mem::size_of::<ConstantPoolId>(),
-                mem::size_of::<ConstantPool>(),
-            )?,
-        )?,
-        12 * mem::size_of::<usize>() + 11,
-    )?;
-    let table_work = mul(count, mul(levels, per_level)?)?;
+    let table_work = entries.cumulative_work_upper_bound;
     let bookkeeping = add(requests, add(table_work, mul(count, 32)?)?)?;
     Ok((storage, table, requests, bookkeeping))
 }

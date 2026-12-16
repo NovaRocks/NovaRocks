@@ -279,19 +279,21 @@ fn original_control_refuses_model_and_raw_scan_entry_quantum_tail_before_publica
 }
 
 #[test]
-fn byte_replacements_bound_old_capacity_moves_and_error_work_independently() {
+fn byte_replacements_charge_each_occurrence_and_error_work_independently() {
     let model = FragmentDecodeResourceModel::try_new(&Control::default()).unwrap();
     let mut raw = ld(1, b"x");
     raw.extend(ld(1, b"123456789"));
     let proof = model
         .preflight(&raw, limits(), &Control::default())
         .unwrap();
-    // The first replacement requests capacity eight; the next growth may copy
-    // all eight old bytes in addition to its temporary and destination copies.
-    let dto_copy_lower = 2 * (1 + 9) + 8;
-    assert!(
-        proof.usage.copied_bytes_upper
-            >= proof.usage.error_requested_heap_bytes_upper + dto_copy_lower
+    // Each wire occurrence contributes both the temporary and destination.
+    assert_eq!(
+        proof.usage.cumulative_requested_heap_bytes_upper,
+        proof.usage.error_requested_heap_bytes_upper + 2 * (1 + 9)
+    );
+    assert_eq!(
+        proof.usage.copied_bytes_upper,
+        proof.usage.error_requested_heap_bytes_upper + 3 * (1 + 9)
     );
     let limits = DecodeProjectionLimits {
         max_copied_bytes: proof.usage.copied_bytes_upper - 1,

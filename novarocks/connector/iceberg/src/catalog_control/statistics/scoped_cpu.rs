@@ -826,8 +826,7 @@ pub(super) fn known_source_bytes() -> Result<usize, ConnectorError> {
     // Source is stable. Two actual phase headers coexist during replacement;
     // a poisoned Source forbids replacement. The shared Session body is one.
     let statistics = arc(Layout::new::<IcebergMetadataCpuOriginal>())?
-        .checked_add(if cfg!(target_os = "macos") { 64 } else { 0 })
-        .and_then(|n| n.checked_mul(2))
+        .checked_mul(2)
         .and_then(|n| n.checked_add(arc(Layout::new::<StatisticsSessionBody>()).ok()?))
         .ok_or_else(|| internal("Statistics source layout overflow"))?;
     Ok(statistics.max(metadata_cpu_source_bytes()?))
@@ -903,9 +902,7 @@ pub(crate) fn metadata_cpu_source_bytes() -> Result<usize, ConnectorError> {
     use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let header = arc_layout(std::alloc::Layout::new::<IcebergMetadataCpuOriginal>())
         .map_err(|_| internal("metadata source layout overflow"))?
-        .size()
-        .checked_add(if cfg!(target_os = "macos") { 64 } else { 0 })
-        .ok_or_else(|| internal("metadata source layout overflow"))?;
+        .size();
     let reader = scoped_snapshot::reader_backing_bytes()?
         .max(IcebergMetadata::statistics_read_preparation_bytes()?);
     let error = scoped_read::error_backing_bytes()?;

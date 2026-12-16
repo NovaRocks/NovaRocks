@@ -158,12 +158,10 @@ impl CopyOperationFacts {
         self.copied_root == Some(Arc::as_ptr(original) as *const () as usize)
     }
 }
-fn original_unreserved_vec_upper<T>(count: usize) -> Result<usize, CopyError> {
-    novarocks_scalar_types::owned_resources::vec::original_fresh_push_requests::<
-        T,
-        novarocks_scalar_types::ControlResourceError,
-    >(count, &mut || Ok(()))
-    .map_err(|cause| CopyError::Control(KernelFailure::from_domain(cause)))
+fn scratch_payload<T>(count: usize) -> Result<usize, CopyError> {
+    std::alloc::Layout::array::<T>(count)
+        .map(|layout| layout.size())
+        .map_err(|source| CopyError::layout::<T>(count, source))
 }
 
 fn original_filter_null_words_bytes(selected_count: usize) -> Result<usize, CopyError> {
@@ -177,11 +175,10 @@ pub(super) struct CopyInvoiceTotals {
     exact_buffers: usize,
     zeroed_buffer_capacity: usize,
     metadata: usize,
-    // These classifications are populated only for the paired structural port.
-    // The existing full-operation facts and arithmetic remain unchanged.
+    scratch_bytes: usize,
+    // Only the paired structural port requests separate result metadata.
     classify_structure: bool,
     result_metadata: usize,
-    temporary_structure_backing: usize,
 }
 impl CopyInvoiceTotals {
     pub(super) fn structural() -> Self {
@@ -191,7 +188,7 @@ impl CopyInvoiceTotals {
         }
     }
     pub(super) fn temporary_metadata_upper(&self) -> Result<usize, CopyError> {
-        add(self.metadata, self.temporary_structure_backing)
+        add(self.metadata, self.scratch_bytes)
     }
     pub(super) fn result_metadata_upper(&self) -> usize {
         self.result_metadata
@@ -273,16 +270,12 @@ impl CopyInvoiceTotals {
         )?;
         Ok(())
     }
-    fn temporary_exact(&mut self, bytes: usize) -> Result<(), CopyError> {
-        // The original author already bounds these concrete index/map Vecs.
-        // Reuse that SAME extent for the temporary structural classification.
-        if self.classify_structure {
-            self.temporary_structure_backing = add(
-                self.temporary_structure_backing,
-                CopyBufferPeak::exact(bytes)?.retained_upper(),
-            )?;
-        }
-        self.exact(bytes)
+    fn scratch(&mut self, bytes: usize) -> Result<(), CopyError> {
+        // Arrow owns these temporary tables. Estimates contribute to the
+        // operation only, never to the retained buffer allowance.
+        buffer_extent(bytes, 1)?;
+        self.scratch_bytes = add(self.scratch_bytes, bytes)?;
+        Ok(())
     }
     pub(super) fn interleave_exact_payload(&mut self, bytes: usize) -> Result<(), CopyError> {
         self.exact(bytes)
@@ -315,34 +308,31 @@ impl CopyInvoiceTotals {
     ) -> Result<(), CopyError> {
         // take_union_type_ids keeps take's bytes while collecting the
         // replacement type ids. Only the replacement survives in the result.
-        self.temporary_exact(rows)?;
+        self.scratch(rows)?;
         if union_mode == UnionMode::Sparse {
             let index_width = match mode {
                 CopyMode::Take { index_maximum, .. } if index_maximum > u32::MAX as usize => 8,
                 _ => 4,
             };
-            // Each non-selected child independently builds non-null dummy
-            // indices. ArrayIter has an exact hint but is not TrustedLen, so
-            // use the original fresh Vec author, including minimum capacity.
-            // The empty child skips this request.
+            // One temporary dummy index per selected row and other child.
             let dummy = if index_width == 8 {
-                original_unreserved_vec_upper::<u64>(rows)?
+                scratch_payload::<u64>(rows)?
             } else {
-                original_unreserved_vec_upper::<u32>(rows)?
+                scratch_payload::<u32>(rows)?
             };
-            self.temporary_exact(mul(fields.saturating_sub(1), dummy)?)?;
+            self.scratch(mul(fields.saturating_sub(1), dummy)?)?;
         } else {
             for _ in 0..fields {
                 // Dense offsets retain indices.nulls. A mixed per-child mask
                 // calls filter_bits_compress: Vec<u64>(count /64 +1), not a
                 // MutableBuffer round64 bitmap. count <= this selected length.
-                self.temporary_exact(original_filter_null_words_bytes(rows)?)?;
+                self.scratch(original_filter_null_words_bytes(rows)?)?;
             }
         }
         Ok(())
     }
     pub(super) fn original_union_padding_scratch(&mut self, nulls: usize) -> Result<(), CopyError> {
-        self.temporary_exact(nulls)
+        self.scratch(nulls)
     }
     pub(super) fn original_null_scratch_metadata(
         &mut self,
@@ -360,7 +350,7 @@ impl CopyInvoiceTotals {
     pub(super) fn original_union_validation_scratch(&mut self) -> Result<(), CopyError> {
         // ArrayDataBuilder::build validates this Union root; validate_values
         // authors one Vec<Option<usize>> indexed by the permitted type-id set.
-        self.temporary_exact(mul(128, size_of::<Option<usize>>())?)
+        self.scratch(mul(128, size_of::<Option<usize>>())?)
     }
     pub(super) fn selected_payload(
         &mut self,
@@ -447,10 +437,7 @@ impl CopyInvoiceTotals {
                             size_of::<arrow_array::BooleanArray>(),
                             mul(2, size_of::<arrow_array::Int32Array>())?,
                         )?;
-                        self.metadata = add(
-                            self.metadata,
-                            add(headers, mul(3, 2 * size_of::<usize>())?)?,
-                        )?;
+                        self.metadata = add(self.metadata, headers)?;
                     }
                 }
                 Ok(())
@@ -466,10 +453,10 @@ impl CopyInvoiceTotals {
                     // integers (input width <=8) and maps only those. The
                     // RunEndBuffer mapping owns ordered+physical usize tables.
                     // Non-null input also converts its mapped Vec to Option.
-                    self.temporary_exact(original_unreserved_vec_upper::<Option<usize>>(rows)?)?;
-                    let valid_logical = original_unreserved_vec_upper::<u64>(rows)?;
-                    self.temporary_exact(valid_logical)?;
-                    self.temporary_exact(mul(2, mul(rows, size_of::<usize>())?)?)?;
+                    self.scratch(scratch_payload::<Option<usize>>(rows)?)?;
+                    let valid_logical = scratch_payload::<u64>(rows)?;
+                    self.scratch(valid_logical)?;
+                    self.scratch(mul(2, mul(rows, size_of::<usize>())?)?)?;
                     // take_run's new per-run validity builder has at most one
                     // bit per logical occurrence, independently of value merge.
                     self.required(bitmap)?;
@@ -568,31 +555,29 @@ impl CopyInvoiceTotals {
             // lookups. Its sparse branch collects and sorts referenced indices
             // before building a pre-sized map with at most one entry per row.
             if values > rows.saturating_mul(256) {
-                self.temporary_exact(original_unreserved_vec_upper::<usize>(rows)?)?;
+                self.scratch(scratch_payload::<usize>(rows)?)?;
                 let table =
                     fresh_table_layout::<usize, u64>(selected).map_err(|error| match error {
                         HashMapResourceError::SourceModel(detail) => CopyError::Invalid(detail),
                         HashMapResourceError::Arithmetic(_) => CopyError::arithmetic(None),
                     })?;
-                self.temporary_exact(table.request_bytes_upper_bound)?;
+                self.scratch(table.request_bytes_upper_bound)?;
             } else {
-                self.required(add(values / 8, usize::from(!values.is_multiple_of(8)))?)?;
-                self.temporary_exact(mul(values, key_width)?)?;
+                self.scratch(zip::rounded_capacity(values.div_ceil(8))?)?;
+                self.scratch(mul(values, key_width)?)?;
             }
         }
         // Selected values own index/borrowed-bytes tuples and interleave choices.
-        self.temporary_exact(mul(referenced_upper, size_of::<(usize, Option<&[u8]>)>())?)?;
-        self.temporary_exact(mul(referenced_upper, size_of::<(usize, usize)>())?)?;
+        self.scratch(mul(referenced_upper, size_of::<(usize, Option<&[u8]>)>())?)?;
+        self.scratch(mul(referenced_upper, size_of::<(usize, usize)>())?)?;
         let source_count = sources.len();
-        self.temporary_exact(mul(source_count, size_of::<&dyn Array>())?)?;
-        self.temporary_exact(mul(
+        self.scratch(mul(source_count, size_of::<&dyn Array>())?)?;
+        self.scratch(mul(
             source_count,
             size_of::<(Vec<(usize, Option<&[u8]>)>, bool)>(),
         )?)?;
-        // The larger KeyMapping variant holds std HashMap with four u64 ahash
-        // seeds. One word covers the enum tag and alignment on the audited targets.
-        type KeyMappingUpper = (std::collections::HashMap<usize, u64, [u64; 4]>, usize);
-        self.temporary_exact(original_unreserved_vec_upper::<KeyMappingUpper>(
+        // Estimate one mapping per source from its public table type.
+        self.scratch(scratch_payload::<std::collections::HashMap<usize, u64>>(
             source_count,
         )?)?;
         // ONE original fixed interner formula, with capacity bounded by the
@@ -605,7 +590,7 @@ impl CopyInvoiceTotals {
             .leading_zeros();
         let buckets = (u64::MAX >> shift).saturating_add(1);
         let buckets = usize::try_from(buckets).map_err(|_| CopyError::arithmetic(None))?;
-        self.temporary_exact(mul(buckets, size_of::<Option<(Option<&[u8]>, u64)>>())?)
+        self.scratch(mul(buckets, size_of::<Option<(Option<&[u8]>, u64)>>())?)
     }
 
     pub(super) fn constructor(
@@ -629,8 +614,7 @@ impl CopyInvoiceTotals {
             size_of::<MutableArrayData<'static>>(),
             add(add(refs, tables)?, add(captures, add(children, buffers)?)?)?,
         )?;
-        // Vec geometric growth can retain two capacities and its predecessor.
-        self.metadata = add(self.metadata, mul(own, 3)?)?;
+        self.metadata = add(self.metadata, own)?;
         self.initial(add(capacity / 8, usize::from(!capacity.is_multiple_of(8)))?)?;
         let ty = data.data_type();
         if let Some(width) = ty.primitive_width() {
@@ -688,7 +672,7 @@ impl CopyInvoiceTotals {
         let high = add(self.initial_buffers, self.selected_buffers)?;
         let mutable_peak = CopyBufferPeak::mutable(0, high)?;
         let retained = add(self.exact_buffers, mutable_peak.retained_upper())?;
-        let metadata = add(self.metadata, source_metadata)?;
+        let metadata = add(self.temporary_metadata_upper()?, source_metadata)?;
         let peak = add(
             add(self.exact_buffers, mutable_peak.transient_upper())?,
             metadata,
@@ -906,5 +890,4 @@ fn take_copy_with_source_release<C: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
-#[path = "take_host_tests.rs"]
 mod tests;

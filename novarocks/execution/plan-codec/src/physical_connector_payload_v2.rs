@@ -224,8 +224,7 @@ pub(crate) fn arc_str_bytes_for_mode(n: usize, observed: bool) -> Result<usize, 
     arc_u8_slice_bytes_for_mode(n, observed)
 }
 pub(crate) fn arc_u8_slice_bytes_for_mode(n: usize, observed: bool) -> Result<usize, Error> {
-    // The same original Rust Arc author owns counter/payload geometry. Keep
-    // its typed source-model failure distinct from numerical request refusal.
+    // Use the shared byte payload and preserve typed source-model errors.
     let data = numerical(
         Layout::array::<u8>(n).ok(),
         observed,

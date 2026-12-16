@@ -445,11 +445,10 @@ impl InternalResultCpu {
         let bytes = arc_layout(std::alloc::Layout::new::<ScopedProviderCreatorCpu>())
             .map_err(|_| WorkError::ArithmeticOverflow)?
             .size()
-            .checked_add(if cfg!(target_os = "macos") { 64 } else { 0 })
             // Marker remains live while map_message forms the new bounded
             // copy. Its old static message and original cause detail also
             // coexist until replacement; no payload graph is copied.
-            .and_then(|n| n.checked_add(2 * CPU_ACTION_DETAIL_BYTES))
+            .checked_add(2 * CPU_ACTION_DETAIL_BYTES)
             .and_then(|n| {
                 n.checked_add(
                     ConnectorError::static_domain_backing_bytes::<StatisticsCpuRefusal>(

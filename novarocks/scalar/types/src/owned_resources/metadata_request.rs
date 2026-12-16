@@ -146,8 +146,7 @@ impl MetadataRequestSum {
             occurrences,
         )
     }
-    /// Sum the separate original conversion requests. The node projection is
-    /// opaque; these numerical totals never relabel it as an exact layout.
+    /// Count each moved record and the shared map payload separately.
     pub fn metadata_conversion(&mut self, entries: usize) -> Result<(), MetadataRequestError> {
         let original =
             |cause| MetadataRequestError::Metadata(MetadataMaterializationError::BTree(cause));

@@ -153,13 +153,13 @@ impl<K: Eq + Hash, V> ScopedMap<K, V> {
                 .checked_mul(2)
                 .and_then(|n| n.checked_add(1))
                 .ok_or(KernelFailure::ResourceExhausted)?;
-            let facts =
-                novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<K, V>(
-                    capacity,
-                )
-                .map_err(|cause| internal(&cause.to_string()))?;
+            // Charge the requested inline entries. Extra slots in the returned
+            // table only inform when to request the next growth.
+            let layout =
+                novarocks_scalar_types::owned_resources::hashmap::entry_layout::<K, V>(capacity)
+                    .map_err(|cause| internal(&cause.to_string()))?;
             work.flush()?;
-            let reservation = reserve(allocator, facts.request_bytes_upper_bound)?;
+            let reservation = reserve(allocator, layout.size())?;
             let mut grown = HashMap::new();
             grown
                 .try_reserve(capacity)
@@ -726,3 +726,6 @@ fn copy_failure(error: CopyOperationError) -> KernelFailure {
         CopyOperationError::OriginalData(error) => internal(error.text()),
     }
 }
+
+#[cfg(test)]
+mod tests;

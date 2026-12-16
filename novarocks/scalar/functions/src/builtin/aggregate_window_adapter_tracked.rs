@@ -1145,7 +1145,6 @@ impl WindowKernelPartition for TrackedWindowPartition {
 
     fn retained_bytes(&self) -> usize {
         self.allocator.metadata_bytes()
-            + self.allocator.journal_backing_bytes()
             + self.body.remaining_bytes()
             + self.frames.capacity() * size_of::<WindowRowRange>()
             + (self.logical.capacity() + self.order.capacity()) * size_of::<WindowChannel>()

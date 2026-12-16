@@ -234,7 +234,11 @@ pub(crate) fn plan_multicast_output<'a, H>(
                 if alias_ordinal >= novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
                     return Err(CompileControlError::ResourceExhausted.into());
                 }
-                before_vec_push(&result.alias_sources, borrow_scope(&mut temporary), work)?;
+                before_vec_push(
+                    &mut result.alias_sources,
+                    borrow_scope(&mut temporary),
+                    work,
+                )?;
                 result.alias_sources.push(source);
                 before_vec_push(ordinals, borrow_scope(&mut temporary), work)?;
                 ordinals.push(alias_ordinal);

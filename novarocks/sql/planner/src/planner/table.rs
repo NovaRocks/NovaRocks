@@ -683,7 +683,7 @@ impl TableCompletionRetainedBytes {
                 }
             }
             DataType::Union(fields, _) => {
-                // UnionFields retains one Arc pair slice, including its header.
+                // UnionFields retains the shared slice of tag and field pairs.
                 let backing =
                     std::alloc::Layout::array::<(i8, arrow::datatypes::FieldRef)>(fields.len())
                         .ok()
@@ -869,21 +869,21 @@ mod tests {
     }
 
     #[test]
-    fn completion_union_retains_one_aligned_pair_arc_even_when_empty() {
+    fn completion_union_counts_the_actual_shared_pairs() {
         use arrow::datatypes::{UnionFields, UnionMode};
         let empty = DataType::Union(UnionFields::empty(), UnionMode::Sparse);
         let mut bytes = TableCompletionRetainedBytes::default();
         bytes.add_data_type(&empty);
-        assert_eq!(bytes.finish(), Some(16));
+        assert_eq!(bytes.finish(), Some(0));
         let fields: UnionFields = [(3, Arc::new(Field::new("x", DataType::Int32, false)))]
             .into_iter()
             .collect();
         let mut bytes = TableCompletionRetainedBytes::default();
         bytes.add_data_type(&DataType::Union(fields, UnionMode::Sparse));
-        // Locked 64-bit Arc header 16 + padded pair 16 + one Field/name.
+        let pair = std::mem::size_of::<(i8, Arc<Field>)>();
         assert_eq!(
             bytes.finish(),
-            Some((32 + std::mem::size_of::<Field>() + 1) as u64)
+            Some((pair + std::mem::size_of::<Field>() + 1) as u64)
         );
     }
 

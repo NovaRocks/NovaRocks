@@ -3897,7 +3897,7 @@ fn split_oversized_chunks_core<E>(
     target_bytes: usize,
     rows_per_slice_override: Option<usize>,
     mut initial: impl FnMut(usize) -> Result<(), E>,
-    mut before_push: impl FnMut(&Vec<Chunk>) -> Result<(), E>,
+    mut before_push: impl FnMut(&mut Vec<Chunk>) -> Result<(), E>,
     mut measure: impl FnMut(&Chunk) -> Result<(usize, usize), E>,
     mut slice: impl FnMut(&Chunk, usize, usize) -> Result<Chunk, E>,
 ) -> Result<Vec<Chunk>, E> {
@@ -3907,7 +3907,7 @@ fn split_oversized_chunks_core<E>(
     for chunk in chunks {
         let (bytes, rows) = measure(&chunk)?;
         if rows <= 1 || (rows_per_slice_override.is_none() && bytes <= target_bytes) {
-            before_push(&out)?;
+            before_push(&mut out)?;
             out.push(chunk);
             continue;
         }
@@ -3923,7 +3923,7 @@ fn split_oversized_chunks_core<E>(
         while offset < rows {
             let len = rows_per_slice.min(rows - offset);
             let value = slice(&chunk, offset, len)?;
-            before_push(&out)?;
+            before_push(&mut out)?;
             out.push(value);
             offset += len;
         }
@@ -4110,6 +4110,12 @@ fn split_oversized_chunks_with_creation(
                     })?;
                 if let Some(layout) = growth.requested_backing {
                     headers.request(layout)?;
+                    out.try_reserve_exact(growth.requested_capacity - out.len())
+                        .map_err(|_| {
+                            ConstructionFailure::Control(
+                                novarocks_scalar_types::CompileControlError::ResourceExhausted,
+                            )
+                        })?;
                 }
                 Ok(())
             },

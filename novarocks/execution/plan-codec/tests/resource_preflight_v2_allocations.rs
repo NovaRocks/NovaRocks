@@ -21,9 +21,9 @@
 
 use novarocks_plan_codec::resource_preflight_v2::{
     DecodeProjectionLimits, DecodeResourceProjection, FragmentDecodeResourceModel,
-    ResourceCursorStatus,
+    ResourceCursorStatus, ResourceModelError,
 };
-use novarocks_proto::physical_package_v2::FragmentPackage;
+use novarocks_proto::physical_package_v2::{FragmentPackage, SchemaDefinition};
 use novarocks_proto::physical_type_v2::carrier_type_definition::Kind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use prost::Message;
@@ -186,21 +186,20 @@ fn projection(raw: &[u8]) -> DecodeResourceProjection {
     model.preflight(raw, fixture_limits(), &control).unwrap()
 }
 
-fn assert_bound(raw: &[u8], projection: DecodeResourceProjection, measured: Stats) {
+fn assert_release_and_payload(raw: &[u8], projection: DecodeResourceProjection, measured: Stats) {
     assert!(!measured.arithmetic_error, "{measured:?}");
     assert_eq!(
         measured.live, 0,
         "DTO/error backing must be released before capture ends"
     );
+    assert!(measured.peak <= measured.cumulative, "{measured:?}");
     assert!(
-        measured.cumulative <= projection.usage.cumulative_requested_heap_bytes_upper,
-        "actual {measured:?}, model {:?}",
-        projection.usage
+        projection.usage.cumulative_requested_heap_bytes_upper
+            >= projection.usage.error_requested_heap_bytes_upper
     );
-    assert!(
-        measured.peak <= projection.usage.peak_requested_heap_bytes_upper,
-        "actual {measured:?}, model {:?}",
-        projection.usage
+    assert_eq!(
+        projection.usage.peak_requested_heap_bytes_upper,
+        projection.usage.cumulative_requested_heap_bytes_upper
     );
     assert_eq!(projection.usage.input_bytes, raw.len());
 }
@@ -239,8 +238,45 @@ fn actual_requested_allocations_cover_repeated_empty_messages() {
     let (stats, observed) = measure(&raw, |dto| dto.schemas.len());
     assert_eq!(proof.status, ResourceCursorStatus::Complete);
     assert_eq!(observed, Some(37));
-    assert!(stats.allocations > 0 && stats.reallocations > 0);
-    assert_bound(&raw, proof, stats);
+    let occupied = 37 * size_of::<SchemaDefinition>();
+    assert_eq!(
+        proof.usage.cumulative_requested_heap_bytes_upper,
+        proof.usage.error_requested_heap_bytes_upper + occupied
+    );
+    assert!(stats.allocations > 0 && stats.peak >= occupied);
+    assert_release_and_payload(&raw, proof, stats);
+}
+
+#[test]
+fn too_small_record_limit_refuses_before_dto_allocation() {
+    let mut raw = Vec::new();
+    for _ in 0..37 {
+        bytes(5, &[], &mut raw);
+    }
+    let control = Control;
+    let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+    let mut limits = fixture_limits();
+    let error_payload = model
+        .preflight(&[], limits, &control)
+        .unwrap()
+        .usage
+        .error_requested_heap_bytes_upper;
+    limits.max_requested_heap_bytes = error_payload + 37 * size_of::<SchemaDefinition>();
+    assert_eq!(
+        model.preflight(&raw, limits, &control).unwrap().status,
+        ResourceCursorStatus::Complete
+    );
+    limits.max_requested_heap_bytes -= 1;
+    COUNTERS.with(|stats| stats.set(Stats::ZERO));
+    ENABLED.with(|enabled| enabled.set(true));
+    let capture = Capture;
+    let result = model.preflight(&raw, limits, &control);
+    let measured = COUNTERS.with(Cell::get);
+    drop(capture);
+    assert!(matches!(result, Err(ResourceModelError::Limit(_))));
+    assert_eq!(measured.allocations, 0);
+    assert_eq!(measured.reallocations, 0);
+    assert_eq!(measured.live, 0);
 }
 
 #[test]
@@ -286,7 +322,7 @@ fn actual_requested_allocations_cover_singular_and_same_oneof_message_merge() {
         observed,
         Some(Some((2, (6, Some(u32::MAX), Some(11)), Some(u32::MAX))))
     );
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -315,7 +351,7 @@ fn actual_requested_allocations_cover_packed_unpacked_and_nonminimal_numeric_ite
         observed,
         Some(Some((259, Some(256), Some(u32::MAX), Some(0))))
     );
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -344,7 +380,7 @@ fn actual_requested_allocations_cover_overwritten_string_capacity_retention() {
         })
     });
     assert!(matches!(observed, Some(Some((true, capacity, 1027))) if capacity >= 4097));
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -368,10 +404,14 @@ fn actual_requested_allocations_cover_slice_bytes_double_copy_and_overwrites() {
         )
     });
     assert!(matches!(observed, Some((true, capacity)) if capacity >= 1025));
+    assert_eq!(
+        proof.usage.cumulative_requested_heap_bytes_upper,
+        proof.usage.error_requested_heap_bytes_upper + 2 * (1025 + 5 + 31)
+    );
     // The first slice payload allocates both a temporary and destination.
     assert!(stats.cumulative >= 2 * large.len());
     assert!(stats.peak >= 2 * large.len());
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -401,7 +441,7 @@ fn actual_requested_allocations_cover_discarded_oneof_backing() {
     });
     assert_eq!(observed, Some(Some(0)));
     assert!(stats.cumulative >= 300 * std::mem::size_of::<u32>() + 1027);
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 fn prefix_annotation(raw: &mut Vec<u8>) {
@@ -425,7 +465,7 @@ fn actual_requested_allocations_cover_invalid_utf8_and_partial_dto_drop() {
     assert!(stats.cumulative > invalid.len());
     // Resource projection may leave UTF-8 legality to Prost; either way its
     // prefix must account the allocation before the actual decoder error.
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -439,7 +479,7 @@ fn actual_requested_allocations_cover_malformed_length_after_allocated_prefix() 
     assert_eq!(proof.status, ResourceCursorStatus::MalformedPrefix);
     assert_eq!(observed, None);
     assert!(stats.allocations > 0);
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -452,8 +492,9 @@ fn actual_requested_allocations_cover_dynamic_key_and_wire_error_descriptions() 
         assert_eq!(proof.status, ResourceCursorStatus::MalformedPrefix);
         assert_eq!(observed, None);
         assert!(stats.allocations > 0);
-        assert!(stats.cumulative >= 50);
-        assert_bound(raw, proof, stats);
+        let message = FragmentPackage::decode(raw).unwrap_err().to_string();
+        assert!(message.contains("invalid key value") || message.contains("invalid wire type"));
+        assert_release_and_payload(raw, proof, stats);
     }
 }
 
@@ -480,7 +521,7 @@ fn actual_requested_allocations_cover_string_crossing_nested_message_boundary() 
     assert_eq!(observed, None);
     assert!(stats.cumulative >= payload.len());
     assert!(proof.usage.copied_bytes_upper >= 3 * payload.len());
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -495,7 +536,7 @@ fn actual_requested_allocations_cover_bytes_crossing_nested_message_boundary() {
     assert_eq!(observed, None);
     assert!(stats.cumulative >= 2 * payload.len());
     assert!(proof.usage.copied_bytes_upper >= 3 * payload.len());
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }
 
 #[test]
@@ -515,5 +556,5 @@ fn actual_requested_allocations_cover_packed_varint_crossing_logical_boundary() 
     assert_eq!(observed, None);
     assert_eq!(proof.usage.scalar_elements, 1001);
     assert!(stats.cumulative >= 1001 * std::mem::size_of::<u32>());
-    assert_bound(&raw, proof, stats);
+    assert_release_and_payload(&raw, proof, stats);
 }

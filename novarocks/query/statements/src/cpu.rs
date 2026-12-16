@@ -83,8 +83,8 @@ pub enum ExecutorJobFailure {
     InvalidResultType(Arc<ExecutorFailurePayload>),
 }
 impl ExecutorJobFailure {
-    /// Known requested layout of the original opaque-payload carrier only.
-    /// This includes its Arc header and the actual Mutex/Box handle fields.
+    /// Public payload layout of the original opaque-payload carrier.
+    /// This includes the actual Mutex and Box handle fields.
     /// It excludes the arbitrary original Box pointee and any platform Mutex
     /// backing outside its public inline layout. No capacity is granted.
     pub fn payload_holder_layout() -> Result<

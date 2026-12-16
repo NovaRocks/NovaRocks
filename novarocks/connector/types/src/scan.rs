@@ -414,7 +414,7 @@ impl<O: OwnedCopy> ScanOperations for ObservedScan<'_, O> {
                 }
             })?;
             if facts.allocation_requests_upper_bound != 0 {
-                // Original locked BTree node layout, no private repr mirror.
+                // Each insertion contributes at most one stored key-value record.
                 let layout = node.map_err(|e| match e {
                     btree::BTreeResourceError::Arithmetic(_) => c.arithmetic(),
                     btree::BTreeResourceError::SourceModel(message) => {

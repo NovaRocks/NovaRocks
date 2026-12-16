@@ -29,10 +29,7 @@ use arrow_array::{
 use arrow_buffer::{BooleanBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_ord::{ord::DynComparator, sort::SortColumn};
 use arrow_schema::DataType;
-use novarocks_scalar_types::{
-    ControlResourceError, ValueSchemaCreation,
-    owned_resources::{layout::LayoutResourceError, vec::original_fresh_push_requests},
-};
+use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::LayoutResourceError};
 use std::{alloc::Layout, mem::size_of};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -77,15 +74,6 @@ fn request_vector<T, H>(
     Ok(())
 }
 
-enum VectorFailure<H> {
-    Creator(H),
-    Resource(ControlResourceError),
-}
-impl<H> From<ControlResourceError> for VectorFailure<H> {
-    fn from(e: ControlResourceError) -> Self {
-        Self::Resource(e)
-    }
-}
 struct Walk<'a, 'port, H, W> {
     temporary: &'a mut ValueSchemaCreation<'port, H>,
     work: &'a mut W,
@@ -117,17 +105,13 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
         self.opaque(bytes)
     }
     fn fresh_vector_bytes<T>(&mut self, count: usize) -> Result<usize, CopyConstructionError<H>> {
-        // Arrow/Cargo's unsized iterator starts with the original unreserved
-        // Vec. Follow the locked RawVec growth author.
-        original_fresh_push_requests::<T, VectorFailure<H>>(count, &mut || {
-            (self.work)(false).map_err(VectorFailure::Creator)
-        })
-        .map_err(|e| match e {
-            VectorFailure::Creator(e) => CopyConstructionError::Creator(e),
-            VectorFailure::Resource(source) => {
-                CopyError::Control(crate::KernelFailure::from_domain(source)).into()
-            }
-        })
+        // The comparator vector is private to Arrow. Estimate the inline payload.
+        for _ in 0..count {
+            self.visit()?;
+        }
+        Layout::array::<T>(count)
+            .map(|layout| layout.size())
+            .map_err(|_| arithmetic())
     }
     fn view_partition(&mut self, array: &dyn Array) -> Result<usize, CopyConstructionError<H>> {
         let nulls = array.null_count();
@@ -823,5 +807,4 @@ pub fn preflight_lexsort_structure_construction<H>(
 }
 
 #[cfg(test)]
-#[path = "arrow_sort_construction_tests.rs"]
 mod tests;

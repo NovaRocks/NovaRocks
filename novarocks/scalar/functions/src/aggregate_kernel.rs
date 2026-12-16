@@ -1080,7 +1080,7 @@ where
     K::State: 'state,
     I: ExactSizeIterator<Item = &'state K::State> + Clone,
 {
-    // Declare the lease first: the observer and its private Mutex backing
+    // Declare the lease first: the observer and its temporary diagnostics
     // must be destroyed before the temporary reservation is released.
     let _helper_lease = if kernel.requires_helper_memory() {
         Some(crate::aggregate_helper_memory::reserve_observation_backing(
@@ -1090,10 +1090,6 @@ where
         None
     };
     let observed = crate::kernel_control::KernelControlObservation::new(control);
-    if _helper_lease.is_some() {
-        // Exclusively initialize the fresh journal without invoking control.
-        observed.finish(Ok(()))?;
-    }
     let result =
         emit_aggregate_evaluation_observed(kernel, states, row_capacity, context, &observed);
     match result {

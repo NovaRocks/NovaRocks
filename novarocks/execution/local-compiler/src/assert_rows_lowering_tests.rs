@@ -804,7 +804,7 @@ fn assert_rows_leaf_ordinary_shape_tail_and_unrepresentable_reservation_keep_ori
         vec![(CompilePhase::LowerProgram, 0)]
     );
     // The individual request Layout is legal, but adding it to a nonempty Vec
-    // exceeds the actual RawVec capacity bound. This exercises try_reserve's
+    // exceeds the representable array length. This exercises try_reserve's
     // own refusal without requesting a large allocation from the allocator.
     let trace = Trace::new(None, CompileControlError::Cancelled);
     let mut work = CompileCheckpoints::try_new(&trace, CompilePhase::LowerProgram).unwrap();

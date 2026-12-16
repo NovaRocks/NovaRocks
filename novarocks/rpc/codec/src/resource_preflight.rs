@@ -352,8 +352,9 @@ struct RenderExpansion {
 }
 impl RenderExpansion {
     fn grow_vec(&mut self, count: usize, item_bytes: usize) -> ScanResult {
-        // prost repeated-message decode pushes into an initially empty Vec.
-        // These DTO elements use Rust's four-element minimum capacity.
+        // Root V1 preflight charges repeated fields in geometric blocks
+        // starting at four entries, including overlap with the previous
+        // block. This wire admission rule is independent of Vec capacity.
         let capacity = count
             .max(4)
             .checked_next_power_of_two()
@@ -388,9 +389,8 @@ impl RenderExpansion {
                 .max(8)
                 .checked_next_power_of_two()
                 .ok_or_else(|| limit("render string capacity overflow"))?;
-            // Repeated string replacements retain their old capacity while
-            // reserve may allocate its replacement. Counting every occurrence
-            // covers that overlap without relying on semantic validity.
+            // Charge each occurrence in V1 text units (at least eight
+            // bytes), including replacements in merged messages.
             self.backing = self
                 .backing
                 .checked_add(capacity)

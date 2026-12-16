@@ -1727,17 +1727,12 @@ fn sender_actual_projection_admits_complete_request_inventory_and_refuses_each_a
     assert_eq!(facts.string_bytes, 2003);
     assert_eq!(source_shape(&encoded).carriers.len(), 1);
     assert_eq!(source_shape(&encoded).fields.len(), 1);
-    // One reserved root Set upper, one bounded terminal diagnostic, four
-    // nonempty Strings, two metadata Vecs, and two nonempty namespace Vecs.
-    assert!(facts.allocation_requests_upper_bound >= 1 + 128 + 4 + 2 + 2);
-    let pointer = std::mem::size_of::<usize>();
-    let align = std::mem::align_of::<usize>().max(std::mem::align_of::<u32>());
-    let tree_raw = pointer + 4 + 11 * 4 + 5 * (align - 1) + 12 * pointer + align - 1;
-    let tree_bytes = tree_raw.div_ceil(align) * align;
-    let expected_bytes = tree_bytes
-        + 512
+    // One root ID, a terminal diagnostic, four nonempty Strings and
+    // the metadata, carrier and field DTOs.
+    assert!(facts.allocation_requests_upper_bound >= 1 + 1 + 4 + 1 + 2);
+    let expected_bytes = size_of::<(u32, ())>()
+        + 128
         + 2003
-        + std::mem::size_of::<(&str, &str)>()
         + std::mem::size_of::<plan::ArrowFieldMetadataEntry>()
         + std::mem::size_of::<wire::CarrierTypeDefinition>()
         + std::mem::size_of::<wire::FieldDefinition>();

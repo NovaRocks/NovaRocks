@@ -586,16 +586,10 @@ fn array_bytes<T>(count: usize) -> Result<usize, String> {
         .map_err(|_| "root producer pool array layout overflow".into())
 }
 
-/// Exact requested Arc<Core> layout: repr(C) ArcInner has two AtomicUsize
-/// counters followed by the aligned Core value. Weak handles keep this
-/// allocation after the live Core fields and their heap backings have dropped.
+/// Weak wake handles can outlive the pool. Count the retained Core record,
+/// independently of the separately released slot and thread arrays.
 pub(crate) fn weak_core_backing_bytes() -> usize {
-    Layout::new::<[usize; 2]>()
-        .extend(Layout::new::<Core>())
-        .expect("fixed root producer Core Arc layout fits usize")
-        .0
-        .pad_to_align()
-        .size()
+    std::mem::size_of::<Core>()
 }
 
 fn validate_construction_layout(threads: usize, positions: usize) -> Result<(), String> {
@@ -704,12 +698,6 @@ impl RootProducerPool {
         #[cfg(test)] fixture_budget: Arc<ResultRetainedBudget>,
         mut spawn: impl FnMut(Arc<Core>, usize) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Arc<Self>, String> {
-        if !cfg!(all(
-            target_pointer_width = "64",
-            any(target_vendor = "apple", target_os = "linux")
-        )) {
-            return Err("root producer pool layout audit requires 64-bit Darwin or Linux".into());
-        }
         let threads = limits.threads().get();
         let positions = limits.positions().get();
         let mut slots = Vec::new();
@@ -781,19 +769,9 @@ pub(crate) fn root_exit_metadata_bytes(
         .len()
         .checked_add(3)
         .ok_or_else(|| Layout::array::<u8>(usize::MAX).unwrap_err())?;
-    let mut bytes = Layout::new::<[usize; 2]>()
-        .extend(Layout::new::<ExitCell>())?
-        .0
-        .pad_to_align()
-        .size();
-    bytes = bytes
+    std::mem::size_of::<ExitCell>()
         .checked_add(Layout::array::<Option<ManuallyDrop<PanicPayload>>>(count)?.size())
-        .ok_or_else(|| Layout::array::<u8>(usize::MAX).unwrap_err())?;
-    #[cfg(target_vendor = "apple")]
-    {
-        bytes += Layout::new::<(isize, [u8; 56])>().size();
-    }
-    Ok(bytes)
+        .ok_or_else(|| Layout::array::<u8>(usize::MAX).unwrap_err())
 }
 impl RootProducerPool {
     pub(crate) fn reserve(
@@ -2736,10 +2714,10 @@ mod tests {
         let registration = register(&pool, &job);
         let wake = registration.wake_handle();
         let pointer = wake.core.as_ptr();
-        let header = Layout::new::<[std::sync::atomic::AtomicUsize; 2]>();
-        let (inner, _) = header.extend(Layout::new::<Core>()).unwrap();
-        assert_eq!(weak_core_backing_bytes(), inner.pad_to_align().size());
-        assert!(weak_core_backing_bytes() >= std::mem::size_of::<Core>() + header.size());
+        assert_eq!(
+            weak_core_backing_bytes(),
+            std::mem::size_of_val(pool.core.as_ref())
+        );
         pool.shutdown().unwrap();
         drop(registration);
         drop(job);

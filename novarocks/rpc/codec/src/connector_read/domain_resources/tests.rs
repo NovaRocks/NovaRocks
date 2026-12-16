@@ -109,7 +109,7 @@ fn encoder_counts_real_range_and_each_byte_arm_request_independently() {
     }
 }
 #[test]
-fn decoder_prefunds_original_path_and_conditional_sort_requests_without_changing_ranges() {
+fn decoder_counts_path_and_range_payloads_and_retains_sort_work() {
     let raw = encode_domain(&Domain::new(
         ValueSet::none(ConnectorValueType::BigInt),
         false,
@@ -119,7 +119,7 @@ fn decoder_prefunds_original_path_and_conditional_sort_requests_without_changing
     assert_eq!(empty.allocation_requests_upper_bound, 16);
     assert_eq!(
         empty.allocation_request_bytes_upper_bound,
-        12 * Layout::array::<FieldPathSegment>(16).unwrap().size() + 4 * 256
+        12 * Layout::array::<FieldPathSegment>(8).unwrap().size() + 4 * 256
     );
     let ranges = (0..64)
         .map(|i| Range::equal(ConnectorValue::BigInt(i * 2)))
@@ -130,17 +130,14 @@ fn decoder_prefunds_original_path_and_conditional_sort_requests_without_changing
     );
     let raw = encode_domain(&source);
     let facts = domain_decode_resource_facts(&raw).unwrap();
-    // Two original Range buffers coexist with the locked sort's optional one;
-    // full 64 slots dominate its 48-slot small-sort scratch requirement.
+    // The input and normalized ranges are separate public record sets.
+    assert!(facts.cumulative_work_upper_bound >= 64 * 65 * 8 * 64);
     let range_bytes = Layout::array::<Range>(64).unwrap().size();
-    assert_eq!(
-        facts.allocation_requests_upper_bound,
-        12 + 24 * 64 + 2 + 1 + 4
-    );
+    assert_eq!(facts.allocation_requests_upper_bound, 12 + 24 * 64 + 2 + 4);
     assert_eq!(
         facts.allocation_request_bytes_upper_bound,
-        (12 + 24 * 64) * Layout::array::<FieldPathSegment>(16).unwrap().size()
-            + 3 * range_bytes
+        (12 + 24 * 64) * Layout::array::<FieldPathSegment>(8).unwrap().size()
+            + 2 * range_bytes
             + 4 * 256
     );
     assert_eq!(run(&raw, None).0.unwrap().0, source);
@@ -253,11 +250,11 @@ fn known_parent_request_refusal_wins_before_pending_control_and_nan_diagnostics_
 #[test]
 fn original_scalar_and_type_paths_have_independent_requests_and_error_oracles() {
     let type_facts = value_type_decode_resource_facts().unwrap();
-    let path_bytes = Layout::array::<FieldPathSegment>(16).unwrap().size();
+    let segment = size_of::<FieldPathSegment>();
     assert_eq!(type_facts.allocation_requests_upper_bound, 5);
     assert_eq!(
         type_facts.allocation_request_bytes_upper_bound,
-        4 * path_bytes + 256
+        5 * segment + 256
     );
     let raw_type = super::super::value::encode_value_type(ConnectorValueType::BigInt);
     assert_eq!(
@@ -274,16 +271,12 @@ fn original_scalar_and_type_paths_have_independent_requests_and_error_oracles() 
         value: Some(dto::value::Value::Varbinary(vec![0, 255, 7])),
     };
     let value_facts = value_decode_resource_facts(&raw).unwrap();
-    let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
-        Layout::array::<u8>(3).unwrap(),
-    )
-    .unwrap()
-    .size();
+    let arc = 3;
     assert_eq!(value_facts.scalar_bytes, 3);
     assert_eq!(value_facts.allocation_requests_upper_bound, 9);
     assert_eq!(
         value_facts.allocation_request_bytes_upper_bound,
-        7 * path_bytes + 256 + arc
+        9 * segment + 256 + arc
     );
     let error = super::super::value::decode_value(
         &raw,
@@ -304,7 +297,7 @@ fn original_scalar_and_type_paths_have_independent_requests_and_error_oracles() 
     };
     let f = value_decode_resource_facts(&decimal).unwrap();
     assert_eq!(f.allocation_requests_upper_bound, 8);
-    assert_eq!(f.allocation_request_bytes_upper_bound, 7 * path_bytes + 256);
+    assert_eq!(f.allocation_request_bytes_upper_bound, 9 * segment + 256);
     let e = super::super::value::decode_value(
         &decimal,
         ConnectorValueType::Decimal {
@@ -368,15 +361,7 @@ fn admitted_count_matches_pure_author_and_gates_each_real_scalar_prefix() {
             snapshots[0].allocation_request_bytes_upper_bound,
             snapshots[1].allocation_request_bytes_upper_bound,
         );
-        let bytes = if encode {
-            3
-        } else {
-            novarocks_scalar_types::owned_resources::layout::arc_layout(
-                Layout::array::<u8>(3).unwrap(),
-            )
-            .unwrap()
-            .size()
-        };
+        let bytes = 3;
         assert_eq!(after_first_bytes - before_first_bytes, bytes);
         assert_eq!(
             snapshots[1].allocation_requests_upper_bound

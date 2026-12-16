@@ -1223,11 +1223,9 @@ pub(crate) fn prepare_fragment_envelope_decode_in<'a, 'control: 'a>(
 #[path = "physical_fragment_envelope_v2/tests.rs"]
 mod tests;
 
-// The original M07 codec owns schema shape/validation. This conservative
-// request envelope covers its flat field tables, all named-child tables,
-// root tree, seen state and temporary vectors together. Every schema field
-// uses one validated profile node; Vec push growth needs at most twice that
-// count. All text backing is bounded by the original profile itself.
+// Preserve the fragment-envelope byte weights for schema projection and
+// temporary records. They are admission units, independent of Vec capacity.
+// The root codec enforces its own wire, shape and actual backing limits.
 pub(crate) fn root_projection_request_bytes() -> Result<usize, Error> {
     use novarocks_proto::result as wire;
     use novarocks_result_types::RootProfileV1 as P;

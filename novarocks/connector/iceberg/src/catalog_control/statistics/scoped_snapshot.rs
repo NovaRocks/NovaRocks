@@ -646,7 +646,6 @@ pub(super) fn reader_backing_bytes() -> Result<usize, ConnectorError> {
     bytes(crate::read_snapshot::make_scoped_read_snapshot)
         .checked_add(gate)
         .and_then(|n| n.checked_add(error))
-        .and_then(|n| n.checked_add(if cfg!(target_os = "macos") { 64 } else { 0 }))
         .ok_or_else(|| internal("snapshot reader layout overflow"))
 }
 

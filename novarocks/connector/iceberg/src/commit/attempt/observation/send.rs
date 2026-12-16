@@ -391,7 +391,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 
 impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     pub(crate) fn prepared_publisher_backing_bytes() -> usize {
-        std::mem::size_of::<PreparedObservedPublisher<R>>() + std::mem::size_of::<[usize; 2]>()
+        std::mem::size_of::<PreparedObservedPublisher<R>>()
     }
     pub(crate) fn observe_prepared(
         &self,

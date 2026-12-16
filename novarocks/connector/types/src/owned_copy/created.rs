@@ -285,7 +285,9 @@ where
         let growth = owned_vec::push_growth(&self.fields).map_err(control_resource::<H>)?;
         if let Some(layout) = growth.requested_backing {
             self.temporary(layout, true)?;
-            let result = self.fields.try_reserve(1);
+            let result = self
+                .fields
+                .try_reserve_exact(growth.requested_capacity - self.fields.len());
             self.reserve_exit(result)?;
         }
         let scope = begin(self.factory, &mut self.original)?;
@@ -326,12 +328,8 @@ where
         let growth = owned_vec::push_growth(&frame.children).map_err(control_resource::<H>)?;
         if let Some(layout) = growth.requested_backing {
             self.temporary(layout, true)?;
-            let result = self
-                .fields
-                .last_mut()
-                .expect("parent Field frame")
-                .children
-                .try_reserve(1);
+            let children = &mut self.fields.last_mut().expect("parent Field frame").children;
+            let result = children.try_reserve_exact(growth.requested_capacity - children.len());
             self.reserve_exit(result)?;
         }
         self.fields

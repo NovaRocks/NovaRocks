@@ -962,34 +962,12 @@ impl RootInputAuthorityInner {
 }
 
 impl RootInputAuthority {
-    /// Actual inline record layout, finite readiness and pinned platform mutex
-    /// backings. The caller admits this amount before construction.
+    /// Count each owned record once and include the finite readiness slots.
     pub fn initial_backing_bytes() -> usize {
-        use std::alloc::Layout;
-        use std::sync::atomic::AtomicUsize;
-        #[repr(C, align(2))]
-        struct Header {
-            strong: AtomicUsize,
-            weak: AtomicUsize,
-        }
-        fn arc<T>() -> usize {
-            Layout::new::<Header>()
-                .extend(Layout::new::<T>())
-                .unwrap()
-                .0
-                .pad_to_align()
-                .size()
-        }
-        let bytes = arc::<RootInputAuthorityInner>()
-            + arc::<Observable>()
+        std::mem::size_of::<RootInputAuthorityInner>()
+            + std::mem::size_of::<Observable>()
             + Observable::bounded_backing_bytes(ROOT_READINESS_CAPACITY)
-                .expect("frozen root readiness capacity is supported");
-        #[cfg(target_vendor = "apple")]
-        let bytes = bytes
-            + Layout::array::<(isize, [u8; 56])>(ROOT_EXIT_RECORDS + 3)
-                .expect("finite root mutex backings")
-                .size();
-        bytes
+                .expect("frozen root readiness capacity is supported")
     }
     pub fn new(
         spec: &RootResultWriteSpec,

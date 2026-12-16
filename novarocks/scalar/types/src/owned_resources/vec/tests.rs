@@ -30,17 +30,25 @@ fn partitioned_collision_vecs_cover_cumulative_requests_for_all_small_partitions
             let mut bucket = Vec::new();
             for _ in 0..*count {
                 let previous = bucket.capacity();
+                let growth = push_growth(&bucket).unwrap();
+                bucket
+                    .try_reserve_exact(growth.requested_capacity - bucket.len())
+                    .unwrap();
                 bucket.push(("key", "value"));
                 if bucket.capacity() != previous {
                     requests += 1;
-                    bytes += bucket.capacity() * 32;
+                    assert!(bucket.capacity() >= growth.requested_capacity);
+                    bytes += growth.requested_capacity * size_of::<(&str, &str)>();
                 }
             }
         }
         assert!(requests <= facts.allocation_requests_upper_bound);
         assert!(bytes <= facts.request_bytes_upper_bound);
-        assert_eq!(facts.request_bytes_upper_bound, 128 * total);
-        assert_eq!(facts.request_alignment, 8);
+        assert_eq!(
+            facts.request_bytes_upper_bound,
+            4 * size_of::<(&str, &str)>() * total
+        );
+        assert_eq!(facts.request_alignment, align_of::<(&str, &str)>());
     }
     fn partitions(remaining: usize, parts: &mut Vec<usize>) {
         if remaining == 0 {
@@ -52,7 +60,6 @@ fn partitioned_collision_vecs_cover_cumulative_requests_for_all_small_partitions
             parts.pop();
         }
     }
-    assert_eq!(std::mem::size_of::<(&str, &str)>(), 32);
     for total in 0..=12 {
         partitions(total, &mut Vec::new());
     }
@@ -63,12 +70,12 @@ fn partitioned_collision_vecs_cover_cumulative_requests_for_all_small_partitions
 }
 
 #[test]
-fn partitioned_push_bound_keeps_original_minimum_zst_and_overflow_rules() {
+fn partitioned_push_checks_first_block_zst_and_overflow() {
     assert_eq!(
         original_partitioned_fresh_push_request_bound::<u8>(1).unwrap(),
         PartitionedFreshPushFacts {
             allocation_requests_upper_bound: 1,
-            request_bytes_upper_bound: 8,
+            request_bytes_upper_bound: 4,
             request_alignment: 1,
         }
     );
@@ -162,9 +169,9 @@ fn reserve_empty<T: Copy + std::fmt::Debug + PartialEq>(
 
 #[test]
 fn actual_byte_word_and_large_elements_match_independent_request_layouts() {
-    reserve_empty(8, 8, 0xa5_u8);
+    reserve_empty(4, 4, 0xa5_u8);
     reserve_empty(4, 16, 0x1234_5678_u32);
-    reserve_empty(1, 1025, [0x5a_u8; 1025]);
+    reserve_empty(4, 4100, [0x5a_u8; 1025]);
 }
 
 #[test]

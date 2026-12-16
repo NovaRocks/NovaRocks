@@ -217,17 +217,8 @@ fn pruning_observed_has_independent_wire_and_layout_oracles() {
     assert_eq!(owned, source);
     // Root Vec once; five real nested Vec->Box pairs; target tree and Arc once.
     assert_eq!(read.allocation_requests_upper_bound, 13);
-    let target = novarocks_scalar_types::owned_resources::btree::node_layout_typed::<
-        (NodeId, ProviderReadOccurrenceId, u8),
-        (),
-    >()
-    .unwrap()
-    .size();
-    let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
-        Layout::array::<PruningDomainWitness>(1).unwrap(),
-    )
-    .unwrap()
-    .size();
+    let target = size_of::<((NodeId, ProviderReadOccurrenceId, u8), ())>();
+    let arc = size_of::<PruningDomainWitness>();
     let bytes = Layout::array::<PruningDomainWitness>(1).unwrap().size()
         + 2 * (Layout::array::<PruningSourceWitness>(1).unwrap().size()
             + Layout::array::<u32>(1).unwrap().size()

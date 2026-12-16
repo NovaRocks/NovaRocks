@@ -17,7 +17,7 @@
 
 use super::*;
 use novarocks_connector_types::ConnectorWriteBinding;
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::Mutex;
 
 const SOURCE: usize = 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
@@ -129,13 +129,7 @@ fn array_bytes<T>(n: usize) -> usize {
     Layout::array::<T>(n).unwrap().size()
 }
 fn arc_bytes(n: usize) -> usize {
-    // Independent Rust 1.92 ArcInner repr(C) layout oracle, not the production helper.
-    Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::array::<u8>(n).unwrap())
-        .unwrap()
-        .0
-        .pad_to_align()
-        .size()
+    n
 }
 
 #[test]

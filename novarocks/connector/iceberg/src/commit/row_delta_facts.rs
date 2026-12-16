@@ -15,10 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::alloc::Layout;
 use std::mem::size_of;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -100,16 +98,13 @@ fn retained_bytes(files: &ReceivedCompactFiles) -> Result<(usize, usize), Connec
     let mut reference_bytes = 0usize;
     let mut references = 0usize;
     for path in files.v2_targets.keys() {
-        add(&mut path_bytes, path_backing(path)?)?;
+        add(&mut path_bytes, path.len())?;
     }
     for entry in files.entries() {
         let Some(effect) = &entry.delete_effect else {
             continue;
         };
-        add(
-            &mut path_bytes,
-            path_backing(effect.target.data_file_path())?,
-        )?;
+        add(&mut path_bytes, effect.target.data_file_path().len())?;
         let old = match &effect.kind {
             CompactDeleteKind::RemoveDataFile {
                 old_exclusive_deletes,
@@ -139,17 +134,15 @@ fn retained_bytes(files: &ReceivedCompactFiles) -> Result<(usize, usize), Connec
             }
         }
     }
-    // Allow the worst-case unfilled root and spare slots/links in each
-    // nonempty index. Both sets for a new DV share its actual string.
+    // Count each set entry once. Two indexes can share the same DV path.
     let mut bytes = path_bytes;
     for slots in [referenced, removed, dv_targets] {
-        if slots != 0 {
-            let storage = slots
-                .checked_add(11)
-                .and_then(|slots| slots.checked_mul(3 * size_of::<(Arc<str>, usize)>()))
-                .ok_or_else(overflow)?;
-            add(&mut bytes, storage)?;
-        }
+        add(
+            &mut bytes,
+            slots
+                .checked_mul(size_of::<Arc<str>>())
+                .ok_or_else(overflow)?,
+        )?;
     }
     add(&mut bytes, reference_bytes)?;
     add(
@@ -159,19 +152,9 @@ fn retained_bytes(files: &ReceivedCompactFiles) -> Result<(usize, usize), Connec
             .ok_or_else(overflow)?,
     )?;
     if bytes != 0 {
-        add(
-            &mut bytes,
-            size_of::<(RowDeltaValidationFacts, [AtomicUsize; 2])>(),
-        )?;
+        add(&mut bytes, size_of::<RowDeltaValidationFacts>())?;
     }
     Ok((bytes, references))
-}
-
-fn path_backing(path: &str) -> Result<usize, ConnectorError> {
-    Layout::array::<u8>(path.len())
-        .and_then(|bytes| Layout::new::<[AtomicUsize; 2]>().extend(bytes))
-        .map(|(layout, _)| layout.pad_to_align().size())
-        .map_err(|_| overflow())
 }
 
 fn add(total: &mut usize, bytes: usize) -> Result<(), ConnectorError> {

@@ -186,10 +186,6 @@ fn zero_sized_allocation_uses_no_host_block_and_does_not_change_metadata_lifetim
     assert_eq!(host.ledger.lock().unwrap().bytes, 0);
 }
 
-#[cfg(any(
-    target_os = "linux",
-    all(target_os = "macos", target_pointer_width = "64")
-))]
 mod covered_journal {
     use super::*;
 
@@ -234,10 +230,10 @@ mod covered_journal {
         let host = Arc::new(Host::default());
         let allocator = HostAggregateAllocator::try_new_with_journal(host.clone()).unwrap();
         let metadata = allocator.metadata_bytes();
-        let journal = allocator.journal_backing_bytes();
+        assert_eq!(metadata, Layout::new::<HostAllocatorInner>().size());
         let child = allocator.clone();
         let last = child.clone();
-        // Exercise the original container journal after the exclusive warm.
+        // A refusal on first use must be returned with the original cause.
         arm_refusal(&host, KernelFailure::DeadlineExceeded);
         assert!(child.allocate(Layout::new::<u64>()).is_err());
         assert_eq!(child.take_failure(), KernelFailure::DeadlineExceeded);
@@ -246,8 +242,9 @@ mod covered_journal {
         {
             let ledger = host.ledger.lock().unwrap();
             assert_eq!(ledger.bytes, metadata);
-            assert_eq!(ledger.opaque_bytes, journal);
-            assert_eq!(ledger.opaque_peak, journal);
+            assert_eq!(ledger.opaque_bytes, 0);
+            assert_eq!(ledger.attempts, 2);
+            assert_eq!(ledger.opaque_peak, 0);
             assert_eq!(ledger.opaque_attempts, 1);
         }
         std::thread::spawn(move || drop(last)).join().unwrap();

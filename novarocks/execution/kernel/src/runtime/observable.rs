@@ -300,20 +300,14 @@ impl Observable {
         Ok(observable)
     }
 
-    /// Exact requested heap backing under pinned Rust 1.98.1: two Vec backings,
-    /// capacity fixed Arc<BoundedRegistration> slots, and all Darwin lazy
-    /// pthread mutex allocations. Excludes Self, its Arc wrapper and
-    /// caller-owned callback closures/retained owners; callers must admit those
-    /// separately. Retained subscriptions extend an existing backing lease.
+    /// Fixed slot payloads. The caller owns the registry, callbacks and
+    /// their retained values. The scope accounts for Arc and lock internals.
     pub fn bounded_backing_bytes(capacity: usize) -> Result<usize, ObservableCapacityError> {
         if capacity > MAX_BOUNDED_OBSERVERS {
             return Err(ObservableCapacityError::InvalidCapacity);
         }
-        let registration = Layout::new::<[usize; 2]>()
-            .extend(Layout::new::<BoundedRegistration>())
+        let registrations = Layout::array::<BoundedRegistration>(capacity)
             .map_err(|source| backing_failure(ObservableBackingFailure::Layout(source)))?
-            .0
-            .pad_to_align()
             .size();
         let observers = Layout::array::<Observer>(capacity)
             .map_err(|source| backing_failure(ObservableBackingFailure::Layout(source)))?
@@ -321,26 +315,18 @@ impl Observable {
         let subscriptions = Layout::array::<Arc<BoundedRegistration>>(capacity)
             .map_err(|source| backing_failure(ObservableBackingFailure::Layout(source)))?
             .size();
-        let bytes = observers + subscriptions + registration * capacity;
-        // Source-audited std 1.98.1 Darwin pthread_mutex_t: signature + 56 bytes.
-        #[cfg(target_vendor = "apple")]
-        let bytes = bytes
-            + Layout::array::<(isize, [u8; 56])>(capacity + 2)
-                .unwrap()
-                .size();
-        Ok(bytes)
+        // Construction caps each array at MAX_BOUNDED_OBSERVERS.
+        Ok(observers + subscriptions + registrations)
     }
 
-    /// Requested allocation of one unbounded subscription registration. The
-    /// caller-owned observer Arc/capture and the process-owned registry Vec
-    /// backing are separate owners and are excluded from this layout.
+    /// The callback and the process-owned registry have their own owners.
     pub fn unbounded_subscription_backing_bytes() -> Result<usize, ObservableCapacityError> {
-        Ok(Layout::new::<[usize; 2]>()
-            .extend(Layout::new::<ObserverRegistration>())
-            .map_err(|source| backing_failure(ObservableBackingFailure::Layout(source)))?
-            .0
-            .pad_to_align()
-            .size())
+        Ok(std::mem::size_of::<ObserverRegistration>())
+    }
+
+    /// One transient snapshot per occupied registration during notification.
+    pub(crate) fn snapshot_payload_bytes() -> usize {
+        std::mem::size_of::<Option<BoundedSnapshot>>()
     }
 
     /// Returns the monotonic transition generation observed by waiters.
@@ -871,6 +857,20 @@ mod tests {
         assert_eq!(observers.as_ptr(), observer_backing);
         assert_eq!(subscriptions.as_ptr(), subscription_backing);
         assert_eq!(occupied_slots(subscriptions), 0);
+        let actual = observers.capacity() * std::mem::size_of::<Observer>()
+            + std::mem::size_of_val(subscriptions.as_slice())
+            + subscriptions
+                .iter()
+                .map(|slot| std::mem::size_of_val(slot.as_ref()))
+                .sum::<usize>();
+        assert_eq!(
+            Observable::bounded_backing_bytes(MAX_BOUNDED_OBSERVERS),
+            Ok(actual)
+        );
+        assert_eq!(
+            Observable::unbounded_subscription_backing_bytes(),
+            Ok(std::mem::size_of::<Observer>())
+        );
     }
 
     #[test]

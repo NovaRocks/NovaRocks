@@ -434,14 +434,8 @@ fn fixed_root_inspection_counts_known_holders_without_granting_payload_authority
     chunk
         .inspect_root_holder_scaffolds(&mut inspection)
         .unwrap();
-    // This fixture owns an ordinary Arc<RecordBatch>: its two counters and
-    // wrapper are known scaffolds, independent of any Arrow payload buffers.
-    let batch_holder = Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::new::<RecordBatch>())
-        .unwrap()
-        .0
-        .pad_to_align()
-        .size();
+    // The shared RecordBatch contributes only its public payload.
+    let batch_holder = size_of::<RecordBatch>();
     assert_eq!(
         inspection.bytes(),
         std::mem::size_of::<Chunk>() + batch_holder + holder

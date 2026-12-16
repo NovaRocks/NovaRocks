@@ -788,6 +788,13 @@ pub(crate) fn append_stable_row_index_sort_column_observed(
         })?;
     if let Some(layout) = growth.requested_backing {
         observe(StableIndexConstruction::ColumnGrowth(layout))?;
+        sort_columns
+            .try_reserve_exact(growth.requested_capacity - sort_columns.len())
+            .map_err(|_| {
+                crate::exec::pipeline::operator::ConstructionFailure::Control(
+                    novarocks_scalar_types::CompileControlError::ResourceExhausted,
+                )
+            })?;
     }
     sort_columns.push(SortColumn {
         values: Arc::new(row_ids) as ArrayRef,

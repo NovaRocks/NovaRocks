@@ -79,7 +79,7 @@ impl ParametricAggregateBindingResolver {
             // Result collection obtains the next valid item before growing the
             // original Vec. Quote that same push, rather than charging an
             // allocation before an immediately rejected first Lambda.
-            with_binding_creation(Some(&mut *creation), work, |c| c.push(&values))?;
+            with_binding_creation(Some(&mut *creation), work, |c| c.push(&mut values))?;
             values.push(value);
         }
         work.flush()?;

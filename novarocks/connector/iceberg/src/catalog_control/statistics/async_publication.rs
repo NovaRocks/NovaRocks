@@ -355,19 +355,18 @@ impl StatisticsPublicationSource {
     }
 }
 
-/// This quotes the actual stable Session/Source and owned Arc allocations.
+/// Count the stable session, source and shared record payloads once.
 /// The two evidence buffers are the bounded encoding and retained projection;
 /// artifact-dependent graphs are admitted separately from actual drafts.
 pub(super) fn geometry(
     future_bytes: usize,
 ) -> Result<ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
-    let arc = std::mem::size_of::<[usize; 2]>();
     let io = OperationLimits::default().io_requests as usize;
     let headers = std::mem::size_of::<IcebergStatisticsCollectionSession>()
         .checked_add(std::mem::size_of::<StatisticsPublicationProgress>())
         .and_then(|n| n.checked_add(ConnectorStatisticsSession::session_backing_bytes()))
-        .and_then(|n| n.checked_add(std::mem::size_of::<StatisticsDraftPreparer>() + arc))
-        .and_then(|n| n.checked_add(std::mem::size_of::<CatalogPublisher>() + arc))
+        .and_then(|n| n.checked_add(std::mem::size_of::<StatisticsDraftPreparer>()))
+        .and_then(|n| n.checked_add(std::mem::size_of::<CatalogPublisher>()))
         .and_then(|n| {
             n.checked_add(
                 PublicationJournal::<StatisticsReceipt>::prepared_publisher_backing_bytes(),
@@ -376,8 +375,7 @@ pub(super) fn geometry(
         .and_then(|n| {
             n.checked_add(
                 std::mem::size_of::<Projection>()
-                    + std::mem::size_of::<PublicationJournal<StatisticsReceipt>>()
-                    + arc,
+                    + std::mem::size_of::<PublicationJournal<StatisticsReceipt>>(),
             )
         })
         .and_then(|n| n.checked_add(future_bytes))
@@ -395,8 +393,7 @@ pub(super) fn geometry(
             )
         })
         .and_then(|n| n.checked_add(super::scoped_cpu::known_source_bytes().ok()?))
-        .and_then(|n| n.checked_add(std::mem::size_of::<ScopedStatisticsPublisher>() + arc))
-        .and_then(|n| n.checked_add(if cfg!(target_os = "macos") { 64 } else { 0 }))
+        .and_then(|n| n.checked_add(std::mem::size_of::<ScopedStatisticsPublisher>()))
         .and_then(|n| n.checked_add(IcebergCommitOperation::fixed_backing_bytes().ok()?))
         .and_then(|n| n.checked_add(PublicationJournal::<StatisticsReceipt>::fixed_backing_bytes()))
         .and_then(|n| {

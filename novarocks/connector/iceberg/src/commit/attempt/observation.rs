@@ -242,12 +242,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         // The original journal evidence plus ProcessLocalPayload's Arc<Arc<T>>.
         std::mem::size_of::<RetainedJournalEvidence<R>>()
             + std::mem::size_of::<Arc<RetainedJournalEvidence<R>>>()
-            + 2 * std::mem::size_of::<[usize; 2]>()
     }
     pub(crate) const fn fixed_backing_bytes() -> usize {
         // Exactly one original Arc-backed empty journal state. Variable
         // entries and reports retain their original formation-point receipts.
-        std::mem::size_of::<Mutex<JournalState<R>>>() + std::mem::size_of::<[usize; 2]>()
+        std::mem::size_of::<Mutex<JournalState<R>>>()
     }
 
     #[cfg(test)]

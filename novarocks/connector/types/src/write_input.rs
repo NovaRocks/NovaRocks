@@ -755,8 +755,8 @@ impl<F> ConnectorWriteInput<F> {
             )
             .into());
         }
-        let token_buckets = context.table::<ConnectorWriteFieldToken, ()>(count)?;
-        let name_buckets = context.table::<String, ()>(count)?;
+        let token_entries = context.table::<ConnectorWriteFieldToken, ()>(count)?;
+        let name_entries = context.table::<String, ()>(count)?;
         // Both temporary sets are destroyed before schema validation, also
         // after a duplicate or interruption. These are closed Token/String
         // destructors; allocator release cost is not a cooperative CPU grant.
@@ -811,7 +811,7 @@ impl<F> ConnectorWriteInput<F> {
             // had one fresh reserve, so its admitted bucket bound stays valid.
             if context.source_invoice().is_some() {
                 let token_work =
-                    hashmap::byte_array32_operations_work_upper_bound(token_buckets, 1)
+                    hashmap::byte_array32_operations_work_upper_bound(token_entries, 1)
                         .map_err(|error| context.hash_error(error))?;
                 context.work(token_work)?;
             }
@@ -832,7 +832,7 @@ impl<F> ConnectorWriteInput<F> {
             longest_name = longest_name.max(name.len());
             if context.source_invoice().is_some() {
                 let name_work = hashmap::string_operations_work_upper_bound(
-                    name_buckets,
+                    name_entries,
                     1,
                     name.len(),
                     longest_name,

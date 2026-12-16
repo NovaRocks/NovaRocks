@@ -14,6 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//! Check the exact private prepared owner, journal lifetime and retained key alias.
 use super::*;
 use crate::opaque_memory::OpaqueAllocationHost;
 use crate::{
@@ -316,12 +317,15 @@ fn canonical_invalid_json_preserves_invariant_and_failed_instance_lifecycle() {
 }
 
 #[test]
-fn direct_helper_uses_original_opaque_journal_and_releases_it_with_the_key() {
+fn direct_helper_retains_the_host_journal_with_the_key() {
     let host = Arc::new(Host::default());
     let key =
         crate::json_canonical::normalize_json_key(b"\x02\x20", host.clone(), &Control).unwrap();
-    let journal = crate::aggregate_helper_memory::private_mutex_backing_bytes().unwrap();
-    assert_eq!(host.opaque.load(Ordering::SeqCst), journal);
+    assert!(
+        host.owned.load(Ordering::SeqCst)
+            >= crate::aggregate_host_allocator::HostAggregateAllocator::metadata_allocation_bytes()
+    );
+    assert_eq!(host.opaque.load(Ordering::SeqCst), 0);
     drop(key);
     assert_eq!(host.opaque.load(Ordering::SeqCst), 0);
     assert_eq!(host.owned.load(Ordering::SeqCst), 0);

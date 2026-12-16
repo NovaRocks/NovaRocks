@@ -400,7 +400,7 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
     }
 }
 
-/// Requested backing of the private Prost value and its largest temporary.
+/// Decoded field payloads and the largest simultaneous copy.
 /// Nested message values are inline except for the configured final-delete box.
 #[derive(Default)]
 struct FragmentWireLayout<'a> {
@@ -430,7 +430,7 @@ impl FragmentWireLayout<'_> {
             return Ok(());
         }
         // Prost reserves the payload into an empty Vec<u8> or String.
-        self.add(bytes.max(8), path)?;
+        self.add(bytes, path)?;
         if needs_prost_copy {
             // Prost bytes::merge stages a Bytes copy from &[u8], unlike
             // strings, whose merge path copies directly into the String.
@@ -444,16 +444,10 @@ impl FragmentWireLayout<'_> {
         count: usize,
         path: &ConnectorFieldPath,
     ) -> Result<(), ConnectorCodecError> {
-        // Prost appends these elements individually. The previous Vec may
-        // coexist with its replacement during allocation.
-        let capacity = count.checked_next_power_of_two().map(|n| n.max(4));
-        let bytes = capacity
-            .and_then(|count| std::alloc::Layout::array::<T>(count).ok())
-            .ok_or_else(|| capacity_error(path))?
+        // All repeated occurrences are present in the validated frame.
+        let bytes = std::alloc::Layout::array::<T>(count)
+            .map_err(|_| capacity_error(path))?
             .size();
-        if count > 4 {
-            self.scratch = self.scratch.max(bytes / 2);
-        }
         self.add(bytes, path)
     }
 
@@ -462,17 +456,10 @@ impl FragmentWireLayout<'_> {
         count: usize,
         path: &ConnectorFieldPath,
     ) -> Result<(), ConnectorCodecError> {
-        // For locked Rust's B=6 tree, each non-root node has at least five
-        // entries. The node source model also covers the internal-node edges.
-        let nodes = 1 + (count - 1) / 5;
-        let node = novarocks_scalar_types::owned_resources::btree::node_layout::<i32, V>()
-            .map_err(|detail| capacity(path.clone(), detail))?;
-        self.add(
-            node.size()
-                .checked_mul(nodes)
-                .ok_or_else(|| capacity_error(path))?,
-            path,
-        )
+        let bytes = std::alloc::Layout::array::<(i32, V)>(count)
+            .map_err(|_| capacity_error(path))?
+            .size();
+        self.add(bytes, path)
     }
 
     fn containers(
@@ -533,13 +520,9 @@ fn reserve_map_key_scan(
     if entries == 0 {
         return Ok(None);
     }
-    let nodes = 1 + (entries - 1) / 5;
-    let node = novarocks_scalar_types::owned_resources::btree::node_layout::<(u32, u64), ()>()
-        .map_err(|detail| capacity(path.clone(), detail))?;
-    let bytes = node
-        .size()
-        .checked_mul(nodes)
-        .ok_or_else(|| capacity_error(path))?;
+    let bytes = std::alloc::Layout::array::<(u32, u64)>(entries)
+        .map_err(|_| capacity_error(path))?
+        .size();
     author
         .reserve_owned_bytes(bytes)
         .map(Some)

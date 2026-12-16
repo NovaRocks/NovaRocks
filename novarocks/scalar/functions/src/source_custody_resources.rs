@@ -16,8 +16,8 @@
 // under the License.
 
 //! Source-bound request facts for the original Arrow custody continuation.
-//! Facts describe new requested Layouts; they neither grant capacity nor
-//! certify an arbitrary Array, allocator, control callback, or source owner.
+//! Typed facts describe actual host layouts. Global facts estimate the
+//! metadata payloads without assigning allocator or shared-pointer overhead.
 use crate::kernel_control::invalid;
 use crate::{KernelFailure, ScalarResourceError};
 use arrow_array::{ArrayRef, DictionaryArray, StringArray, StringViewArray, types::Int32Type};
@@ -27,8 +27,8 @@ use arrow_schema::{DataType, UnionMode};
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::alloc::Layout;
 
-/// A conservative cumulative sum of new nonzero allocation requests.
-/// Replacement allocations count again; preexisting input stock does not.
+/// Cumulative payload bytes and nonzero request count. Replacement
+/// allocations count again. Preexisting input stock is excluded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceCustodyAllocationFacts {
     bytes: usize,
@@ -184,11 +184,16 @@ fn shared(payload: Layout) -> Result<SourceCustodyAllocationFacts, KernelFailure
         .map_err(|_| KernelFailure::ResourceExhausted)
 }
 
+fn buffer_metadata_layout() -> Result<Layout, KernelFailure> {
+    Layout::from_size_align(
+        crate::arrow_result_custody::original_buffer_header_upper_bound()?,
+        align_of::<usize>(),
+    )
+    .map_err(|_| KernelFailure::ResourceExhausted)
+}
+
 fn buffer_wrapper_layouts(pricing: &SourceRequestPricing) -> Result<[Layout; 2], KernelFailure> {
-    // Existing guard and pinned Arrow source prove private Bytes <= 48/align8.
-    let bytes = Layout::from_size_align(48, 8).map_err(|_| KernelFailure::ResourceExhausted)?;
-    let arc = |payload| arc_layout(payload).map_err(|_| KernelFailure::ResourceExhausted);
-    Ok([arc(pricing.custodian)?, arc(bytes)?])
+    Ok([pricing.custodian, buffer_metadata_layout()?])
 }
 
 /// Source construction decides which nodes are inline; the model does not
@@ -352,9 +357,7 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         validation = validation
             .plus(SourceCustodyAllocationFacts::layout(payload))?
-            .plus(shared(
-                Layout::from_size_align(48, 8).map_err(|_| KernelFailure::ResourceExhausted)?,
-            )?)?;
+            .plus(shared(buffer_metadata_layout()?)?)?;
     }
     if matches!(node.data_type, DataType::RunEndEncoded(..)) {
         validation = validation.plus(table::<Buffer>(1)?)?;
@@ -562,3 +565,6 @@ pub(crate) fn flat_ipc_request_upper(
     }
     summary.finish(pricing, false)
 }
+
+#[cfg(test)]
+mod tests;

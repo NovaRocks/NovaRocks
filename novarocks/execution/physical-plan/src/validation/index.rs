@@ -169,7 +169,7 @@ impl FragmentValidationIndexes {
             })?;
             owner.counter.layout(arc, count)?;
             // Two source traversals, including each terminal lookup, use the
-            // sole locked tree work bound. No source B or maximum ID is used.
+            // same ordered lookup work units. No source B or maximum ID is used.
             owner.counter.work(control_resource_mul(
                 control_resource_mul(control_resource_add(count, 1)?, 2)?,
                 ControlResourceCounter::lookup_work(count)?,

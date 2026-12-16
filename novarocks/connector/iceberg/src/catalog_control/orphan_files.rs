@@ -713,7 +713,9 @@ impl<'a> Budget<'a> {
         self.retain(bytes.checked_add(new_backing).ok_or_else(resource)?)
             .await?;
         if new_backing != 0 {
-            values.try_reserve(1).map_err(|_| resource())?;
+            values
+                .try_reserve_exact(growth.requested_capacity - values.len())
+                .map_err(|_| resource())?;
             self.release(growth.old_backing.map_or(0, |layout| layout.size()));
         }
         values.push(value);

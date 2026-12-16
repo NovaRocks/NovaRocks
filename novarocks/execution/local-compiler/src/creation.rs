@@ -238,9 +238,9 @@ pub(crate) fn program_publication_failure(
     }
 }
 
-/// Same locked Vec operation quote, before the caller's unchanged push.
+/// Request the chosen block, then reserve it before the original push.
 pub(crate) fn before_vec_push<T, H>(
-    values: &Vec<T>,
+    values: &mut Vec<T>,
     creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
@@ -258,6 +258,8 @@ pub(crate) fn before_vec_push<T, H>(
         })?;
     if let Some(l) = facts.requested_backing {
         request(l, creation, work)?;
+        let additional = facts.requested_capacity - values.len();
+        crate::assert_rows::reserve_vec(values, additional, work)?;
     }
     Ok(())
 }

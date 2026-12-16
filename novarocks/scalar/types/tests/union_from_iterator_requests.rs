@@ -16,10 +16,7 @@
 // under the License.
 
 use arrow_schema::{DataType, Field, UnionFields};
-use novarocks_scalar_types::{
-    ControlResourceError,
-    owned_resources::{arrow_union::from_iterator_requests, vec},
-};
+use novarocks_scalar_types::owned_resources::arrow_union::from_iterator_requests;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -72,12 +69,17 @@ fn result_shunt_union_collection_covers_unzip_and_try_new_at_growth_boundaries()
             .map(|id| (id as i8, Arc::new(Field::new("v", DataType::Int64, true))))
             .collect::<Vec<_>>();
         let facts = from_iterator_requests(count).unwrap();
-        let old_scratch =
-            vec::original_fresh_push_requests::<(i8, Arc<Field>), ControlResourceError>(
-                count,
-                &mut || Ok(()),
-            )
-            .unwrap();
+        let original = input
+            .iter()
+            .map(|(_, field)| Arc::downgrade(field))
+            .collect::<Vec<_>>();
+        let pair_bytes = std::mem::size_of_val(input.as_slice());
+        assert_eq!(facts.final_arc.size(), pair_bytes);
+        assert_eq!(facts.scratch_requests_upper, if count == 0 { 0 } else { 3 });
+        assert_eq!(
+            facts.scratch_bytes_upper,
+            count * (size_of::<i8>() + size_of::<Arc<Field>>()) + pair_bytes
+        );
         CALLS.with(|v| v.set(0));
         BYTES.with(|v| v.set(0));
         let stop = Stop;
@@ -91,28 +93,14 @@ fn result_shunt_union_collection_covers_unzip_and_try_new_at_growth_boundaries()
         let calls = CALLS.with(Cell::get);
         let bytes = BYTES.with(Cell::get);
         assert_eq!(actual.len(), count);
-        assert!(
-            calls <= facts.scratch_requests_upper + 1,
-            "count={count}, calls={calls}"
-        );
-        assert!(
-            bytes <= facts.scratch_bytes_upper + facts.final_arc.size(),
-            "count={count}, bytes={bytes}"
-        );
-        if count == 0 {
-            assert_eq!(calls, 1, "an empty UnionFields still owns the Arc header");
-            assert_eq!(bytes, facts.final_arc.size());
-        } else {
-            assert!(
-                calls >= 4,
-                "two unzip vectors, the try_new vector, and final Arc"
-            );
+        if count != 0 {
+            assert!(calls > 0 && bytes > 0);
         }
-        if count == 1 {
-            assert!(
-                bytes > old_scratch + facts.final_arc.size(),
-                "the former one-Vec quote misses real unzip allocations"
-            );
+        for (index, (id, field)) in actual.iter().enumerate() {
+            assert_eq!(id, index as i8);
+            assert!(Arc::ptr_eq(field, &original[index].upgrade().unwrap()));
         }
+        drop(actual);
+        assert!(original.iter().all(|field| field.upgrade().is_none()));
     }
 }

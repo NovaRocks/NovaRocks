@@ -99,12 +99,14 @@ fn reserve_push_owned<T>(
         })?;
     if let Some(layout) = growth.requested_backing {
         work.owner.request(layout)?;
-        values.try_reserve(1).map_err(|source| {
-            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-                requested: layout.size(),
-                source,
-            })
-        })?;
+        values
+            .try_reserve_exact(growth.requested_capacity - values.len())
+            .map_err(|source| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+            })?;
         *storage = work.owner.storage_lifetime();
     }
     Ok(())

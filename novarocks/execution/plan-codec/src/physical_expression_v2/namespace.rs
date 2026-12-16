@@ -457,9 +457,6 @@ pub(super) fn charge(
     )
 }
 pub(crate) fn tree_lookup_work(entries: usize) -> Result<usize, Error> {
-    // Rust 1.92 BTree nodes have at most eleven keys. Even binary fanout
-    // gives at most bit-length+1 visited levels; sixteen units per level
-    // include key, edge and node-header work without another lookup index.
     crate::btree_resources_v2::lookup_work(entries).map_err(shape)
 }
 pub(super) fn compare_types(

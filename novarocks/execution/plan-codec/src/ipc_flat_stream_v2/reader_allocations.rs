@@ -86,17 +86,17 @@ struct NoPoolMutableBuffer {
     len: usize,
     allocation: Layout,
 }
-// Arrow 60 keeps Bytes private and removed Buffer::from_bytes. Source review
-// bounds Deallocation by a word-sized tag plus max(Layout, fat Arc + usize),
-// at most four words. Bytes adds pointer and length, hence six words before
-// the existing Arc-header author. This is a conservative admission estimate,
-// not an exact private layout or an allocator observation.
-fn bytes_layout() -> Layout {
-    Layout::new::<[usize; 6]>()
+// Arrow's no-pool header estimate is shared with the batch reader.
+fn bytes_layout() -> Result<Layout, FlatPoolResourceError> {
+    let bytes =
+        novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()
+            .map_err(|_| invalid("flat reader buffer header overflow"))?;
+    Layout::from_size_align(bytes, align_of::<usize>())
+        .map_err(|_| invalid("flat reader buffer header layout"))
 }
 
 pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<Layout, W::Error> {
-    let bytes = bytes_layout();
+    let bytes = work.numeric(bytes_layout())?;
     let supported = LOCKED_FAMILY
         && LOCKED_TOOLCHAIN
         && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
@@ -125,6 +125,10 @@ impl Requests {
         copies: usize,
         work: &mut W,
     ) -> Result<(), W::Error> {
+        if layout.size() == 0 || copies == 0 {
+            work.step()?;
+            return Ok(());
+        }
         let result = (|| {
             self.bytes =
                 work.numeric(add(self.bytes, work.numeric(mul(layout.size(), copies))?))?;
@@ -188,59 +192,6 @@ impl Requests {
         };
         self.record(layout, copies, work)
     }
-    pub(crate) fn growing_vec<T, W: ResourceWork>(
-        &mut self,
-        count: usize,
-        work: &mut W,
-    ) -> Result<(), W::Error> {
-        if count == 0 || mem::size_of::<T>() == 0 {
-            work.step()?;
-            return Ok(());
-        }
-        // Locked RawVec minimum is 8 for bytes, 4 through 1024-byte elements,
-        // otherwise 1. Generic collect can start above the minimum from a size
-        // hint; subsequent requests double. Final capacity <= max(min,2*n),
-        // and the sum of the geometric chain is <= twice that upper capacity.
-        let minimum: usize = if mem::size_of::<T>() == 1 {
-            8
-        } else if mem::size_of::<T>() <= 1024 {
-            4
-        } else {
-            1
-        };
-        let maximum = minimum.max(work.numeric(mul(count, 2))?);
-        let mut capacity = minimum;
-        let mut requests = 1;
-        if work.parent() {
-            let per_request = work.numeric(array_layout::<T>(maximum))?;
-            self.bytes =
-                work.numeric(add(self.bytes, work.numeric(mul(per_request.size(), 2))?))?;
-            self.count = work.numeric(add(self.count, 1))?;
-            work.requests(self.bytes, self.count)?;
-        }
-        while capacity < count {
-            capacity = work.numeric(mul(capacity, 2))?;
-            requests = work.numeric(add(requests, 1))?;
-            if work.parent() {
-                self.count = work.numeric(add(self.count, 1))?;
-                work.requests(self.bytes, self.count)?;
-            }
-            work.step()?;
-        }
-        let result = if work.parent() {
-            Ok(())
-        } else {
-            let per_request = work.numeric(array_layout::<T>(maximum))?;
-            (|| {
-                self.bytes =
-                    work.numeric(add(self.bytes, work.numeric(mul(per_request.size(), 2))?))?;
-                self.count = work.numeric(add(self.count, requests))?;
-                Ok(())
-            })()
-        };
-        work.step()?;
-        result
-    }
     pub(crate) fn view_to_data<W: ResourceWork>(
         &mut self,
         variadic: usize,
@@ -255,11 +206,9 @@ impl Requests {
         work: &mut W,
     ) -> Result<(), W::Error> {
         // GenericByteViewArray::into ArrayData first to_vec(V), then insert(0).
-        // The existing V-header Vec and its grow request can coexist.
+        // Count the records before and after inserting the view descriptor.
         self.exact_vec::<Buffer, _>(variadic, 1, work)?;
-        let grown = 4usize
-            .max(work.numeric(mul(variadic, 2))?)
-            .max(work.numeric(add(variadic, 1))?);
+        let grown = work.numeric(add(variadic, 1))?;
         if retained_data {
             let before = self.bytes;
             self.exact_vec::<Buffer, _>(grown, 1, work)?;
@@ -354,7 +303,7 @@ fn header_requests<W: ResourceWork>(
     let concrete = concrete_array_layout(field.data_type())?;
     requests.arc(concrete, 2, work)?;
     requests.retained += work.numeric(arc_layout(concrete))?.size();
-    requests.exact_vec::<ArrayRef, _>(4, 1, work)?;
+    requests.exact_vec::<ArrayRef, _>(1, 1, work)?;
     Ok(requests)
 }
 pub(super) fn initial_header(
@@ -404,9 +353,9 @@ pub(super) fn preflight<W: ResourceWork>(
         FlatLayout::Null => {}
         FlatLayout::Views => {
             // Generic VecDeque<i64> collection of the one variadic count.
-            requests.exact_vec::<i64, _>(4, 1, work)?;
+            requests.exact_vec::<i64, _>(1, 1, work)?;
             // Result collection of D read Buffer headers, then builder to_vec.
-            requests.growing_vec::<Buffer, _>(geometry.buffer_descriptors, work)?;
+            requests.exact_vec::<Buffer, _>(geometry.buffer_descriptors, 1, work)?;
             requests.exact_vec::<Buffer, _>(work.numeric(add(variadic, 1))?, 1, work)?;
             let backing = work.numeric(array_layout::<Buffer>(variadic))?;
             requests.arc(backing, 2, work)?;
@@ -423,7 +372,7 @@ pub(super) fn preflight<W: ResourceWork>(
         }
         FlatLayout::Bits | FlatLayout::Fixed(_) => {
             // Reader .add_buffer push, then two exact vec![Buffer] projections.
-            requests.exact_vec::<Buffer, _>(4, 1, work)?;
+            requests.exact_vec::<Buffer, _>(1, 1, work)?;
             requests.exact_vec::<Buffer, _>(1, 2, work)?;
             requests.retained_data += work.numeric(array_layout::<Buffer>(1))?.size();
         }
@@ -467,7 +416,6 @@ mod tests {
     use novarocks_scalar_types::CompileCheckpoints;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
 
     struct Control(Mutex<Vec<u32>>);
     impl PureCompileControl for Control {
@@ -481,34 +429,29 @@ mod tests {
         let control = Control(Mutex::new(Vec::new()));
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         let bytes = environment(&mut work).unwrap();
-        assert_eq!(bytes, bytes_layout());
+        assert_eq!(bytes.size(), 5 * size_of::<usize>());
         assert_eq!(
             Layout::new::<MutableBuffer>(),
             Layout::new::<NoPoolMutableBuffer>()
         );
         for payload in [Layout::new::<u8>(), Layout::new::<Schema>(), bytes] {
             let request = arc_layout(payload).unwrap();
-            assert_eq!(request, request.pad_to_align());
-            assert!(request.size() >= payload.size() + 2 * mem::size_of::<AtomicUsize>());
-            assert!(request.align() >= payload.align());
+            assert_eq!(request, payload);
         }
         assert!(array_layout::<Buffer>(usize::MAX).is_err());
         let huge = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
-        assert!(arc_layout(huge).is_err());
+        assert_eq!(arc_layout(huge).unwrap(), huge);
         work.finish().unwrap();
     }
     #[test]
-    fn view_header_growth_counts_both_old_and_new_requested_layouts() {
+    fn view_header_payload_counts_variadic_records_before_and_after_insertion() {
         let control = Control(Mutex::new(Vec::new()));
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         for count in [0usize, 1, 2, 4, 257] {
             let mut requests = Requests::default();
             requests.view_to_data(count, &mut work).unwrap();
-            let capacity = 4usize.max(count * 2).max(count + 1);
-            assert_eq!(
-                requests.bytes,
-                (count + capacity) * mem::size_of::<Buffer>()
-            );
+            let records = count + 1;
+            assert_eq!(requests.bytes, (count + records) * mem::size_of::<Buffer>());
             assert_eq!(requests.count, if count == 0 { 1 } else { 2 });
         }
         work.finish().unwrap();

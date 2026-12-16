@@ -229,7 +229,7 @@ fn compact_top_up_refusal_leaves_original_paid_fragment_available_for_abort() {
     let index_bytes = original_bytes;
     let retained = retained_entry_node_bytes()
         + metered_fragment.compact_payload_bytes().unwrap()
-        + object_path_bytes(metered_fragment.path()).unwrap()
+        + metered_fragment.path().len()
         + index_bytes;
     window.lock().unwrap().limit = retained - 1;
     let result = CompactEntry::from_arrival(&original_adapter, &mut original, index_bytes, &author);

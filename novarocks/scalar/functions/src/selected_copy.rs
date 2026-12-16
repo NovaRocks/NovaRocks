@@ -21,7 +21,6 @@
 #[path = "selected_copy/zip.rs"]
 mod zip;
 
-#[path = "selected_copy/take_host.rs"]
 mod take_host;
 pub use take_host::{
     CopyIndexView, CopyIndices, CopyOperationError, CopyOperationFacts, RetainedTakeResult,
@@ -53,7 +52,6 @@ pub use construction::{
     preflight_primitive_vec_adoption_construction_observed, preflight_uint64_indices_construction,
     values_copy_kind_for_layout_observed, values_copy_kind_observed,
 };
-#[path = "selected_copy/copy_buffer_peak.rs"]
 mod copy_buffer_peak;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
@@ -88,13 +86,10 @@ pub use root_scratch_host::{
     TakeRootScratchFacts, preflight_take_child_tables_in, preflight_take_root_scratch_in,
 };
 
-#[path = "selected_copy/child_scratch.rs"]
 mod child_scratch;
 use child_scratch::ChildScratchVec;
 
-#[path = "selected_copy/concat_diagnostic.rs"]
 mod concat_diagnostic;
-#[path = "selected_copy/copy_diagnostic.rs"]
 mod copy_diagnostic;
 pub use copy_diagnostic::OriginalCopyData;
 

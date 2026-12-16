@@ -97,6 +97,8 @@ impl SchemaRequestAccumulator {
         observe()?;
         result.map_err(E::from)
     }
+    /// Estimate a third-party buffer with an explicitly supplied starting
+    /// capacity. This does not predict Rust container capacity.
     pub fn geometric<T, E: From<IpcGeometryError>>(
         &mut self,
         target: usize,
@@ -107,20 +109,27 @@ impl SchemaRequestAccumulator {
         if target == 0 {
             return Ok(());
         }
+        if initial == 0 {
+            return Err(IpcGeometryError::SourceModel.into());
+        }
         let mut capacity = initial;
         self.exact::<T, E>(capacity, copies, observe)?;
         while capacity < target {
-            let next = if capacity < 4 {
-                Ok(4)
-            } else {
-                mul(capacity, 2)
-            };
+            let next = mul(capacity, 2);
             observe()?;
             capacity = next.map_err(E::from)?;
             self.exact::<T, E>(capacity, copies, observe)?;
         }
         Ok(())
     }
+}
+
+// Maximum number of fields in any emitted schema/message table.
+const TABLE_SLOTS: usize = 7;
+
+pub(super) fn field_locations(location: Layout) -> Result<Layout, IpcGeometryError> {
+    Layout::from_size_align(mul(location.size(), TABLE_SLOTS)?, location.align())
+        .map_err(|_| IpcGeometryError::Overflow)
 }
 
 /// The same FlatBuffer schema/message backing arithmetic as the original
@@ -133,7 +142,6 @@ pub fn schema_backing_upper_bound(
     strings: usize,
     string_bytes: usize,
 ) -> Result<usize, IpcGeometryError> {
-    const TABLE_SLOTS: usize = 7;
     const TABLE_BYTES: usize = TABLE_SLOTS * (8 + 7) + (4 + 7) + (4 + 2 * TABLE_SLOTS);
     let tables = add(add(fields, types)?, add(metadata, 2)?)?;
     let vectors = add(add(mul(types, 2)?, fields)?, 1)?;
@@ -156,9 +164,8 @@ pub fn schema_writer_allocation_metrics<E: From<IpcGeometryError>>(
     if source.walker_node_bound == 0 {
         return Err(IpcGeometryError::SourceModel.into());
     }
-    requests.geometric::<novarocks_scalar_types::TypeTraversalFrame<'_>, E>(
+    requests.exact::<novarocks_scalar_types::TypeTraversalFrame<'_>, E>(
         source.walker_node_bound,
-        1,
         4,
         observe,
     )?;
@@ -188,15 +195,8 @@ pub fn schema_writer_allocation_metrics<E: From<IpcGeometryError>>(
             .checked_sub(usize::from(schema.union_id_items != 0))
             .ok_or(IpcGeometryError::Overflow)?,
     )?;
-    for capacity in [4, 8] {
-        let layout = Layout::from_size_align(
-            mul(field_location.size(), capacity)?,
-            field_location.align(),
-        )
-        .map_err(|_| IpcGeometryError::Overflow)?;
-        requests.layout(layout, 1, observe)?;
-    }
-    requests.geometric::<u32, E>(schema.tables, 4, 1, observe)?;
+    requests.layout(field_locations(field_location)?, 1, observe)?;
+    requests.exact::<u32, E>(schema.tables, 1, observe)?;
     let associations = mul(
         mul(4, mul(schema.metadata_entries, schema.metadata_entries)?)?,
         add(schema.string_bytes, 1)?,

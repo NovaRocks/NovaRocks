@@ -417,8 +417,6 @@ impl<'a, H> UnitValidationCreation<'a, H> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), UnitAllocationFailure<H>> {
         work.flush()?;
-        // Use the locked original Vec author, never infer private RawVec
-        // geometry or replace amortized growth with one allocation per item.
         if self.observer.is_some() || !matches!(self.scopes, UnitValidationScopes::Pure) {
             let facts = novarocks_scalar_types::owned_resources::vec::push_growth(out).map_err(
                 |error| match error {
@@ -432,10 +430,13 @@ impl<'a, H> UnitValidationCreation<'a, H> {
             )?;
             if let Some(layout) = facts.requested_backing {
                 self.request_for(storage, layout, work)?;
+                out.try_reserve_exact(facts.requested_capacity - out.len())
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
             }
+        } else {
+            out.try_reserve(1)
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
         }
-        out.try_reserve(1)
-            .map_err(|_| CompileControlError::ResourceExhausted)?;
         work.step()?;
         work.flush()?;
         Ok(())

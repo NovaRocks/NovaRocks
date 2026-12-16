@@ -29,8 +29,6 @@ use arrow_array::{Array, ArrayRef, make_array};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer};
 use arrow_data::ArrayData;
 use arrow_schema::DataType;
-#[cfg(test)]
-use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::{alloc::Layout, marker::PhantomData};
 use std::{any::Any, panic::RefUnwindSafe, sync::Arc};
 
@@ -80,17 +78,12 @@ fn extent_mul(a: usize, b: usize) -> Result<usize, ScalarResourceError> {
     a.checked_mul(b).ok_or(ScalarResourceError::Arithmetic)
 }
 
-/// Conservative private Bytes Arc header upper for the pinned Arrow 60.1.0
-/// immutable Buffer constructor; it excludes payload and custom custodians.
-/// Its private Bytes contains pointer, length and the three-word Deallocation
-/// (Arrow's own alloc::tests::test_size_of_deallocation proves that bound).
-/// Arc headers are two atomic usize counters; padding is covered by one extra
-/// machine word per object. No amount here authorizes an allocation itself.
+/// Arrow Bytes metadata estimate shared with the batch reader. Payload,
+/// custom custodians and the host allocation are accounted separately.
 pub(crate) fn original_buffer_header_upper_bound() -> Result<usize, KernelFailure> {
-    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()
-        .map_err(|_| KernelFailure::ResourceExhausted)
+    buffer_metadata_estimate().map_err(model_failure)
 }
-/// Prefund ONLY the private immutable Buffer header created by the original
+/// Observe the estimated immutable Buffer header created by the original
 /// `Buffer::from_vec` adoption. Existing payload backing, public Array headers,
 /// and ArrayData tables keep their separate actual creator/accounting ports.
 /// The caller moves the original Vec only after this succeeds, and retains this
@@ -107,16 +100,23 @@ pub fn preflight_buffer_adoption_structure<H>(
         .map_err(CopyConstructionError::Creator)
 }
 
-fn custom_buffer_metadata() -> Result<usize, KernelFailure> {
+pub(crate) fn custom_buffer_metadata() -> Result<usize, KernelFailure> {
     custom_buffer_metadata_facts().map_err(model_failure)
 }
 fn custom_buffer_metadata_facts() -> Result<usize, ScalarResourceError> {
-    let word = size_of::<usize>();
-    // Arc<BufferCustodian> plus Arc<Bytes>, including both reference headers.
     extent_add(
         size_of::<BufferCustodian<OpaqueRetainedCharge>>(),
-        extent_mul(word, 11)?,
+        buffer_metadata_estimate()?,
     )
+}
+
+pub(crate) fn opaque_result_group_bytes() -> usize {
+    HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size()
+}
+
+pub(crate) fn buffer_metadata_estimate() -> Result<usize, ScalarResourceError> {
+    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()
+        .map_err(|_| ScalarResourceError::Arithmetic)
 }
 
 /// A type-structure envelope for the custody route before a result exists.
@@ -140,10 +140,7 @@ pub fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFa
             checked_mul(size_of::<Buffer>(), 4)?,
             checked_add(
                 checked_mul(custom_buffer_metadata()?, 4)?,
-                checked_add(
-                    concrete_body,
-                    checked_add(size_of::<ArrayRef>(), checked_mul(size_of::<usize>(), 3)?)?,
-                )?,
+                checked_add(concrete_body, size_of::<ArrayRef>())?,
             )?,
         )?,
     )?;
@@ -271,10 +268,7 @@ fn custody_node_metadata_facts(
     .max()
     .expect("known supported scalar Arrow bodies");
     let mut bytes = extent_add(extent_mul(size_of::<ArrayData>(), 3)?, vector_bytes)?;
-    bytes = extent_add(
-        bytes,
-        extent_add(concrete_body, extent_mul(size_of::<usize>(), 3)?)?,
-    )?;
+    bytes = extent_add(bytes, concrete_body)?;
     bytes = extent_add(bytes, extent_mul(buffers, custom_buffer_metadata_facts()?)?)?;
     bytes = extent_add(bytes, extent_mul(children, size_of::<ArrayRef>())?)?;
     Ok(bytes)
@@ -317,27 +311,17 @@ pub(crate) fn direct_flat_byte_facts(
     kind: FlatByteKind,
     validity_upper: bool,
 ) -> Result<FlatDirectByteFacts, ScalarResourceError> {
-    let shared = |payload: Layout| {
-        arc_layout(payload)
-            .map(|layout| layout.size())
-            .map_err(|_| ScalarResourceError::Arithmetic)
+    let bytes_arc = buffer_metadata_estimate()?;
+    let array_arc = match kind {
+        FlatByteKind::Binary => size_of::<arrow_array::BinaryArray>(),
+        FlatByteKind::Utf8 => size_of::<arrow_array::StringArray>(),
     };
-    // Pinned Bytes is bounded by 48/8; this is not its private representation.
-    let bytes_arc =
-        shared(Layout::from_size_align(48, 8).map_err(|_| ScalarResourceError::Arithmetic)?)?;
-    let array_arc = shared(match kind {
-        FlatByteKind::Binary => Layout::new::<arrow_array::BinaryArray>(),
-        FlatByteKind::Utf8 => Layout::new::<arrow_array::StringArray>(),
-    })?;
-    let holder = HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size();
-    let custodian = shared(Layout::new::<BufferCustodian<OpaqueRetainedCharge>>())?;
+    let holder = opaque_result_group_bytes();
+    let custodian = size_of::<BufferCustodian<OpaqueRetainedCharge>>();
     let buffers = extent_add(2, usize::from(validity_upper))?;
     let b = size_of::<Buffer>();
     let original = extent_add(extent_mul(buffers, bytes_arc)?, array_arc)?;
-    let finish = extent_add(
-        extent_add(original, extent_mul(4, b)?)?,
-        extent_mul(4, size_of::<i32>())?,
-    )?;
+    let finish = extent_add(extent_add(original, extent_mul(2, b)?)?, size_of::<i32>())?;
     let custody = extent_add(
         extent_add(
             extent_mul(6, b)?,

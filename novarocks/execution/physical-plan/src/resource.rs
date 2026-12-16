@@ -1891,11 +1891,9 @@ type TypeAdmission<'a> =
     dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError> + 'a;
 const TYPE_USIZE_WIDTH: usize = usize::MAX.ilog10() as usize + 1;
 
-// Only these closed reports use this contribution. Rust 1.92 core/fmt/num.rs
-// emits four/two/one decimal digits; 16 source operations per digit covers
-// its division, pair indexing and writes, and 32 per argument covers the
-// buffer/sign/no-width pad_integral and fmt dispatch. The 2*n+1 fragments
-// include empty literal writes. This is not arbitrary Display or a CPU grant.
+// These closed reports charge literal and decimal output bytes, at most
+// two fragments per argument plus the tail, and the existing validation
+// weights per argument and decimal digit. No formatter internals are assumed.
 struct TypeMessageBound {
     bytes: usize,
     work: usize,

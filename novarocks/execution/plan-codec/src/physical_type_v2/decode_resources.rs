@@ -30,7 +30,7 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
 use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, NR_LOGICAL_TYPE_KEY,
-    owned_resources::{hashmap, layout},
+    owned_resources::{arrow_metadata, hashmap, layout},
 };
 use std::{alloc::Layout, sync::Arc};
 use wire::carrier_type_definition::Kind;
@@ -83,7 +83,6 @@ pub(super) struct TypeDecodeModel {
     work: usize,
     lookup: usize,
     metadata_table_bytes: usize,
-    metadata_buckets: usize,
     metadata_entries: usize,
     graph: PackageTypeGraphFacts,
 }
@@ -198,9 +197,9 @@ impl TypeDecodeModel {
         boxes: usize,
     ) -> Result<usize, E> {
         let mut bytes = add(Self::field_arc()?.size(), field.name.len())?;
-        let map =
-            hashmap::fresh_table_layout::<String, String>(metadata.len()).map_err(hash_error)?;
-        bytes = add(bytes, map.layout.map_or(0, |layout| layout.size()))?;
+        let retained =
+            arrow_metadata::retained_backing_upper_bound(metadata.len()).map_err(tree_error)?;
+        bytes = add(bytes, retained)?;
         for entry in metadata {
             bytes = add(bytes, add(entry.key.len(), entry.value.len())?)?;
         }
@@ -245,7 +244,6 @@ impl TypeDecodeModel {
             lookup: btree::lookup_work_typed(vertices.max(table.value_types.len()))
                 .map_err(tree_error)?,
             metadata_table_bytes: 0,
-            metadata_buckets: 0,
             metadata_entries: 0,
             graph: PackageTypeGraphFacts::default(),
         };
@@ -272,13 +270,8 @@ impl TypeDecodeModel {
             novarocks_scalar_types::owned_resources::metadata_materialization::MetadataFieldLoan;
         model.request(array::<Loan>(table.fields.len())?, 2)?;
         model.request(arc(array::<Loan>(table.fields.len())?)?, 1)?;
-        // One terminal ConnectorError contains fixed writer-law text or a
-        // bounded logical-enum diagnostic (under128 bytes). Rust1.98 String
-        // growth has at most128 requests and <=4*128 cumulative payload bytes.
-        // This is an error-path request upper, not a semantic message limit.
-        model.requests = add(model.requests, 128)?;
-        model.bytes = add(model.bytes, 512)?;
-        model.work = add(model.work, add(4 * 512, 128 * 128)?)?;
+        // The closed writer-law or logical-enum diagnostic fits one text payload.
+        model.request(array::<u8>(128)?, 1)?;
         // Actual profile sparse lookups and Map edge-role verification are
         // part of the existing topology pass, before any Arrow materialization.
         model.work = add(
@@ -335,15 +328,7 @@ impl TypeDecodeModel {
                 let n = fields.fields.len();
                 self.request(array::<i8>(n)?, 1)?;
                 self.request(array::<Arc<Field>>(n)?, 1)?;
-                // Arrow 60.1.0 UnionFields::try_new owns Vec::new()+push, followed
-                // by Arc::from(Vec). Rust1.98 amortized capacities start at4
-                // tuples and double: at mostN requests, cumulative <=4N tuples.
-                if n != 0 {
-                    let growth = array::<(i8, Arc<Field>)>(mul(n, 4)?)?;
-                    self.requests = add(self.requests, n)?;
-                    self.bytes = add(self.bytes, growth.size())?;
-                    self.work = add(self.work, add(mul(growth.size(), 4)?, mul(n, 128)?)?)?;
-                }
+                self.request(array::<(i8, Arc<Field>)>(n)?, 1)?;
                 self.entity_request(
                     Self::carrier_backing(kind)?
                         .ok_or(E::ResourceSource("Union backing model drift"))?,
@@ -384,19 +369,22 @@ impl TypeDecodeModel {
             max_key_bytes = max_key_bytes.max(entry.key.len());
         }
 
-        let table = hashmap::fresh_table_layout::<String, String>(entries).map_err(hash_error)?;
-        self.metadata_table_bytes = self
-            .metadata_table_bytes
-            .max(table.layout.map_or(0, |l| l.size()));
-        self.metadata_buckets = self.metadata_buckets.max(table.buckets);
+        let table = hashmap::entry_layout::<String, String>(entries).map_err(hash_error)?;
+        self.metadata_table_bytes = self.metadata_table_bytes.max(table.size());
         self.metadata_entries = self.metadata_entries.max(entries);
-        if let Some(layout) = table.layout {
-            self.entity_request(layout, 1)?;
+        // The temporary table is consumed before the shared Metadata escapes.
+        self.request(table, 1)?;
+        let conversion =
+            arrow_metadata::hashmap_conversion_requests(entries).map_err(tree_error)?;
+        self.entity_request(conversion.entry, conversion.entries)?;
+        if let Some(map) = conversion.map_arc {
+            self.entity_request(map, 1)?;
         }
-        // This is the actual fresh metadata constructor, not an arbitrary
-        // source HashMap with deleted buckets. The original source bounds key
-        // bytes; its fresh bucket layout alone bounds any later map iteration.
-        // Empty metadata has no backing and constant iterator work.
+        self.work = add(
+            self.work,
+            arrow_metadata::hashmap_conversion_work_upper_bound(entries, max_key_bytes)
+                .map_err(tree_error)?,
+        )?;
         self.work = add(
             self.work,
             hashmap::fresh_string_table_work_upper_bound(entries, key_bytes, max_key_bytes)
@@ -404,11 +392,7 @@ impl TypeDecodeModel {
         )?;
         self.work = add(
             self.work,
-            hashmap::source_iterator_work_upper_bound(
-                table.layout.map_or(0, |layout| layout.size()),
-                entries,
-            )
-            .map_err(hash_error)?,
+            hashmap::source_iterator_work_upper_bound(table.size(), entries).map_err(hash_error)?,
         )?;
         self.work = add(self.work, add(256, mul(self.lookup, 4)?)?)?;
         Ok(())
@@ -432,15 +416,11 @@ impl TypeDecodeModel {
         self.entity_request(Layout::new::<DataType>(), dictionary_boxes)?;
         Ok(())
     }
-    /// Requests of the unchanged strict Value walker, which starts with one
-    /// heap tuple and grows its Vec on child pushes. No tree grammar is copied.
-    /// The caller supplies its original unfolded Carrier summary before the
-    /// walk: Rust1.98 min-four/doubling growth has at most N requests and
-    /// cumulative payload at most 4N tuples, including the initial singleton.
+    /// Validate against actual metadata records and key comparisons.
     fn metadata_validation(&mut self, visits: usize) -> Result<(), E> {
         let key = NR_LOGICAL_TYPE_KEY.len();
         let lookup = hashmap::string_operations_work_upper_bound(
-            self.metadata_buckets,
+            self.metadata_entries,
             visits,
             mul(visits, key)?,
             key,
@@ -569,7 +549,7 @@ impl TypeDecodeModel {
 mod tests {
     use super::*;
     use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-    use std::sync::{Mutex, atomic::AtomicUsize};
+    use std::sync::Mutex;
 
     fn unlimited() -> PackageTypeProjectionLimits {
         PackageTypeProjectionLimits {
@@ -607,17 +587,8 @@ mod tests {
             value: "中国\0".into(),
         }]
     }
-    fn arc_golden(payload: Layout) -> usize {
-        Layout::new::<[AtomicUsize; 2]>()
-            .extend(payload)
-            .unwrap()
-            .0
-            .pad_to_align()
-            .size()
-    }
-
     #[test]
-    fn wide_empty_fresh_metadata_uses_actual_buckets_not_whole_source_per_field() {
+    fn wide_empty_metadata_uses_actual_records_per_field() {
         let field = field();
         let mut actual =
             TypeDecodeModel::new::<u64>(&wire::TypeTable::default(), 2 * 1024 * 1024).unwrap();
@@ -718,31 +689,15 @@ mod tests {
         // and the final Arc slice of the real metadata origin loans.
         type Loan =
             novarocks_scalar_types::owned_resources::metadata_materialization::MetadataFieldLoan;
-        assert_eq!(actual.allocation_requests_upper_bound, 8 + 1 + 1 + 3 + 128);
-        let trees = btree::insertion_only::<u32, super::super::Materialized<DataType>>(1)
-            .unwrap()
-            .request_bytes_upper_bound
-            + btree::insertion_only::<u32, super::super::Materialized<Arc<Field>>>(1)
-                .unwrap()
-                .request_bytes_upper_bound
-            + btree::insertion_only::<u32, FunctionValueType>(1)
-                .unwrap()
-                .request_bytes_upper_bound
-            + btree::insertion_only::<u32, ()>(1)
-                .unwrap()
-                .request_bytes_upper_bound
-            + btree::insertion_only::<Node, u64>(2)
-                .unwrap()
-                .request_bytes_upper_bound
-            + btree::insertion_only::<Node, bool>(2)
-                .unwrap()
-                .request_bytes_upper_bound;
-        let expected = trees
-            + 2 * size_of::<Node>()
-            + arc_golden(Layout::new::<Field>())
-            + 2 * size_of::<Loan>()
-            + arc_golden(Layout::new::<Loan>())
-            + 512;
+        assert_eq!(actual.allocation_requests_upper_bound, 8 + 1 + 1 + 3 + 1);
+        let trees = size_of::<(u32, super::super::Materialized<DataType>)>()
+            + size_of::<(u32, super::super::Materialized<Arc<Field>>)>()
+            + size_of::<(u32, FunctionValueType)>()
+            + size_of::<(u32, ())>()
+            + 2 * size_of::<(Node, u64)>()
+            + 2 * size_of::<(Node, bool)>();
+        let expected =
+            trees + 2 * size_of::<Node>() + size_of::<Field>() + 3 * size_of::<Loan>() + 128;
         assert_eq!(actual.allocation_request_bytes_upper_bound, expected);
         assert_eq!(
             actual.coexisting_source_and_request_bytes_upper_bound,
@@ -753,7 +708,8 @@ mod tests {
     }
 
     #[test]
-    fn carrier_owned_requests_keep_empty_arc_and_union_growth_separate_from_dictionary_boxes() {
+    fn carrier_owned_requests_keep_empty_payloads_and_union_records_separate_from_dictionary_boxes()
+    {
         let mut actual = model();
         let baseline = facts(&actual);
         actual
@@ -762,12 +718,12 @@ mod tests {
         let empty = facts(&actual);
         assert_eq!(
             empty.allocation_requests_upper_bound - baseline.allocation_requests_upper_bound,
-            1
+            0
         );
         assert_eq!(
             empty.allocation_request_bytes_upper_bound
                 - baseline.allocation_request_bytes_upper_bound,
-            16
+            0
         );
         let union = Kind::UnionType(wire::UnionFields {
             mode: 1,
@@ -780,15 +736,13 @@ mod tests {
         });
         actual.carrier(&union).unwrap();
         let union_facts = facts(&actual);
-        // Two input Vecs, at most N out-Vec growth requests, one final Arc.
+        // Two input sequences, one pair sequence and the final shared slice.
         assert_eq!(
             union_facts.allocation_requests_upper_bound - empty.allocation_requests_upper_bound,
-            6
+            4
         );
-        let expected = 3 * size_of::<i8>()
-            + 3 * size_of::<Arc<Field>>()
-            + 12 * size_of::<(i8, Arc<Field>)>()
-            + arc_golden(Layout::array::<(i8, Arc<Field>)>(3).unwrap());
+        let expected =
+            3 * size_of::<i8>() + 3 * size_of::<Arc<Field>>() + 6 * size_of::<(i8, Arc<Field>)>();
         assert_eq!(
             union_facts.allocation_request_bytes_upper_bound
                 - empty.allocation_request_bytes_upper_bound,
@@ -819,16 +773,17 @@ mod tests {
         actual.field_metadata(&source_metadata()).unwrap();
         actual.entry(&source_metadata()[0]).unwrap();
         let current = facts(&actual);
-        let table = hashmap::fresh_table_layout::<String, String>(1).unwrap();
+        let records = 2 * size_of::<(String, String)>()
+            + size_of::<std::collections::BTreeMap<String, String>>();
         assert_eq!(current.string_bytes, 4 + 2 + 7);
         assert_eq!(
             current.allocation_requests_upper_bound - initial.allocation_requests_upper_bound,
-            4
+            6
         );
         assert_eq!(
             current.allocation_request_bytes_upper_bound
                 - initial.allocation_request_bytes_upper_bound,
-            4 + 2 + 7 + table.request_bytes_upper_bound
+            4 + 2 + 7 + records
         );
         let timestamp = Kind::Timestamp(plan::ArrowTimestampType {
             unit: 1,
@@ -839,12 +794,12 @@ mod tests {
         assert_eq!(with_zone.string_bytes, current.string_bytes);
         assert_eq!(
             with_zone.allocation_requests_upper_bound - current.allocation_requests_upper_bound,
-            1
+            0
         );
         assert_eq!(
             with_zone.allocation_request_bytes_upper_bound
                 - current.allocation_request_bytes_upper_bound,
-            16
+            0
         );
     }
 
@@ -1033,7 +988,7 @@ mod tests {
 mod materialized_metadata_tests {
     use super::*;
     #[test]
-    fn validation_uses_actual_fresh_table_layout_without_borrowing_raw_source_capacity() {
+    fn validation_uses_input_record_count_and_payload_without_borrowing_raw_source_capacity() {
         let field = wire::FieldDefinition::default();
         let source_facts = wire::SourceArrowFieldFacts {
             field_id: Some(0),
@@ -1057,18 +1012,18 @@ mod materialized_metadata_tests {
         .unwrap();
         model.field(&field).unwrap();
         model.field_metadata(&source_facts.metadata).unwrap();
-        let actual = hashmap::fresh_table_layout::<String, String>(65).unwrap();
-        assert_eq!(model.metadata_table_bytes, actual.layout.unwrap().size());
-        assert_eq!(model.metadata_buckets, actual.buckets);
+        let record_bytes = 65 * size_of::<(String, String)>();
+        assert_eq!(model.metadata_table_bytes, record_bytes);
+        assert_eq!(model.metadata_entries, 65);
         assert!(model.metadata_table_bytes > model.source);
         let before = model.work;
         model.metadata_validation(3).unwrap();
         let key = NR_LOGICAL_TYPE_KEY.len();
-        let expected = hashmap::string_operations_work_upper_bound(actual.buckets, 3, 3 * key, key)
-            .unwrap()
-            + 3 * hashmap::source_iterator_work_upper_bound(actual.layout.unwrap().size(), 65)
-                .unwrap()
-            + 3 * (256 + 65 * 16);
+        // Each lookup hashes the key and compares at most 65 candidates.
+        let hash = 256 + 64 * (key + 1);
+        let comparisons = 65 * (32 + 2 * key);
+        let iteration = 32 * record_bytes + 16 * (65 + 1);
+        let expected = 3 * (hash + comparisons + iteration + 256 + 65 * 16);
         assert_eq!(model.work - before, expected);
     }
 }

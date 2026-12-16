@@ -95,6 +95,7 @@ fn by_copy_original_concat_dictionary_resource_domain_does_not_apply_key_gate() 
         .original_dictionary_merge_scratch(&values, &DataType::Int8, &values)
         .unwrap();
     let facts = invoice.finish(0).unwrap();
+    assert_eq!(facts.retained_new_backing_upper(), 0);
     assert!(facts.operation_peak_bytes() >= 140 * size_of::<(usize, Option<&[u8]>)>());
 }
 
@@ -121,6 +122,7 @@ fn by_copy_original_concat_dictionary_sparse_scratch_tracks_referenced_rows() {
         )
         .unwrap();
     let facts = invoice.finish(0).unwrap();
+    assert_eq!(facts.retained_new_backing_upper(), 0);
     assert!(facts.operation_peak_bytes() < 1024 * size_of::<(usize, Option<&[u8]>)>());
 
     let output = arrow_select::concat::concat(&[&left, &right]).unwrap();

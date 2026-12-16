@@ -585,7 +585,7 @@ pub(crate) fn validate_session_write_input_request(
                 creation
                     .work(
                         novarocks_scalar_types::owned_resources::hashmap::string_operations_work_upper_bound(
-                            table.buckets, 1, name.len(), max_key_bytes,
+                            table.entries, 1, name.len(), max_key_bytes,
                         )
                         .map_err(|_| resource())?,
                     )
@@ -608,7 +608,7 @@ pub(crate) fn validate_session_write_input_request(
                 creation
                     .work(
                         novarocks_scalar_types::owned_resources::hashmap::string_operations_work_upper_bound(
-                            table.buckets, 1, name.len(), max_key_bytes.max(name.len()),
+                            table.entries, 1, name.len(), max_key_bytes.max(name.len()),
                         )
                         .map_err(|_| resource())?,
                     )

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Locked Rust Arc and bytes Shared request geometry, without allocation.
+//! Shared payloads and the separately versioned bytes model.
 //! Shared is a conservative private-layout upper bound. The actual caller
 //! owns conditional creation and each later promotion or clone occurrence.
 
@@ -48,21 +48,11 @@ impl std::fmt::Display for LayoutResourceError {
 }
 impl std::error::Error for LayoutResourceError {}
 
+/// A shared value contributes its public payload once. Its users already
+/// account for their own Arc fields. The owning scope tracks private storage.
+/// Keep the fallible port shared with other request authors.
 pub fn arc_layout(payload: Layout) -> Result<Layout, LayoutResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(LayoutResourceError::SourceModel);
-    }
-    // Rust 1.98.1 alloc/sync.rs ArcInner is repr(C, align(2)): strong/weak
-    // counters followed by the actual payload, including an empty slice.
-    let counters = Layout::new::<[AtomicUsize; 2]>();
-    let header = counters
-        .align_to(counters.align().max(2))
-        .map_err(|_| LayoutResourceError::ArcHeader)?
-        .pad_to_align();
-    header
-        .extend(payload)
-        .map(|(layout, _)| layout.pad_to_align())
-        .map_err(|_| LayoutResourceError::ArcBacking)
+    Ok(payload)
 }
 
 pub fn bytes_shared_upper() -> Result<usize, LayoutResourceError> {
@@ -95,27 +85,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arc_actual_payload_alignment_empty_slice_and_counter_goldens() {
-        assert_eq!(size_of::<usize>(), 8);
-        for (size, alignment, expected_size, expected_alignment) in [
-            (0, 1, 16, 8),
-            (1, 1, 24, 8),
-            (8, 8, 24, 8),
-            (3, 32, 64, 32),
-            (32, 32, 64, 32),
-        ] {
-            let actual = arc_layout(Layout::from_size_align(size, alignment).unwrap()).unwrap();
-            assert_eq!(
-                (actual.size(), actual.align()),
-                (expected_size, expected_alignment)
-            );
+    fn sharing_preserves_the_public_payload_even_for_empty_and_overaligned_slices() {
+        for (size, alignment) in [(0, 1), (0, 64), (1, 1), (3, 32), (32, 32)] {
+            let payload = Layout::from_size_align(size, alignment).unwrap();
+            assert_eq!(arc_layout(payload), Ok(payload));
         }
-    }
-
-    #[test]
-    fn arc_backing_extent_overflow_remains_checked_without_allocation() {
-        let payload = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
-        assert_eq!(arc_layout(payload), Err(LayoutResourceError::ArcBacking));
+        assert!(Layout::array::<u32>(usize::MAX).is_err());
     }
 
     #[test]

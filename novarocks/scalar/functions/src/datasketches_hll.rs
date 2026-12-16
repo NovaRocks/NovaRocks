@@ -133,11 +133,10 @@ impl HllPayloadPreflight {
                 let k = 1usize << self.payload.lg_k;
                 let digits = k.ilog10() as usize + 1;
                 let formatted = "HLL4 auxiliary count is ".len() + ", decoded ".len() + 2 * digits;
-                // Rust 1.92 format initial capacity<=2N; each actual growth
-                // has old<N and new<=2N, so coexisting backing<3N.
+                // Admit the larger UTF-8 diagnostic payload.
                 "HLL4 auxiliary entries must be non-empty and unique"
                     .len()
-                    .max(3 * formatted)
+                    .max(formatted)
             }
             AdmissionMode::List | AdmissionMode::Hll => 0,
             AdmissionMode::ListOrHll => {
@@ -1021,13 +1020,10 @@ impl HllAccumulator {
                 let conversion_peak = packed + aux_retained + aux_growth_peak;
                 let converted_retained = packed + aux_retained;
                 let payload = HLL_PREAMBLE_BYTES + packed + k * std::mem::size_of::<u32>();
-                // Pinned Rust 1.92: borrowed FilterMap has lower bound zero;
-                // collect starts at four and doubles capacity. K>=16 is a
-                // power of two, so final capacity<=K and old+new<=2K.
+                // Estimate one inline pair per register while the serializer
+                // also holds the converted sketch and output payload.
                 let entries = k * std::mem::size_of::<(u32, u8)>();
-                let collector_growth_peak = 2 * entries;
-                let serializer_peak =
-                    converted_retained + collector_growth_peak.max(entries + payload);
+                let serializer_peak = converted_retained + entries + payload;
                 HllSerializationBounds {
                     current_bytes: accumulator_profile.current_bytes,
                     converted_retained_heap_bytes: converted_retained,

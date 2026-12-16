@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual retained creation geometry. Input getters execute only on host work;
+//! Task preparation payload weights. Input getters execute only on host work;
 //! the Core receives neutral costs and performs all admission decisions.
 use novarocks_execution_types::{CreateTask, TaskCreationInput};
 use novarocks_worker_decisions::creation::CreationCost;
@@ -39,16 +39,16 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
         ))
         .saturating_add(std::mem::size_of_val(request.initial_domains()));
     if let Some(handles) = request.descriptor().catalog_handles() {
-        // The codec created an immutable Arc slice and an Arc<str> for each
-        // distinct handle. Both remain with the accepted Task descriptor.
-        let arc_header = 2 * std::mem::size_of::<usize>();
+        // Keep the preparation quota in its existing descriptor units:
+        // one slice reference plus the items and one text reference plus
+        // word-aligned content per catalog. These are admission weights.
         bytes = bytes
-            .saturating_add(arc_header)
+            .saturating_add(std::mem::size_of_val(&handles))
             .saturating_add(std::mem::size_of_val(handles));
         for handle in handles {
             let name_bytes = handle.catalog_name().as_str().len();
             bytes = bytes
-                .saturating_add(arc_header)
+                .saturating_add(std::mem::size_of::<&str>())
                 .saturating_add(name_bytes.next_multiple_of(std::mem::align_of::<usize>()));
         }
     }

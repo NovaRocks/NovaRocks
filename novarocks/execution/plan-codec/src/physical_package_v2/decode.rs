@@ -365,6 +365,34 @@ fn array_bytes<T>(n: usize) -> Result<usize, Error> {
         .map(|layout| layout.size())
         .map_err(|_| exhausted())
 }
+// Wire admission counts initialized records. Once Prost has materialized
+// the DTO, the type graph also borrows the unused slots of these vectors.
+// Include just that difference once, using the actual backing capacities.
+fn type_source_spare_bytes(package: &wire::FragmentPackage) -> Result<usize, Error> {
+    fn spare<T>(items: &Vec<T>) -> Result<usize, Error> {
+        array_bytes::<T>(items.capacity() - items.len())
+    }
+
+    let mut bytes = add(spare(&package.schemas)?, spare(&package.constants)?)?;
+    bytes = add(bytes, spare(&package.writes)?)?;
+    let source = package.source_fields.as_ref();
+    if let Some(fields) = source {
+        bytes = add(bytes, spare(&fields.field_facts)?)?;
+    }
+    for table in [
+        package.types.as_ref(),
+        source.and_then(|fields| fields.shape.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        bytes = add(bytes, spare(&table.carriers)?)?;
+        bytes = add(bytes, spare(&table.fields)?)?;
+        bytes = add(bytes, spare(&table.value_types)?)?;
+        bytes = add(bytes, spare(&table.logical_types)?)?;
+    }
+    Ok(bytes)
+}
 fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
     value.ok_or(Error::Invalid(message))
 }
@@ -724,15 +752,15 @@ fn decode_fragment_package_factory_core<
     let prepared = prepare_package_wire_in(raw, model, limits.wire, &mut |_| Ok(()), work)?;
     let usage = prepared.projection().usage;
     if let Some(creator) = creation.as_deref_mut() {
-        // Original generated-layout Prost heap request upper. Raw input and
+        // Generated Prost record and payload extents. Raw input and
         // inline DTO bytes are borrowed source, never new allocator requests.
         creator
             .observe_opaque_upper_bound(usage.peak_requested_heap_bytes_upper)
             .map_err(ProjectionFailure::<PackageDecodeError, H>::Host)?;
     }
     let wire_package = prepared.materialize_in(&mut |_| Ok(()), work)?;
-    // Raw input, DTO root and every requested DTO heap block stay live until
-    // publication. Each decoded namespace floor carries the invoice it was
+    // Carry the raw input, DTO root and logical payload through publication.
+    // Each decoded namespace floor carries the invoice it was
     // given, so the chain keeps their maximum and never sums an invoice twice.
     let mut invoice = add(
         add(
@@ -751,6 +779,8 @@ fn decode_fragment_package_factory_core<
                 "system relation heap classification exceeds source",
             ))?,
     )?;
+
+    invoice = add(invoice, type_source_spare_bytes(&wire_package)?)?;
 
     // Mandatory singular components have no default.
     let fragment_wire = required(wire_package.fragment.as_ref(), "package fragment is absent")?;

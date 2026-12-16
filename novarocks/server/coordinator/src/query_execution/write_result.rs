@@ -1069,7 +1069,7 @@ impl RootWriteResultDecoder {
                                     String,
                                 >()
                                 .ok()
-                                .and_then(|layout| layout.size().checked_mul(1 + (count - 1) / 5))
+                                .and_then(|layout| layout.size().checked_mul(count))
                                 .and_then(|bytes| bytes.checked_add(row_property_bytes))
                                 .ok_or_else(|| {
                                     RootWriteDecodeFailure::source(write_artifact_size_overflow())
