@@ -31,7 +31,7 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_execution_types::task_execution::operation::ResultByteLimit;
-use novarocks_memory::MemoryScope;
+use novarocks_memory::MemoryTrackingContext;
 use tokio::sync::Notify;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -151,7 +151,7 @@ pub struct ResultBufferWriteObligation {
     state: Mutex<ResultBufferWriteState>,
     retained_byte_cap: usize,
     retained_budget: Arc<ResultRetainedBudget>,
-    memory: Option<MemoryScope>,
+    memory: Option<MemoryTrackingContext>,
 }
 
 #[derive(Debug)]
@@ -364,7 +364,7 @@ impl ResultBufferWriteObligation {
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
 
-        memory: Option<MemoryScope>,
+        memory: Option<MemoryTrackingContext>,
     ) -> Result<Self, String> {
         if !typed && memory.is_some() {
             return Err("governed result buffer requires typed payloads".to_string());
@@ -386,7 +386,7 @@ impl ResultBufferWriteObligation {
         })
     }
 
-    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+    pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.memory.as_ref()
     }
 
@@ -472,7 +472,7 @@ impl ResultBufferWriteObligation {
         credit.shrink_to(encoded.retained_bytes())?;
         let (payload, retained_bytes) = encoded.into_parts();
         debug_assert_eq!(retained_bytes, credit.bytes());
-        insert_typed_with_memory(self.key, payload, Some(credit), self.memory_scope())
+        insert_typed_with_memory(self.key, payload, Some(credit), self.memory_context())
     }
 
     #[cfg(test)]
@@ -520,7 +520,7 @@ impl ResultBufferWriteObligation {
         let mut state = self.state.lock().expect("result buffer write handle lock");
         match *state {
             ResultBufferWriteState::Open => {
-                let publication = close_ok_for_key_with_memory(self.key, self.memory_scope())?;
+                let publication = close_ok_for_key_with_memory(self.key, self.memory_context())?;
                 *state = ResultBufferWriteState::Finished;
                 Ok(publication)
             }
@@ -821,7 +821,7 @@ pub(crate) fn insert_typed_with_credit(
 
 struct ScopedTypedPayload {
     payload: Bytes,
-    _scope: MemoryScope,
+    _context: MemoryTrackingContext,
 }
 
 impl AsRef<[u8]> for ScopedTypedPayload {
@@ -830,9 +830,9 @@ impl AsRef<[u8]> for ScopedTypedPayload {
     }
 }
 
-fn check_result_memory(scope: &MemoryScope) -> Result<(), ResultBufferWriteError> {
-    scope.check_limit().map_err(|cause| {
-        ResultBufferWriteError::Memory(ExecutionFailure::task_memory_limit(scope, cause))
+fn check_result_memory(context: &MemoryTrackingContext) -> Result<(), ResultBufferWriteError> {
+    context.check_limit().map_err(|cause| {
+        ResultBufferWriteError::Memory(ExecutionFailure::task_memory_limit(context, cause))
     })
 }
 
@@ -840,12 +840,12 @@ fn insert_typed_with_memory(
     key: ResultBufferKey,
     payload: Bytes,
     result_credit: Option<ResultWriteCredit>,
-    scope: Option<&MemoryScope>,
+    context: Option<&MemoryTrackingContext>,
 ) -> Result<ResultPublication, ResultBufferWriteError> {
     let c = registry();
     let changed = {
         let mut guard = c.mu.lock().expect("ctx lock");
-        let block = if scope.is_some() {
+        let block = if context.is_some() {
             let Some(block) = guard.get_mut(&key) else {
                 return Ok(ResultPublication::NoChange);
             };
@@ -861,13 +861,13 @@ fn insert_typed_with_memory(
             .typed_queue
             .try_reserve(1)
             .map_err(ResultBufferWriteError::QueueAllocation)?;
-        let payload = match scope {
-            Some(scope) => {
+        let payload = match context {
+            Some(context) => {
                 let payload = Bytes::from_owner(ScopedTypedPayload {
                     payload,
-                    _scope: scope.clone(),
+                    _context: context.clone(),
                 });
-                check_result_memory(scope)?;
+                check_result_memory(context)?;
                 payload
             }
             None => payload,
@@ -906,13 +906,13 @@ fn close_ok_for_key(key: ResultBufferKey) -> ResultPublication {
 
 fn close_ok_for_key_with_memory(
     key: ResultBufferKey,
-    scope: Option<&MemoryScope>,
+    context: Option<&MemoryTrackingContext>,
 ) -> Result<ResultPublication, ResultBufferWriteError> {
     let c = registry();
     let mut publication = ResultPublication::NoChange;
     let changed = {
         let mut guard = c.mu.lock().expect("ctx lock");
-        let block = if scope.is_some() {
+        let block = if context.is_some() {
             let Some(block) = guard.get_mut(&key) else {
                 return Ok(ResultPublication::NoChange);
             };
@@ -921,8 +921,8 @@ fn close_ok_for_key_with_memory(
             guard.entry(key).or_insert_with(BufferControlBlock::new)
         };
         if !block.closed_ok && block.status_error.is_none() && !block.cancelled {
-            if let Some(scope) = scope {
-                check_result_memory(scope)?;
+            if let Some(context) = context {
+                check_result_memory(context)?;
             }
             block.closed_ok = true;
             publication = ResultPublication::TerminalReady;
@@ -2485,7 +2485,7 @@ mod tests {
         let manager = LocalMemoryManager::for_worker(4096, 512, 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(1, 726), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("TypedResult"),
             )
@@ -2532,7 +2532,7 @@ mod tests {
         let manager = LocalMemoryManager::for_worker(64 * 1024 * 1024, 0, limit).unwrap();
         let query = manager.open_query(ExternalRef::new(1, 724), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("TypedResult"),
             )

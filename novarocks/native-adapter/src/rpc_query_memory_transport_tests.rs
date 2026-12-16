@@ -62,7 +62,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
                 &Arc::new(AttemptMemoryLimit::new()),
             )
             .unwrap();
-        let query = context.memory_binding().memory_scope().query();
+        let query = context.memory_binding().memory_context().query();
         assert_eq!(query.limit_bytes(), expected_limit);
         let equivalent = QueryMemoryRequest {
             node_query_bytes: Some(expected_limit as i64),
@@ -70,7 +70,13 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
         let original = runtime
             .prepare_query_memory_typed(&context, equivalent)
             .unwrap();
-        assert!(original.binding().memory_scope().query().same_query(query));
+        assert!(
+            original
+                .binding()
+                .memory_context()
+                .query()
+                .same_query(query)
+        );
         drop(original);
         for changed in [Some(0), Some(32 << 20)] {
             assert!(matches!(
@@ -114,7 +120,7 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         .establish_participation_query_resources(execution(40), request, &attempt)
         .unwrap();
     assert!(manager.observation_metadata_bytes() > 0);
-    let scope = context.memory_binding().memory_scope();
+    let scope = context.memory_binding().memory_context();
     assert_eq!(scope.query().limit_bytes(), 0);
     let mut growth = scope.growth();
     growth.set_bytes(0).unwrap();

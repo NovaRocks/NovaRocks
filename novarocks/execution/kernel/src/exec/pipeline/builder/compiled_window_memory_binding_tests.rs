@@ -79,16 +79,23 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
     .unwrap();
     // This bridge verifies the original runtime memory binding only.
     // Schema preparation is checked separately with its actual creator.
-    let before = binding.memory_scope().query().accounted_bytes();
+    let before = binding.memory_context().query().accounted_bytes();
     let installed = factory
         .bind_runtime_memory_for_test(&state)
         .unwrap()
         .unwrap();
-    assert!(installed.memory_scope().same_scope(binding.memory_scope()));
+    assert!(
+        installed
+            .memory_context()
+            .same_context(binding.memory_context())
+    );
     assert_eq!(installed.execution(), execution);
 
-    assert_eq!(binding.memory_scope().query().outstanding_growth_bytes(), 0);
-    assert_eq!(binding.memory_scope().query().accounted_bytes(), before);
+    assert_eq!(
+        binding.memory_context().query().outstanding_growth_bytes(),
+        0
+    );
+    assert_eq!(binding.memory_context().query().accounted_bytes(), before);
     assert!(
         factory
             .bind_runtime_memory_for_test(&RuntimeState::default())

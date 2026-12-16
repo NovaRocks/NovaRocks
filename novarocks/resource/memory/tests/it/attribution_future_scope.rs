@@ -247,7 +247,7 @@ fn task_future_flushes_each_poll_and_keeps_original_memory_through_drop() {
     let memory = LocalMemoryManager::for_worker(64 * 1024, 4 * 1024, 32 * 1024).unwrap();
     let query = memory.open_query(ExternalRef::new(0, 1), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -293,7 +293,7 @@ fn service_future_preserves_its_owner_inside_a_task() {
     let memory = LocalMemoryManager::for_worker(64 * 1024, 4 * 1024, 32 * 1024).unwrap();
     let query = memory.open_query(ExternalRef::new(1, 2), None).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

@@ -3027,7 +3027,7 @@ fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
     let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
     let query = manager.open_query(ExternalRef::new(3, 4), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -3087,9 +3087,10 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
         .unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let scope = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let memory =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let streams = UnitFixture::streams_for(key, 1, identity);
     let stream = streams[0];
     registry

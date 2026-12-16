@@ -8,7 +8,7 @@ mod tests {
     use novarocks_execution::runtime::query_options::QueryOptions;
 
     use novarocks_execution_types::QueryId;
-    use novarocks_memory::{LocalMemoryManager, MemoryScope};
+    use novarocks_memory::{LocalMemoryManager, MemoryTrackingContext};
     use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
     use std::sync::Arc;
 
@@ -37,8 +37,8 @@ mod tests {
         })
     }
 
-    fn memory(context: &ParticipationResources) -> &MemoryScope {
-        context.memory_binding().memory_scope()
+    fn memory(context: &ParticipationResources) -> &MemoryTrackingContext {
+        context.memory_binding().memory_context()
     }
 
     #[test]
@@ -117,16 +117,16 @@ mod tests {
         let generation = memory(&context).query().generation();
         let weak = Arc::downgrade(&context);
         let (task_memory, guard) = context.prepare_task_memory(3).unwrap();
-        let task_scope = task_memory.memory_scope().record_ref();
+        let task_scope = task_memory.memory_context().record_ref();
         assert_ne!(task_scope, original_scope);
-        assert_eq!(guard.memory_scope().unwrap().record_ref(), task_scope);
+        assert_eq!(guard.memory_context().unwrap().record_ref(), task_scope);
         assert_eq!(context.active_tasks(), 1);
         drop(task_memory);
         drop(context);
         assert!(weak.upgrade().is_none());
 
         assert_eq!(
-            guard.memory_scope().unwrap().query().generation(),
+            guard.memory_context().unwrap().query().generation(),
             generation
         );
         assert!(
@@ -166,10 +166,10 @@ mod tests {
             original
                 .query_memory()
                 .unwrap()
-                .memory_scope()
-                .same_scope(memory(&first))
+                .memory_context()
+                .same_context(memory(&first))
         );
-        assert!(!memory(&first).same_scope(memory(&second)));
+        assert!(!memory(&first).same_context(memory(&second)));
         assert_eq!(first.active_tasks(), 1);
         assert_eq!(second.active_tasks(), 0);
     }
@@ -195,8 +195,8 @@ mod tests {
             first
                 .query_memory()
                 .unwrap()
-                .memory_scope()
-                .same_scope(second.query_memory().unwrap().memory_scope())
+                .memory_context()
+                .same_context(second.query_memory().unwrap().memory_context())
         );
         assert_eq!(first.query_memory().unwrap().execution(), execution(id, 1));
         assert_eq!(overlapping.memory_binding().execution(), execution(id, 2));

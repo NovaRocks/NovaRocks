@@ -23,7 +23,7 @@ mod reader;
 use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{BoundFile, FileCancellation, FileIdentity, FsAccessResources};
 use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
-use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer, MemoryScope};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer, MemoryTrackingContext};
 use tokio::runtime::{Builder, Handle};
 
 use super::*;
@@ -61,12 +61,12 @@ fn worker(runtime: &Handle) -> WorkerResources {
     compose_worker_resources(layout, false, runtime.clone()).unwrap()
 }
 
-fn open_task(worker: &WorkerResources, id: u64) -> MemoryScope {
+fn open_task(worker: &WorkerResources, id: u64) -> MemoryTrackingContext {
     worker
         .memory
         .open_query(ExternalRef::new(1, id), None)
         .unwrap()
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

@@ -638,7 +638,7 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
-        let scope = state.query_memory().map(|memory| memory.memory_scope());
+        let scope = state.query_memory().map(|memory| memory.memory_context());
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)

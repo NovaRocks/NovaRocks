@@ -192,7 +192,7 @@ fn l4_task_close_flush_and_remote_free_keep_the_pool_and_original_record_consist
         let query = manager.open_query(ExternalRef::new(3, 4), None).unwrap();
         let store = RecordStorePin::owned(crate::lane::UNATTRIBUTED_RECORDS + 4);
         let scope = query
-            .open_scope(
+            .open_context(
                 &store,
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),

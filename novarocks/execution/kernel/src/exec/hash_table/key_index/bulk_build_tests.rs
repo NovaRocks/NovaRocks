@@ -83,12 +83,12 @@ fn work<'a>(
 
 #[test]
 fn refused_task_publication_preserves_assignment_directory_backing() {
-    use crate::runtime::query_memory::test_task_memory_scope;
+    use crate::runtime::query_memory::test_task_memory_context;
     use novarocks_failure_types::FailureClass;
     use novarocks_memory::attribution::AttributingAllocator;
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    let scope = test_task_memory_scope(512);
+    let scope = test_task_memory_context(512);
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(1024, 8).unwrap();
     // The sibling is live when the prepared directory reaches publication.

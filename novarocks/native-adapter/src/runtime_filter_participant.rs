@@ -119,12 +119,12 @@ impl WorkerRuntimeFilterParticipantFactory {
                 "invalid runtime filter transport policy: {error:?}"
             ))
         })?;
-        let scope = sender_work.memory_scope().ok_or_else(|| {
+        let scope = sender_work.memory_context().ok_or_else(|| {
             RuntimeFilterContractError::invalid_contract(
                 "runtime filter installation requires the Participation memory scope",
             )
         })?;
-        let delivery = RuntimeFilterMemoryDelivery::for_scope(scope.clone());
+        let delivery = RuntimeFilterMemoryDelivery::for_context(scope.clone());
         let state =
             WorkerRuntimeFilterParticipant::from_install_with_memory(&install, delivery.clone())?;
         let prepare = || {

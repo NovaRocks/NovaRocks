@@ -60,12 +60,12 @@ pub(super) fn binding() -> (Arc<LocalMemoryManager>, QueryMemoryBinding) {
         )
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &memory, scope).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &memory, scope).unwrap();
     (memory, binding)
 }
 
@@ -159,7 +159,7 @@ pub(super) unsafe fn original_primitive_tag(buffer: &Buffer) -> RecordRef {
 }
 
 pub(super) fn assert_origin(reference: RecordRef, binding: &QueryMemoryBinding) {
-    assert_eq!(reference, binding.memory_scope().record_ref());
+    assert_eq!(reference, binding.memory_context().record_ref());
     let snapshot = global_store().snapshot_ref(reference).unwrap();
     assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
 }
@@ -179,7 +179,7 @@ pub(super) fn last_free(
     for &reference in &references {
         assert_origin(reference, &binding);
     }
-    let query = binding.memory_scope().query().clone();
+    let query = binding.memory_context().query().clone();
     let pool = query.pool();
     let retained = query.accounted_bytes();
     assert!(retained > 0);

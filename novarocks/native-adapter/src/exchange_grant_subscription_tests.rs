@@ -389,7 +389,7 @@ fn feed_publication_uses_the_service_origin_inside_task_memory() {
     let expected = owner.explicit_owner().reference().unwrap();
     let query = manager.open_query(ExternalRef::new(33, 54), None).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -1418,7 +1418,7 @@ pub(crate) fn real_unit_receiver_fixture(
 
 #[cfg(novarocks_dev_controls)]
 struct ReceiverMemory {
-    scope: novarocks_memory::MemoryScope,
+    context: novarocks_memory::MemoryTrackingContext,
     _pump: novarocks_execution::runtime::node_memory::PoolNotificationPump,
 }
 
@@ -1531,22 +1531,24 @@ fn receiver_with_limit(
             .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
             .unwrap();
         assert_eq!(query.limit_bytes(), limit);
-        let scope = query
-            .open_memory_scope(
+        let context = query
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(original.stage_id().get()),
             )
             .unwrap();
         // The adapter target installs the real allocation hook. Check the
         // aligned request and trailer are visible before exercising ingress.
-        let block = scope.run(|| std::hint::black_box(vec![1u8; 1024])).unwrap();
-        assert_eq!(scope.accounted_bytes(), 1032);
+        let block = context
+            .run(|| std::hint::black_box(vec![1u8; 1024]))
+            .unwrap();
+        assert_eq!(context.accounted_bytes(), 1032);
         drop(block);
-        assert_eq!(scope.accounted_bytes(), 0);
-        let binding = QueryMemoryBinding::for_worker_scope(
+        assert_eq!(context.accounted_bytes(), 0);
+        let binding = QueryMemoryBinding::for_worker_context(
             original.query_execution_id(),
             &manager,
-            scope.clone(),
+            context.clone(),
         )
         .unwrap();
         binding
@@ -1555,7 +1557,7 @@ fn receiver_with_limit(
         owner
             .execution_measurements()
             .unwrap()
-            .bind_memory(scope.observe());
+            .bind_memory(context.observe());
         port.bind_unit_receiver_with_memory(
             key,
             vec![stream],
@@ -1565,7 +1567,10 @@ fn receiver_with_limit(
             novarocks_execution_types::ExchangeInputOrder::Unordered,
         )
         .unwrap();
-        Some(ReceiverMemory { scope, _pump: pump })
+        Some(ReceiverMemory {
+            context,
+            _pump: pump,
+        })
     } else {
         port.bind_unit_receiver(key, vec![stream], failure.clone(), 64 * 1024 * 1024, None)
             .unwrap();
@@ -1628,7 +1633,7 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     const PHYSICAL: i64 = 40 * 1024 + 64 + 8;
     let (f, memory) = receiver_with_limit(ExchangeDeliveryRequirement::MustDrain, Some(64 * 1024));
     let memory = memory.unwrap();
-    let scope = &memory.scope;
+    let context = &memory.context;
     let registry = f.execution.exchange_registry();
     let snapshot = || registry.try_flow_snapshot().unwrap();
     let backlog = ExchangeBacklog {
@@ -1652,8 +1657,8 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     assert_eq!(snapshot().window_bytes_per_receiver, 96 * 1024);
     assert_eq!(snapshot().granted_not_received_bytes, UNIT * 2);
     assert_eq!(snapshot().received_not_claimed_bytes, 0);
-    assert_eq!(scope.query().outstanding_growth_bytes(), 0);
-    let metadata = scope.accounted_bytes();
+    assert_eq!(context.query().outstanding_growth_bytes(), 0);
+    let metadata = context.accounted_bytes();
     assert!((0..PHYSICAL).contains(&metadata));
     let deliver = |sequence| {
         f.port.receive_unit(
@@ -1669,11 +1674,11 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
         )
     };
     assert_eq!(deliver(1).unwrap().facts.custody_through, 1);
-    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    assert_eq!(context.accounted_bytes(), metadata + PHYSICAL);
     assert_eq!(snapshot().granted_not_received_bytes, UNIT);
     assert_eq!(snapshot().received_not_claimed_bytes, UNIT);
     assert_eq!(deliver(1).unwrap().facts.custody_through, 1);
-    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    assert_eq!(context.accounted_bytes(), metadata + PHYSICAL);
     assert_eq!(deliver(2).unwrap_err(), EXCHANGE_ROUTE_FAILURE_STOP);
     assert!(f.owner.wait_until_stopped(Duration::from_secs(2)));
     let accepted = f.owner.accepted().unwrap();
@@ -1694,10 +1699,10 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     assert_eq!(page[0].facts.custody_through, 1);
     assert_eq!(snapshot().granted_not_received_bytes, 0);
     assert_eq!(snapshot().received_not_claimed_bytes, UNIT);
-    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    assert_eq!(context.accounted_bytes(), metadata + PHYSICAL);
     f.port.cancel_failed(f.key);
     f.port.remove(f.key);
-    assert_eq!(scope.accounted_bytes(), 0);
+    assert_eq!(context.accounted_bytes(), 0);
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1712,7 +1717,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     use novarocks_execution_types::ExchangeDeliveryRequirement;
     let (f, memory) = receiver_with_limit(ExchangeDeliveryRequirement::MustDrain, Some(4 << 20));
     let memory = memory.unwrap();
-    let scope = &memory.scope;
+    let context = &memory.context;
     let registry = f.execution.exchange_registry();
     let receiver = f.port.receiver_pin(f.key, 1).unwrap();
     let chunk = Chunk::try_new_with_columns(
@@ -1731,14 +1736,14 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
             ExchangeDemandEntry::test_backlog(f.stream, 1, 0, wire),
         )
         .unwrap();
-    let before = scope.accounted_bytes();
+    let before = context.accounted_bytes();
     f.port
         .receive_unit(
             f.key,
             ExchangeUnitReceiverFrame::test_single_unit(f.stream, 1, 1, 0, payload, true),
         )
         .unwrap();
-    assert_eq!(scope.accounted_bytes(), before + physical);
+    assert_eq!(context.accounted_bytes(), before + physical);
     assert_eq!(
         registry
             .try_flow_snapshot()
@@ -1767,7 +1772,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
             .granted_not_received_bytes,
         0
     );
-    assert!(scope.accounted_bytes() >= physical);
+    assert!(context.accounted_bytes() >= physical);
     drop(receiver);
     f.port.remove(f.key);
     assert_eq!(
@@ -1778,9 +1783,9 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
             .value(0),
         123
     );
-    assert_eq!(scope.accounted_bytes(), physical);
+    assert_eq!(context.accounted_bytes(), physical);
     drop(alias);
-    assert_eq!(scope.accounted_bytes(), 0);
+    assert_eq!(context.accounted_bytes(), 0);
 }
 
 #[cfg(novarocks_dev_controls)]

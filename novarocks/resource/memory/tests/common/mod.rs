@@ -20,11 +20,11 @@ use novarocks_memory::*;
 pub fn manager() -> LocalMemoryManager {
     LocalMemoryManager::for_coordinator(1 << 20)
 }
-pub fn task() -> MemoryScope {
+pub fn task() -> MemoryTrackingContext {
     let manager = LocalMemoryManager::for_worker(1 << 22, 0, 1 << 21).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     query
-        .open_memory_scope(
+        .open_memory_context(
             &std::sync::Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

@@ -201,7 +201,7 @@ mod tests {
         let query = manager.open_query(ExternalRef::new(0, 1), None).unwrap();
         let attempt = Arc::new(AttemptMemoryLimit::new());
         let scope = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let allocator = AttributingAllocator::new(System);
         let mut growth = scope.growth();
@@ -243,7 +243,7 @@ mod tests {
             .open_query(novarocks_memory::ExternalRef::new(9, 1), None)
             .unwrap();
         let task = query
-            .open_memory_scope(
+            .open_memory_context(
                 &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
                 novarocks_memory::MemoryConsumer::Stage(1),
             )

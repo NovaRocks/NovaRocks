@@ -27,7 +27,7 @@ use crate::{
 
 mod growth;
 mod limit;
-pub use growth::{Growth, GrowthError};
+pub use growth::{GrowthError, MemoryGrowth};
 use limit::QueryBytes;
 pub use limit::{AttemptMemoryLimit, ExceededMemoryLimit, MemoryLimitStatus};
 
@@ -448,7 +448,8 @@ impl QueryContext {
 mod scope;
 pub(crate) use scope::RecordRoute;
 pub use scope::{
-    ActiveMemoryScope, MemoryConsumer, MemoryConsumerBytes, MemoryScope, MemoryScopeObservation,
+    MemoryConsumer, MemoryConsumerBytes, MemoryContextGuard, MemoryTrackingContext,
+    MemoryTrackingObservation,
 };
 
 #[cfg(all(test, loom))]

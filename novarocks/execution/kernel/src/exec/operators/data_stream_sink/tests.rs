@@ -139,7 +139,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         profile_identity: None,
         profiles: None,
 
-        memory_scope: None,
+        memory_context: None,
         send_buffer: fixture
             .state()
             .execution_runtime()
@@ -981,12 +981,13 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
         .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let state = state.with_query_memory(Some(binding));
     let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),

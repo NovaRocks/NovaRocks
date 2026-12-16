@@ -38,13 +38,13 @@ fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() 
     let limit = (allocation_bytes + allocation_bytes / 2) as u64;
     let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
-    let scope = query
-        .open_memory_scope(
+    let context = query
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RuntimeFilter"),
         )
         .unwrap();
-    let delivery = RuntimeFilterMemoryDelivery::for_scope(scope);
+    let delivery = RuntimeFilterMemoryDelivery::for_context(context);
     let allocator = AttributingAllocator::new(System);
     struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
     impl Drop for Backing<'_> {
@@ -103,23 +103,23 @@ fn participant_and_late_delivery_share_the_original_runtime_filter_scope() {
     let query = manager
         .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
         .unwrap();
-    let scope = query
-        .open_memory_scope(
+    let context = query
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RuntimeFilter"),
         )
         .unwrap();
     let participant = WorkerRuntimeFilterParticipant::from_install_with_memory(
         &install_for(id, 23),
-        RuntimeFilterMemoryDelivery::for_scope(scope.clone()),
+        RuntimeFilterMemoryDelivery::for_context(context.clone()),
     )
     .unwrap();
     let delivery = participant.memory_delivery().unwrap().clone();
-    assert!(delivery.scope.same_scope(&scope));
-    let mut pending = delivery.scope.growth();
+    assert!(delivery.context.same_context(&context));
+    let mut pending = delivery.context.growth();
     pending.set_bytes(64).unwrap();
     drop(participant);
-    assert_eq!(scope.accounted_bytes(), 64);
+    assert_eq!(context.accounted_bytes(), 64);
     assert_eq!(query.accounted_bytes(), 64);
     drop((pending, delivery));
     assert_eq!(query.accounted_bytes(), 0);

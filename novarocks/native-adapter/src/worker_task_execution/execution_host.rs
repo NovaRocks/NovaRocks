@@ -877,7 +877,7 @@ impl RpcTaskExecutionHost {
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
         if let Some(measurements) = task_control.execution_measurements() {
-            measurements.bind_memory(memory.binding().memory_scope().observe());
+            measurements.bind_memory(memory.binding().memory_context().observe());
         }
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
@@ -1144,7 +1144,7 @@ impl RpcTaskExecutionHost {
             .queries
             .prepare_admission_with_memory(memory, runtime_filter);
         // Scan sources open their providers only when preparation binds them,
-        // which needs the admitted Task memory scope installed first.
+        // which needs the admitted Task memory context installed first.
         typed_runtime
             .install_connector_resource_binding(
                 admission.query_memory().expect("validated Task memory"),
@@ -6039,7 +6039,7 @@ pub(crate) mod tests {
         let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
         let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
         let memory = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )

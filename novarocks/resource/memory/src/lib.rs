@@ -23,7 +23,7 @@
     )
 )]
 
-//! Allocation attribution for query scopes and process services.
+//! Allocation attribution for query memory contexts and process services.
 //! An owner may close before its last allocation is freed. Pool accounting
 //! follows the original generation until that final release.
 #[cfg(not(loom))]
@@ -40,8 +40,8 @@ pub use ids::ExternalRef;
 pub use lane::{CoverageGap, LaneShards, ShardSnapshot, ShardsSnapshot};
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
 pub use query_pool::{
-    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, Growth, GrowthError,
-    LocalMemoryManager, MemoryConsumer, MemoryConsumerBytes, MemoryLimitStatus, MemoryPool,
-    MemoryScope, MemoryScopeObservation, PoolDecreaseWait, PoolMemorySnapshot, QueryContext,
-    QueryMemoryError,
+    AttemptMemoryLimit, ExceededMemoryLimit, GrowthError, LocalMemoryManager, MemoryConsumer,
+    MemoryConsumerBytes, MemoryContextGuard, MemoryGrowth, MemoryLimitStatus, MemoryPool,
+    MemoryTrackingContext, MemoryTrackingObservation, PoolDecreaseWait, PoolMemorySnapshot,
+    QueryContext, QueryMemoryError,
 };

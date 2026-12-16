@@ -25,7 +25,7 @@ fn result_window_and_real_backing_have_independent_lifetimes() {
     let pool = manager.pool().unwrap();
     let query = manager.open_query(ExternalRef::new(725, 1), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RootResult"),
         )

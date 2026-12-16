@@ -17,7 +17,7 @@
 
 //! A single operation owns the difference between recorded and realized growth.
 // Design: ADR-0337 (docs/adr/ADR-0337-account-query-growth-before-allocation.md)
-use super::{ExceededMemoryLimit, MemoryLimitStatus, MemoryScope};
+use super::{ExceededMemoryLimit, MemoryLimitStatus, MemoryTrackingContext};
 use crate::sync::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,22 +32,23 @@ pub enum GrowthError {
     Unrepresentable,
 }
 
+/// Outstanding bytes for one operation. Drop returns only the unused balance.
 #[derive(Debug)]
-pub struct Growth {
-    scope: MemoryScope,
+pub struct MemoryGrowth {
+    context: MemoryTrackingContext,
     remaining: u64,
 }
 
-impl MemoryScope {
-    pub fn growth(&self) -> Growth {
-        Growth {
-            scope: self.clone(),
+impl MemoryTrackingContext {
+    pub fn growth(&self) -> MemoryGrowth {
+        MemoryGrowth {
+            context: self.clone(),
             remaining: 0,
         }
     }
 }
 
-impl Growth {
+impl MemoryGrowth {
     pub fn remaining_bytes(&self) -> u64 {
         self.remaining
     }
@@ -65,14 +66,14 @@ impl Growth {
     fn release(&mut self, target: u64) {
         let bytes = self.remaining - target;
         if bytes != 0 {
-            self.scope.query().consume_growth(bytes);
-            self.scope.account_growth(-(bytes as i64));
+            self.context.query().consume_growth(bytes);
+            self.context.account_growth(-(bytes as i64));
             self.remaining = target;
         }
     }
 
     fn check_attempt(&self) -> Result<(), GrowthError> {
-        match self.scope.attempt().status() {
+        match self.context.attempt().status() {
             MemoryLimitStatus::Open => Ok(()),
             MemoryLimitStatus::Exceeded(failure) => Err(GrowthError::Exceeded(failure)),
         }
@@ -94,7 +95,7 @@ impl Growth {
                 requested: target,
                 required_growth: target - self.remaining,
                 allocated,
-                limit: self.scope.query().limit_bytes(),
+                limit: self.context.query().limit_bytes(),
             })
         }
     }
@@ -105,11 +106,11 @@ impl Growth {
             return Ok(true);
         }
         #[cfg(not(loom))]
-        if crate::attribution::tls::memory_delta(self.scope.query()) != 0 {
+        if crate::attribution::tls::memory_delta(self.context.query()) != 0 {
             crate::attribution::tls::flush();
         }
         self.check_attempt()?;
-        let query = self.scope.query();
+        let query = self.context.query();
         let pool = query.pool();
         let limit = query.limit_bytes();
         let required_growth = target - self.remaining;
@@ -131,7 +132,7 @@ impl Growth {
         if !optional {
             pool.report(delta);
         }
-        self.scope.account_growth(delta);
+        self.context.account_growth(delta);
         query
             .0
             .outstanding
@@ -149,13 +150,13 @@ impl Growth {
         &mut self,
         allocate: impl FnOnce() -> T,
     ) -> Result<T, crate::lane::CoverageError> {
-        self.scope.run(|| {
-            crate::attribution::tls::with_growth(&self.scope, &mut self.remaining, allocate)
+        self.context.run(|| {
+            crate::attribution::tls::with_growth(&self.context, &mut self.remaining, allocate)
         })
     }
 }
 
-impl Drop for Growth {
+impl Drop for MemoryGrowth {
     fn drop(&mut self) {
         self.release(0);
     }
