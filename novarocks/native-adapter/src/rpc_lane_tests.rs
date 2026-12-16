@@ -496,6 +496,15 @@ impl NovaRocksGrpc for LaneProbe {
     ) -> Result<tonic::Response<catalog::PruneCatalogsResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
+    async fn get_memory_info(
+        &self,
+        _request: tonic::Request<proto::GetMemoryInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetMemoryInfoResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "memory sampling is not installed in this probe",
+        ))
+    }
+
     async fn fetch_catalog_manifest_page(
         &self,
         _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,

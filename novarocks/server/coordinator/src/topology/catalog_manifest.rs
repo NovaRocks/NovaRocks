@@ -190,9 +190,13 @@ impl ClusterWorkerService {
                 process,
             );
             row.publish_process_observation();
+            row.refresh_memory_membership();
             Some(advance_if_membership_changed(state, before).unwrap_or(false))
         });
         if let Some(changed) = changed {
+            if changed {
+                self.memory_changes.send_replace(());
+            }
             self.publish_observation(changed, false);
         }
     }

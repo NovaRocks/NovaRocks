@@ -1119,3 +1119,117 @@ async fn head_and_replay_do_not_delay_original_deadline_or_require_live_history(
     fixture.assert_released().await;
     fixture.registry.finalize().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn cluster_memory_settlement_retains_the_winning_message_and_replay() {
+    use novarocks_query::execution_error::ClusterMemoryFailure::*;
+    for (reason, expected_code, expected_message) in [
+        (
+            UserLimit(1024),
+            131073,
+            "Query exceeded distributed user memory limit of 1kB",
+        ),
+        (
+            TotalLimit(1024),
+            131073,
+            "Query exceeded distributed total memory limit of 1kB",
+        ),
+        (
+            Pressure,
+            131076,
+            "Query killed because the cluster is out of memory. Please try again in a few minutes.",
+        ),
+    ] {
+        let fixture =
+            Fixture::configured(true, true, OutputMode::Rows, Duration::from_secs(60), None);
+        let (entry, _) = fixture.register();
+        let token = next(get(&fixture.registry, &entry, 0).await.as_ref());
+        let captured = fixture.captured();
+        let outcome = fixture.state.control.cancel_session_statement(
+            captured.session,
+            QueryCancellationReason::ClusterMemory(reason),
+        );
+        assert_eq!(
+            outcome,
+            novarocks_query::session_control::QueryCancelOutcome::Requested
+        );
+        fixture.release_execute();
+        let terminal = get(&fixture.registry, &entry, token).await;
+        let wire = json(&terminal);
+        assert_eq!(wire["error"]["errorCode"], expected_code);
+        assert_eq!(wire["error"]["message"], expected_message);
+        for pruned in [false, true] {
+            let response = crate::query_detail::response(
+                &fixture.state.control,
+                "root",
+                entry.id.as_str(),
+                pruned,
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let detail: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(detail["errorCode"]["code"], expected_code);
+            if pruned {
+                assert!(detail.get("failureInfo").is_none())
+            } else {
+                assert_eq!(detail["failureInfo"]["message"], expected_message);
+            }
+        }
+        assert!(Arc::ptr_eq(
+            &terminal,
+            &get(&fixture.registry, &entry, token).await
+        ));
+        drop(terminal);
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test]
+async fn cluster_memory_wakes_append_without_changing_the_published_prefix() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::Backpressure,
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let page = get(&fixture.registry, &entry, 0).await;
+    let token = next(&page);
+    assert_eq!(
+        json(&page)["data"],
+        serde_json::json!([["x".repeat(crate::paging::PAGE_TARGET)]])
+    );
+    assert!(
+        !entry
+            .production
+            .lock()
+            .unwrap()
+            .pipeline
+            .as_ref()
+            .unwrap()
+            .can_append(true)
+    );
+    let captured = fixture.captured();
+    let reason = QueryCancellationReason::ClusterMemory(
+        novarocks_query::execution_error::ClusterMemoryFailure::Pressure,
+    );
+    assert_eq!(
+        fixture
+            .state
+            .control
+            .cancel_session_statement(captured.session, reason.clone()),
+        novarocks_query::session_control::QueryCancelOutcome::Requested
+    );
+    assert_eq!(captured.cancellation.reason(), Some(reason));
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert!(Arc::ptr_eq(&page, &replay));
+    drop((page, replay));
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["error"]["errorCode"], 131076);
+    drop(terminal);
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}

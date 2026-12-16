@@ -1,0 +1,465 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Exercise the actual authenticated listener, memory manager, task host
+//! and lease owner together. A small HTTP/2 receive window holds one
+//! response open without installing a test hook in any production path.
+
+use super::*;
+use crate::worker_task_execution::execution_host::tests::creation_body::Body;
+use futures::FutureExt;
+use novarocks_execution_types::{
+    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, task_execution::identity::TaskIdentity,
+};
+use novarocks_memory::ExternalRef;
+use novarocks_rpc_codec::{
+    TransportMessageLimits,
+    identity::{encode_participation_ref, encode_task_identity, encode_task_operation_id},
+    memory_info::MemoryInfoRequest,
+    rpc::RpcMethod,
+};
+use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcProcessIdentity, RpcTrust};
+use prost::Message;
+use protocol::{task_operation::Operation, task_operation_verdict::Ack};
+use std::num::NonZeroUsize;
+use tonic::service::interceptor::InterceptedService;
+
+type Peer =
+    tonic::client::Grpc<InterceptedService<tonic::transport::Channel, RpcClientAuthInterceptor>>;
+
+async fn send<T: Message + Send + 'static>(
+    peer: &mut Peer,
+    method: RpcMethod,
+    request: T,
+    max: usize,
+) -> protocol::ApplyTaskOperationsResponse {
+    use crate::rpc_codec::{RpcProstCodec, UnaryEncodingPlan};
+    use novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan;
+    let reply = OperationReplyDecodePlan::for_response(1, max).unwrap();
+    let encoding = UnaryEncodingPlan::for_original_operation(request.encoded_len()).unwrap();
+    peer.ready().await.unwrap();
+    peer.unary(
+        tonic::Request::new(request),
+        hyper::http::uri::PathAndQuery::from_static(method.contract().path),
+        RpcProstCodec::with_original_operation_plans(reply, encoding),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+}
+
+fn envelope() -> protocol::TaskOperationEnvelope {
+    protocol::TaskOperationEnvelope {
+        operation_id: Some(encode_task_operation_id(
+            novarocks_execution_types::testkit::task_operation_id(),
+        )),
+        max_wait_millis: 5_000,
+    }
+}
+
+fn ack(
+    response: protocol::ApplyTaskOperationsResponse,
+    envelope: protocol::TaskOperationEnvelope,
+    expected: protocol::TaskOperationOutcome,
+) -> Ack {
+    let [receipt] = response.receipts.as_slice() else {
+        panic!("unexpected operation count {response:?}")
+    };
+    assert_eq!(receipt.operation_id, envelope.operation_id);
+    let Some(protocol::task_operation_receipt::Result::Verdict(verdict)) = &receipt.result else {
+        panic!("{receipt:?}")
+    };
+    assert_eq!(verdict.outcome(), expected, "{verdict:?}");
+    verdict.ack.clone().unwrap()
+}
+
+async fn apply(
+    data: &mut Peer,
+    operation: Operation,
+    expected: protocol::TaskOperationOutcome,
+) -> Ack {
+    let envelope = envelope();
+    let response = send(
+        data,
+        RpcMethod::ApplyTaskOperations,
+        protocol::ApplyTaskOperationsRequest {
+            response_max_bytes: TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64,
+            operations: vec![protocol::TaskOperation {
+                envelope: Some(envelope.clone()),
+                operation: Some(operation),
+            }],
+        },
+        TransportMessageLimits::DEFAULT.ordinary_response_max_bytes,
+    )
+    .await;
+    ack(response, envelope, expected)
+}
+
+async fn establish(
+    data: &mut Peer,
+    participation: &protocol::ParticipationRef,
+    epoch: protocol::AdmissionEpochCapability,
+) {
+    use protocol::TaskOperationOutcome::Accepted;
+    let Ack::ParticipationAdmissionTicket(ticket) = apply(
+        data,
+        Operation::AcquireParticipationAdmissionTicket(
+            protocol::AcquireParticipationAdmissionTicketRequest {
+                participation: Some(participation.clone()),
+                valid_for_millis: 10_000,
+                admission_epoch_capability: Some(epoch),
+            },
+        ),
+        Accepted,
+    )
+    .await
+    else {
+        panic!("missing ticket")
+    };
+    assert_eq!(ticket.participation.as_ref(), Some(participation));
+    let request = protocol::EstablishParticipationRequest {
+        identity: Some(
+            protocol::establish_participation_request::Identity::Background(Default::default()),
+        ),
+        catalog_assignment: Some(
+            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(vec![])
+                .into_proto(),
+        ),
+        participation: Some(participation.clone()),
+        initial_runtime_filter: Some(Default::default()),
+        initial_credential: Some(protocol::ParticipationCredentialDomain {
+            credential_domain_id: 1,
+            epoch: 1,
+            descriptors: vec![],
+        }),
+        initial_lease: Some(protocol::ParticipationLeaseGrant {
+            sequence: 0,
+            valid_for_millis: 30_000,
+        }),
+        query_options: Some(protocol::QueryOptions {
+            pipeline_dop: 1,
+            ..Default::default()
+        }),
+        query_deadline_remaining_ms: None,
+        admission_ticket_id: ticket.ticket_id,
+    };
+    let command = protocol::update_participation_request::Command::Establish(request);
+    let establish = Operation::UpdateParticipation(protocol::UpdateParticipationRequest {
+        command: Some(command),
+    });
+    let Ack::Participation(active) = apply(data, establish, Accepted).await else {
+        panic!("missing participation")
+    };
+    assert_eq!(active.participation.as_ref(), Some(participation));
+}
+
+async fn renew(control: &mut Peer, participation: &protocol::ParticipationRef, sequence: u64) {
+    let envelope = envelope();
+    let command = protocol::task_control_operation::Control::RenewLease(
+        protocol::RenewParticipationLeaseRequest {
+            participation: Some(participation.clone()),
+            lease: Some(protocol::ParticipationLeaseGrant {
+                sequence,
+                valid_for_millis: 30_000,
+            }),
+        },
+    );
+    let response = send(
+        control,
+        RpcMethod::ApplyTaskControlOperations,
+        protocol::ApplyTaskControlOperationsRequest {
+            response_max_bytes: TransportMessageLimits::DEFAULT.control_response_max_bytes as u64,
+            operations: vec![protocol::TaskControlOperation {
+                envelope: Some(envelope.clone()),
+                control: Some(command),
+            }],
+        },
+        TransportMessageLimits::DEFAULT.control_response_max_bytes,
+    )
+    .await;
+    let Ack::Participation(receipt) =
+        ack(response, envelope, protocol::TaskOperationOutcome::Accepted)
+    else {
+        panic!("missing renewal")
+    };
+    assert_eq!(receipt.participation.as_ref(), Some(participation));
+    let lease = receipt.lease.unwrap();
+    assert_eq!(lease.sequence, sequence);
+    assert_eq!(lease.requested_valid_for_millis, 30_000);
+    assert!(lease.effective_valid_for_millis > 0);
+}
+
+async fn run_root(data: &mut Peer, participation: &protocol::ParticipationRef, task: TaskIdentity) {
+    use protocol::TaskOperationOutcome::{Accepted, Idempotent};
+
+    let body = Body::bounded_root(
+        novarocks_result_types::FrozenRootOutput::CountOnly,
+        &[4, 5, 6],
+    );
+    let metadata = protocol::CreationMetadata {
+        participation: Some(participation.clone()),
+        descriptor: Some(protocol::TaskDescriptor {
+            identity: Some(encode_task_identity(task)),
+            task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
+            pipeline_dop: 1,
+            split_plan_nodes: vec![],
+            topology: Some(Default::default()),
+            catalog_handles: Some(Default::default()),
+        }),
+        initial_domains: vec![],
+        assignment: Some(body.assignment),
+    };
+    let create = Operation::CreateTask(protocol::CreateTaskRequest {
+        frozen_fragment: body.frozen.encode_to_vec().into(),
+        creation_metadata: metadata.encode_to_vec().into(),
+    });
+    let mut expected = Accepted;
+    loop {
+        let Ack::CreateTask(task_ack) = apply(data, create.clone(), expected).await else {
+            panic!("missing task ack")
+        };
+        let status = task_ack.current_status.unwrap();
+        assert_eq!(status.identity, Some(encode_task_identity(task)));
+        match status.state() {
+            protocol::TaskState::Finished => {
+                assert_eq!(status.installed, Some(true));
+                return;
+            }
+            protocol::TaskState::Planned
+            | protocol::TaskState::Running
+            | protocol::TaskState::Flushing => (),
+            _ => panic!("unexpected task status {status:?}"),
+        }
+        expected = Idempotent;
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn while_memory_response_is_blocked(
+    port: u16,
+    trust: &RpcTrust,
+    read: MemoryInfoRequest,
+    work: impl Future<Output = ()>,
+) {
+    let socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let (mut sender, mut connection) = h2::client::Builder::new()
+        .initial_window_size(1)
+        .handshake::<_, bytes::Bytes>(socket)
+        .await
+        .unwrap();
+    let mut ping = connection.ping_pong().unwrap();
+    let exchange = async {
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        trust.apply_client_authorization(&mut metadata).unwrap();
+        let mut request = hyper::http::Request::post(format!(
+            "http://127.0.0.1:{port}{}",
+            RpcMethod::GetMemoryInfo.contract().path
+        ))
+        .body(())
+        .unwrap();
+        *request.headers_mut() = metadata.into_headers();
+        request.headers_mut().insert(
+            "content-type",
+            hyper::http::HeaderValue::from_static("application/grpc"),
+        );
+        request
+            .headers_mut()
+            .insert("te", hyper::http::HeaderValue::from_static("trailers"));
+        std::future::poll_fn(|cx| sender.poll_ready(cx))
+            .await
+            .unwrap();
+        let (response, mut send) = sender.send_request(request, false).unwrap();
+        let message = read.to_proto();
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
+        message.encode(&mut frame).unwrap();
+        send.send_data(frame.into(), true).unwrap();
+        let mut receive = response.await.unwrap().into_body();
+        assert_eq!(receive.data().await.unwrap().unwrap().len(), 1);
+        tokio::select! {
+            next = receive.data() => panic!("response advanced without window credit {next:?}"),
+            () = work => {}
+        }
+        send.send_reset(h2::Reason::CANCEL);
+        drop(receive);
+        // Wait for the peer to process the reset before checking the next renewal.
+        ping.ping(h2::Ping::opaque()).await.unwrap();
+        drop(sender);
+    };
+    tokio::select! {
+        result = connection => panic!("HTTP/2 exited before the controlled cancellation {result:?}"),
+        () = exchange => {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Serialize real Worker hosts and listeners through shutdown."
+)]
+async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
+    let _live_host = LIVE_HOST_TEST.lock().unwrap();
+    let port = unused_port();
+    let mut config = worker_config(port, port);
+    config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
+    let manager = config.local_memory.clone();
+    let control_port = config.control_grpc_port;
+    let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
+    assert!(host.publish_ready());
+    let process = host.process_descriptor().process_id();
+    let test = async {
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let trust = test_backend_rpc_trust();
+        trust
+            .bind_process_identity(RpcProcessIdentity::Coordinator(coordinator))
+            .unwrap();
+        let control_channel = InterceptedService::new(
+            connect_live_channel(control_port).await,
+            trust.client_interceptor(),
+        );
+        let mut control = NovaRocksGrpcClient::new(control_channel.clone());
+        let mut lease = Peer::new(control_channel);
+        let data_channel =
+            InterceptedService::new(connect_live_channel(port).await, trust.client_interceptor());
+        let mut data = NovaRocksGrpcClient::new(data_channel.clone());
+        let epoch = control
+            .heartbeat(HeartbeatRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .admission_epoch_capability
+            .unwrap();
+        let small = MemoryInfoRequest::new(process, NonZeroUsize::new(2048).unwrap());
+        assert_eq!(
+            data.get_memory_info(small.to_proto())
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::Unimplemented
+        );
+        let wrong = MemoryInfoRequest::new(
+            novarocks_cluster_types::testkit::worker_process_id(),
+            NonZeroUsize::new(2048).unwrap(),
+        );
+        assert_eq!(
+            control
+                .get_memory_info(wrong.to_proto())
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::FailedPrecondition
+        );
+        let worker = test_backend_rpc_trust();
+        worker
+            .bind_process_identity(RpcProcessIdentity::Worker(process))
+            .unwrap();
+        let mut denied = NovaRocksGrpcClient::with_interceptor(
+            connect_live_channel(control_port).await,
+            worker.client_interceptor(),
+        );
+        // Incoming head admission closes an authenticated connection whose
+        // process cannot originate the requested Control traffic class.
+        let refused = denied.get_memory_info(small.to_proto()).await.unwrap_err();
+        assert!(
+            matches!(
+                refused.code(),
+                tonic::Code::Unknown | tonic::Code::Unavailable
+            ),
+            "{refused}"
+        );
+        drop(denied);
+
+        let execution =
+            QueryExecutionId::new(QueryId::new(31, 37), AttemptId::new(1).unwrap()).unwrap();
+        let participation =
+            encode_participation_ref(ParticipationRef::new(execution, coordinator, process));
+        let mut data = Peer::new(data_channel);
+        establish(&mut data, &participation, epoch).await;
+        let task = TaskIdentity::new(
+            execution,
+            StageId::new(7).unwrap(),
+            TaskId::new(1).unwrap(),
+            process,
+        );
+        let contexts = (1..=256)
+            .map(|i| manager.open_query(ExternalRef::new(93, i), None).unwrap())
+            .collect::<Vec<_>>();
+        let large = MemoryInfoRequest::new(process, NonZeroUsize::new(1 << 20).unwrap());
+        let full = control
+            .get_memory_info(large.to_proto())
+            .await
+            .unwrap()
+            .into_inner();
+        let bytes = full.encoded_len();
+        let report = large.decode(full).unwrap();
+        assert_eq!(
+            report.capacity_bytes,
+            manager.worker_snapshot().unwrap().capacity_bytes
+        );
+        assert!(report.balances.contains_key(&QueryId::new(93, 256)));
+        assert!(bytes > 2048);
+        for _ in 0..2 {
+            let error = control.get_memory_info(small.to_proto()).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+            assert!(error.message().contains("allowed 2048 bytes"));
+        }
+        renew(&mut lease, &participation, 1).await;
+        while_memory_response_is_blocked(control_port, &trust, large, async {
+            tokio::join!(
+                renew(&mut lease, &participation, 2),
+                run_root(&mut data, &participation, task)
+            );
+        })
+        .await;
+        renew(&mut lease, &participation, 3).await;
+        let mut expired = tonic::Request::new(large.to_proto());
+        expired
+            .metadata_mut()
+            .insert("grpc-timeout", "0m".parse().unwrap());
+        let error = control.get_memory_info(expired).await.unwrap_err();
+        assert!(
+            matches!(
+                error.code(),
+                tonic::Code::DeadlineExceeded | tonic::Code::Cancelled
+            ),
+            "{error}"
+        );
+        renew(&mut lease, &participation, 4).await;
+        drop(contexts);
+        let recovered = small
+            .decode(
+                control
+                    .get_memory_info(small.to_proto())
+                    .await
+                    .unwrap()
+                    .into_inner(),
+            )
+            .unwrap();
+        assert!(!recovered.balances.contains_key(&QueryId::new(93, 256)));
+    };
+    let result = std::panic::AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(20), test))
+        .catch_unwind()
+        .await;
+    let exit = host.shutdown();
+    match result {
+        Ok(completed) => completed.expect("bounded control and task progress"),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+    exit.unwrap();
+}

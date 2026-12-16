@@ -370,6 +370,9 @@ fn cpu_execution_failure(detail: &'static str) -> ExecutionFailureInput {
 }
 
 fn cpu_cancellation_failure(reason: QueryCancellationReason) -> ExecutionFailureInput {
+    if matches!(reason, QueryCancellationReason::ClusterMemory(_)) {
+        return novarocks_query::session_outcome::cancellation_failure_input(reason);
+    }
     let reason = match reason {
         QueryCancellationReason::DeadlineExceeded { .. }
         | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
@@ -1840,6 +1843,17 @@ mod tests {
     };
     use std::time::Duration;
     use std::{sync::mpsc, task::Poll};
+
+    #[test]
+    fn cluster_memory_failure_survives_internal_cpu_cancellation() {
+        use novarocks_query::execution_error::ClusterMemoryFailure::*;
+
+        for reason in [UserLimit(20), TotalLimit(17), Pressure] {
+            let original = QueryCancellationReason::ClusterMemory(reason);
+            let cpu = cpu_cancellation_failure(original);
+            assert_eq!(cpu.cluster_memory_failure(), Some(reason));
+        }
+    }
 
     fn control() -> (
         WorkloadControl,

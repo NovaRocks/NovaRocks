@@ -119,6 +119,7 @@ fn causal_orders(events: &[CompletionEvent]) -> Vec<Vec<CompletionEvent>> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ControlCut {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Arrival,
     AfterReady,
 }
@@ -662,6 +663,22 @@ impl ActualWriteRun {
                         );
                         accepted_before_control = Some(token);
                     }
+                    if let ControlCut::ClusterMemory(reason) = cut {
+                        let registry = self.supervisor.as_ref().unwrap().memory_registry();
+                        let candidates = registry.memory_candidates(Default::default());
+                        assert_eq!(candidates.len(), 1);
+                        let novarocks_query::coordination::MemoryRequest::Requested(end) =
+                            registry.request_memory_failure(candidates[0], reason, || true)
+                        else {
+                            panic!("original write cancellation was not accepted")
+                        };
+                        self.publication_stop.request_stop();
+                        self.wait_receipt(OriginalWriteReceipt::Result).await;
+                        assert!(
+                            matches!(end.get(),Some(novarocks_query::coordination::MemoryEnd::Business { failure: Some(observed), .. }) if observed == reason)
+                        );
+                        break;
+                    }
                     let reason = if *event == CompletionEvent::Cancelled {
                         novarocks_workload_control::CancellationReason::Requested
                     } else {
@@ -778,6 +795,12 @@ impl ActualWriteRun {
             }
             (None, Err(error)) => {
                 let kind = match control.expect("only original control stops this case") {
+                    CompletionEvent::Cancelled if matches!(cut, ControlCut::ClusterMemory(_)) => {
+                        assert!(
+                            matches!(cut,ControlCut::ClusterMemory(reason) if error.execution_failure().unwrap().cluster_memory_failure()==Some(reason))
+                        );
+                        novarocks_query::api::QueryExecutionErrorKind::Rejected
+                    }
                     CompletionEvent::Cancelled => {
                         novarocks_query::api::QueryExecutionErrorKind::Cancelled
                     }
@@ -1781,3 +1804,20 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
 
 mod receipt_failures;
 mod receipt_order;
+
+#[tokio::test(flavor = "current_thread")]
+async fn cluster_memory_during_write_after_end_refuses_publication_and_keeps_root_cause() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for failure in [Pressure, UserLimit(99), TotalLimit(88)] {
+        run_arrival_order(
+            &[
+                CompletionEvent::RootRows,
+                CompletionEvent::RootEnd,
+                CompletionEvent::Cancelled,
+            ],
+            true,
+            ControlCut::ClusterMemory(failure),
+        )
+        .await;
+    }
+}

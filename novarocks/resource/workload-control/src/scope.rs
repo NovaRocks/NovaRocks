@@ -1318,13 +1318,25 @@ impl WorkCancellationRequester {
         &self,
         reason: CancellationReason,
     ) -> Result<WorkCancellationRequestOutcome, WorkError> {
+        self.request_releasing(reason, ())
+    }
+
+    /// Keep the original authority stable through first-wins arbitration.
+    /// Release its synchronous exclusion before walking children or waking
+    /// any waiter, including reclamation on an already released Work.
+    pub fn request_releasing<G>(
+        &self,
+        reason: CancellationReason,
+        guard: G,
+    ) -> Result<WorkCancellationRequestOutcome, WorkError> {
         let _reclaim = ReclaimWakeOnExit::new(&self.inner);
+        let exclusion = guard;
         let cancellation = {
             let state = self.inner.state.lock().unwrap();
             let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
             Arc::clone(state.cancellations.cell(node.cancellation))
         };
-        let outcome = cancellation.request(reason);
+        let outcome = cancellation.request_releasing(reason, exclusion);
         if outcome != CancellationRequestOutcome::SuccessSealed {
             self.inner.update(|state| {
                 let node = state.nodes.get_mut(&self.id).ok_or(WorkError::Released)?;

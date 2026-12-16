@@ -27,6 +27,7 @@ use tokio::{sync::Notify, time::Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CancellationReason {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Requested,
     ExplicitKill { requester_session: u64 },
     ExplicitKillConnection { requester_session: u64 },
@@ -242,8 +243,17 @@ impl Cancellation {
     }
 
     pub(crate) fn request(&self, reason: CancellationReason) -> CancellationRequestOutcome {
+        self.request_releasing(reason, ())
+    }
+
+    pub(crate) fn request_releasing<G>(
+        &self,
+        reason: CancellationReason,
+        guard: G,
+    ) -> CancellationRequestOutcome {
         let inherited = self.ancestor_reason().unwrap_or(reason);
         let (outcome, effective) = self.record_request(inherited);
+        drop(guard);
         let Some(effective) = effective else {
             return outcome;
         };
@@ -496,6 +506,17 @@ impl CancellationView {
         self.inner.as_ref().is_some_and(|cell| {
             std::sync::Arc::ptr_eq(cell, state.cancellations.cell(node.cancellation))
         })
+    }
+
+    /// Inspect only an already committed Root decision. Admission to an
+    /// external cancellation race must not synthesize an expired deadline.
+    pub fn recorded_reason(&self) -> Option<CancellationReason> {
+        self.cancellation().state.lock().unwrap().reason.clone()
+    }
+
+    pub fn accepts_request(&self) -> bool {
+        let state = self.cancellation().state.lock().unwrap();
+        !state.success_sealed && state.reason.is_none()
     }
 
     pub fn reason(&self) -> Option<CancellationReason> {

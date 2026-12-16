@@ -24,6 +24,7 @@ use std::sync::Arc;
 /// retains this exact set through cleanup; no process-global executor registry.
 #[derive(Clone)]
 pub struct LogicalExecutors {
+    pub memory: Option<super::MemoryConclusion>,
     pub backend: Arc<BackendExecutor>,
     pub relay: Arc<RelayExecutor>,
     pub consumer: Arc<ConsumerExecutor>,

@@ -18,6 +18,12 @@
 //! One original MV step retains each concrete phase and the product transition.
 
 mod aggregate;
+#[cfg(test)]
+pub(super) fn published_state_for_test(
+    applied: bool,
+) -> Option<StatementExternalEffectDisposition> {
+    aggregate::published_state_for_test(applied)
+}
 mod source;
 
 use super::{

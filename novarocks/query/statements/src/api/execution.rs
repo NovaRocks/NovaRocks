@@ -34,6 +34,7 @@ use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 /// its validated application contracts. Attempts read those values without a
 /// serialization or decoding layer.
 pub struct QueryExecutionRequest {
+    pub(crate) memory_control: Option<crate::session_control::StatementMemoryControl>,
     description: FrozenExecutionDescription,
     seed: BackendLogicalExecutionSeed,
     internal_consumer: Option<Arc<dyn InternalComputationConsumer>>,
@@ -41,6 +42,14 @@ pub struct QueryExecutionRequest {
 }
 
 impl QueryExecutionRequest {
+    pub fn with_memory_control(
+        mut self,
+        control: Option<crate::session_control::StatementMemoryControl>,
+    ) -> Self {
+        self.memory_control = control;
+        self
+    }
+
     /// Bind the SAME per-request FE installer and original observation owner.
     /// This does not install an actor or admit any Backend work.
     pub fn with_logical_runtime(mut self, runtime: crate::api::LogicalRuntimeComposition) -> Self {
@@ -66,6 +75,7 @@ impl QueryExecutionRequest {
     ) -> Self {
         let seed = BackendLogicalExecutionSeed::issue(description.plan_identity(), attempts);
         Self {
+            memory_control: None,
             description,
             seed,
             internal_consumer: None,
@@ -157,6 +167,7 @@ impl QueryExecutionRequest {
             return Err(BackendExecutionContractError::ForeignLogicalSeedPlan);
         }
         Ok(Self {
+            memory_control: None,
             description,
             seed,
             internal_consumer: None,

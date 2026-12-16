@@ -371,6 +371,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             );
             original.request = Some(
                 QueryExecutionRequest::bind(description, attempts)
+                    .with_memory_control(original.memory_control.clone())
                     .with_logical_runtime(composition)
                     .with_result_capacity(capacity.clone())?,
             );
@@ -521,6 +522,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             // All fallible carrier checks ran while the original computation
             // and unique owner still occupied the caller's stable fields.
             let request = QueryExecutionRequest::bind(description, attempts)
+                .with_memory_control(original.memory_control.clone())
                 .with_logical_runtime(composition)
                 .with_result_capacity(capacity.clone())?
                 .with_internal_consumer(consumer)?;
@@ -1170,8 +1172,17 @@ pub(crate) async fn wait_original_attempt_initialization(
     novarocks_query::api::BackendInstalledAttemptPort::resources_exited(binding, activation)
         .await
         .map_err(AttemptActivationFailure::local_exit_unproven)?;
+    let cancellation = cancellation.reason();
+    if let Some(reason @ novarocks_workload_control::CancellationReason::ClusterMemory(_)) =
+        cancellation
+    {
+        return Err(AttemptActivationFailure::new(
+            AttemptPreparationFailure::from_input(
+                novarocks_query::session_outcome::governed_cancellation_failure_input(reason),
+            ),
+        ));
+    }
     let reason = cancellation
-        .reason()
         .as_ref()
         .map(query_cancellation_reason)
         .unwrap_or(QueryFailureReason::PreparationProtocol);

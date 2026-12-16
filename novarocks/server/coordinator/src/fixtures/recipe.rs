@@ -1765,7 +1765,20 @@ fn install_original_recipe_parts<O>(
         fixture_observation_budget,
         original_exit: None,
     });
+    let scope = owner.scope();
+    let cancellation = scope.cancellation().unwrap();
+    let mut slot = Some(owner);
+    let control = novarocks_query::session_control::GovernedActionContext::new(
+        &scope,
+        &mut slot,
+        &cancellation,
+        None,
+        None,
+    )
+    .memory_control();
+    let owner = slot.take().unwrap();
     let request = novarocks_query::api::QueryExecutionRequest::bind(description, recipe)
+        .with_memory_control(control)
         .with_result_capacity(result_binding)
         .unwrap()
         .with_internal_consumer(consumer)

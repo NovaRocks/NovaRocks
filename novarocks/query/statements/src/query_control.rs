@@ -144,6 +144,9 @@ impl ActiveStatementCancellation {
 
 fn workload_cancellation_reason(reason: &QueryCancellationReason) -> CancellationReason {
     match reason {
+        QueryCancellationReason::ClusterMemory(reason) => {
+            CancellationReason::ClusterMemory(*reason)
+        }
         QueryCancellationReason::ExecutionCancellationRequested => CancellationReason::Requested,
         QueryCancellationReason::ExecutionOwnerDropped => CancellationReason::OwnerDropped,
         QueryCancellationReason::ExplicitKill { requester_session } => {
@@ -171,6 +174,7 @@ fn query_cancellation_reason(
     requested: &QueryCancellationReason,
 ) -> QueryCancellationReason {
     match reason {
+        CancellationReason::ClusterMemory(reason) => QueryCancellationReason::ClusterMemory(reason),
         CancellationReason::ExplicitKill { requester_session } => {
             QueryCancellationReason::ExplicitKill {
                 requester_session: ClientSessionKey::new(requester_session)
@@ -806,10 +810,11 @@ impl QueryControlPort for QueryApplicationControl {
         GovernedStatementFinishOutcome::ProtocolFailed
     }
 
-    fn cancel_governed_statement(
+    fn cancel_governed_statement_guarded(
         &self,
         statement: StatementToken,
         reason: CancellationReason,
+        guard: Option<crate::session_control::StatementRequestGuard<'_>>,
     ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
         let state = self.lock();
         let Some(entry) = state.sessions.get(&statement.session().key()) else {
@@ -827,9 +832,9 @@ impl QueryControlPort for QueryApplicationControl {
         let ActiveStatementCancellation::Governed(cancellation) = &active.cancellation else {
             return Ok(None);
         };
-        cancellation
-            .requester()
-            .request_with_outcome(reason)
+        let requester = cancellation.requester().clone();
+        requester
+            .request_releasing(reason, (state, guard))
             .map(Some)
     }
 
@@ -2121,6 +2126,22 @@ mod tests {
                     control.seal_statement_visibility(stale, Some(&source)),
                     GovernedStatementVisibilitySealOutcome::Stale
                 );
+                // A foreign session with the same generation can itself be
+                // active. A token alone addresses that other session, whereas
+                // the visibility loan also checks its source.
+                if stale.session() == session {
+                    assert_eq!(
+                        control
+                            .cancel_governed_statement(
+                                stale,
+                                CancellationReason::ClusterMemory(
+                                    novarocks_failure_types::ClusterMemoryFailure::Pressure
+                                )
+                            )
+                            .unwrap(),
+                        None
+                    );
+                }
             }
             assert!(
                 !control.lock().sessions[&session.key()]
@@ -2150,6 +2171,17 @@ mod tests {
             };
             assert_eq!(*outcomes.lock().unwrap(), vec![expected.clone()]);
             if !cancel_first {
+                assert_eq!(
+                    control
+                        .cancel_governed_statement(
+                            token,
+                            CancellationReason::ClusterMemory(
+                                novarocks_failure_types::ClusterMemoryFailure::Pressure
+                            )
+                        )
+                        .unwrap(),
+                    None
+                );
                 assert_eq!(
                     control.cancel_session_statement(
                         session,

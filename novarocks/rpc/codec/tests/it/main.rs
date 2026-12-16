@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod memory_info;
 mod task_status_stream;
 
 use novarocks_proto::result as wire;

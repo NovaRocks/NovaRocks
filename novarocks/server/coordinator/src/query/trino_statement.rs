@@ -200,7 +200,7 @@ impl CoordinatorQuerySession {
         let state = self.state.lock().map_err(poisoned_state)?.clone();
         let (deadline, timeout_ms) = governed_query_deadline(&state)?;
         let token = self.token()?;
-        let statement = self
+        let mut statement = self
             .service
             .query_control
             .begin_queued_governed_query_statement_with_result(
@@ -265,6 +265,7 @@ impl CoordinatorQuerySession {
             optimizer.optimizer_query_mem_limit_bytes =
                 Some(self.service.optimizer_query_mem_limit_bytes as f64);
         }
+        statement.freeze_memory_limits(settings.cluster_memory_limits());
         let options = query_options_from_session_settings(&settings);
         let entered = (|| {
             let window = statement

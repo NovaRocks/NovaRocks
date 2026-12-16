@@ -79,6 +79,7 @@ impl CancelObserver {
 fn project_reason(reason: CancellationReason) -> LogicalCancellationReason {
     use CancellationReason as R;
     match reason {
+        R::ClusterMemory(reason) => LogicalCancellationReason::ClusterMemory(reason),
         R::DeadlineExceeded => LogicalCancellationReason::DeadlineExceeded,
         R::CoordinatorDrainDeadlineExceeded => {
             LogicalCancellationReason::CoordinatorDrainDeadlineExceeded

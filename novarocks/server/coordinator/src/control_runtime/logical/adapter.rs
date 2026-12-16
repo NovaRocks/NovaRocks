@@ -84,6 +84,7 @@ pub(crate) enum LogicalActorFailure {
 }
 
 pub(crate) struct LogicalActor {
+    pub(super) memory: Option<novarocks_query::coordination::MemoryConclusion>,
     core: LogicalExecutionCore,
     funding: LogicalStepReservations,
     join_ready: bool,
@@ -120,6 +121,7 @@ impl LogicalActor {
             core,
             funding,
             join_ready: false,
+            memory: None,
             observations,
         }
     }
@@ -183,6 +185,18 @@ impl LogicalActor {
             &mut out,
         ) {
             std::panic::panic_any(LogicalActorFailure::Protocol { _original: error });
+        }
+        // Withdraw before emitting any business result. The supervisor can
+        // take over later but cannot replace this first conclusion.
+        if let Some(memory) = &self.memory {
+            let facts = self.core.facts();
+            if facts.conclusion().is_some() {
+                memory.finish(facts.failure());
+                self.memory = None;
+            } else if facts.supervision_failure().is_some() {
+                memory.supervised();
+                self.memory = None;
+            }
         }
         assert!(
             step.charge(budget.initial - budget.remaining),

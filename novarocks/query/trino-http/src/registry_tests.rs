@@ -89,6 +89,7 @@ struct Captured {
 #[derive(Clone, Copy)]
 enum OutputMode {
     Rows,
+    Backpressure,
     OptimizeRows,
     InternalRows,
     CallRows,
@@ -562,7 +563,7 @@ impl QuerySession for Session {
                 (StatementKind::Insert, StatementOutputShape::Rows)
             }
             OutputMode::OptimizeRows => (StatementKind::Optimize, StatementOutputShape::ResultSet),
-            OutputMode::Rows | OutputMode::InternalRows => {
+            OutputMode::Rows | OutputMode::Backpressure | OutputMode::InternalRows => {
                 (StatementKind::Query, StatementOutputShape::ResultSet)
             }
             OutputMode::CallRows | OutputMode::CallEmpty => {
@@ -614,6 +615,7 @@ impl QuerySession for Session {
                 Some(originating_error(reason).attach_external_effect_disposition(effect))
             }
             OutputMode::Rows
+            | OutputMode::Backpressure
             | OutputMode::OptimizeRows
             | OutputMode::InternalRows
             | OutputMode::CallRows
@@ -711,9 +713,12 @@ impl QuerySession for Session {
                 kind,
             )
         } else {
-            let result =
-                build_string_query_result("value", vec!["row-one".into(), "row-two".into()])
-                    .unwrap();
+            let first = if matches!(self.state.mode, OutputMode::Backpressure) {
+                "x".repeat(crate::paging::PAGE_TARGET)
+            } else {
+                "row-one".into()
+            };
+            let result = build_string_query_result("value", vec![first, "row-two".into()]).unwrap();
             let result = GovernedImmediateStatementResult::try_new(
                 result,
                 statement,

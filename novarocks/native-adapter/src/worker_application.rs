@@ -1090,8 +1090,12 @@ impl WorkerApplicationHost {
         let services = compose_worker_application_services(
             data_runtime,
             worker_process_id,
-            BackendExecutionRuntimeInput::new(execution_runtime_config, function_set, local_memory)
-                .with_exchange_flow_limits(exchange_flow_limits),
+            BackendExecutionRuntimeInput::new(
+                execution_runtime_config,
+                function_set,
+                Arc::clone(&local_memory),
+            )
+            .with_exchange_flow_limits(exchange_flow_limits),
             result_retained_limits,
             result_retained_budget,
             root_producer_limits,
@@ -1264,7 +1268,7 @@ impl WorkerApplicationHost {
                     admission_epoch,
                 ),
                 readiness_runtime.transport_memory_observation().cloned(),
-            );
+            ).with_local_memory(local_memory);
             let service = match &services.catalog_manifest {
                 Some((_, manifest)) => service
                     .with_catalog_manifest(Arc::clone(manifest))

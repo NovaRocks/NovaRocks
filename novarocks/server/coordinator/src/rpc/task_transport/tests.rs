@@ -1809,6 +1809,15 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("PruneCatalogs"))
     }
 
+    async fn get_memory_info(
+        &self,
+        _request: tonic::Request<proto::GetMemoryInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetMemoryInfoResponse>, tonic::Status> {
+        Err(tonic::Status::resource_exhausted(
+            "complete memory report too large",
+        ))
+    }
+
     async fn fetch_catalog_manifest_page(
         &self,
         _request: Request<proto::FetchCatalogManifestPageRequest>,

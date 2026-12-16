@@ -374,6 +374,14 @@ pub trait QueryControlPort: Send + Sync + 'static {
         &self,
         statement: StatementToken,
         reason: CancellationReason,
+    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+        self.cancel_governed_statement_guarded(statement, reason, None)
+    }
+    fn cancel_governed_statement_guarded(
+        &self,
+        statement: StatementToken,
+        reason: CancellationReason,
+        guard: Option<StatementRequestGuard<'_>>,
     ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError>;
     fn cancel_session_statement(
         &self,
@@ -905,6 +913,7 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
     ) -> GovernedQueryStatementOwner {
         GovernedQueryStatementOwner {
+            memory_limits: None,
             service: GovernedControlLink::Strong(self.clone()),
             registration,
             scope: root.owner.scope(),
@@ -1031,6 +1040,7 @@ impl QueryControlService {
             ClientQueryTime::now(),
         );
         Ok(GovernedQueryStatementOwner {
+            memory_limits: None,
             service: GovernedControlLink::Strong(self.clone()),
             registration,
             scope: root.owner.scope(),
@@ -1271,6 +1281,8 @@ struct SessionQueryAdmissionSlots {
 /// constructing it neither admits work nor manufactures a background root.
 /// The source author supplies its exact existing scope, owner slot and facts.
 pub struct GovernedActionContext<'a> {
+    memory_statement: Option<(&'a GovernedControlLink, StatementToken)>,
+    memory_limits: Option<&'a mut Option<crate::sql::session::ClusterMemoryLimits>>,
     scope: &'a WorkScope,
     execution_owner: &'a mut Option<WorkOwner>,
     cancellation: &'a CancellationView,
@@ -1296,11 +1308,37 @@ impl<'a> GovernedActionContext<'a> {
             cancellation,
             timeout_ms,
             result_window,
+            memory_statement: None,
+            memory_limits: None,
             query_permit: None,
             query_result: None,
             session_query_admission: None,
             visibility: None,
         }
+    }
+
+    pub fn freeze_memory_limits(&mut self, limits: crate::sql::session::ClusterMemoryLimits) {
+        if let Some(slot) = self.memory_limits.as_deref_mut() {
+            assert!(
+                slot.replace(limits).is_none(),
+                "statement limits already frozen"
+            );
+        }
+    }
+
+    pub fn memory_control(&self) -> Option<StatementMemoryControl> {
+        let limits = self.memory_limits.as_deref().copied().flatten();
+        let root = match self.memory_statement {
+            Some((service, token)) => MemoryRoot::Statement(Arc::downgrade(&service.port()), token),
+            None => {
+                MemoryRoot::Independent(self.execution_owner.as_ref()?.cancellation_requester())
+            }
+        };
+        Some(StatementMemoryControl {
+            limits,
+            root,
+            cancellation: self.cancellation.clone(),
+        })
     }
 
     /// Seal only this original registered SQL action's visibility boundary.
@@ -1487,6 +1525,7 @@ impl StatementResultCapacity {
 }
 
 pub struct GovernedQueryStatementOwner {
+    memory_limits: Option<crate::sql::session::ClusterMemoryLimits>,
     service: GovernedControlLink,
     registration: GovernedStatementRegistration,
     scope: WorkScope,
@@ -1506,20 +1545,30 @@ pub struct GovernedQueryStatementOwner {
 }
 
 impl GovernedQueryStatementOwner {
+    pub fn freeze_memory_limits(&mut self, limits: crate::sql::session::ClusterMemoryLimits) {
+        assert!(
+            self.memory_limits.replace(limits).is_none(),
+            "statement limits already frozen"
+        );
+    }
+
     /// Borrow protocol-owned facts for one synchronous action poll. The
     /// caller's original window alias remains outside this non-owning view.
     pub fn action_context<'a>(
         &'a mut self,
         result_window: Option<&'a ResultWindowAlias>,
     ) -> GovernedActionContext<'a> {
-        GovernedActionContext::new(
+        let mut context = GovernedActionContext::new(
             &self.scope,
             &mut self.execution_owner,
             self.registration.cancellation(),
             self.timeout_ms,
             result_window,
         )
-        .with_query_permit(&mut self.query_concurrency)
+        .with_query_permit(&mut self.query_concurrency);
+        context.memory_statement = Some((&self.service, self.registration.token()));
+        context.memory_limits = Some(&mut self.memory_limits);
+        context
     }
 
     // Only the SQL ActionBody in its original poll loan supplies this Source.
@@ -1529,6 +1578,8 @@ impl GovernedQueryStatementOwner {
         source: &'a Arc<StatementActionSource>,
     ) -> GovernedActionContext<'a> {
         GovernedActionContext {
+            memory_statement: Some((&self.service, self.registration.token())),
+            memory_limits: Some(&mut self.memory_limits),
             scope: &self.scope,
             execution_owner: &mut self.execution_owner,
             cancellation: self.registration.cancellation(),
@@ -1888,10 +1939,11 @@ impl QueryControlPort for TestQueryControlPort {
         GovernedStatementFinishOutcome::Stale
     }
 
-    fn cancel_governed_statement(
+    fn cancel_governed_statement_guarded(
         &self,
         _statement: StatementToken,
         _reason: CancellationReason,
+        _guard: Option<StatementRequestGuard<'_>>,
     ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
         Ok(None)
     }
@@ -1905,4 +1957,45 @@ impl QueryControlPort for TestQueryControlPort {
     }
 
     fn cancel_all(&self, _reason: QueryCancellationReason) {}
+}
+
+/// An original Root and frozen distributed limits. The statement link is weak:
+/// an installed computation must never keep the session service alive.
+#[derive(Clone)]
+pub struct StatementMemoryControl {
+    pub(crate) limits: Option<crate::sql::session::ClusterMemoryLimits>,
+    root: MemoryRoot,
+    pub(crate) cancellation: CancellationView,
+}
+
+#[derive(Clone)]
+enum MemoryRoot {
+    Statement(std::sync::Weak<dyn QueryControlPort>, StatementToken),
+    Independent(novarocks_workload_control::WorkCancellationRequester),
+}
+
+/// Held only until the original Root records its decision.
+pub struct StatementRequestGuard<'a> {
+    pub(crate) _original: std::sync::MutexGuard<'a, Option<StatementMemoryControl>>,
+}
+
+impl StatementMemoryControl {
+    pub(crate) fn request(
+        &self,
+        reason: novarocks_failure_types::ClusterMemoryFailure,
+        guard: StatementRequestGuard<'_>,
+    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+        let reason = CancellationReason::ClusterMemory(reason);
+        match &self.root {
+            MemoryRoot::Statement(control, token) => match control.upgrade() {
+                Some(control) => {
+                    control.cancel_governed_statement_guarded(*token, reason, Some(guard))
+                }
+                None => Ok(None),
+            },
+            MemoryRoot::Independent(requester) => {
+                requester.request_releasing(reason, guard).map(Some)
+            }
+        }
+    }
 }

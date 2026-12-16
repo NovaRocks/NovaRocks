@@ -587,6 +587,11 @@ async fn wait_read_only_completion(
 }
 
 pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError {
+    if matches!(reason, QueryCancellationReason::ClusterMemory(_)) {
+        return QueryExecutionError::from_execution(
+            novarocks_query::session_outcome::cancellation_failure_input(reason),
+        );
+    }
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_query::execution_error::{
         ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
@@ -603,4 +608,16 @@ pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError 
         SafeDetail::truncating("internal computation was cancelled"),
         ExecutionFailureSite::Coordinator,
     ))
+}
+
+#[test]
+fn cluster_memory_failure_survives_decoded_consumer_cancellation() {
+    use novarocks_query::execution_error::ClusterMemoryFailure::*;
+    for reason in [UserLimit(20), TotalLimit(17), Pressure] {
+        let error = cancelled(QueryCancellationReason::ClusterMemory(reason));
+        assert_eq!(
+            error.execution_failure().unwrap().cluster_memory_failure(),
+            Some(reason)
+        );
+    }
 }

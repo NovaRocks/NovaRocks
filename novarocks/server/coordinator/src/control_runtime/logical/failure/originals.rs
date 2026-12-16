@@ -63,6 +63,9 @@ impl LogicalFailureOriginals for LogicalExecutors {
         self.governance.clone()
     }
     fn begin_failure(&self, error: QueryExecutionError) {
+        if let Some(memory) = &self.memory {
+            memory.supervised();
+        }
         self.backend.record_owner_failure(error.clone());
         self.consumer.begin_supervised_failure(error.clone());
         self.relay.begin_supervised_failure(error);

@@ -459,14 +459,19 @@ fn project_source(
         ),
         _ => (None, None),
     };
-    if let Some(reason) = input.and_then(ExecutionFailureInput::cluster_memory_failure) {
+    let memory = match &source {
+        TrinoErrorSource::Cancellation {
+            reason: QueryCancellationReason::ClusterMemory(reason),
+            ..
+        }
+        | TrinoErrorSource::OriginalCancellation(QueryCancellationReason::ClusterMemory(reason)) => {
+            Some(*reason)
+        }
+        _ => input.and_then(ExecutionFailureInput::cluster_memory_failure),
+    };
+    if let Some(reason) = memory {
         let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
-        let code = match reason {
-            ClusterMemoryFailure::Pressure => Code::ClusterOutOfMemory,
-            ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => {
-                Code::ExceededGlobalMemoryLimit
-            }
-        };
+        let code = cluster_memory_code(reason);
         let message = cluster_memory_message(
             reason,
             effect.is_some_and(StatementExternalEffectDisposition::do_not_retry),
@@ -813,8 +818,18 @@ fn service_error(
     project_public_diagnostic(query_id, code, &public, service_location(error, sql))
 }
 
+fn cluster_memory_code(reason: ClusterMemoryFailure) -> Code {
+    match reason {
+        ClusterMemoryFailure::Pressure => Code::ClusterOutOfMemory,
+        ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => {
+            Code::ExceededGlobalMemoryLimit
+        }
+    }
+}
+
 fn cancellation_code(reason: &QueryCancellationReason) -> Code {
     match reason {
+        QueryCancellationReason::ClusterMemory(reason) => cluster_memory_code(*reason),
         QueryCancellationReason::ExecutionCancellationRequested
         | QueryCancellationReason::ClientCancelRequested => Code::UserCanceled,
         QueryCancellationReason::ExecutionOwnerDropped => Code::GenericInternal,

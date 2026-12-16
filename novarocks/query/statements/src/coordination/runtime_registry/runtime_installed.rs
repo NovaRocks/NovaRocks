@@ -569,6 +569,7 @@ impl Drop for ExitLoan<'_> {
 }
 
 pub(super) struct RuntimeInstalledEntry {
+    pub(super) memory: Option<super::MemoryTarget>,
     pub(super) registration: Arc<LogicalExecutionRegistration>,
     pub(super) actor_id: LogicalExecutionActorId,
     pub(super) carrier: Arc<RuntimeCarrier>,

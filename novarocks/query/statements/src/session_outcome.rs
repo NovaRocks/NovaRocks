@@ -63,6 +63,9 @@ pub fn cancellation_error(reason: QueryCancellationReason) -> QueryServiceError 
 /// service and execution-result exit. This claims no Task acceptance or phase.
 pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionFailureInput {
     let (reason, message) = match reason {
+        QueryCancellationReason::ClusterMemory(reason) => {
+            return ExecutionFailureInput::cluster_memory(reason);
+        }
         QueryCancellationReason::ExecutionCancellationRequested => (
             QueryFailureReason::Cancelled,
             "Query execution cancellation was requested".to_string(),
@@ -180,6 +183,9 @@ pub fn governed_cancellation_failure_input(
     reason: WorkCancellationReason,
 ) -> ExecutionFailureInput {
     let (reason, message) = match reason {
+        WorkCancellationReason::ClusterMemory(reason) => {
+            return ExecutionFailureInput::cluster_memory(reason);
+        }
         WorkCancellationReason::DeadlineExceeded => (
             QueryFailureReason::DeadlineExceeded,
             "query deadline exceeded".to_string(),

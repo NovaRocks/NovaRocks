@@ -925,3 +925,21 @@ async fn internal_registration_errors_refuse_before_backend_open() {
     };
     control.finish().await;
 }
+
+#[test]
+fn cluster_memory_start_preserves_the_committed_root_failure() {
+    use novarocks_coordination_types::ClusterMemoryFailure::*;
+    for failure in [UserLimit(12), TotalLimit(19), Pressure] {
+        let reason = CancellationReason::ClusterMemory(failure);
+        for error in [
+            start_cancellation_error(reason.clone()),
+            pre_install_cancellation_error(reason.clone()),
+            super::work_error(WorkError::Cancelled(reason)),
+        ] {
+            assert_eq!(
+                error.execution_failure().unwrap().cluster_memory_failure(),
+                Some(failure)
+            );
+        }
+    }
+}

@@ -28,6 +28,7 @@ struct QueryCancellationState {
 /// The actor that first requested cancellation for a statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryCancellationReason {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     ExecutionCancellationRequested,
     ExecutionOwnerDropped,
     ExplicitKill {
@@ -202,6 +203,9 @@ fn governed_reason(
     timeout_ms: Option<u64>,
 ) -> QueryCancellationReason {
     match reason {
+        novarocks_workload_control::CancellationReason::ClusterMemory(reason) => {
+            QueryCancellationReason::ClusterMemory(reason)
+        }
         novarocks_workload_control::CancellationReason::ExplicitKill { requester_session } => {
             QueryCancellationReason::ExplicitKill {
                 requester_session: crate::session_control::ClientSessionKey::new(requester_session)

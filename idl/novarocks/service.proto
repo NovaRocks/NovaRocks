@@ -58,6 +58,8 @@ service NovaRocksGrpc {
   // Authenticated coordinator read from the exact worker Control process.
   rpc FetchCatalogManifestPage(FetchCatalogManifestPageRequest)
       returns (FetchCatalogManifestPageResponse);
+  // Complete pool and live query balances from one Worker process.
+  rpc GetMemoryInfo(GetMemoryInfoRequest) returns (GetMemoryInfoResponse);
 
   // Task protocol. One batched mutation entry, two typed observation
   // reads, one status subscription, and the root result data plane.
@@ -127,6 +129,25 @@ message WorkerProcessDescriptor {
   optional string node_version = 10;
   // Installation identity, required when the worker has the local node version.
   optional string node_id = 11;
+}
+
+message GetMemoryInfoRequest {
+  WorkerProcessId expected_process_id = 1;
+  uint64 maximum_response_bytes = 2;  // complete protobuf payload
+}
+
+message QueryMemoryBalance {
+  novarocks.common.UniqueId query_id = 1;
+  optional sint64 accounted_bytes = 2;
+}
+
+message GetMemoryInfoResponse {
+  WorkerProcessId process_id = 1;
+  optional uint64 capacity_bytes = 2;
+  // Independent counters. An early refund may precede a thread's report.
+  optional sint64 accounted_bytes = 3;
+  optional sint64 residual_bytes = 4;
+  repeated QueryMemoryBalance balances = 5;
 }
 
 message FetchCatalogManifestPageRequest {

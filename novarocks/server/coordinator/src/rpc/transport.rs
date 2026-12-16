@@ -32,8 +32,11 @@ mod catalog_manifest;
 #[cfg(test)]
 mod cold_dial;
 mod dispatch;
+mod memory_info;
 
 pub(crate) use catalog_manifest::fetch_catalog_manifest_page;
+pub(crate) use memory_info::{MemoryInfoError, get_memory_info};
+
 /// One best-effort response from a Backend catalog reachability prune.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogPruneSendOutcome {

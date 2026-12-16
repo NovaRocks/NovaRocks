@@ -62,6 +62,7 @@ pub enum RpcMethod {
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
     Heartbeat,
+    GetMemoryInfo,
     FetchCatalogManifestPage,
     PruneCatalogs,
     DeliverExchangeUnit,
@@ -94,7 +95,7 @@ macro_rules! contract {
 }
 use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
 use RpcTrafficClass::Coordinator;
-pub const RPC_METHODS: [RpcMethodContract; 16] = [
+pub const RPC_METHODS: [RpcMethodContract; 17] = [
     contract!(
         RetiredFetchTaskResult,
         "FetchTaskResult",
@@ -154,6 +155,14 @@ pub const RPC_METHODS: [RpcMethodContract; 16] = [
     contract!(
         Heartbeat,
         "Heartbeat",
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
+        GetMemoryInfo,
+        "GetMemoryInfo",
         Coordinator(LifecycleControl),
         WorkerControl,
         CoordinatorToWorker,
