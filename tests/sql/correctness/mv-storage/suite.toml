@@ -66,7 +66,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_backing_table_physical_purge]
@@ -84,7 +84,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_catalog_isolation]
@@ -93,7 +93,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_definition_recovery]
@@ -120,7 +120,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator crash after confirmed publication with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_lake_wipe_rebuild]
@@ -129,7 +129,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Destructive lake wipe and rebuild against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Physical publication recovery after coordinator restart with a private REST Catalog and MinIO." }
 default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
@@ -229,7 +229,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_runtime_forget_and_fifo]
@@ -238,7 +238,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_storage_contract_configuration_only]
@@ -418,7 +418,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.novarocks_mv_recursive_schema]

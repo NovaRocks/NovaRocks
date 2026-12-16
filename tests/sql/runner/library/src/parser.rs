@@ -1043,11 +1043,6 @@ fn parse_meta_with_name_binding(
             "imv_stateless_rebuild" => {
                 meta.imv_stateless_rebuild = Some(parse_imv_stateless_rebuild(&raw_value)?);
             }
-            "imv_accelerator_wipe_restart" => {
-                // The wipe issues its own CALL at the `wipe` level, so the
-                // parsed level is not consulted for this directive.
-                meta.imv_accelerator_wipe_restart = Some(parse_imv_stateless_rebuild(&raw_value)?);
-            }
             "mv_resume_management" => {
                 meta.mv_resume_management = Some(parse_mv_resume_management(&raw_value)?);
             }
@@ -1550,10 +1545,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .imv_stateless_rebuild
             .clone()
             .or_else(|| base.imv_stateless_rebuild.clone()),
-        imv_accelerator_wipe_restart: override_meta
-            .imv_accelerator_wipe_restart
-            .clone()
-            .or_else(|| base.imv_accelerator_wipe_restart.clone()),
         mv_resume_management: override_meta
             .mv_resume_management
             .clone()
@@ -3251,19 +3242,6 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn parse_meta_collects_imv_accelerator_wipe_restart() {
-        let re = meta_re();
-        let lines = vec!["-- @imv_accelerator_wipe_restart=orders_mv,catalog=mv_ice_x".to_string()];
-        let meta = parse_meta(&lines, &re).expect("parse");
-        let d = meta
-            .imv_accelerator_wipe_restart
-            .as_ref()
-            .expect("directive");
-        assert_eq!(d.mv, "orders_mv");
-        assert_eq!(d.catalog.as_deref(), Some("mv_ice_x"));
-    }
-
-    #[test]
     fn parse_meta_reports_invalid_fault_number_with_context() {
         let re = meta_re();
         let lines = vec!["-- @restart_be_delay_ms=soon".to_string()];
@@ -4021,7 +3999,6 @@ mod opt5_directive_tests {
         )
         .unwrap();
         assert_eq!(parsed.tags, [MV_DOCUMENT_OBSERVATION_TAG]);
-        assert!(parsed.imv_accelerator_wipe_restart.is_none());
         let unknown =
             parse_meta(&["-- @tags=test-capability:future-observer".into()], &regex).unwrap_err();
         assert!(
@@ -4031,7 +4008,6 @@ mod opt5_directive_tests {
         );
         let merged = merge_meta(&parsed, &QueryMeta::default());
         assert_eq!(merged.tags, parsed.tags);
-        assert!(merged.imv_accelerator_wipe_restart.is_none());
     }
     #[test]
     fn reserved_test_capability_tags_reject_ordinary_values() {

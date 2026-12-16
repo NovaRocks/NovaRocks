@@ -430,7 +430,7 @@ fn verify_missing(
         &[("west", HISTORY_ROWS, history_total())],
         case.label(),
     )?;
-    let mut successor = restart_with_empty_store(context, conn)?;
+    let mut successor = restart_after_fe_exit(context, conn)?;
     let cost = case == Case::ScanCost;
     let complete = case != Case::Reuse;
     let endpoint = if cost {
@@ -698,8 +698,7 @@ fn verify_healthy(
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(context, original, "reap healthy A while withholding S")?;
     trigger.remove()?;
-    context.handle().remove_stopped_fe_state_store()?;
-    restart_coordinator(context, "start healthy B with an empty StateStore")?;
+    restart_coordinator(context, "start healthy B against the same lake")?;
     let mut successor = connect(context)?;
     let b_before = observation(proxy, &prepared)?;
     let terminal = query(
@@ -855,14 +854,10 @@ fn cancel_window(
     Ok(to)
 }
 
-fn restart_with_empty_store(context: &mut ScenarioContext, conn: SqlSession) -> Result<SqlSession> {
+fn restart_after_fe_exit(context: &mut ScenarioContext, conn: SqlSession) -> Result<SqlSession> {
     drop(conn);
     context.handle().kill_fe()?;
-    context.handle().remove_stopped_fe_state_store()?;
-    restart_coordinator(
-        context,
-        "restart B from external T and S with no saved StateStore",
-    )?;
+    restart_coordinator(context, "restart B from external T and S")?;
     connect(context)
 }
 

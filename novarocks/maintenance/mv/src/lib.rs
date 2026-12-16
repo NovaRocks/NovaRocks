@@ -49,6 +49,7 @@ pub mod readiness;
 pub mod refresh_failure;
 pub mod repository;
 mod repository_metrics;
+pub mod rewrite_index;
 pub mod service;
 pub mod session_properties;
 pub mod state_family;

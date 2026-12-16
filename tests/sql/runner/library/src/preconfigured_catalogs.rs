@@ -605,15 +605,6 @@ pub(crate) fn prepare_external_fixture(
             .create(true)
             .open(node)?;
         writeln!(stream, "\nnode.data-dir={data_path}")?;
-        if index.is_none() {
-            let path = directory.join("coordinator-state.sqlite");
-            append_role_property(
-                &destination.join("novarocks.properties"),
-                "novarocks.state-store.path",
-                path.to_str()
-                    .context("external FE StateStore path must be UTF-8")?,
-            )?;
-        }
         roles.push(ExternalRoleInput {
             role: if index.is_some() {
                 "worker"

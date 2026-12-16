@@ -41,7 +41,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialize
 
 -- query 3
 -- @skip_result_check=true
--- @imv_accelerator_wipe_restart=mv_reads_${uuid0}.receipt_rows,catalog=ice_rest
+-- @restart_fe_after_step=true
 SELECT 1;
 
 -- query 4
@@ -55,64 +55,114 @@ SELECT id, value FROM ice_rest.mv_reads_${uuid0}.receipt_rows ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
--- @imv_accelerator_wipe_restart=mv_reads_${uuid0}.receipt_count,catalog=ice_rest
-SELECT 1;
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows;
 
 -- query 7
 -- @skip_result_check=true
--- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
--- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
-EXPLAIN ANALYZE SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows;
 
 -- query 8
-SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
+-- A named read and a refresh in the new FE leave the base query on its source.
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION novarocks_enable_materialized_view_rewrite = false;
-COMMENT ON COLUMN ice_rest.mv_reads_${uuid0}.receipt_count.entries IS 'publication receipt';
+-- @result_contains=SCAN mv_reads_${uuid0}.receipt_base
+-- @result_not_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
+EXPLAIN ANALYZE SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 1 ORDER BY id;
 
 -- query 10
--- @result_contains=MV_READ_RECEIPTS_COMMENTED
-shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" commented '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
+-- @explain_not_contains=rewritten with mv:
+SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 1 ORDER BY id;
 
 -- query 11
+-- @skip_result_check=true
+-- @restart_fe_after_step=true
+SELECT 1;
+
+-- query 12
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 -- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
 EXPLAIN ANALYZE SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 12
+-- query 13
 SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 13
+-- query 14
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
+
+-- query 15
 -- @skip_result_check=true
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
 
--- query 14
+-- query 16
+-- A named read and a refresh in the new FE leave the base query on its source.
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
+
+-- query 17
+-- @skip_result_check=true
+-- @result_contains=SCAN mv_reads_${uuid0}.receipt_base
+-- @result_not_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
+EXPLAIN ANALYZE SELECT count(*) AS entries FROM ice_rest.mv_reads_${uuid0}.receipt_base;
+
+-- query 18
+-- @explain_not_contains=rewritten with mv:
+SELECT count(*) AS entries FROM ice_rest.mv_reads_${uuid0}.receipt_base;
+
+-- query 19
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+COMMENT ON COLUMN ice_rest.mv_reads_${uuid0}.receipt_count.entries IS 'publication receipt';
+
+-- query 20
+-- @result_contains=MV_READ_RECEIPTS_COMMENTED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" commented '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
+
+-- query 21
+-- @skip_result_check=true
+-- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
+-- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
+EXPLAIN ANALYZE SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
+
+-- query 22
+SELECT entries FROM ice_rest.mv_reads_${uuid0}.receipt_count;
+
+-- query 23
+-- @skip_result_check=true
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
+
+-- query 24
 -- @result_contains=MV_READ_RECEIPTS_ANNOTATED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" annotated '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
 
--- query 15
+-- query 25
 -- @skip_result_check=true
 CREATE OR REPLACE VIEW ice_rest.mv_reads_${uuid0}.receipt_source AS
 SELECT id, amount FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 2;
 
--- query 16
+-- query 26
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.receipt_base
 -- @result_not_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 EXPLAIN ANALYZE SELECT id, value FROM ice_rest.mv_reads_${uuid0}.receipt_rows ORDER BY id;
 
--- query 17
+-- query 27
 SELECT id, value FROM ice_rest.mv_reads_${uuid0}.receipt_rows ORDER BY id;
 
--- query 18
+-- query 28
 -- @result_contains=MV_READ_RECEIPTS_STALE
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" stale '${iceberg_rest_uri}' 'mv_reads_${uuid0}'
 
--- query 19
+-- query 29
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.mv_reads_${uuid0}.receipt_count;
