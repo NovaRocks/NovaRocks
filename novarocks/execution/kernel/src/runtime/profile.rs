@@ -85,6 +85,7 @@ pub fn merge_pipeline_profiles(profiler: &Profiler) -> Profiler {
 pub const RUNTIME_FILTER_INPUT_ROWS: &str = "RuntimeFilterInputRows";
 pub const RUNTIME_FILTER_OUTPUT_ROWS: &str = "RuntimeFilterOutputRows";
 pub const SCAN_SOURCE_ROWS_READ: &str = "RowsRead";
+pub const OPERATOR_PEAK_MEMORY_USAGE: &str = "OperatorPeakMemoryUsage";
 
 /// The root profile of one fragment instance.
 ///
@@ -113,6 +114,7 @@ pub enum ProfileUnit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CounterAggregateType {
     Sum,
+    Max,
     Avg,
     SumAvg,
     AvgSum,
@@ -417,12 +419,13 @@ impl RuntimeProfile {
     }
 
     pub fn add_counter(&self, name: impl Into<String>, unit: ProfileUnit) -> CounterRef {
-        self.add_counter_with_parent_and_strategy(
-            name,
-            unit,
-            default_counter_strategy(unit),
-            ROOT_COUNTER,
-        )
+        let name = name.into();
+        let strategy = if unit == ProfileUnit::Bytes && name == OPERATOR_PEAK_MEMORY_USAGE {
+            CounterStrategy::new(CounterAggregateType::Max)
+        } else {
+            default_counter_strategy(unit)
+        };
+        self.add_counter_with_parent_and_strategy(name, unit, strategy, ROOT_COUNTER)
     }
 
     pub fn add_unit_counter(&self, name: impl Into<String>) -> CounterRef {
@@ -878,6 +881,7 @@ fn merge_counter_values(strategy: &CounterStrategy, values: &[i64]) -> (i64, i64
     let avg = if n <= 0 { 0 } else { sum / n };
     let value = match strategy.aggregate_type() {
         CounterAggregateType::Sum => sum,
+        CounterAggregateType::Max => max_value,
         CounterAggregateType::Avg => avg,
         CounterAggregateType::SumAvg => sum,
         CounterAggregateType::AvgSum => avg,
@@ -891,6 +895,26 @@ mod tests {
         CounterAggregateType, CounterMergeType, CounterMinMaxType, CounterStrategy, ProfileUnit,
         ROOT_COUNTER, RuntimeProfile, default_counter_strategy,
     };
+
+    #[test]
+    fn operator_peak_preserves_the_largest_instance_across_nested_merges() {
+        let sample = |bytes| {
+            let node = RuntimeProfile::new("CommonMetrics");
+            node.counter_set_bytes(super::OPERATOR_PEAK_MEMORY_USAGE, bytes);
+            node.counter_set_bytes("OperatorAllocatedMemoryUsage", bytes);
+            node
+        };
+        let pair = RuntimeProfile::merge_isomorphic_profiles(&[sample(64), sample(32)]);
+        let merged = RuntimeProfile::merge_isomorphic_profiles(&[pair, sample(48)]);
+        assert_eq!(
+            merged.counter_value(super::OPERATOR_PEAK_MEMORY_USAGE),
+            Some(64)
+        );
+        assert_eq!(
+            merged.counter_value("OperatorAllocatedMemoryUsage"),
+            Some(144)
+        );
+    }
 
     #[test]
     fn counter_strategy_defaults_match_existing_merge_behavior() {

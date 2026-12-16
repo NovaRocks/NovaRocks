@@ -29,7 +29,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::runtime::profile::{
-    MEM_TRACKER_PROFILE_NODE, ProfileCounter, ProfileNode, ProfileUnit, RuntimeProfileTree,
+    MEM_TRACKER_PROFILE_NODE, OPERATOR_PEAK_MEMORY_USAGE, ProfileCounter, ProfileNode, ProfileUnit,
+    RuntimeProfileTree,
 };
 use crate::task_execution::status::{OperatorCounter, OperatorStatistics, SafeDetail};
 
@@ -53,11 +54,16 @@ const OUTPUT_ROWS_COUNTER: &str = "PullRowNum";
 /// the coordinator's profile reader already treats as the operator's time.
 const WALL_TIME_COUNTER: &str = "OperatorTotalTime";
 
-/// The three counters that already have their own projected field.
+/// The counters that already have their own projected field.
 ///
 /// Named once so the open counter set cannot report them a second time under
 /// a different merge rule.
-const PROJECTED_COUNTERS: &[&str] = &[INPUT_ROWS_COUNTER, OUTPUT_ROWS_COUNTER, WALL_TIME_COUNTER];
+const PROJECTED_COUNTERS: &[&str] = &[
+    INPUT_ROWS_COUNTER,
+    OUTPUT_ROWS_COUNTER,
+    WALL_TIME_COUNTER,
+    OPERATOR_PEAK_MEMORY_USAGE,
+];
 
 /// Operator statistics projected from one profile tree, with what the tree
 /// could not attribute.
@@ -129,6 +135,7 @@ struct MergedOperator {
     input_rows: Option<u64>,
     output_rows: Option<u64>,
     wall_time_nanos: Option<u64>,
+    peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own subtree carried, summed by
     /// name across parallel drivers.
     ///
@@ -140,7 +147,7 @@ struct MergedOperator {
 
 impl MergedOperator {
     /// Sums the counting counters an operator's own subtree carries, including
-    /// the ones in `CommonMetrics` that the three projected fields do not
+    /// the ones in `CommonMetrics` that the projected fields do not
     /// take.
     ///
     /// Only counters the producer declared as counts are carried. Parallel
@@ -205,8 +212,14 @@ impl MergedOperator {
             &mut self.wall_time_nanos,
             counter_max(common, WALL_TIME_COUNTER),
         );
+        // This projection is diagnostic. The final Task row independently
+        // reads the instances registered with its measurement owner.
+        merge_max(
+            &mut self.peak_memory_bytes,
+            counter_max(common, OPERATOR_PEAK_MEMORY_USAGE),
+        );
         // Everything else `CommonMetrics` carries. A scan's conjunct rows live
-        // here beside the three projected counters, and dropping them made
+        // here beside the projected counters, and dropping them made
         // every reader of those names report zero.
         for counter in &common.counters {
             self.absorb_counting_counter(counter);
@@ -229,6 +242,9 @@ impl MergedOperator {
         }
         if let Some(nanos) = self.wall_time_nanos {
             statistics = statistics.with_wall_time(Duration::from_nanos(nanos));
+        }
+        if let Some(bytes) = self.peak_memory_bytes {
+            statistics = statistics.with_peak_memory_bytes(bytes);
         }
         if !self.counters.is_empty() {
             statistics = statistics.with_counters(
@@ -565,10 +581,17 @@ mod tests {
         common.counter_set(OUTPUT_ROWS_COUNTER, ProfileUnit::Unit, 1);
         common.counter_set("BuildHashTableTime", ProfileUnit::TimeNs, 4_000);
         common.counter_set("OperatorPeakMemoryUsage", ProfileUnit::Bytes, 8_192);
+        fragment
+            .child("Pipeline (id=0)")
+            .child("PipelineDriver (id=1)")
+            .child("HASH_JOIN (id=2)")
+            .child(super::COMMON_METRICS)
+            .counter_set("OperatorPeakMemoryUsage", ProfileUnit::Bytes, 4_096);
 
         let projection = project_operator_statistics(&fragment.to_tree());
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].peak_memory_bytes(), Some(8_192));
         assert!(
             entries[0].counters().is_empty(),
             "only counts are carried: {:?}",
