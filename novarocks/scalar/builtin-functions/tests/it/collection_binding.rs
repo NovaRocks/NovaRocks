@@ -787,3 +787,58 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
         ));
     }
 }
+
+#[test]
+fn actual_scalar_catalog_replay_refuses_child_null_drift_in_both_directions() {
+    let catalog = build_builtin_engine_function_catalog().unwrap();
+    for nullable in [false, true] {
+        let list = |item_null| {
+            FunctionValueType::new(
+                DataType::List(Arc::new(arrow_schema::Field::new(
+                    "item",
+                    DataType::Int64,
+                    item_null,
+                ))),
+                false,
+            )
+        };
+        let args = [FunctionArgument::Value {
+            value_type: list(nullable),
+            constant: None,
+        }];
+        let bound = resolve("cardinality", FunctionKind::Scalar, &args);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    arguments: &args,
+                    logical_argument_count: 1,
+                    expected_result_type: None,
+                },
+                &Control,
+            )
+            .unwrap();
+        let mut changed = bound.clone();
+        let mut declarations = changed.selected.argument_types.as_slice().to_vec();
+        declarations[0] = FunctionArgumentType::Value(list(!nullable));
+        changed.selected.argument_types =
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
+                declarations.into_boxed_slice(),
+            );
+        assert_eq!(bound.selected.result_type, changed.selected.result_type);
+        assert!(
+            catalog
+                .validate_bound(
+                    &changed,
+                    FunctionBindingRequest {
+                        arguments: &args,
+                        logical_argument_count: 1,
+                        expected_result_type: None
+                    },
+                    &Control
+                )
+                .is_err(),
+            "nullable={nullable}"
+        );
+    }
+}

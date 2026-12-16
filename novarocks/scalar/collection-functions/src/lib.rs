@@ -40,22 +40,12 @@ mod structure;
 
 pub struct CollectionFunctions;
 
-pub struct CollectionProjections;
-
-impl FunctionBundleContributor for CollectionProjections {
-    fn contribute(
-        &self,
-        builder: &mut EngineFunctionCatalogBuilder,
-    ) -> Result<(), FunctionCatalogError> {
-        collection_projection::register(builder)
-    }
-}
-
 impl FunctionBundleContributor for CollectionFunctions {
     fn contribute(
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        collection_projection::register(builder)?;
         generation::register(builder)?;
         access::register(builder)?;
         structure::register(builder)?;

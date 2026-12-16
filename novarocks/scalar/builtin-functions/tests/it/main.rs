@@ -18,6 +18,7 @@
 mod arithmetic;
 mod collection_binding;
 mod collection_control;
+mod collection_functions;
 mod exact_installed_owner_selection;
 mod map_composition;
 mod mixed_catalogue;

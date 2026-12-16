@@ -50,3 +50,12 @@ FROM (SELECT ROW(id AS id, id AS ID) AS r FROM ${case_db}.b7a_row_input) AS name
 -- @expect_trino_error=EXPRESSION_NOT_CONSTANT,USER_ERROR
 SELECT r[1 + 1]
 FROM (SELECT ROW(id, payload) AS r FROM ${case_db}.b7a_row_input) AS positional_rows;
+
+-- query 6
+SELECT r.a AS x, r.b AS y, r[2] AS p
+FROM (VALUES ROW(CAST(ROW(17,23) AS ROW(a INTEGER,b INTEGER))), ROW(CAST(NULL AS ROW(a INTEGER,b INTEGER)))) AS t(r)
+ORDER BY x;
+
+-- query 7
+SELECT r.a AS x, r.b AS y
+FROM (SELECT ROW(BIGINT '7' AS a, 'abc' AS b) AS r) t;

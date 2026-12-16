@@ -20,7 +20,6 @@ mod approximate_aggregates;
 mod assert_true;
 mod byte_writer;
 mod cast;
-mod collection_functions;
 mod comparison;
 mod inlist;
 mod kernel_control;

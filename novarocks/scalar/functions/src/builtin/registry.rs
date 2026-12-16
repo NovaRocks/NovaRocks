@@ -113,7 +113,6 @@ static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<LegacySignature>>> =
         register_string_fns(&mut m);
         register_numeric_fns(&mut m);
         register_condition_fns(&mut m);
-        register_array_fns(&mut m);
         register_map_fns(&mut m);
         register_window_fns(&mut m);
         register_hll_fns(&mut m);
@@ -312,33 +311,6 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Any("T"),
         )
         .with_widening(),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Array functions
-// ---------------------------------------------------------------------------
-
-fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    // Trino CARDINALITY counts either collection's offsets as BIGINT.
-    add(
-        m,
-        "cardinality",
-        LegacySignature::new(
-            vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
-            TypeSpec::Int64,
-        ),
-    );
-    add(
-        m,
-        "cardinality",
-        LegacySignature::new(
-            vec![TypeSpec::Map(
-                Box::new(TypeSpec::Any("K")),
-                Box::new(TypeSpec::Any("V")),
-            )],
-            TypeSpec::Int64,
-        ),
     );
 }
 

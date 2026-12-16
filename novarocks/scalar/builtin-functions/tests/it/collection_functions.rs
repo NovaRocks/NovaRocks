@@ -17,14 +17,14 @@
 
 use std::{sync::Arc, time::Duration};
 
-use crate::legacy_catalogue::build_builtin_engine_function_catalog;
-use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{
     Array, ArrayRef, Int32Array, Int64Array, ListArray,
     builder::{Int32Builder, MapBuilder},
     types,
 };
 use arrow_schema::DataType;
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_functions::CallArgumentUses;
 use novarocks_functions::CallEffectInput;
 use novarocks_functions::EvaluatedArgument;
@@ -154,7 +154,13 @@ fn invoke_bound(
     let PreparedPureKernel::Scalar(prepared) = prepared else {
         panic!("expected scalar kernel");
     };
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+        prepared,
+        Some(Arc::new(
+            novarocks_functions::testkit::CountingAllocator::new(usize::MAX),
+        )),
+    )
+    .unwrap();
     let (_, values, errors) = instance
         .evaluate(selection, evaluated, &Control)?
         .into_parts();
