@@ -4,16 +4,9 @@ mod tests {
         QueryMemoryRequest, RpcQueryContextRuntime, RpcTaskAdmissionResources,
     };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_execution::runtime::execution_runtime::{
-        ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
-    };
-    use novarocks_execution::runtime::function_set::{
-        ExecutionFunctionSetBuilder, SealedExecutionFunctionSet,
-    };
-    use novarocks_execution::runtime::mem_tracker::{self, MemTracker};
     use novarocks_execution::runtime::participation_resources::ParticipationResources;
     use novarocks_execution::runtime::query_options::QueryOptions;
-    use novarocks_execution::runtime::runtime_state::RuntimeState;
+
     use novarocks_execution_types::QueryId;
     use novarocks_memory::{LocalMemoryManager, MemoryScope};
     use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
@@ -25,13 +18,13 @@ mod tests {
     fn admit(
         runtime: &RpcQueryContextRuntime,
         context: &Arc<ParticipationResources>,
-        task: UniqueId,
+        _task: UniqueId,
         limit: Option<i64>,
     ) -> Result<RpcTaskAdmissionResources, String> {
         let memory = runtime
             .prepare_query_memory_typed(context, request(limit))
             .map_err(|error| error.to_string())?;
-        Ok(runtime.prepare_admission_with_memory(task, memory, None))
+        Ok(runtime.prepare_admission_with_memory(memory, None))
     }
     fn manager(limit: u64) -> Arc<LocalMemoryManager> {
         Arc::new(LocalMemoryManager::for_worker(64 << 20, 16 << 20, limit).unwrap())
@@ -45,47 +38,7 @@ mod tests {
     }
 
     fn memory(context: &ParticipationResources) -> &MemoryScope {
-        context.memory_binding().memory_scope().unwrap()
-    }
-
-    fn execution_runtime(manager: Arc<LocalMemoryManager>) -> Arc<ExecutionRuntime> {
-        let config = ExecutionRuntimeConfig {
-            driver_threads: 1,
-            driver_time_slice:
-                novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
-            exchange_send_buffer_bytes: 1,
-            partitioning_buffer_bytes:
-                novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1,
-            local_exchange_max_buffered_rows: -1,
-            runtime_filter_scan_wait_time_ms_override: None,
-            runtime_filter_wait_timeout_ms_override: None,
-            sink_io_worker_threads: 1,
-            sink_io_max_blocking_threads: 1,
-        };
-        let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-            .expect("builtin function metadata");
-        let function_set: Arc<SealedExecutionFunctionSet> =
-            Arc::new(builder.seal().expect("builtin execution function set"));
-        Arc::new(
-            ExecutionRuntime::new_worker(
-                config,
-                function_set,
-                manager,
-                ExchangeFlowLimits::default(),
-            )
-            .expect("execution runtime"),
-        )
-    }
-
-    fn process_root_children_labelled(label: &str) -> Vec<Arc<MemTracker>> {
-        mem_tracker::process_mem_tracker()
-            .children()
-            .into_iter()
-            .filter(|child| child.label() == label)
-            .collect()
+        context.memory_binding().memory_scope()
     }
 
     #[test]
@@ -164,7 +117,7 @@ mod tests {
         let generation = memory(&context).query().generation();
         let weak = Arc::downgrade(&context);
         let (task_memory, guard) = context.prepare_task_memory(3).unwrap();
-        let task_scope = task_memory.memory_scope().unwrap().record_ref();
+        let task_scope = task_memory.memory_scope().record_ref();
         assert_ne!(task_scope, original_scope);
         assert_eq!(guard.memory_scope().unwrap().record_ref(), task_scope);
         assert_eq!(context.active_tasks(), 1);
@@ -209,11 +162,14 @@ mod tests {
         assert!(memory(&first).query().same_query(memory(&second).query()));
 
         let original = admit(&runtime, &first, UniqueId::new(91423, 1), Some(1024)).unwrap();
-        assert!(Arc::ptr_eq(&original.query_mem_tracker(), &first.tracker()));
-        assert!(!Arc::ptr_eq(
-            &original.query_mem_tracker(),
-            &second.tracker()
-        ));
+        assert!(
+            original
+                .query_memory()
+                .unwrap()
+                .memory_scope()
+                .same_scope(memory(&first))
+        );
+        assert!(!memory(&first).same_scope(memory(&second)));
         assert_eq!(first.active_tasks(), 1);
         assert_eq!(second.active_tasks(), 0);
     }
@@ -235,76 +191,23 @@ mod tests {
         );
         let first = admit(&runtime, &context, UniqueId::new(91103, 1), Some(1024)).unwrap();
         let second = admit(&runtime, &context, UniqueId::new(91103, 2), Some(1024)).unwrap();
-        assert!(Arc::ptr_eq(
-            &first.query_mem_tracker(),
-            &second.query_mem_tracker()
-        ));
+        assert!(
+            first
+                .query_memory()
+                .unwrap()
+                .memory_scope()
+                .same_scope(second.query_memory().unwrap().memory_scope())
+        );
         assert_eq!(first.query_memory().unwrap().execution(), execution(id, 1));
         assert_eq!(overlapping.memory_binding().execution(), execution(id, 2));
 
-        let held = memory(&context).try_prepaid(800).unwrap();
-        assert!(memory(&overlapping).try_prepaid(225).is_err());
+        let mut held = memory(&context).growth();
+        held.set_bytes(800).unwrap();
+        assert!(memory(&overlapping).growth().set_bytes(225).is_err());
         assert!(admit(&runtime, &context, UniqueId::new(91103, 3), Some(2048)).is_err());
         assert_eq!(context.active_tasks(), 2);
         assert_eq!(overlapping.active_tasks(), 0);
         drop(held);
         assert_eq!(memory(&overlapping).query().accounted_bytes(), 0);
-    }
-
-    #[test]
-    fn worker_tracker_observations_do_not_consume_query_capacity() {
-        let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
-        let context = runtime
-            .establish_query_resources(
-                execution(QueryId::new(91301, 91302), 1),
-                request(Some(4096)),
-            )
-            .unwrap();
-        let admitted = admit(&runtime, &context, UniqueId::new(91303, 1), Some(4096)).unwrap();
-        let tracker = admitted.query_mem_tracker();
-        assert_eq!(tracker.limit(), -1);
-        tracker.consume(8192);
-        let scope = memory(&context);
-        assert_eq!(scope.query().accounted_bytes(), 0);
-        let credit = scope.try_prepaid(4096).unwrap();
-        assert_eq!(scope.query().accounted_bytes(), 4096);
-        tracker.release(8192);
-        assert_eq!(scope.query().accounted_bytes(), 4096);
-        drop(credit);
-        assert_eq!(scope.query().accounted_bytes(), 0);
-    }
-
-    #[test]
-    fn worker_query_tracker_and_execution_fallback_share_parent_and_label() {
-        let query_id = QueryId::new(0x6d65_6d31, 0x6d65_6d32);
-        let label = mem_tracker::query_tracker_label(query_id.high(), query_id.low());
-        assert!(process_root_children_labelled(&label).is_empty());
-        let manager = manager(16 << 20);
-        let runtime = RpcQueryContextRuntime::new(manager.clone());
-        let context = runtime
-            .establish_query_resources(execution(query_id, 1), request(None))
-            .unwrap();
-        let admitted = admit(&runtime, &context, UniqueId::new(0x6d65_6d33, 1), None).unwrap();
-        let from_context = admitted.query_mem_tracker();
-        assert_eq!(from_context.label(), label);
-        let after_context = process_root_children_labelled(&label);
-        assert_eq!(after_context.len(), 1);
-        assert!(Arc::ptr_eq(&after_context[0], &from_context));
-        let _state = RuntimeState::for_local_execution(
-            None,
-            None,
-            Some(query_id),
-            Some(UniqueId::new(0x6d65_6d33, 0x6d65_6d34)),
-            None,
-            None,
-            Some(execution_runtime(manager)),
-        );
-        let after_state = process_root_children_labelled(&label);
-        assert_eq!(after_state.len(), 2);
-        assert!(
-            after_state
-                .iter()
-                .any(|child| Arc::ptr_eq(child, &from_context))
-        );
     }
 }

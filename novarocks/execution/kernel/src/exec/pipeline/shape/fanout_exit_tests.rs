@@ -136,7 +136,7 @@ fn state() -> (Arc<Port>, Arc<RuntimeState>) {
     (
         port,
         Arc::new(RuntimeState::new(
-            None, None, None, None, None, None, None, failures,
+            None, None, None, None, None, None, failures,
         )),
     )
 }

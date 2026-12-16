@@ -20,22 +20,17 @@
 
 use crate::runtime::observable::Observable;
 use novarocks_execution_types::ParticipationRef;
-use novarocks_memory::{AccountId, ExternalRef, MemoryPool};
+use novarocks_memory::{ExternalRef, MemoryPool};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-pub use request::{FundingOperation, FundingRequest, FundingRequestStatus, NewDomainRequest};
 
 use activity::ActivityRecord;
 pub use activity::{
     MemoryActivity, MemoryActivityObservation, MemoryActivityState, ReleaseDependency,
 };
-pub(crate) use request::DriverFundingRequest;
 
 mod activity;
-
-mod request;
 
 mod pool;
 use pool::PoolAvailability;
@@ -62,23 +57,12 @@ impl MemoryGate {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryWaitHolder {
-    Driver {
-        instance: u64,
-        driver: i32,
-    },
-    Operator {
-        instance: u64,
-        driver: i32,
-        operator: usize,
-    },
+    Driver { instance: u64, driver: i32 },
     Participation(ParticipationRef),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MemoryWaitPhase {
-    Pool {
-        decrease_version: u64,
-    },
     Gate {
         pressure: MemoryPressure,
         net_growth_bytes: i128,
@@ -97,7 +81,6 @@ pub struct MemoryDrainProgress {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryWaitOwner {
-    Account(AccountId),
     Query(ExternalRef),
 }
 
@@ -106,7 +89,6 @@ pub struct MemoryWait {
     pub id: u64,
     pub owner: MemoryWaitOwner,
     pub holder: MemoryWaitHolder,
-    pub requested_growth: Option<u64>,
     pub phase: MemoryWaitPhase,
 }
 
@@ -286,12 +268,12 @@ impl NodeMemory {
     #[cfg(test)]
     fn observe_participation(
         self: &Arc<Self>,
-        work: AccountId,
+        query: ExternalRef,
         participation: ParticipationRef,
     ) -> MemoryActivityObservation {
         self.register_activity(
             self.allocate_identity(),
-            MemoryWaitOwner::Account(work),
+            MemoryWaitOwner::Query(query),
             MemoryWaitHolder::Participation(participation),
         )
     }
@@ -345,7 +327,6 @@ impl NodeMemory {
         self: &Arc<Self>,
         owner: MemoryWaitOwner,
         holder: MemoryWaitHolder,
-        requested_growth: Option<u64>,
         phase: MemoryWaitPhase,
     ) -> MemoryWaitRegistration {
         let id = self.allocate_identity();
@@ -353,7 +334,6 @@ impl NodeMemory {
             id,
             owner,
             holder,
-            requested_growth,
             phase,
         };
         self.waits
@@ -371,18 +351,6 @@ impl NodeMemory {
 pub(crate) struct MemoryWaitRegistration {
     id: u64,
     node: Arc<NodeMemory>,
-}
-
-impl MemoryWaitRegistration {
-    pub(crate) fn update(&mut self, phase: MemoryWaitPhase) {
-        self.node
-            .waits
-            .lock()
-            .expect("memory wait registry lock")
-            .get_mut(&self.id)
-            .expect("original memory wait registration")
-            .phase = phase;
-    }
 }
 
 impl Drop for MemoryWaitRegistration {

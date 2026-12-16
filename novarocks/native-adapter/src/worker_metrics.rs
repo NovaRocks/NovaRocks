@@ -245,7 +245,6 @@ impl ExchangeFlowMetrics {
         for (event, value) in [
             ("floor", receivers.floor_grants),
             ("reserved_head", receivers.reserved_heads),
-            ("work_refused", receivers.work_refused),
             ("credit_publications", receivers.credit_publications),
         ] {
             update_exchange_counter(

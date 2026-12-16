@@ -30,9 +30,8 @@ use super::{
         WaitFact,
     },
 };
-use crate::runtime::{
-    mem_tracker::MemTracker,
-    task::{ExecutionFailure, ExecutionResult, PipelineOperation, io::RootInputPermit},
+use crate::runtime::task::{
+    ExecutionFailure, ExecutionResult, PipelineOperation, io::RootInputPermit,
 };
 use std::{
     ops::{Deref, DerefMut},
@@ -55,6 +54,7 @@ pub(super) enum BufferedInputAdmission<'a> {
 }
 
 pub(crate) struct OperatorInstance {
+    pub(super) memory: Option<Arc<crate::runtime::query_memory::OperatorMemory>>,
     pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     ordinal: usize,
     inner: OwnedOperator,
@@ -64,7 +64,6 @@ pub(crate) struct OperatorInstance {
     exit_started: bool,
     close_started: bool,
     observed_owner_exited: bool,
-    tracker: Option<Arc<MemTracker>>,
     exit_scope: OperatorExitScope,
     runtime_error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
@@ -72,13 +71,13 @@ impl OperatorInstance {
     pub(crate) fn new(
         ordinal: usize,
         inner: Box<dyn Operator>,
-        tracker: Option<Arc<MemTracker>>,
         runtime_error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
     ) -> Self {
         let next = inner.initial_step();
         let mut inner = OwnedOperator::new(inner);
         inner.install_control();
         Self {
+            memory: None,
             measurement: None,
             ordinal,
             inner,
@@ -88,7 +87,6 @@ impl OperatorInstance {
             exit_started: false,
             close_started: false,
             observed_owner_exited: false,
-            tracker,
             exit_scope: OperatorExitScope::new(),
             runtime_error,
         }
@@ -96,9 +94,7 @@ impl OperatorInstance {
     pub(crate) fn name(&self) -> &str {
         self.inner.name()
     }
-    pub(crate) fn tracker(&self) -> Option<&Arc<MemTracker>> {
-        self.tracker.as_ref()
-    }
+
     pub(crate) fn poll_control(
         &mut self,
         ctx: &mut DriverStep<'_>,

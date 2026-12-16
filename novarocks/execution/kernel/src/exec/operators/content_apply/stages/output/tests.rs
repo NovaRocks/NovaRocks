@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::typed_fixture,
@@ -25,8 +27,7 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker, runtime_state::RuntimeErrorState,
-        tracked_state_allocator::expression_allocation_host,
+        runtime_state::RuntimeErrorState, tracked_state_allocator::expression_allocation_host,
     },
 };
 use arrow::{
@@ -59,7 +60,7 @@ fn probe_projects_selected_permissive_rows_to_the_frozen_output() {
         &[SlotId(1)],
         std::slice::from_ref(&binding),
     );
-    let tracker = MemTracker::new_root("content probe output fixture");
+    let tracker = LayoutProbe::new("content probe output fixture");
     let factory = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
         tracker.clone(),

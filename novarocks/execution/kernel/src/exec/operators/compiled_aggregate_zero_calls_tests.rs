@@ -19,6 +19,8 @@
 use super::aggregate_fixture::{add_aggregate, compile, extrema_catalog, finish, packages, values};
 use super::family_fixture::{FixtureControl, int64};
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::Int64Array;
 use novarocks_physical_plan::{
     AggregateGrouping, FragmentId, FragmentSink, PlanVersionId, ResultPort,
@@ -27,7 +29,7 @@ use novarocks_physical_plan::{
 fn run(
     factory: &CompiledAggregateProcessorFactory,
     input: &[Chunk],
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 ) -> Chunk {
     let state = RuntimeState::default();
     let mut operator = factory.create(2, 0);
@@ -35,7 +37,7 @@ fn run(
         tracker.clone(),
         factory.error.clone(),
     ));
-    operator.set_mem_tracker(tracker);
+
     operator.prepare().expect("prepare actual aggregate schema");
     let mut processor =
         crate::exec::pipeline::test_driver::TestDriver::new(operator.as_mut(), &state);
@@ -154,11 +156,11 @@ fn compiled_aggregate_zero_calls_original_and_real_compiled_before() {
     let program = zero_program();
     let source = input(&program);
     let factory = zero_factory(&program);
-    let raw_tracker = MemTracker::new_root("zero calls actual raw creator");
-    let empty_tracker = MemTracker::new_root("zero calls actual empty creator");
-    let left_tracker = MemTracker::new_root("zero calls actual left creator");
-    let right_tracker = MemTracker::new_root("zero calls actual right creator");
-    let final_tracker = MemTracker::new_root("zero calls actual final creator");
+    let raw_tracker = LayoutProbe::new("zero calls actual raw creator");
+    let empty_tracker = LayoutProbe::new("zero calls actual empty creator");
+    let left_tracker = LayoutProbe::new("zero calls actual left creator");
+    let right_tracker = LayoutProbe::new("zero calls actual right creator");
+    let final_tracker = LayoutProbe::new("zero calls actual final creator");
     let raw = run(&factory, &[source], raw_tracker.clone());
     let empty = run(&factory, &[], empty_tracker.clone());
     let (partial, final_stage) = factory.into_local_update_stages().unwrap();

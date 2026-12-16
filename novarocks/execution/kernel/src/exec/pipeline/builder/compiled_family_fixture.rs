@@ -79,7 +79,7 @@ impl novarocks_functions::KernelEvaluationControl for FixtureControl {
 /// container metadata is paid here; this does not grant payload authority.
 pub(crate) fn paid_input(
     program: &LocalProgram,
-    tracker: &Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Chunk {
     let node = &program.graph().nodes()[0];
     let novarocks_local_program::ProgramNodeKind::Values { values } = node.kind() else {
@@ -87,10 +87,8 @@ pub(crate) fn paid_input(
     };
     let source = values.batch().expect("fixture Values are constant");
     let construction_tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("paid-input-typed-construction");
-    construction_tracker
-        .install_limit_once(64 * 1024 * 1024)
-        .unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("paid-input-typed-construction");
+    construction_tracker.reject_above(64 * 1024 * 1024);
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         construction_tracker,
@@ -516,30 +514,28 @@ pub(crate) fn try_run(program: &Arc<LocalProgram>) -> Result<Vec<Chunk>, String>
 /// Other family fixtures keep their original untracked inputs unchanged.
 pub(crate) fn run_with_tracker(
     program: &Arc<LocalProgram>,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Vec<Chunk> {
     try_run_in(program, Some(tracker))
         .unwrap_or_else(|error| panic!("tracked compiled program runs: {error}"))
 }
 fn try_run_in(
     program: &Arc<LocalProgram>,
-    tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
+    tracker: Option<Arc<crate::runtime::layout_probe::LayoutProbe>>,
 ) -> Result<Vec<Chunk>, String> {
     let tracked = tracker.is_some();
-    let state = Arc::new(
+    let mut state = Arc::new(
         RuntimeState::for_local_execution(
             None,
             None,
             None,
             None,
             None,
-            Some(tracker.unwrap_or_else(|| {
-                crate::runtime::mem_tracker::MemTracker::new_root("compiled family fixture")
-            })),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
     );
+    Arc::get_mut(&mut state).unwrap().construction_probe = tracker;
     let output = ResultSinkBuffer::new();
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let prepared = prepare_compiled_program_pipeline_execution(

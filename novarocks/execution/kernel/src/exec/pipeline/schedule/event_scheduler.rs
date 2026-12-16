@@ -1676,7 +1676,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                 Arc::new(
                     crate::runtime::task_control::TaskExecutionControl::for_test(

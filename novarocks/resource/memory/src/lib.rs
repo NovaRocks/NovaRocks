@@ -23,65 +23,25 @@
     )
 )]
 
-//! Carrier-neutral hierarchical memory accounting. Funded boundaries are
-//! local; independent funding domains retain independent redemption rights.
-//! Allocation facts may exceed backing and remain charged after teardown.
-//! The observation tier is independent of allocation attribution.
-pub mod account;
+//! Allocation attribution for query scopes and process services.
+//! An owner may close before its last allocation is freed. Pool accounting
+//! follows the original generation until that final release.
 #[cfg(not(loom))]
 pub mod attribution;
-pub mod authority;
-pub mod domain;
 pub mod error;
 pub mod ids;
 pub mod lane;
-mod membership;
 pub mod observe;
-pub mod policy;
 pub mod protection;
 mod query_pool;
-pub mod snapshot;
 mod sync;
-pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot};
-pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
-pub use domain::pooled::{PooledFundingDomain, PooledFundingError, PooledFundingTurn};
-pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
-pub use error::{
-    CapacityError, ConfigError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel,
-    Refusal,
-};
-pub use ids::{AccountId, AccountKind, ConfigVersion, ExternalRef, PolicyVersion};
-pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSnapshot};
+pub use error::CapacityError;
+pub use ids::ExternalRef;
+pub use lane::{CoverageGap, LaneShards, ShardSnapshot, ShardsSnapshot};
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
-pub use policy::{LimitDimension, LimitUnit, PolicyInstallOutcome, PolicyLimit};
 pub use query_pool::{
-    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
-    MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
-    PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
-    QueryMemoryError, WorkBackingCredit,
+    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, Growth, GrowthError,
+    LocalMemoryManager, MemoryConsumer, MemoryConsumerBytes, MemoryLimitStatus, MemoryPool,
+    MemoryScope, MemoryScopeObservation, PoolDecreaseWait, PoolMemorySnapshot, QueryContext,
+    QueryMemoryError,
 };
-pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
-
-pub mod settlement;
-pub mod stock;
-pub use settlement::StepReceipt;
-pub use stock::FundingScope;
-
-pub mod lifecycle;
-pub use lifecycle::{IoExitEvidence, TeardownError, TeardownEvidence, TransferReceipt};
-
-pub mod maintenance;
-
-pub mod bound;
-pub mod grant;
-pub mod holder;
-pub use bound::ExternalBound;
-pub use grant::ExplicitGrant;
-pub use holder::HolderPin;
-#[cfg(all(test, loom))]
-mod ledger_loom;
-#[cfg(all(test, loom))]
-mod owner_loom;
-
-#[cfg(all(test, loom))]
-mod lane_loom;

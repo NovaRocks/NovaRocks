@@ -196,7 +196,6 @@ use crate::exec::operators::compiled_expression::{
     root_value_type,
 };
 use crate::runtime::endpoint::TaskDestination;
-use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::task::io::exchange_retained_payload::{
     ExchangeRetainedPayload, ExchangeSendBuffer,
 };
@@ -2282,9 +2281,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             profile_initialized: false,
             profile_identity: self.profile_identity.clone(),
             profiles: None,
-            pending_chunks_mem_tracker: None,
-            pending_payload_mem_tracker: None,
-            retained_payload_mem_tracker: None,
+
             memory_scope: None,
             send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
@@ -2379,9 +2376,7 @@ struct DataStreamSinkOperator {
     profile_initialized: bool,
     profile_identity: Option<Arc<CompiledOperatorProfile>>,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
-    pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
-    pending_payload_mem_tracker: Option<Arc<MemTracker>>,
-    retained_payload_mem_tracker: Option<Arc<MemTracker>>,
+
     memory_scope: Option<novarocks_memory::MemoryScope>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
@@ -2415,14 +2410,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         &self.name
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let pending_chunks = MemTracker::new_child("PendingChunks", &tracker);
-        self.pending_chunks_mem_tracker = Some(Arc::clone(&pending_chunks));
-        self.pending_payload_mem_tracker = Some(MemTracker::new_child("PendingPayloads", &tracker));
-        let send_queue = MemTracker::new_child("RetainedPayloads", &tracker);
-        self.retained_payload_mem_tracker = Some(send_queue);
-    }
-
     fn set_profiles(&mut self, profiles: crate::runtime::profile::OperatorProfiles) {
         if let Some(identity) = &self.profile_identity {
             profiles.operator.set_compiled_operator(identity.clone());
@@ -2454,7 +2441,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         }
         self.memory_scope = state
             .query_memory()
-            .and_then(|memory| memory.memory_scope())
+            .map(|memory| memory.memory_scope())
             .cloned();
         #[cfg(novarocks_dev_controls)]
         {
@@ -2466,9 +2453,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         }
         let mut control = RuntimeKernelControl::new(state.error_state());
         control.bind_runtime_memory(state);
-        if let Some(tracker) = &self.pending_chunks_mem_tracker {
-            control.bind_mem_tracker(tracker.clone());
-        }
+
         if let Some(factory) = &self.construction_factory {
             control.bind_construction_factory(factory.clone());
         }
@@ -3126,9 +3111,6 @@ impl DataStreamSinkOperator {
         }
         let outcome = self.send_group.publish(stream, &pending.payload)?;
         if matches!(outcome, GroupPublication::Published) {
-            if let Some(tracker) = &self.retained_payload_mem_tracker {
-                pending.payload.transfer_to(tracker.clone());
-            }
             if pending.rows != 0
                 && let Some(measurement) = &self.multicast_measurement
             {
@@ -3290,7 +3272,6 @@ impl DataStreamSinkOperator {
                 crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge,
             ));
         }
-        let payload_capacity_bytes = payload.capacity().max(payload_bytes);
 
         if let Some(profile) = self.profiles.as_ref() {
             profile.common.counter_add(
@@ -3310,11 +3291,7 @@ impl DataStreamSinkOperator {
             );
         }
 
-        let accounting = self
-            .pending_payload_mem_tracker
-            .as_ref()
-            .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
-        let mut retained = ExchangeRetainedPayload::new(payload, accounting);
+        let mut retained = ExchangeRetainedPayload::new(payload);
         if !retained.charge_send_buffer(&self.send_buffer) {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
                 novarocks_execution_types::ordered_retained_stream::StreamError::MetadataArithmetic,
@@ -3341,10 +3318,8 @@ impl DataStreamSinkOperator {
         } else {
             Some(self.partition_rows(ctx, &chunk, compiled_keys.as_ref())?)
         };
-        let mut chunk = chunk;
-        if let Some(tracker) = &self.pending_chunks_mem_tracker {
-            chunk.transfer_to(tracker);
-        }
+        let chunk = chunk;
+
         let output = self.project_output(&chunk)?.unwrap_or(chunk);
         let row_count = output.len();
         let mut output = Some(output);
@@ -4214,7 +4189,7 @@ mod created_partition_regressions {
     fn factory() -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("partition regression construction"),
+            crate::runtime::layout_probe::LayoutProbe::new("partition regression construction"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap()

@@ -21,7 +21,7 @@ use crate::{
         hash_table::partition_keys::prepare_canonical_tuple,
         pipeline::operator::InputConstructionOwner,
     },
-    runtime::mem_tracker::MemTracker,
+    runtime::layout_probe::LayoutProbe,
 };
 use arrow::array::DictionaryArray;
 use arrow::datatypes::{Field, Int32Type};
@@ -45,7 +45,7 @@ impl novarocks_functions::KernelEvaluationControl for Control {
 fn owner() -> Box<dyn InputConstructionOwner> {
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("canonical nested byte construction"),
+        LayoutProbe::new("canonical nested byte construction"),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
     ).unwrap();
     let declaration = crate::exec::chunk::typed_fixture::layout(
@@ -266,8 +266,7 @@ fn prepared_nested_dictionary_preserves_selected_roots_logical_nulls_and_exact_f
     let expected = [
         1, 18, 0, 0, 0, 16, 3, 0, 0, 0, 1, 6, 0, 0, 0, 8, 1, 0, 0, 0, b'a', 0, 0,
     ];
-    let allocator =
-        AggregateAllocator::new(MemTracker::new_root("nested dictionary canonical bytes"));
+    let allocator = AggregateAllocator::new(LayoutProbe::new("nested dictionary canonical bytes"));
     assert_eq!(
         view.encode_component_row(0, 0, allocator.clone(), &|| Ok(()))
             .unwrap()
@@ -291,8 +290,7 @@ fn long_nested_view_encoding_observes_cancellation_inside_the_original_byte_writ
     payload.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
     payload.extend_from_slice(text.as_bytes());
     let expected = nullable(&payload);
-    let allocator =
-        AggregateAllocator::new(MemTracker::new_root("long nested view canonical bytes"));
+    let allocator = AggregateAllocator::new(LayoutProbe::new("long nested view canonical bytes"));
     let baseline = Cell::new(0usize);
     let mut result = AggregateVec::new_in(allocator.clone());
     append_canonical_nullable_tracked_observed(&source, 0, &mut result, &|| {

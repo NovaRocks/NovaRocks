@@ -22,7 +22,8 @@
 //! isolated trackers/controls and join the only thread before returning.
 
 use super::*;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime_filter::contribution::{
     OrderedScalarRef, OrderedTupleRef, RuntimeOrderKey, RuntimeOrderNullOrder,
     RuntimeOrderSortDirection,
@@ -112,7 +113,7 @@ fn ordered_topn_owned_boundary_matches_independent_full_sort_and_legacy_projecti
         RuntimeOrderSortDirection::Descending,
     ] {
         for nulls in [RuntimeOrderNullOrder::First, RuntimeOrderNullOrder::Last] {
-            let tracker = MemTracker::new_root("ordered-owned-ranking-oracle");
+            let tracker = LayoutProbe::new("ordered-owned-ranking-oracle");
             let host = OrderedTopNAllocationHost::new(tracker.clone());
             let contract = contract(direction, nulls);
             let mut state = OwnedAggregateTopNBoundaryState::try_new_owned(
@@ -170,7 +171,7 @@ fn ordered_topn_owned_boundary_matches_independent_full_sort_and_legacy_projecti
 
 #[test]
 fn ordered_topn_owned_pending_key_outlives_eviction_and_state_on_another_thread() {
-    let tracker = MemTracker::new_root("ordered-pending-key-eviction");
+    let tracker = LayoutProbe::new("ordered-pending-key-eviction");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let mut state = OwnedAggregateTopNBoundaryState::try_new_owned(
         NonZeroU32::new(2).unwrap(),
@@ -212,13 +213,13 @@ fn ordered_topn_owned_pending_key_outlives_eviction_and_state_on_another_thread(
 
 #[test]
 fn ordered_topn_owned_candidate_slot_refusal_keeps_new_group_uncommitted() {
-    let tracker = MemTracker::new_root("ordered-candidate-layout-refusal");
+    let tracker = LayoutProbe::new("ordered-candidate-layout-refusal");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     // Prepare an immutable NULL value without retained payload/metadata, then
     // freeze the real limit before the first candidate container request.
     let null = host.copy_utf8(None, &Pass).unwrap();
     assert_eq!(tracker.current(), 0);
-    tracker.install_limit_once(1).unwrap();
+    tracker.reject_above(1);
     let mut state = OwnedAggregateTopNBoundaryState::try_new_owned(
         NonZeroU32::new(1).unwrap(),
         contract(
@@ -258,7 +259,7 @@ fn ordered_topn_owned_long_comparison_preserves_control_and_original_sequence_er
             panic!("boundary never waits")
         }
     }
-    let tracker = MemTracker::new_root("ordered-boundary-control-cause");
+    let tracker = LayoutProbe::new("ordered-boundary-control-cause");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let prefix = "x".repeat(1 << 16);
     let values = [prefix.clone() + "a", prefix + "b"];
@@ -372,7 +373,7 @@ fn topn_boundary_owned_numeric_matches_independent_sort_and_legacy() {
             RuntimeOrderSortDirection::Descending,
         ] {
             for nulls in [RuntimeOrderNullOrder::First, RuntimeOrderNullOrder::Last] {
-                let tracker = MemTracker::new_root("numeric-owned-boundary-oracle");
+                let tracker = LayoutProbe::new("numeric-owned-boundary-oracle");
                 let host = OrderedTopNAllocationHost::new(tracker.clone());
                 let order: crate::runtime_filter::RuntimeOrderContractRef =
                     Arc::new(RuntimeOrderContract::from_frozen(
@@ -642,8 +643,8 @@ fn topn_boundary_shared_numeric_projection_keeps_exact_carriers_and_null_order()
 // original group sequence unchanged, without a dummy payload reservation.
 #[test]
 fn topn_boundary_owned_numeric_candidate_refuses_actual_container_growth() {
-    let tracker = MemTracker::new_root("numeric-boundary-candidate-budget");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("numeric-boundary-candidate-budget");
+    tracker.reject_above(1);
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let order = Arc::new(RuntimeOrderContract::from_frozen(
         [RuntimeOrderKey::new(DataType::Int64)],
@@ -701,7 +702,7 @@ fn owned_topn_admits_zoned_keys_and_encodes_the_exact_instant_bound() {
         [2; 32],
         [3; 32],
     ));
-    let tracker = MemTracker::new_root("zoned-ordered-boundary");
+    let tracker = LayoutProbe::new("zoned-ordered-boundary");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let limit = NonZeroU32::new(1).unwrap();
 

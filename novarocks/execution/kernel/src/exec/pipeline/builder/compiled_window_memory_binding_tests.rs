@@ -18,27 +18,20 @@
 use super::*;
 
 use crate::runtime::execution_runtime::test_execution_runtime;
-use crate::runtime::query_memory::QueryMemoryBinding;
+
 use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_memory::{AccountKind, ExternalRef};
 
 #[test]
 fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task_capability() {
     let runtime = test_execution_runtime();
     let execution =
         QueryExecutionId::new(QueryId::new(80051, 80052), AttemptId::new(1).unwrap()).unwrap();
-    let account = runtime
-        .memory_authority()
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let binding = QueryMemoryBinding::try_new(
+    let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
-        runtime.memory_authority().clone(),
-        account.clone(),
-    )
-    .unwrap();
+        runtime.memory_manager().clone(),
+    );
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
@@ -50,7 +43,7 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
         query_id: Some(execution.query_id()),
         task_key: None,
         instance_ordinal: None,
-        mem_tracker: None,
+
         runtime_filter_session: None,
         execution_runtime: Some(runtime),
         query_memory: Some(binding.clone()),
@@ -86,16 +79,16 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
     .unwrap();
     // This bridge verifies the original runtime memory binding only.
     // Schema preparation is checked separately with its actual creator.
-    let before = binding.authority().root().committed_bytes();
+    let before = binding.memory_scope().query().accounted_bytes();
     let installed = factory
         .bind_runtime_memory_for_test(&state)
         .unwrap()
         .unwrap();
-    assert_eq!(installed.account().id(), account.id());
+    assert!(installed.memory_scope().same_scope(binding.memory_scope()));
     assert_eq!(installed.execution(), execution);
-    assert!(Arc::ptr_eq(installed.authority(), binding.authority()));
-    assert_eq!(account.snapshot().granted_bytes, 0);
-    assert_eq!(binding.authority().root().committed_bytes(), before);
+
+    assert_eq!(binding.memory_scope().query().outstanding_growth_bytes(), 0);
+    assert_eq!(binding.memory_scope().query().accounted_bytes(), before);
     assert!(
         factory
             .bind_runtime_memory_for_test(&RuntimeState::default())

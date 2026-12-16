@@ -5,7 +5,9 @@ use crate::runtime::exchange::{
     ExchangeColumnBinding, ExchangeKey, ExchangeReceiverCloseObserver, ExchangeReceiverPin,
 };
 use crate::runtime::execution_runtime::ExecutionRuntime;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+
 use novarocks_cluster_types::UniqueId;
 use std::sync::Arc;
 
@@ -45,25 +47,14 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// Uses the exact memory binding already installed by the original Task.
     fn bind_unit_receiver_with_memory(
         &self,
-        key: ExchangeReceiverKey,
-        streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
-        control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-        grantable_unit_bytes: u64,
-        memory: crate::runtime::query_memory::QueryMemoryBinding,
-        order: novarocks_execution_types::ExchangeInputOrder,
+        _key: ExchangeReceiverKey,
+        _streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
+        _control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+        _grantable_unit_bytes: u64,
+        _memory: crate::runtime::query_memory::QueryMemoryBinding,
+        _order: novarocks_execution_types::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
-        if memory.memory_scope().is_some()
-            || order != novarocks_execution_types::ExchangeInputOrder::Unordered
-        {
-            return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
-        }
-        self.bind_unit_receiver(
-            key,
-            streams,
-            control,
-            grantable_unit_bytes,
-            Some(memory.observation().clone()),
-        )
+        Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable())
     }
 
     fn register_unit_demand(
@@ -130,11 +121,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         Vec<novarocks_execution_types::ExchangeStreamClose>,
         crate::runtime::exchange::ExchangeFailure,
     >;
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeReceiverKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, crate::runtime::exchange::ExchangeFailure>;
+
     fn snapshot(
         &self,
         key: ExchangeReceiverKey,
@@ -361,16 +348,6 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
             .stream_close_facts(Self::key(key), expected)
     }
 
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeReceiverKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, crate::runtime::exchange::ExchangeFailure> {
-        self.runtime
-            .exchange_registry()
-            .ensure_receiver_mem_tracker(Self::key(key), root)
-    }
-
     fn snapshot(
         &self,
         key: ExchangeReceiverKey,
@@ -467,14 +444,6 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
         Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable())
     }
 
-    fn ensure_mem_tracker(
-        &self,
-        _key: ExchangeReceiverKey,
-        _root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, crate::runtime::exchange::ExchangeFailure> {
-        Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable())
-    }
-
     fn snapshot(
         &self,
         _key: ExchangeReceiverKey,
@@ -508,7 +477,7 @@ mod tests {
             task_key: UniqueId::new(50, 60),
             node_id: 70,
         };
-        let tracker = MemTracker::new_root("exact EOS fixture");
+        let tracker = LayoutProbe::new("exact EOS fixture");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(), control.clone(),

@@ -19,8 +19,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use crate::runtime::mem_tracker::MemTracker;
-
 #[derive(Clone, Debug)]
 struct CounterSnapshot {
     name: String,
@@ -85,6 +83,7 @@ pub fn merge_pipeline_profiles(profiler: &Profiler) -> Profiler {
 pub const RUNTIME_FILTER_INPUT_ROWS: &str = "RuntimeFilterInputRows";
 pub const RUNTIME_FILTER_OUTPUT_ROWS: &str = "RuntimeFilterOutputRows";
 pub const SCAN_SOURCE_ROWS_READ: &str = "RowsRead";
+pub const OPERATOR_PEAK_MEMORY_USAGE: &str = "OperatorPeakMemoryUsage";
 
 /// The root profile of one fragment instance.
 ///
@@ -113,6 +112,7 @@ pub enum ProfileUnit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CounterAggregateType {
     Sum,
+    Max,
     Avg,
     SumAvg,
     AvgSum,
@@ -417,12 +417,13 @@ impl RuntimeProfile {
     }
 
     pub fn add_counter(&self, name: impl Into<String>, unit: ProfileUnit) -> CounterRef {
-        self.add_counter_with_parent_and_strategy(
-            name,
-            unit,
-            default_counter_strategy(unit),
-            ROOT_COUNTER,
-        )
+        let name = name.into();
+        let strategy = if unit == ProfileUnit::Bytes && name == OPERATOR_PEAK_MEMORY_USAGE {
+            CounterStrategy::new(CounterAggregateType::Max)
+        } else {
+            default_counter_strategy(unit)
+        };
+        self.add_counter_with_parent_and_strategy(name, unit, strategy, ROOT_COUNTER)
     }
 
     pub fn add_unit_counter(&self, name: impl Into<String>) -> CounterRef {
@@ -825,40 +826,6 @@ impl OperatorProfiles {
     }
 }
 
-/// The profile node the memory hierarchy hangs under.
-///
-/// Named once and shared, because a reader of a profile tree has to be able to
-/// tell this subtree apart: tracker labels intentionally mirror operator names,
-/// so anything that walks the tree looking for operators must stop here.
-pub const MEM_TRACKER_PROFILE_NODE: &str = "MemTracker";
-
-pub fn attach_mem_tracker_tree(profile: &RuntimeProfile, root: &Arc<MemTracker>) {
-    let mem_root = profile.child(MEM_TRACKER_PROFILE_NODE);
-    fill_mem_tracker_profile(&mem_root, root);
-}
-
-fn fill_mem_tracker_profile(profile: &RuntimeProfile, tracker: &Arc<MemTracker>) {
-    profile.add_info_string("Label", tracker.label());
-    let common = profile.child("CommonMetrics");
-    common.counter_set("CurrentMemoryBytes", ProfileUnit::Bytes, tracker.current());
-    common.counter_set("PeakMemoryBytes", ProfileUnit::Bytes, tracker.peak());
-    common.counter_set(
-        "AllocatedMemoryBytes",
-        ProfileUnit::Bytes,
-        tracker.allocated(),
-    );
-    common.counter_set(
-        "DeallocatedMemoryBytes",
-        ProfileUnit::Bytes,
-        tracker.deallocated(),
-    );
-    let _ = profile.child("UniqueMetrics");
-    for child in tracker.children() {
-        let child_profile = profile.child(child.label().to_string());
-        fill_mem_tracker_profile(&child_profile, &child);
-    }
-}
-
 pub fn clamp_u128_to_i64(value: u128) -> i64 {
     if value > i64::MAX as u128 {
         i64::MAX
@@ -878,6 +845,7 @@ fn merge_counter_values(strategy: &CounterStrategy, values: &[i64]) -> (i64, i64
     let avg = if n <= 0 { 0 } else { sum / n };
     let value = match strategy.aggregate_type() {
         CounterAggregateType::Sum => sum,
+        CounterAggregateType::Max => max_value,
         CounterAggregateType::Avg => avg,
         CounterAggregateType::SumAvg => sum,
         CounterAggregateType::AvgSum => avg,
@@ -891,6 +859,26 @@ mod tests {
         CounterAggregateType, CounterMergeType, CounterMinMaxType, CounterStrategy, ProfileUnit,
         ROOT_COUNTER, RuntimeProfile, default_counter_strategy,
     };
+
+    #[test]
+    fn operator_peak_preserves_the_largest_instance_across_nested_merges() {
+        let sample = |bytes| {
+            let node = RuntimeProfile::new("CommonMetrics");
+            node.counter_set_bytes(super::OPERATOR_PEAK_MEMORY_USAGE, bytes);
+            node.counter_set_bytes("OperatorAllocatedMemoryUsage", bytes);
+            node
+        };
+        let pair = RuntimeProfile::merge_isomorphic_profiles(&[sample(64), sample(32)]);
+        let merged = RuntimeProfile::merge_isomorphic_profiles(&[pair, sample(48)]);
+        assert_eq!(
+            merged.counter_value(super::OPERATOR_PEAK_MEMORY_USAGE),
+            Some(64)
+        );
+        assert_eq!(
+            merged.counter_value("OperatorAllocatedMemoryUsage"),
+            Some(144)
+        );
+    }
 
     #[test]
     fn counter_strategy_defaults_match_existing_merge_behavior() {

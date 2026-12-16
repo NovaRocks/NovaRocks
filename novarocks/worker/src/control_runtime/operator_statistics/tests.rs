@@ -53,7 +53,9 @@ impl TaskPendingNotice for Notice {
 fn sample(rows: u64, truncated: bool) -> TerminalStatistics {
     TerminalStatistics {
         statistics: vec![
-            OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(rows),
+            OperatorStatistics::new(1, SafeDetail::truncating("scan"))
+                .with_output_rows(rows)
+                .with_peak_memory_bytes(64),
         ],
         truncated,
     }
@@ -489,6 +491,7 @@ fn terminal_seal_preserves_undispatched_latest_or_the_explicit_final_snapshot_an
         );
         let info = final_info(&mut f, actual);
         assert_eq!(info.operator_statistics()[0].output_rows(), Some(expected));
+        assert_eq!(info.operator_statistics()[0].peak_memory_bytes(), Some(64));
         assert!(info.operator_statistics_truncated());
         assert!(!inbox.advance().unwrap().submitted);
         drop(producer);

@@ -23,8 +23,10 @@
 
 use super::*;
 use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
-fn populated(f: &Fixture, tracker: Arc<MemTracker>) -> GroupedTopNStep {
+fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
     let factory = CompiledGroupedTopNProcessorFactory::try_new(
         f.program.clone(),
         f.grouped,
@@ -32,7 +34,11 @@ fn populated(f: &Fixture, tracker: Arc<MemTracker>) -> GroupedTopNStep {
     )
     .unwrap();
     let mut processor = factory.processor();
-    processor.set_mem_tracker(tracker);
+    processor
+        .kernel_for_test_mut()
+        .control
+        .observe_allocations(tracker.clone());
+
     prepare_typed_fixture_operator(&mut processor);
     let state = RuntimeState::default();
     let mut calls = TestDriver::new(&mut processor, &state);
@@ -75,7 +81,7 @@ fn text_fixture(keys: &[String], limit: usize) -> Fixture {
 #[test]
 fn compiled_grouped_topn_actual_key_array_clone_keeps_stock_after_all_parents_drop() {
     let f = text_fixture(&["a".into(), "é中".into()], 2);
-    let tracker = MemTracker::new_root("grouped-key-array-alias");
+    let tracker = LayoutProbe::new("grouped-key-array-alias");
     let mut processor = populated(&f, tracker.clone());
     let output = drain(&mut processor);
     let alias = output[1].record_batch().column(0).clone();
@@ -91,7 +97,7 @@ fn compiled_grouped_topn_actual_key_array_clone_keeps_stock_after_all_parents_dr
 #[test]
 fn compiled_grouped_topn_actual_key_buffer_keeps_stock_after_parent_array_drop() {
     let f = text_fixture(&["a".into(), "é中".into()], 2);
-    let tracker = MemTracker::new_root("grouped-key-buffer-alias");
+    let tracker = LayoutProbe::new("grouped-key-buffer-alias");
     let mut processor = populated(&f, tracker.clone());
     let output = drain(&mut processor);
     let array = output[1].record_batch().column(0).clone();
@@ -136,7 +142,7 @@ fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_evictio
         ),
     ] {
         let f = sum_fixture(&rows);
-        let tracker = MemTracker::new_root("grouped-exact-sum");
+        let tracker = LayoutProbe::new("grouped-exact-sum");
         let mut processor = populated(&f, tracker.clone());
         let intermediate = drain(&mut processor);
         assert_eq!(intermediate.len(), 1);
@@ -150,7 +156,7 @@ fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_evictio
 #[test]
 fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
     let f = sum_fixture(&[(1, i64::MAX), (1, 1), (2, 5)]);
-    let tracker = MemTracker::new_root("grouped-overflowing-sum-intermediate");
+    let tracker = LayoutProbe::new("grouped-overflowing-sum-intermediate");
     let mut processor = populated(&f, tracker.clone());
     let intermediate = drain(&mut processor);
     assert_eq!(
@@ -158,7 +164,7 @@ fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
         1,
         "Intermediate must emit the exact state"
     );
-    let final_tracker = MemTracker::new_root("grouped-sum-overflow-final");
+    let final_tracker = LayoutProbe::new("grouped-sum-overflow-final");
     let error = try_final_chunks_tracked(&f, intermediate, final_tracker.clone()).unwrap_err();
     use novarocks_failure_types::FailureProjection;
     assert_eq!(
@@ -189,7 +195,7 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
     // the same candidate width, first key and installed owners. This observes
     // host accounting only; it is neither a physical peak nor a byte guard.
     let control_fixture = text_fixture(&["a".into(), "z".into()], 2);
-    let control_tracker = MemTracker::new_root("grouped-finish-positive-control");
+    let control_tracker = LayoutProbe::new("grouped-finish-positive-control");
     let mut control = populated(&control_fixture, control_tracker.clone());
     let before = control_tracker.current();
     let output = drain(&mut control);
@@ -203,11 +209,9 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
     drop(control);
     assert_eq!(control_tracker.current(), 0);
     assert!(headroom > before);
-    let prefix_tracker = MemTracker::new_root("grouped-finish-bounded-positive-control");
+    let prefix_tracker = LayoutProbe::new("grouped-finish-bounded-positive-control");
     let mut prefix_control = populated(&control_fixture, prefix_tracker.clone());
-    prefix_tracker
-        .install_limit_once(prefix_tracker.current().checked_add(headroom).unwrap())
-        .unwrap();
+    prefix_tracker.reject_above(prefix_tracker.current().checked_add(headroom).unwrap());
     let prefix_output = drain(&mut prefix_control);
     assert_eq!(prefix_output.len(), 2);
     assert_eq!(
@@ -224,10 +228,10 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
     // larger than the available headroom (2 * encoded payload >= 2 * text).
     let long = "z".repeat(usize::try_from(headroom).unwrap() + 1);
     let f = text_fixture(&["a".into(), long], 2);
-    let tracker = MemTracker::new_root("grouped-unpublished-finish-prefix");
+    let tracker = LayoutProbe::new("grouped-unpublished-finish-prefix");
     let mut processor = populated(&f, tracker.clone());
     let limit = tracker.current().checked_add(headroom).unwrap();
-    tracker.install_limit_once(limit).unwrap();
+    tracker.reject_above(limit);
     let state = RuntimeState::default();
     let mut calls = TestDriver::new(&mut processor, &state);
     calls.signal_eos().unwrap();
@@ -311,7 +315,7 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
     ];
     let f =
         fixture_with_independent_limits(&[int64(true)], &rows, &[(0, true, true)], 1, true, true);
-    let tracker = MemTracker::new_root("grouped-second-call-data");
+    let tracker = LayoutProbe::new("grouped-second-call-data");
     let factory = CompiledGroupedTopNProcessorFactory::try_new(
         f.program.clone(),
         f.grouped,
@@ -321,7 +325,11 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
     let first_contract = factory.plan.calls[0].contract.clone();
     let second_contract = factory.plan.calls[1].contract.clone();
     let mut processor = factory.processor();
-    processor.set_mem_tracker(tracker.clone());
+
+    processor
+        .kernel_for_test_mut()
+        .control
+        .observe_allocations(tracker.clone());
     prepare_typed_fixture_operator(&mut processor);
     let state = RuntimeState::default();
     let mut calls = TestDriver::new(&mut processor, &state);
@@ -423,7 +431,7 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
     // not an injected allocation trace of a complete push or private Arrow peak.
     for storage in ["candidates", "key", "inline-state"] {
         let f = fixture(2, true, true);
-        let tracker = MemTracker::new_root("grouped-owned-storage-refusal");
+        let tracker = LayoutProbe::new("grouped-owned-storage-refusal");
         let mut processor = populated(&f, tracker.clone());
         let before = tracker.current();
         let kernel = processor.kernel_for_test_mut();
@@ -445,7 +453,7 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
                     .size();
                 let limit =
                     before - i64::try_from(old).unwrap() + i64::try_from(replacement).unwrap();
-                tracker.install_limit_once(limit).unwrap();
+                tracker.reject_above(limit);
                 let refusal = set
                     .entries
                     .try_reserve_exact(capacity)
@@ -465,7 +473,7 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
                 let len = key.len();
                 let limit = before - i64::try_from(capacity).unwrap()
                     + i64::try_from(len + capacity).unwrap();
-                tracker.install_limit_once(limit).unwrap();
+                tracker.reject_above(limit);
                 let refusal = key
                     .try_reserve_exact(capacity)
                     .expect_err("replacement must coexist with the old key");
@@ -482,9 +490,7 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
                 let handle = kernel.plan.calls[0].handle.clone();
                 let layout = handle.state_layout().pad_to_align();
                 assert!(layout.size() > 0);
-                tracker
-                    .install_limit_once(before + i64::try_from(layout.size()).unwrap() - 1)
-                    .unwrap();
+                tracker.reject_above(before + i64::try_from(layout.size()).unwrap() - 1);
                 OwnedAggregateState::try_new(handle, set.host.clone(), &kernel.control).unwrap_err()
             }
             _ => unreachable!(),
@@ -499,7 +505,10 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
             .expect("the actual refusal retains available fields");
         assert!(resource.requested.unwrap() > 0);
         if storage == "inline-state" {
-            assert_eq!(resource.limit, Some(tracker.limit() as u64));
+            assert_eq!(
+                resource.limit,
+                Some(tracker.refusal_threshold().unwrap() as u64)
+            );
         } else {
             assert_eq!(
                 resource.limit, None,

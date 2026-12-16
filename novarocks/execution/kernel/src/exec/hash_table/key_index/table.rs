@@ -25,16 +25,14 @@ use super::{
     IndexPurpose, KeyId, KeySpec, LocalHashBatch, LocalHashPolicy, PreparedKeyBatch, checkpoint_at,
     invariant, shared, vector,
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         hash_table::allocation::{AggregateAllocator, AggregateVec},
         pipeline::operator::InputConstructionOwner,
     },
-    runtime::{
-        mem_tracker::MemTracker,
-        task::{ExecutionFailure, ExecutionResult},
-        tracked_state_allocator::expression_allocation_host,
-    },
+    runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use hashbrown::HashTable;
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
@@ -364,10 +362,11 @@ pub(crate) struct KeyIndex {
     _storage: ValueTypeStorageLifetime,
 }
 impl KeyIndex {
+    #[cfg(test)]
     pub(crate) fn new(
         spec: KeySpec,
         purpose: IndexPurpose,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
         let policy = LocalHashPolicy::new(&spec, owner)?;
@@ -384,26 +383,16 @@ impl KeyIndex {
     pub(crate) fn new_aggregate(
         spec: KeySpec,
         purpose: IndexPurpose,
-        tracker: Arc<MemTracker>,
-        binding: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
+        host: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
-        let Some(binding) = binding.filter(|binding| binding.memory_scope().is_some()) else {
-            return Self::new(spec, purpose, tracker, owner);
-        };
         let policy = LocalHashPolicy::new(&spec, owner)?;
-        let host = Arc::new(
-            crate::runtime::tracked_state_allocator::TrackedStateAllocator::for_aggregate(
-                tracker,
-                Some(binding),
-            )?,
-        );
         Self::new_with_resources(
             spec,
             purpose,
             policy,
             HashLayout::incremental(),
-            AggregateAllocator::Funded(Arc::clone(&host)),
+            AggregateAllocator(Arc::clone(&host)),
             host,
             owner,
         )
@@ -420,7 +409,7 @@ impl KeyIndex {
         purpose: IndexPurpose,
         policy: LocalHashPolicy,
         layout: HashLayout,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
         if layout.closed_input_bound().is_none() {
@@ -428,12 +417,13 @@ impl KeyIndex {
         }
         Self::new_with_layout(spec, purpose, policy, layout, tracker, owner)
     }
+    #[cfg(test)]
     fn new_with_layout(
         spec: KeySpec,
         purpose: IndexPurpose,
         policy: LocalHashPolicy,
         layout: HashLayout,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
         Self::new_with_resources(
@@ -442,7 +432,7 @@ impl KeyIndex {
             policy,
             layout,
             AggregateAllocator::new(tracker.clone()),
-            expression_allocation_host(tracker),
+            crate::runtime::tracked_state_allocator::expression_allocation_host(tracker),
             owner,
         )
     }
@@ -1810,7 +1800,7 @@ mod content_size_tests {
 
     #[test]
     fn estimates_the_exact_directory_request_and_original_entry_layouts() {
-        let tracker = MemTracker::new_root("content sizing original table");
+        let tracker = LayoutProbe::new("content sizing original table");
         for rows in [0usize, 1, 3, 4, 7, 8, 15, 113] {
             let estimate = estimate_content_key_index(rows as u128, [&DataType::Int64]).unwrap();
             let mut directory =

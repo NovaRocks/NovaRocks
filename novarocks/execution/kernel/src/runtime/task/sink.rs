@@ -449,15 +449,10 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         } => {
             let state =
                 if authors.declares(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink) {
-                    let tracker = runtime_state.mem_tracker().ok_or_else(|| {
-                        materialization_contract("summary author has no original Task tracker")
-                    })?;
                     Some(
                         authors
                             .claim(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink)
-                            .and_then(|obligation| {
-                                obligation.declare_units(actual_root_dop.get(), tracker)
-                            })
+                            .and_then(|obligation| obligation.declare_units(actual_root_dop.get()))
                             .map_err(materialization_error)?,
                     )
                 } else {

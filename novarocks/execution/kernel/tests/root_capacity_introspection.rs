@@ -177,7 +177,9 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
         operator::input_construction::try_runtime_input_construction_factory,
         pipeline::representation_construction_profile,
     };
-    use novarocks_execution::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use novarocks_execution::runtime::{
+        layout_probe::LayoutProbe, runtime_state::RuntimeErrorState,
+    };
     use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let value_type = FunctionValueType::new(DataType::Utf8, false);
@@ -200,7 +202,7 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
     let declared = ChunkSchema::try_new_typed(slots, storage).unwrap();
     let factory = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
-        MemTracker::new_root("IPC root custody regression"),
+        LayoutProbe::new("IPC root custody regression"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();

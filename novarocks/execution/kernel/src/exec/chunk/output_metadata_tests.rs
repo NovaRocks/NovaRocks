@@ -24,7 +24,8 @@
 use super::*;
 use crate::exec::chunk::root_schema_backing::RootSchemaInspection;
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field};
@@ -84,8 +85,8 @@ fn schema() -> crate::exec::chunk::ChunkSchemaRef {
 fn construction_owner(
     schema: &ChunkSchema,
 ) -> Box<dyn crate::exec::pipeline::operator::InputConstructionOwner> {
-    let tracker = MemTracker::new_root("column-metadata-typed-construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("column-metadata-typed-construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker,
@@ -107,7 +108,7 @@ fn paid_chunk(host: Arc<dyn AggregateStateAllocator>) -> Chunk {
 
 #[test]
 fn original_column_charge_is_shared_until_the_last_chunk_alias_exits() {
-    let tracker = MemTracker::new_root("column-metadata-last-owner");
+    let tracker = LayoutProbe::new("column-metadata-last-owner");
     let chunk = paid_chunk(expression_allocation_host(tracker.clone()));
     assert!(!chunk.source_authority().is_attached());
     let charged = tracker.current();
@@ -168,8 +169,8 @@ fn assert_metadata_extent(refusal: &KernelFailure) {
 
 #[test]
 fn column_admission_refuses_overflow_and_the_real_host_limit_before_allocation() {
-    let tracker = MemTracker::new_root("column-metadata-refusal");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("column-metadata-refusal");
+    tracker.reject_above(1);
     let host = expression_allocation_host(tracker.clone());
     let refusal = OutputColumnMetadata::try_new(1, host.clone(), &Control::running())
         .err()
@@ -198,7 +199,7 @@ fn raw_column_capacity_is_paid_without_changing_the_logical_arity() {
         batch: RecordBatch,
         _columns: OpaqueRetainedCharge,
     }
-    let tracker = MemTracker::new_root("raw-column-capacity");
+    let tracker = LayoutProbe::new("raw-column-capacity");
     let host = Arc::new(DropOrderHost {
         original: expression_allocation_host(tracker.clone()),
         weak: Mutex::new(None),
@@ -246,7 +247,7 @@ fn raw_column_capacity_is_paid_without_changing_the_logical_arity() {
 
 #[test]
 fn raw_column_capacity_rejects_overflow_and_preserves_actual_empty_capacity() {
-    let tracker = MemTracker::new_root("raw-column-invalid-capacity");
+    let tracker = LayoutProbe::new("raw-column-invalid-capacity");
     let host = expression_allocation_host(tracker.clone());
     let refusal = retain_column_capacity(usize::MAX, host.clone())
         .err()
@@ -261,7 +262,7 @@ fn raw_column_capacity_rejects_overflow_and_preserves_actual_empty_capacity() {
 
 #[test]
 fn late_column_owner_cancellation_destroys_the_unpublished_charge() {
-    let tracker = MemTracker::new_root("column-metadata-late-cancel");
+    let tracker = LayoutProbe::new("column-metadata-late-cancel");
     let host = expression_allocation_host(tracker.clone());
     let running = Control::running();
     drop(OutputColumnMetadata::try_new(1, host.clone(), &running).unwrap());
@@ -353,7 +354,7 @@ fn publication(
 
 #[test]
 fn published_container_destroys_its_payload_before_releasing_the_charge() {
-    let tracker = MemTracker::new_root("column-metadata-drop-order");
+    let tracker = LayoutProbe::new("column-metadata-drop-order");
     let host = Arc::new(DropOrderHost {
         original: expression_allocation_host(tracker.clone()),
         weak: Mutex::new(None),
@@ -368,7 +369,7 @@ fn published_container_destroys_its_payload_before_releasing_the_charge() {
 
 #[test]
 fn unpublished_container_refusal_drops_the_batch_and_all_original_charges() {
-    let tracker = MemTracker::new_root("column-metadata-publication-refusal");
+    let tracker = LayoutProbe::new("column-metadata-publication-refusal");
     let host = Arc::new(DropOrderHost {
         original: expression_allocation_host(tracker.clone()),
         weak: Mutex::new(None),
@@ -401,7 +402,7 @@ fn unpublished_container_refusal_drops_the_batch_and_all_original_charges() {
 
 #[test]
 fn pure_values_refuses_a_runtime_keeper_and_preserves_plain_values() {
-    let tracker = MemTracker::new_root("column-metadata-values");
+    let tracker = LayoutProbe::new("column-metadata-values");
     let chunk = paid_chunk(expression_allocation_host(tracker.clone()));
     assert_eq!(
         chunk.try_into_static_batch().unwrap_err(),
@@ -419,7 +420,7 @@ fn pure_values_refuses_a_runtime_keeper_and_preserves_plain_values() {
 
 #[test]
 fn fixed_root_inspection_counts_known_holders_without_granting_payload_authority() {
-    let tracker = MemTracker::new_root("column-metadata-root-holder");
+    let tracker = LayoutProbe::new("column-metadata-root-holder");
     let chunk = paid_chunk(expression_allocation_host(tracker.clone()));
     let metadata = OutputColumnMetadata::try_new(
         1,

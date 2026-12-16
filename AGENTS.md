@@ -497,14 +497,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   原边允许且发送留存可开始时在组锁外编码，广播沿各流信用共用一份编码。
   见 [ADR-0319](docs/adr/ADR-0319-share-partitioned-output-batches.md)。
 
-- `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
-  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Task 的预付等待。
-  原申请在步界退出内存作用域，订阅同一节点池的余额下降后再试。算子仍持有自己的输入、续算与授权。
-  driver 每轮绑定一次原 Task。步界先读本次尝试的首因槽，再按需要比较 Query 已计与本线程增量。
-  处于发布中时结束本轮并保持就绪。真实源退出与已有输入、范围、EOF 的排空继续沿原调度协议完成。
-  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放和排空的验证入口。
-  S1 的池容量只约束预付，普通分配按原 Task 归属并检查冻结的查询上限。
-  见 [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md) 与
+- `novarocks/execution/kernel/src/runtime/node_memory.rs` 保留原节点池下降通知。
+  driver 每轮绑定原 Task，步界只消费本次尝试的 Open 或完整 Exceeded。
+  `runtime/query_memory.rs` 中每个算子实例按需开立子域，测量只保留被动观测。
+  输入、续算、源头排空和时间片由原 driver 持有，见
+  [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md) 与
   [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
@@ -583,8 +580,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 ### 4.6 Exchange and Runtime
 
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
-  接收实例保存准确 roster、累计信用与原 Work 预付。每个 Unit 具有独立对齐 backing，
-  消费领取归还线路窗口，最后一个 Arrow 别名退出结算原 Work。无序输入逐项核对领取与实际移交；
+  接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
+  消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。无序输入逐项核对领取与实际移交；
   位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。严格 EOF 等待每个实际交付。
   失败封闭仍沿 Worker 准确路由与 Task 首因。见
   [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
@@ -628,7 +625,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/runtime/runtime_state.rs`
   Runtime state for cache, runtime filters, and execution context.
 
-### 4.7 Memory attribution and funding
+### 4.7 Memory attribution and growth
 
 - `novarocks/resource/memory/src/query_pool/**` owns the Worker pool, QueryId
   registry, Task scopes, residual transfer and per-attempt first failure.
@@ -636,13 +633,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   original Task per turn. Query futures bind it per poll and actual destruction.
   Preparation and execution deliver the original failure at their safety points.
 - `novarocks/resource/memory/src/lane/**` owns stable 64 B records, pointer-free 8 B
-  `RecordRef`/ `FactToken`, allocation count and slot pin lifetime.
+  `RecordRef`, allocation count and slot pin lifetime.
   `attribution/**` owns the size bands, thread bindings and explicit owner helpers.
   Scope closure transfers live bytes to residual. Final free uses the exact tail.
-- `FundingDomain` and `WorkBackingCredit` retain the original prepayment and
-  backing owners. Pool decrease signals wake original waiters outside the
-  allocation hook. Root ACK advances the protocol. Outstanding send aliases
-  continue to retain their prepaid bytes until physical exit.
+- `query_pool/growth.rs` accounts the target difference before growth.
+  Actual allocations consume the operation balance once. Only conditional
+  growth checks pool availability. Exchange credit and Root ACK advance
+  independently of the last storage alias. See [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md).
 - `novarocks-server/library/src/memory_observation.rs` installs
   `AttributingAllocator<Jemalloc>` (System without default features).
   Pool balances, attribution facts, allocator/cgroup/RSS and metadata estimates

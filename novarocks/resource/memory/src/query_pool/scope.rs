@@ -20,7 +20,6 @@ use std::{cell::UnsafeCell, collections::BTreeMap};
 use crate::{
     lane::{
         CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
-        accounting::RecordAccounting,
     },
     sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
 };
@@ -74,6 +73,7 @@ struct QueryRoute {
 #[derive(Debug)]
 pub(crate) struct RecordRoute {
     pool: Arc<MemoryPool>,
+    pub(crate) task_root: RecordRef,
     in_flight: AtomicU64,
     direct: AtomicI64,
     subtree: AtomicI64,
@@ -86,9 +86,10 @@ pub(crate) struct RecordRoute {
 unsafe impl Sync for RecordRoute {}
 
 impl RecordRoute {
-    fn new(pool: Arc<MemoryPool>, query: QueryRoute) -> Self {
+    fn new(pool: Arc<MemoryPool>, task_root: RecordRef, query: QueryRoute) -> Self {
         Self {
             pool,
+            task_root,
             in_flight: AtomicU64::new(0),
             direct: AtomicI64::new(0),
             subtree: AtomicI64::new(0),
@@ -159,6 +160,7 @@ fn query_pool_remote_release_racing_seal_leaves_no_old_writer() {
         let pool = manager.pool_handle().unwrap();
         let route = Arc::new(RecordRoute::new(
             pool.clone(),
+            RecordRef::NONE,
             QueryRoute {
                 query: query.clone(),
                 attempt: Arc::new(AttemptMemoryLimit::new()),
@@ -273,10 +275,13 @@ impl QueryContext {
         let record = store.acquire(
             self.id().low(),
             ResponsibilityClass::Query,
-            RecordRegion::Funding,
+            RecordRegion::Query,
         )?;
         let route = Arc::new(RecordRoute::new(
             self.0.pool.clone(),
+            parent
+                .as_ref()
+                .map_or(record.reference(), |scope| scope.0.route.task_root),
             QueryRoute {
                 query: self.clone(),
                 attempt: attempt.clone(),
@@ -286,9 +291,7 @@ impl QueryContext {
         ));
         // SAFETY: nothing has published this exact record generation yet.
         unsafe {
-            record
-                .record()
-                .install_accounting(Arc::new(RecordAccounting::Live(route.clone())));
+            record.record().install_accounting(route.clone());
         }
         let owner = Arc::new(ScopeOwner { record, route });
         self.0
@@ -341,6 +344,27 @@ impl MemoryScope {
         unsafe { &*self.0.route.query.get() }.as_ref().unwrap()
     }
 
+    pub fn same_scope(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn attempt(&self) -> &AttemptMemoryLimit {
+        &self.query_route().attempt
+    }
+
+    pub(super) fn account_growth(&self, delta: i64) {
+        if delta < 0 {
+            self.0.route.report(delta);
+        } else {
+            // The conditional Query update has already committed these bytes.
+            self.0.route.direct.fetch_add(delta, Ordering::AcqRel);
+            self.0.route.add_subtree(delta);
+            self.query_route().report_ancestors(delta);
+        }
+        #[cfg(not(loom))]
+        crate::attribution::tls::record_growth(self.0.route.task_root, delta);
+    }
+
     pub fn open_peer(&self, consumer: MemoryConsumer) -> Result<MemoryScope, CoverageError> {
         let route = self.query_route();
         route
@@ -378,48 +402,6 @@ impl MemoryScope {
         &self.query_route().query
     }
 
-    pub(crate) fn prepaid_reporter(&self) -> Arc<RecordRoute> {
-        self.0.route.clone()
-    }
-
-    pub fn try_prepaid(&self, bytes: u64) -> Result<PrepaidMemory, PrepaidMemoryError> {
-        self.try_add_credit(bytes)?;
-        Ok(PrepaidMemory {
-            route: self.0.route.clone(),
-            bytes,
-        })
-    }
-
-    fn try_add_credit(&self, bytes: u64) -> Result<(), PrepaidMemoryError> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let route = self.query_route();
-        let limit = route.query.limit_bytes();
-        let refused = |allocated| PrepaidMemoryError::QueryLimit {
-            requested: bytes,
-            limit,
-            allocated,
-        };
-        let current = route.query.accounted_bytes();
-        if bytes > limit || i128::from(current) + i128::from(bytes) > i128::from(limit) {
-            return Err(refused(current));
-        }
-        let delta = i64::try_from(bytes).map_err(|_| PrepaidMemoryError::PoolFull)?;
-        let record = &self.0.route;
-        if !record.pool.try_credit(delta) {
-            return Err(PrepaidMemoryError::PoolFull);
-        }
-        if let Err(allocated) = route.query.0.bytes.try_credit(delta) {
-            record.pool.report(-delta);
-            return Err(refused(allocated));
-        }
-        record.direct.fetch_add(delta, Ordering::AcqRel);
-        record.add_subtree(delta);
-        route.report_ancestors(delta);
-        Ok(())
-    }
-
     pub fn record_ref(&self) -> RecordRef {
         self.0.record.reference()
     }
@@ -427,7 +409,11 @@ impl MemoryScope {
     #[cfg(not(loom))]
     fn enter(&self) -> Result<ActiveMemoryScope<'_>, CoverageError> {
         use crate::attribution::tls;
-        let Some(binding) = tls::install_memory(self.record_ref()) else {
+        let Some(binding) = tls::install_memory(
+            self.record_ref(),
+            self.0.route.task_root,
+            self.query().identity(),
+        ) else {
             return Err(CoverageError::BindingUnavailable);
         };
         Ok(ActiveMemoryScope {
@@ -463,7 +449,7 @@ impl MemoryScope {
             MemoryLimitStatus::Open => {}
             outcome => return outcome,
         }
-        let pending = crate::attribution::tls::memory_delta(self.record_ref());
+        let pending = crate::attribution::tls::memory_delta(self.query());
         if pending > 0
             && i128::from(route.query.accounted_bytes()) + i128::from(pending)
                 > i128::from(route.query.limit_bytes())
@@ -478,7 +464,7 @@ impl MemoryScope {
     pub fn check_limit(&self) -> Result<(), ExceededMemoryLimit> {
         match self.limit_status() {
             MemoryLimitStatus::Exceeded(cause) => Err(cause),
-            MemoryLimitStatus::Open | MemoryLimitStatus::Publishing => Ok(()),
+            MemoryLimitStatus::Open => Ok(()),
         }
     }
 }
@@ -511,100 +497,6 @@ impl ActiveMemoryScope<'_> {
 impl Drop for ActiveMemoryScope<'_> {
     fn drop(&mut self) {
         crate::attribution::tls::restore_memory(&self.binding);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PrepaidMemoryError {
-    QueryLimit {
-        requested: u64,
-        limit: u64,
-        allocated: i64,
-    },
-    PoolFull,
-}
-
-/// One original prepaid charge. Its debit follows the record to residual
-/// when its owner closes. Moving or splitting a charge does not issue credit.
-#[derive(Debug)]
-#[must_use]
-pub struct PrepaidMemory {
-    route: Arc<RecordRoute>,
-    bytes: u64,
-}
-
-impl PrepaidMemory {
-    pub const fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    pub fn split(&mut self, bytes: u64) -> Self {
-        assert!(bytes <= self.bytes);
-        self.bytes -= bytes;
-        Self {
-            route: self.route.clone(),
-            bytes,
-        }
-    }
-
-    pub(crate) fn merge(&mut self, mut other: Self) {
-        assert!(Arc::ptr_eq(&self.route, &other.route));
-        self.bytes = self
-            .bytes
-            .checked_add(other.bytes)
-            .expect("live prepaid credits fit the counter");
-        other.bytes = 0;
-    }
-
-    pub(crate) fn disarm(mut self) {
-        self.bytes = 0;
-    }
-
-    pub fn refund(&mut self, bytes: u64) {
-        assert!(bytes <= self.bytes);
-        self.bytes -= bytes;
-        self.route.report(-(bytes as i64));
-    }
-}
-
-/// Prepaid physical backing whose holder also retains the original memory scope.
-#[derive(Debug)]
-#[must_use]
-pub struct WorkBackingCredit {
-    credit: PrepaidMemory,
-    scope: MemoryScope,
-}
-
-impl WorkBackingCredit {
-    pub fn for_scope(scope: &MemoryScope, bytes: u64) -> Result<Self, PrepaidMemoryError> {
-        Ok(Self {
-            credit: scope.try_prepaid(bytes)?,
-            scope: scope.clone(),
-        })
-    }
-
-    pub const fn bytes(&self) -> u64 {
-        self.credit.bytes()
-    }
-
-    pub fn try_grow(&mut self, bytes: u64) -> Result<(), PrepaidMemoryError> {
-        let additional = self.scope.try_prepaid(bytes)?;
-        self.credit.merge(additional);
-        Ok(())
-    }
-
-    pub fn shrink_to(&mut self, bytes: u64) {
-        assert!(
-            bytes <= self.bytes(),
-            "a backing credit cannot grow during shrink"
-        );
-        self.credit.refund(self.bytes() - bytes);
-    }
-}
-
-impl Drop for PrepaidMemory {
-    fn drop(&mut self) {
-        self.route.report(-(self.bytes as i64));
     }
 }
 

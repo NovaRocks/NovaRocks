@@ -269,9 +269,9 @@ fn compiled_topn_pruning_keeps_exactly_the_rows_a_full_sort_would() {
     .unwrap()
     .with_prune_rows(2);
     let mut operator = factory.create(1, 0);
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("original TopN construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    operator.set_mem_tracker(tracker.clone());
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("original TopN construction");
+    tracker.reject_above(64 * 1024 * 1024);
+
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         Arc::new(RuntimeErrorState::default()),
@@ -352,10 +352,9 @@ fn compiled_sort_factory_refuses_a_node_that_is_not_a_sort() {
 
 #[test]
 fn compiled_sort_retains_original_column_metadata_until_input_or_processor_exit() {
-    use crate::runtime::mem_tracker::MemTracker;
     for finish in [false, true] {
         let program = program(&[A_ASC_NULLS_LAST], Shape::Sort);
-        let tracker = MemTracker::new_root("sort-input-column-owner");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("sort-input-column-owner");
         let chunk = super::family_fixture::paid_input(&program, &tracker);
         let charged = tracker.current();
         assert!(charged > 0);
@@ -368,14 +367,15 @@ fn compiled_sort_retains_original_column_metadata_until_input_or_processor_exit(
         .unwrap();
         let mut operator = factory.create(1, 0);
         // Construction has its own owner; the tracker above observes input metadata.
-        let construction_tracker = MemTracker::new_root("sort-typed-construction-fixture");
+        let construction_tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("sort-typed-construction-fixture");
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             construction_tracker.clone(),
             state.error_state(),
         )
         .unwrap();
-        operator.set_mem_tracker(construction_tracker);
+
         operator.set_construction_factory(construction);
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
@@ -583,9 +583,9 @@ fn partition_batches(
     .unwrap()
     .with_prune_rows(2);
     let mut operator = factory.create(1, 0);
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("partition TopN construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    operator.set_mem_tracker(tracker.clone());
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("partition TopN construction");
+    tracker.reject_above(64 * 1024 * 1024);
+
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         state.error_state(),
@@ -724,7 +724,7 @@ fn compiled_partition_topn_keeps_late_peers_after_several_prunes() {
 
 #[test]
 fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit() {
-    use crate::runtime::{mem_tracker::MemTracker, task::ExecutionFailure};
+    use crate::runtime::task::ExecutionFailure;
     use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_functions::KernelFailure;
     use novarocks_physical_plan::PartitionTopNType::DenseRank;
@@ -735,9 +735,11 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
     ];
     for cancel in [false, true] {
         let program = partition_program(&rows, DenseRank, 2, Some(A_ASC_NULLS_FIRST));
-        let input_tracker = MemTracker::new_root("partition input metadata");
+        let input_tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("partition input metadata");
         let chunk = super::family_fixture::paid_input(&program, &input_tracker);
-        let tracker = MemTracker::new_root("partition refusal construction");
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("partition refusal construction");
         let state = RuntimeState::default();
         let factory = CompiledSortProcessorFactory::try_new(
             program,
@@ -747,7 +749,7 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
         .unwrap()
         .with_prune_rows(2);
         let mut operator = factory.create(1, 0);
-        operator.set_mem_tracker(tracker.clone());
+
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             state.error_state(),
@@ -761,7 +763,7 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
             state.error_state().set_error(original.clone());
             Some(original)
         } else {
-            tracker.install_limit_once(tracker.current()).unwrap();
+            tracker.reject_above(tracker.current());
             None
         };
         // Cancellation can be observed by either protocol entry; neither is
@@ -855,9 +857,8 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
     let schema = ChunkSchema::from_compiled_layout(declaration).unwrap();
 
     for cycles in [1i64, 8, 32] {
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("TopN selected view custody");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("TopN selected view custody");
+        tracker.reject_above(64 * 1024 * 1024);
         let state = RuntimeState::default();
         let factory = CompiledSortProcessorFactory::try_new(
             Arc::clone(&program),
@@ -867,7 +868,7 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
         .unwrap()
         .with_prune_rows(2);
         let mut operator = factory.create(1, 0);
-        operator.set_mem_tracker(tracker.clone());
+
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             state.error_state(),

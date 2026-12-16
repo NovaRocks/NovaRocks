@@ -66,7 +66,7 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
     let recipe = prepare_recipe(&schema, &[slot], factory.as_ref()).unwrap();
     let control = Control::new(usize::MAX);
     let bytes = encode(&recipe, &chunk, factory.as_ref(), &control).unwrap();
-    let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
+    let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe).unwrap();
     assert_eq!(wire.as_slice(), bytes);
     assert_ne!(wire.as_slice().as_ptr(), bytes.as_ptr());
     let cancelled =
@@ -90,7 +90,7 @@ fn aligned_unit_decodes_nonzero_rows_without_columns() {
     let recipe = prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
     let control = Control::new(usize::MAX);
     let bytes = encode(&recipe, &input, factory.as_ref(), &control).unwrap();
-    let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
+    let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe).unwrap();
     let decoded = decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control).unwrap();
     assert_eq!(decoded.chunk.record_batch().num_columns(), 0);
     assert_eq!(decoded.chunk.record_batch().num_rows(), 3);
@@ -140,8 +140,8 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
         bytes,
         exited: Arc::clone(&exited),
     });
-    let first_wire = AlignedExchangeUnit::copy_from(&body[..split], &recipe, None).unwrap();
-    let second_wire = AlignedExchangeUnit::copy_from(&body[split..], &recipe, None).unwrap();
+    let first_wire = AlignedExchangeUnit::copy_from(&body[..split], &recipe).unwrap();
+    let second_wire = AlignedExchangeUnit::copy_from(&body[split..], &recipe).unwrap();
     drop(body);
     assert!(exited.load(Ordering::Acquire));
 
@@ -171,32 +171,20 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
 }
 
 #[test]
-fn wire_prepayment_refuses_atomically_and_cannot_cover_a_different_extent() {
-    use novarocks_memory::{
-        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
-    };
-
-    let manager = LocalMemoryManager::for_worker(65_536, 0, 4_096).unwrap();
-    let query = manager.open_query(ExternalRef::new(19, 7), None).unwrap();
-    let attempt = Arc::new(AttemptMemoryLimit::new());
-    let scope = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
-        .unwrap();
+fn independent_wire_copy_preserves_exact_extent_and_body_alignment() {
+    use novarocks_arrow_batch_codec::{UNIT_IPC_ALIGNMENT, unit_alignment_prefix};
     let chunk = typed_fixture::columns(&[], &[], &[], vec![], 1);
     let factory = test_receiver_creation_factory();
     let recipe = prepare_recipe(&chunk.chunk_schema_ref(), &[], factory.as_ref()).unwrap();
-    assert!(matches!(
-        AlignedWireFunding::request(&scope, &recipe, 4_096),
-        Err(funding::ExchangeFundingUnavailable::PooledRefused(_))
-    ));
-    assert_eq!(query.accounted_bytes(), 0);
-    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
-    assert_eq!(attempt.status(), MemoryLimitStatus::Open);
-
-    let first = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
-    assert!(AlignedExchangeUnit::copy_from(&[0; 127], &recipe, Some(first)).is_err());
-    let second = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
-    let bytes = [1; 128];
-    let accepted = AlignedExchangeUnit::copy_from(&bytes, &recipe, Some(second)).unwrap();
-    assert_eq!(accepted.as_slice(), bytes);
+    let prefix = unit_alignment_prefix(&recipe.value);
+    for len in [127, 128, 600, 700, 4096] {
+        let bytes = vec![1; len];
+        let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe).unwrap();
+        assert_eq!(wire.as_slice(), bytes);
+        assert_ne!(wire.as_slice().as_ptr(), bytes.as_ptr());
+        assert_eq!(
+            (wire.as_slice().as_ptr().addr() - prefix) % UNIT_IPC_ALIGNMENT,
+            0
+        );
+    }
 }

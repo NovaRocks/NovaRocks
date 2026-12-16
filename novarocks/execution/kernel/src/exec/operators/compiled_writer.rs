@@ -405,12 +405,11 @@ pub(crate) fn source_loan_test_projector(
         &[novarocks_local_program::SlotId(100)],
         std::slice::from_ref(&value_type),
     );
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("writer source-loan construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("writer source-loan construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut control =
         RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default())).at_expression_node(node);
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let mut slots = None;
     instances(&mut slots, &program, &[site], &control).unwrap();
     if let Some(observer) = observer {
@@ -458,9 +457,7 @@ impl WriterPageProjection for CompiledWriterProjector {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn project(&mut self, chunk: &Chunk) -> ExecutionResult<Chunk> {
         instances(
             &mut self.instances,

@@ -46,7 +46,7 @@ pub fn prepare_project_metadata_for_test<'a>(
     compiled: CompiledTaskProgram,
     site: CompiledSchemaSite,
     binding: &'a QueryMemoryBinding,
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
     preparation: &'a PreparationControlLoan<'a>,
     control: &'a dyn PureCompileControl,
     journal: &'a mut ProjectMetadataJournal,

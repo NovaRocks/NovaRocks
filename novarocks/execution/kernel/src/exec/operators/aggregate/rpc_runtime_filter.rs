@@ -1451,11 +1451,11 @@ mod tests {
         }
     }
     fn owned_host() -> (
-        Arc<crate::runtime::mem_tracker::MemTracker>,
+        Arc<crate::runtime::layout_probe::LayoutProbe>,
         execution::OrderedTopNAllocationHost,
     ) {
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("compiled-topn-session");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled-topn-session");
+        tracker.reject_above(1024 * 1024);
         let host = execution::OrderedTopNAllocationHost::new(tracker.clone());
         (tracker, host)
     }
@@ -1698,10 +1698,10 @@ mod tests {
     fn aggregate_topn_runtime_filter_owned_small_capacity_refuses_before_open() {
         use novarocks_functions::KernelFailure;
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("compiled-topn-small-capacity");
+            crate::runtime::layout_probe::LayoutProbe::new("compiled-topn-small-capacity");
         // The tracker admits positive limits only; one byte cannot hold the
         // first real binding slot requested by this nonempty factory.
-        tracker.install_limit_once(1).unwrap();
+        tracker.reject_above(1);
         let host = execution::OrderedTopNAllocationHost::new(tracker.clone());
         let control = OwnedControl::pass();
         let state = Arc::new(RecordingState::with_open_actions([]));

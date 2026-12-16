@@ -22,7 +22,7 @@ use crate::exec::operators::content_apply::{
     ContentApplyFactory, ContentApplyPhase, ContentApplyStages,
 };
 use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
-use crate::exec::pipeline::operator::ConstructionFailure;
+
 use crate::exec::shared_stage::{arithmetic, stage_completion::StageParticipants};
 use novarocks_local_program::StaticSummaryAuthor;
 use novarocks_result_types::SummaryKind;
@@ -57,17 +57,14 @@ pub(super) fn assemble(
         probes: positions(target.pipeline.dop)?,
         tails: positions(ctx.pipeline_dop)?,
     };
-    let tracker = ctx
-        .task_tracker
-        .clone()
-        .ok_or(ConstructionFailure::MissingOwner)?;
+
     let summary = ctx
         .summary_authors
         .claim(
             SummaryKind::DeleteVerification,
             StaticSummaryAuthor::Node(id),
         )?
-        .declare_units(participants.tails, tracker.clone())?;
+        .declare_units(participants.tails)?;
     let producers = participants
         .probes
         .checked_add(participants.tails)
@@ -115,7 +112,6 @@ pub(super) fn assemble(
             participants,
             handoff.clone(),
             summary,
-            tracker,
             ctx.work_pages.output_rows(),
             error.clone(),
         )

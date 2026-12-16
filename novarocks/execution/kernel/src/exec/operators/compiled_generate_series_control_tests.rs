@@ -98,7 +98,7 @@ fn instance(values: [i64; 3], control: Arc<Control>) -> (CompiledGenerateSeriesP
     .unwrap();
     let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("series control fixture"),
+        crate::runtime::layout_probe::LayoutProbe::new("series control fixture"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();

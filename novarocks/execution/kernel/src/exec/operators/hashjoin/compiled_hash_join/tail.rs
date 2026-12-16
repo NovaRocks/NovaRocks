@@ -73,7 +73,7 @@ impl OperatorFactory for CompiledJoinTailSourceFactory {
             control: RuntimeKernelControl::new(self.error.clone())
                 .at_expression_node(self.declaration.node()),
             construction: None,
-            tracker: None,
+
             frame: None,
             prepared: None,
             obligation: None,
@@ -94,7 +94,7 @@ struct JoinTail {
     error: Arc<RuntimeErrorState>,
     control: RuntimeKernelControl,
     construction: Option<Arc<dyn InputConstructionFactory>>,
-    tracker: Option<Arc<MemTracker>>,
+
     frame: Option<Arc<JoinBuildFrame>>,
     prepared: Option<TailPreparation>,
     obligation: Option<TailObligation<FinalizedBuild>>,
@@ -169,10 +169,7 @@ impl OperatorLifecycle for JoinTail {
         self.control.bind_construction_factory(factory.clone());
         self.construction = Some(factory);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(tracker.clone());
-        self.tracker = Some(tracker);
-    }
+
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())
@@ -241,11 +238,7 @@ impl OperatorLifecycle for JoinTail {
             .map_err(JoinGatherError::into_execution)?;
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(
-                    self.tracker
-                        .clone()
-                        .ok_or(ConstructionFailure::MissingOwner)?,
-                ),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
@@ -273,11 +266,7 @@ impl OperatorLifecycle for JoinTail {
         let owner = self.control.construction_owner(&prep.schemas.output)?;
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(
-                self.tracker
-                    .clone()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
-            ),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
@@ -393,11 +382,7 @@ impl SourceKernel for JoinTail {
             let owner = self.control.construction_owner(&prep.schemas.output)?;
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(
-                    self.tracker
-                        .clone()
-                        .ok_or(ConstructionFailure::MissingOwner)?,
-                ),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()

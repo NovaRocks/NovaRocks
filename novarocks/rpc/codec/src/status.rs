@@ -712,6 +712,9 @@ pub fn decode_final_task_info(
         if let Some(millis) = entry.wall_time_millis {
             stats = stats.with_wall_time(Duration::from_millis(millis));
         }
+        if let Some(peak) = entry.peak_memory_bytes {
+            stats = stats.with_peak_memory_bytes(peak);
+        }
         if entry.counters.len() > OPERATOR_COUNTER_BUDGET {
             return Err(out_of_range(
                 entry_path.field("counters"),
@@ -762,6 +765,7 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
                     })
                     .collect(),
                 counters_truncated: entry.counters_truncated(),
+                peak_memory_bytes: entry.peak_memory_bytes(),
             })
             .collect(),
         operator_statistics_truncated: value.operator_statistics_truncated(),

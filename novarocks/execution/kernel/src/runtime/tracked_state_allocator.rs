@@ -15,74 +15,58 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One runtime-owned adapter for real state blocks and opaque state backing.
-//! Each operator installs its own tracker capability; sharing code does not
-//! share an instance, quota, control policy or allocator journal.
-use crate::runtime::mem_tracker::{MemTracker, MemoryAccountingFailure};
-use crate::runtime::query_memory::QueryMemoryBinding;
+//! Exact aggregate layouts and optional dictionary retention use independent
+//! growth operations on the same instance scope.
+#[cfg(any(test, novarocks_dev_controls))]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::query_memory::OperatorMemory;
 use crate::runtime::task::ExecutionFailure;
+use crate::runtime::task::execution_failure::MemoryAccountingFailure;
 use allocator_api2::alloc::Allocator;
 use novarocks_expression::ScalarRetentionAllocator;
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};
 use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
-use novarocks_memory::{CapacityError, MemoryScope, PooledFundingDomain, PooledFundingError};
-use std::{
-    alloc::Layout,
-    ptr::NonNull,
-    sync::{Arc, Mutex},
-};
+use novarocks_memory::{CapacityError, MemoryScope};
+use std::{alloc::Layout, ptr::NonNull, sync::Arc};
 
-/// State backing charged to the operator's memory tracker. A block is charged
-/// before it is allocated and released after it is returned, so the tracker
-/// never undercounts live backing.
 pub(crate) struct TrackedStateAllocator<C = ()> {
-    tracker: Option<Arc<MemTracker>>,
-    funded: Option<PooledStateAllocator>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    probe: Option<Arc<LayoutProbe>>,
+    blocks: Option<InstanceBlocks>,
     _creation: C,
 }
 
 impl TrackedStateAllocator {
-    pub(crate) fn new(tracker: Arc<MemTracker>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(probe: Arc<LayoutProbe>) -> Self {
         Self {
-            tracker: Some(tracker),
-            funded: None,
+            probe: Some(probe),
+            blocks: None,
             _creation: (),
         }
     }
 
-    pub(crate) fn for_aggregate(
-        tracker: Arc<MemTracker>,
-        binding: Option<&QueryMemoryBinding>,
-    ) -> Result<Self, KernelFailure> {
-        let mut host = Self::new(tracker);
-        if let Some(scope) = binding.and_then(QueryMemoryBinding::memory_scope) {
-            let state = PooledStateAllocator::new(scope, 0)
-                .map_err(|cause| ExecutionFailure::pooled_kernel_refusal(scope, cause))?;
-            host.funded = Some(state);
-        }
-        Ok(host)
+    pub(crate) fn for_aggregate(memory: &OperatorMemory) -> Result<Self, KernelFailure> {
+        let scope = memory.scope().map_err(coverage_failure)?;
+        Ok(Self {
+            #[cfg(any(test, novarocks_dev_controls))]
+            probe: None,
+            blocks: Some(InstanceBlocks {
+                scope: scope.clone(),
+                #[cfg(test)]
+                refuse_next_layout: Default::default(),
+            }),
+            _creation: (),
+        })
     }
 
     #[cfg(test)]
-    pub(crate) fn refuse_next_funded_layout(&self) {
-        self.funded
+    pub(crate) fn refuse_next_layout(&self) {
+        self.blocks
             .as_ref()
-            .expect("the test installs a pool-backed state allocator")
+            .unwrap()
             .refuse_next_layout
             .store(true, std::sync::atomic::Ordering::Release);
-    }
-    /// Read only the original host's immutable tracker ancestry. The caller
-    /// must establish the actual instance-host loan before consuming facts.
-    pub(crate) fn limit_failure_request_facts(
-        &self,
-    ) -> Result<
-        crate::runtime::mem_tracker::TrackerLimitFailureRequestFacts,
-        novarocks_scalar_types::ControlResourceError,
-    > {
-        self.tracker
-            .as_ref()
-            .expect("legacy limit facts require their original tracker")
-            .limit_failure_request_facts()
     }
 }
 
@@ -92,134 +76,116 @@ pub(crate) fn json_path_allocation_host() -> Arc<dyn AggregateStateAllocator> {
     static HOST: std::sync::LazyLock<Arc<dyn AggregateStateAllocator>> =
         std::sync::LazyLock::new(|| {
             Arc::new(TrackedStateAllocator {
-                tracker: None,
-                funded: None,
+                #[cfg(any(test, novarocks_dev_controls))]
+                probe: None,
+                blocks: None,
                 _creation: (),
             })
         });
     Arc::clone(&HOST)
 }
 
-/// Actual expression and aggregate backing share the same tracker adapter.
-pub(crate) fn expression_allocation_host(tracker: Arc<MemTracker>) -> Arc<TrackedStateAllocator> {
-    Arc::new(TrackedStateAllocator::new(tracker))
+/// Ordinary state is attributed by the active Task at actual allocation.
+pub(crate) fn ordinary_host() -> Arc<TrackedStateAllocator> {
+    Arc::new(TrackedStateAllocator {
+        #[cfg(any(test, novarocks_dev_controls))]
+        probe: None,
+        blocks: None,
+        _creation: (),
+    })
 }
-
+#[cfg(test)]
+pub(crate) fn expression_allocation_host(probe: Arc<LayoutProbe>) -> Arc<TrackedStateAllocator> {
+    Arc::new(TrackedStateAllocator::new(probe))
+}
 /// The caller admits this exact Arc<TrackedStateAllocator<C>> before entry.
 /// Its private inline keeper survives all real host aliases, including those
 /// held by source custody. The host Arc is not exposed through a Weak port.
 pub(crate) fn expression_allocation_host_with_creation<C: Send + Sync + 'static>(
-    tracker: Option<Arc<MemTracker>>,
+    #[cfg(any(test, novarocks_dev_controls))] probe: Option<Arc<LayoutProbe>>,
     creation: C,
 ) -> Arc<TrackedStateAllocator<C>> {
     Arc::new(TrackedStateAllocator {
-        tracker,
-        funded: None,
+        #[cfg(any(test, novarocks_dev_controls))]
+        probe,
+        blocks: None,
         _creation: creation,
     })
 }
 
-struct PooledStateAllocator {
-    domain: PooledFundingDomain,
-    turn: Mutex<()>,
+fn coverage_failure(cause: novarocks_memory::lane::CoverageError) -> KernelFailure {
+    KernelFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+}
+
+struct InstanceBlocks {
+    scope: MemoryScope,
     #[cfg(test)]
     refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
-struct TrimPooled<'a>(&'a PooledFundingDomain);
-
-impl Drop for TrimPooled<'_> {
-    fn drop(&mut self) {
-        self.0.trim_idle();
+impl InstanceBlocks {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+        let mut growth = self.scope.growth();
+        growth
+            .set_bytes(layout_bytes(layout).map_err(layout_refusal)?)
+            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(&self.scope, cause))?;
+        allocate_block(
+            &self.scope,
+            &mut growth,
+            layout,
+            #[cfg(test)]
+            &self.refuse_next_layout,
+        )
     }
 }
 
-impl PooledStateAllocator {
-    fn new(scope: &MemoryScope, initial: u64) -> Result<Self, PooledFundingError> {
-        Ok(Self {
-            domain: PooledFundingDomain::open(scope, "TrackedState", initial)?,
-            turn: Mutex::new(()),
-            #[cfg(test)]
-            refuse_next_layout: std::sync::atomic::AtomicBool::new(false),
-        })
-    }
-
-    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
-        let bytes = funded_layout_bytes(layout).map_err(funded_refusal)?;
-        self.try_allocate(layout, bytes)
-            .map_err(|cause| {
-                ExecutionFailure::pooled_kernel_refusal(self.domain.memory_scope(), cause)
-            })?
-            .map(NonNull::cast)
-            .map_err(|source| underlying_refusal(layout, source))
-    }
-
-    fn try_allocate(
-        &self,
-        layout: Layout,
-        bytes: u64,
-    ) -> Result<Result<NonNull<[u8]>, allocator_api2::alloc::AllocError>, PooledFundingError> {
-        let _turn = self
-            .turn
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let _trim = TrimPooled(&self.domain);
-        let funding = self.domain.prepay(bytes)?;
-        let origin = self.domain.explicit_owner();
-        let result = funding.run(|| {
+/// The balance lives through this call only. On success, the explicit owner
+/// supplies the small-block facts and the global allocator tags larger blocks.
+fn allocate_block(
+    scope: &MemoryScope,
+    growth: &mut novarocks_memory::Growth,
+    layout: Layout,
+    #[cfg(test)] refuse_next_layout: &std::sync::atomic::AtomicBool,
+) -> Result<NonNull<u8>, KernelFailure> {
+    let origin = scope.explicit_owner();
+    growth
+        .run(|| {
             origin.allocate_with(layout, || {
                 #[cfg(test)]
-                if self
-                    .refuse_next_layout
-                    .swap(false, std::sync::atomic::Ordering::AcqRel)
-                {
+                if refuse_next_layout.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     return Err(allocator_api2::alloc::AllocError);
                 }
                 allocator_api2::alloc::Global.allocate(layout)
             })
-        })?;
-        if let Err(cause) = funding.check_funded() {
-            if let Ok(block) = result {
-                // SAFETY: the newly created allocation still belongs to this turn.
-                unsafe {
-                    origin.deallocate_with(layout, || {
-                        allocator_api2::alloc::Global.deallocate(block.cast(), layout)
-                    });
-                }
-            }
-            return Err(cause);
-        }
-        Ok(result)
-    }
+        })
+        .map_err(coverage_failure)?
+        .map(NonNull::cast)
+        .map_err(|source| underlying_refusal(layout, source))
+}
 
-    unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
-        let _turn = self
-            .turn
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let origin = self.domain.explicit_owner();
-        // SAFETY: the caller returns this exact host's original block.
-        unsafe {
-            origin.deallocate_with(layout, || {
-                allocator_api2::alloc::Global.deallocate(block, layout)
-            });
-        }
-        self.domain.trim_idle();
+unsafe fn release_block(scope: &MemoryScope, block: NonNull<u8>, layout: Layout) {
+    // SAFETY: callers return one owned block with its original layout.
+    unsafe {
+        scope.explicit_owner().deallocate_with(layout, || {
+            allocator_api2::alloc::Global.deallocate(block, layout)
+        });
     }
 }
 
-/// Optional source custody opens its domain only at its first actual
-/// backing request. Declines leave no metadata-only grant behind.
+/// Obtaining the capability does not allocate a source record. A retained
+/// Arrow alias keeps this allocator and its original instance alive.
 pub(crate) struct RetainedScalarAllocator {
-    owner: MemoryScope,
-    funded: Mutex<Option<PooledStateAllocator>>,
+    owner: Arc<OperatorMemory>,
+    #[cfg(test)]
+    refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
 impl RetainedScalarAllocator {
-    pub(crate) fn new(owner: MemoryScope) -> Self {
+    pub(crate) fn new(owner: Arc<OperatorMemory>) -> Self {
         Self {
             owner,
-            funded: Mutex::new(None),
+            #[cfg(test)]
+            refuse_next_layout: Default::default(),
         }
     }
 }
@@ -233,72 +199,91 @@ unsafe impl ScalarRetentionAllocator for RetainedScalarAllocator {
                 "scalar retention backing has no size",
             )));
         }
-        let bytes = funded_layout_bytes(layout).map_err(funded_refusal)?;
-        let mut state = self
-            .funded
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut opened = None;
-        let funded = if let Some(funded) = state.as_ref() {
-            funded
-        } else {
-            match PooledStateAllocator::new(&self.owner, bytes) {
-                Ok(funded) => opened.insert(funded),
-                Err(PooledFundingError::Credit(_)) => return Ok(None),
-                Err(cause) => {
-                    return Err(ExecutionFailure::pooled_kernel_refusal(&self.owner, cause));
-                }
-            }
-        };
-        let pointer = match funded.try_allocate(layout, bytes) {
-            Ok(result) => result
-                .map(NonNull::cast)
-                .map_err(|cause| underlying_refusal(layout, cause))?,
-            Err(PooledFundingError::Credit(_)) => return Ok(None),
-            Err(cause) => return Err(ExecutionFailure::pooled_kernel_refusal(&self.owner, cause)),
-        };
-        if opened.is_some() {
-            *state = opened;
+        let bytes = layout_bytes(layout).map_err(layout_refusal)?;
+        let scope = self.owner.scope().map_err(coverage_failure)?;
+        #[cfg(test)]
+        on_retention_request(scope, layout);
+        let mut growth = scope.growth();
+        if !growth
+            .try_set_bytes(bytes)
+            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(scope, cause))?
+        {
+            return Ok(None);
         }
-        Ok(Some(pointer))
+        allocate_block(
+            scope,
+            &mut growth,
+            layout,
+            #[cfg(test)]
+            &self.refuse_next_layout,
+        )
+        .map(Some)
     }
 
     unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
-        let state = self
-            .funded
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let funded = state.as_ref().expect("retained backing pins its allocator");
+        let scope = self
+            .owner
+            .scope()
+            .expect("retained backing pins its allocator");
         // SAFETY: the caller returns the same live original allocation once.
-        unsafe { funded.release(block, layout) };
+        unsafe { release_block(scope, block, layout) };
     }
 }
 
-/// One original host owns one funding lane across its real container blocks.
-/// The writer holds prospective rights across allocator entry. Exact facts
-/// from the explicit source replace that prospective funding on success.
-#[derive(Debug)]
-struct FundedRefusal(CapacityError);
+#[cfg(test)]
+type RetentionObserver = Box<dyn FnMut(&MemoryScope, Layout)>;
+#[cfg(test)]
+thread_local! {
+    static RETENTION_OBSERVER: std::cell::RefCell<Option<RetentionObserver>> = const { std::cell::RefCell::new(None) };
+}
 
-impl std::fmt::Display for FundedRefusal {
+#[cfg(test)]
+fn on_retention_request(scope: &MemoryScope, layout: Layout) {
+    RETENTION_OBSERVER.with_borrow_mut(|observer| {
+        if let Some(observer) = observer {
+            observer(scope, layout);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn observe_retention_requests<T>(
+    observer: RetentionObserver,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RETENTION_OBSERVER.take();
+        }
+    }
+    assert!(RETENTION_OBSERVER.replace(Some(observer)).is_none());
+    let _reset = Reset;
+    run()
+}
+
+#[derive(Debug)]
+struct LayoutRefusal(CapacityError);
+
+impl std::fmt::Display for LayoutRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
-impl std::error::Error for FundedRefusal {
+impl std::error::Error for LayoutRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.0)
     }
 }
-impl novarocks_failure_types::FailureProjection for FundedRefusal {
+impl novarocks_failure_types::FailureProjection for LayoutRefusal {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         novarocks_memory_failure::CapacityFailureProjection::new(&self.0).failure_fact()
     }
 }
-impl novarocks_failure_types::OuterFailureProjection for FundedRefusal {}
+impl novarocks_failure_types::OuterFailureProjection for LayoutRefusal {}
 
-fn funded_refusal(cause: CapacityError) -> KernelFailure {
-    KernelFailure::from_domain(FundedRefusal(cause))
+fn layout_refusal(cause: CapacityError) -> KernelFailure {
+    KernelFailure::from_domain(LayoutRefusal(cause))
 }
 
 fn underlying_refusal(layout: Layout, cause: allocator_api2::alloc::AllocError) -> KernelFailure {
@@ -309,7 +294,7 @@ fn underlying_refusal(layout: Layout, cause: allocator_api2::alloc::AllocError) 
     ))
 }
 
-fn funded_layout_bytes(layout: Layout) -> Result<u64, CapacityError> {
+fn layout_bytes(layout: Layout) -> Result<u64, CapacityError> {
     let footer = if layout.size() >= ATTRIBUTION_THRESHOLD_BYTES {
         ATTRIBUTION_TOKEN_BYTES
     } else {
@@ -320,7 +305,7 @@ fn funded_layout_bytes(layout: Layout) -> Result<u64, CapacityError> {
         .checked_add(footer)
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or(CapacityError::Invalid {
-            detail: "state backing request exceeds funding width",
+            detail: "state backing request exceeds accounting width",
         })
 }
 
@@ -331,12 +316,12 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         if bytes == 0 {
             return Ok(());
         }
-        let Some(tracker) = &self.tracker else {
-            return Ok(());
-        };
-        let bytes = checked_counter_bytes(bytes)?;
-        if let Err(source) = tracker.consume_and_check_limit_nominal(bytes) {
-            tracker.release(bytes);
+        let _bytes = checked_counter_bytes(bytes)?;
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe
+            && let Err(source) = probe.request_facts(_bytes)
+        {
+            probe.release(_bytes);
             use novarocks_failure_types::FailureProjection;
             return Err(KernelFailure::Capacity(
                 novarocks_functions::KernelCapacityRefusal::new(
@@ -353,9 +338,10 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         if bytes == 0 {
             return;
         }
-        if let Some(tracker) = &self.tracker {
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe {
             // Successful reservation was represented exactly as i64.
-            tracker.release(i64::try_from(bytes).expect("successful opaque reservation size"));
+            probe.release(i64::try_from(bytes).expect("successful opaque reservation size"));
         }
     }
 }
@@ -372,14 +358,15 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
                 "aggregate state block has no size",
             )));
         }
-        if let Some(funded) = &self.funded {
-            return funded.allocate(layout);
+        if let Some(blocks) = &self.blocks {
+            return blocks.allocate(layout);
         }
-        let bytes = checked_counter_bytes(layout.size())?;
-        if let Some(tracker) = &self.tracker
-            && let Err(source) = tracker.consume_and_check_limit_nominal(bytes)
+        let _bytes = checked_counter_bytes(layout.size())?;
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe
+            && let Err(source) = probe.request_facts(_bytes)
         {
-            tracker.release(bytes);
+            probe.release(_bytes);
             use novarocks_failure_types::FailureProjection;
             return Err(KernelFailure::Capacity(
                 novarocks_functions::KernelCapacityRefusal::new(
@@ -393,8 +380,9 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
         match allocator_api2::alloc::Global.allocate(layout) {
             Ok(block) => Ok(block.cast()),
             Err(source) => {
-                if let Some(tracker) = &self.tracker {
-                    tracker.release(bytes);
+                #[cfg(any(test, novarocks_dev_controls))]
+                if let Some(probe) = &self.probe {
+                    probe.release(_bytes);
                 }
                 Err(underlying_refusal(layout, source))
             }
@@ -402,16 +390,17 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
     }
 
     unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
-        if let Some(funded) = &self.funded {
+        if let Some(blocks) = &self.blocks {
             // SAFETY: the column returns the original block to this host.
-            unsafe { funded.release(block, layout) };
+            unsafe { release_block(&blocks.scope, block, layout) };
             return;
         }
         // SAFETY: the column returns a block this allocator produced with
         // exactly this layout, after destroying every state inside it.
         unsafe { allocator_api2::alloc::Global.deallocate(block, layout) };
-        if let Some(tracker) = &self.tracker {
-            tracker.release(
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe {
+            probe.release(
                 i64::try_from(layout.size()).expect("successful state backing reservation size"),
             );
         }
@@ -427,7 +416,7 @@ impl std::fmt::Display for CounterWidthFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "state backing request {} exceeds the tracker counter range: {}",
+            "state backing request {} exceeds the signed counter range: {}",
             self.requested, self.source
         )
     }
@@ -452,106 +441,4 @@ fn checked_counter_bytes(requested: usize) -> Result<i64, KernelFailure> {
         .map_err(|source| KernelFailure::from_domain(CounterWidthFailure { requested, source }))
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-    use novarocks_functions::opaque_memory::OpaqueAllocationHost;
-
-    #[test]
-    fn pooled_state_refusal_keeps_the_query_consumers_through_kernel() {
-        use novarocks_execution_types::local_memory::{
-            LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
-            LocalMemoryLimitFacts,
-        };
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-        };
-
-        let manager = LocalMemoryManager::for_worker(8192, 0, 1024).unwrap();
-        let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
-        let attempt = Arc::new(AttemptMemoryLimit::new());
-        let task = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(3))
-            .unwrap();
-        let existing = task.try_prepaid(768).unwrap();
-        let state = PooledStateAllocator::new(&task, 0).unwrap();
-        let layout = Layout::from_size_align(512, 8).unwrap();
-        let failure = ExecutionFailure::from(state.allocate(layout).unwrap_err());
-        let detail = failure.safe_detail();
-        let facts =
-            LocalMemoryLimitFacts::from_failure(failure.failure_fact(), detail.as_str()).unwrap();
-        assert_eq!(facts.limit_bytes, 1024);
-        assert_eq!(facts.allocated_bytes, 768);
-        assert_eq!(facts.delta_bytes, funded_layout_bytes(layout).unwrap());
-        assert_eq!(
-            LocalMemoryConsumers::decode(detail.as_str()).unwrap(),
-            [LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Stage(
-                    novarocks_execution_types::StageId::new(3).unwrap()
-                ),
-                bytes: 768
-            }],
-        );
-        assert_eq!(task.peak_bytes(), 768);
-        drop(existing);
-        assert_eq!(query.accounted_bytes(), 0);
-    }
-
-    #[test]
-    fn scalar_memory_retention_propagates_a_real_allocator_refusal_after_grant() {
-        use novarocks_functions::allocation_failure::{AllocationRefusal, AllocatorRequestRefusal};
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-        };
-        use std::error::Error;
-
-        let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 18).unwrap();
-        let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
-        let attempt = Arc::new(AttemptMemoryLimit::new());
-        let scope = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
-            .unwrap();
-        let allocator = RetainedScalarAllocator::new(scope);
-        let layout = Layout::from_size_align(32, 8).unwrap();
-        let existing = allocator.try_allocate(layout).unwrap().unwrap();
-        let before = query.accounted_bytes();
-        allocator
-            .funded
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .refuse_next_layout
-            .store(true, std::sync::atomic::Ordering::Release);
-        let refusal = allocator.try_allocate(layout).unwrap_err();
-        let mut cause: &dyn Error = &refusal;
-        while !cause.is::<AllocationRefusal<AllocatorRequestRefusal>>() {
-            cause = cause.source().expect("original allocator refusal");
-        }
-        assert_eq!(query.accounted_bytes(), before);
-        assert_eq!(attempt.status(), novarocks_memory::MemoryLimitStatus::Open);
-        // SAFETY: this pointer is the original live block and still has its
-        // exact layout. No aliases escaped the test.
-        unsafe { allocator.release(existing, layout) };
-    }
-
-    #[test]
-    fn opaque_request_width_refuses_before_any_charge_and_preserves_conversion_source() {
-        let tracker = MemTracker::new_root("runtime state request width");
-        let host = TrackedStateAllocator::new(tracker.clone());
-        let error = host.reserve_opaque(usize::MAX).unwrap_err();
-        let fact = error.failure_fact();
-        assert_eq!(fact.class(), FailureClass::Resource);
-        assert_eq!(fact.reason().domain(), domain::MEMORY.get());
-        assert_eq!(fact.reason().code(), 9);
-        assert_eq!(fact.resource().unwrap().requested, Some(usize::MAX as u64));
-        assert!(fact.representation().is_none());
-        let mut source: &dyn std::error::Error = &error;
-        while !source.is::<std::num::TryFromIntError>() {
-            source = source.source().expect("actual signed-counter conversion");
-        }
-        assert_eq!(tracker.current(), 0);
-        assert_eq!(tracker.allocated(), 0);
-        assert_eq!(tracker.deallocated(), 0);
-    }
-}
+mod tests;

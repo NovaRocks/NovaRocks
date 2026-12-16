@@ -19,6 +19,8 @@
 //! carrier. This is not an independent semantic projection of a raw child.
 
 #[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -49,7 +51,6 @@ mod tests {
     use crate::exec::pipeline::operator::input_construction::{
         ConstructionFailure, InputConstructionFactory, try_runtime_input_construction_factory,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::{ExecutionFailure, PipelineOperation};
     use arrow::array::{ArrayData, DictionaryArray, Int32Array, ListArray};
@@ -127,7 +128,7 @@ mod tests {
         typed_source(array.slice(0, 2), item_nullable)
     }
 
-    fn factory(tracker: &Arc<MemTracker>) -> Arc<dyn InputConstructionFactory> {
+    fn factory(tracker: &Arc<LayoutProbe>) -> Arc<dyn InputConstructionFactory> {
         try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -140,7 +141,7 @@ mod tests {
     fn required_hydrated_strings_publish_once_share_clone_slice_and_retain_real_creator() {
         for large in [false, true] {
             let source = encoded_source(large, false);
-            let tracker = MemTracker::new_root("inactive required strings");
+            let tracker = LayoutProbe::new("inactive required strings");
             let factory = factory(&tracker);
             let scope = factory.begin_input_construction(&source).unwrap();
             let mut publications = 0;
@@ -251,7 +252,7 @@ mod tests {
     #[test]
     fn nullable_decoded_leaf_publishes_actual_validity_owner_and_keeps_null_mask() {
         let source = encoded_source(false, true);
-        let tracker = MemTracker::new_root("nullable hydrated strings");
+        let tracker = LayoutProbe::new("nullable hydrated strings");
         let factory = factory(&tracker);
         let scope = factory.begin_input_construction(&source).unwrap();
         let output = hydrate_dictionary_columns_owned_observed(
@@ -298,7 +299,7 @@ mod tests {
     #[test]
     fn required_wrapper_refusal_preserves_exact_original_cause_and_source() {
         let source = encoded_source(false, false);
-        let tracker = MemTracker::new_root("required wrapper refusal");
+        let tracker = LayoutProbe::new("required wrapper refusal");
         let factory = factory(&tracker);
         let initial = tracker.current();
         let scope = factory.begin_input_construction(&source).unwrap();
@@ -375,7 +376,7 @@ mod tests {
         // source bytes. Neither our input author nor hydration invents them.
         assert_eq!(dictionary_values.value(1), "shadow");
 
-        let tracker = MemTracker::new_root("hydration ancestor-mask contract");
+        let tracker = LayoutProbe::new("hydration ancestor-mask contract");
         let factory = factory(&tracker);
         let scope = factory.begin_input_construction(&source).unwrap();
         let hydrated = hydrate_dictionary_columns_owned_observed(

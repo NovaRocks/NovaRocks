@@ -17,12 +17,14 @@
 
 use super::super::statistics::BuildRangeStats;
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
 fn prepare<'a>(
     spec: &KeySpec,
     keys: &'a KeyInput,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> PreparedKeyBatch<'a> {
     PreparedKeyBatch::new(
         spec,

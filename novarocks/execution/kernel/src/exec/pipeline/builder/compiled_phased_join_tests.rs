@@ -35,7 +35,9 @@ use crate::exec::{
         step::{InputResult, NextStep},
     },
 };
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::runtime_state::RuntimeState;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -85,10 +87,9 @@ pub(in super::super) fn input(
 pub(in super::super) fn bind(
     operator: &mut dyn Operator,
     runtime: &RuntimeState,
-    tracker: &Arc<MemTracker>,
+    _tracker: &Arc<LayoutProbe>,
     construction: &Arc<dyn InputConstructionFactory>,
 ) {
-    operator.set_mem_tracker(tracker.clone());
     operator.set_construction_factory(construction.clone());
     operator.prepare().unwrap();
     operator.bind_runtime_state(runtime).unwrap();
@@ -171,7 +172,7 @@ fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
         );
         let runtime = RuntimeState::default().with_test_query_memory();
         let error = runtime.error_state();
-        let tracker = MemTracker::new_root("B3 actual phased probe fixture");
+        let tracker = LayoutProbe::new("B3 actual phased probe fixture");
         let construction = super::super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             error.clone(),
@@ -294,7 +295,7 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
         );
         let runtime = Arc::new(RuntimeState::default().with_test_query_memory());
         let error = runtime.error_state();
-        let tracker = MemTracker::new_root("time slice hot hash probe");
+        let tracker = LayoutProbe::new("time slice hot hash probe");
         let construction = super::super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             error.clone(),
@@ -322,7 +323,7 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
         let exchange =
             LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 128);
         exchange
-            .accept(None, input(&program, &construction, true, &probe_rows))
+            .accept(input(&program, &construction, true, &probe_rows))
             .unwrap();
         assert!(exchange.finish_producer());
         let source = LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0);
@@ -333,11 +334,10 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
             .into_iter()
             .enumerate()
             .map(|(ordinal, mut operator)| {
-                operator.set_mem_tracker(tracker.clone());
                 operator.set_construction_factory(construction.clone());
                 operator.prepare().unwrap();
                 operator.bind_runtime_state(&runtime).unwrap();
-                OperatorInstance::new(ordinal, operator, None, error.clone())
+                OperatorInstance::new(ordinal, operator, error.clone())
             })
             .collect();
         let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
@@ -393,7 +393,7 @@ fn empty_build_probe(
     );
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("B3 zero physical build control");
+    let tracker = LayoutProbe::new("B3 zero physical build control");
     let construction = super::super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         error.clone(),
@@ -435,7 +435,7 @@ pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator
     );
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("left mark cancelled probe");
+    let tracker = LayoutProbe::new("left mark cancelled probe");
     let construction = super::super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         error.clone(),
@@ -612,8 +612,11 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
         };
         let runtime = fixture.state(instance);
         let error = runtime.error_state();
-        let tracker = runtime.mem_tracker().unwrap();
-        let construction = fixture.creation(instance);
+        let tracker = LayoutProbe::new("phased join");
+        let construction = super::super::aggregate_fixture::runtime_construction_factory(
+            tracker.clone(),
+            runtime.error_state(),
+        );
         let drain_exchange = |source_fragment: FragmentId, sender| {
             let input = program
                 .exchange_inputs()
@@ -782,7 +785,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         ));
         let runtime = RuntimeState::default().with_test_query_memory();
         let error = runtime.error_state();
-        let tracker = MemTracker::new_root("B3 actual Q T handoff fixture");
+        let tracker = LayoutProbe::new("B3 actual Q T handoff fixture");
         let construction = super::super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             error.clone(),
@@ -886,9 +889,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let full_page_bytes =
             WorkPages::ENGINE.rows() * size_of::<crate::exec::operators::hashjoin::JoinPairRow>();
         let headroom = i64::try_from(full_page_bytes / 4).unwrap();
-        tracker
-            .install_limit_once(tracker.current() + headroom)
-            .unwrap();
+        tracker.reject_above(tracker.current() + headroom);
         let mut done = [false; 2];
         let mut last_page_checked = false;
         for _ in 0..10_000 {
@@ -992,7 +993,7 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     ));
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("Join tail drain range fixture");
+    let tracker = LayoutProbe::new("Join tail drain range fixture");
     let construction = super::super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         error.clone(),

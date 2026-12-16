@@ -22,6 +22,8 @@
 //! input declarations for runtime-filter roots. The Task's runtime-filter
 //! session is a test double that records what the operators ask of it.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -478,8 +480,7 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
             )],
             1,
         );
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("frozen RF canonical owner");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("frozen RF canonical owner");
         let state = RuntimeState::default();
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -1120,9 +1121,6 @@ fn state(
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled runtime filter tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_runtime_filter_session(
@@ -2451,9 +2449,8 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
 
 #[test]
 fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
-    use crate::runtime::query_memory::QueryMemoryBinding;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_memory::{AccountKind, ExternalRef};
+
     let (authored, functions) =
         crate::exec::expr::runtime_scalar_memory_actual_sql_tests::scan_shift_source();
     let (fragment_id, base) =
@@ -2586,16 +2583,10 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             Duration::from_secs(5),
             None,
         );
-        let authority = Arc::clone(state.execution_runtime().unwrap().memory_authority());
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let binding = QueryMemoryBinding::try_new(
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
             QueryExecutionId::new(QueryId::new(37, 304), AttemptId::new(1).unwrap()).unwrap(),
-            authority,
-            account,
-        )
-        .unwrap();
+            state.execution_runtime().unwrap().memory_manager().clone(),
+        );
         let task = novarocks_execution_types::TaskIdentity::new(
             binding.execution(),
             novarocks_execution_types::StageId::new(1).unwrap(),
@@ -2644,8 +2635,8 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
         let mut operator = factory.create(1, 0);
         // Direct fixtures install the same creator and tracker as the real
         // pipeline, before running the selected expression.
-        let tracker = state.mem_tracker().expect("actual Task tracker");
-        operator.set_mem_tracker(Arc::clone(&tracker));
+        let tracker = LayoutProbe::new("runtime filter construction");
+
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
             tracker,
             state.error_state(),
@@ -2831,7 +2822,6 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroUsize;
     for (null_safe, null_semantics, complete_empty) in [
         (false, FilterNullSemantics::NeverMatches, true),
@@ -2890,7 +2880,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         ));
         let runtime = RuntimeState::default();
         let error = runtime.error_state();
-        let tracker = MemTracker::new_root("B3 exact E runtime-filter partitions");
+        let tracker = LayoutProbe::new("B3 exact E runtime-filter partitions");
         let construction = super::aggregate_fixture::runtime_construction_factory(
             Arc::clone(&tracker),
             Arc::clone(&error),
@@ -2902,7 +2892,6 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         );
         let mut inputs: Vec<_> = (0..2).map(|id| factory.create(2, id)).collect();
         for input in &mut inputs {
-            input.set_mem_tracker(Arc::clone(&tracker));
             input.set_construction_factory(Arc::clone(&construction));
             input.prepare().unwrap();
             input.bind_runtime_state(&runtime).unwrap();
@@ -3062,7 +3051,6 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
         rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{operator::ExitProgress, test_driver::TestDriver};
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroUsize;
     let mut packages = packages(&overflow_plan(Overflow::BuildKey));
     let base = compile(packages.remove(&SINGLE).unwrap(), 1, true);
@@ -3095,7 +3083,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
     ));
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("B3 original required key error and RF failure");
+    let tracker = LayoutProbe::new("B3 original required key error and RF failure");
     let construction = super::aggregate_fixture::runtime_construction_factory(
         Arc::clone(&tracker),
         Arc::clone(&error),
@@ -3103,7 +3091,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
     let factory =
         CompiledJoinInputSinkFactory::new(Arc::clone(&declaration), Arc::clone(&error), Some(rf));
     let mut input = factory.create(1, 0);
-    input.set_mem_tracker(Arc::clone(&tracker));
+
     input.set_construction_factory(Arc::clone(&construction));
     input.prepare().unwrap();
     input.bind_runtime_state(&runtime).unwrap();
@@ -3266,8 +3254,8 @@ fn live_batch_outputs(
     );
     let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("live membership construction");
-    operator.set_mem_tracker(tracker.clone());
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("live membership construction");
+
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         runtime.error_state(),

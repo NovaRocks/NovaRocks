@@ -2705,7 +2705,7 @@ mod tests {
         let declared = crate::exec::chunk::typed_fixture::layout(schema.clone(), slots, &types);
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("actual static thaw"),
+            crate::runtime::layout_probe::LayoutProbe::new("actual static thaw"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap();

@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
 #[test]
 fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
@@ -26,7 +28,7 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
         step::{InputResult, NextStep},
     };
     let f = text_fixture(&["a".into(), "z".into()], 2);
-    let tracker = MemTracker::new_root("grouped-step-candidate-output");
+    let tracker = LayoutProbe::new("grouped-step-candidate-output");
     let mut processor = populated(&f, tracker.clone());
     let control = RuntimeErrorState::default();
     let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);

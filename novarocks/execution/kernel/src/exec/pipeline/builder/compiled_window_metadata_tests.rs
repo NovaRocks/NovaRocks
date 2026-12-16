@@ -114,9 +114,8 @@ fn hosted_window_factory(
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
     let factory = CompiledWindowProcessorFactory::try_new(program, node, error)?;
     let mut operator = factory.create(1, 0);
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Window schema observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("Window schema observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         Arc::new(RuntimeErrorState::default()),
@@ -137,8 +136,8 @@ fn graph(
     host: &mut Scope,
 ) -> ExecutionResult<crate::exec::pipeline::executor::PreparedPipelineExecution> {
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Window pipeline observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("Window pipeline observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     let state = Arc::new(
         crate::runtime::runtime_state::RuntimeState::for_local_execution(
             None,
@@ -146,7 +145,6 @@ fn graph(
             None,
             None,
             None,
-            Some(tracker),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         ),
     );

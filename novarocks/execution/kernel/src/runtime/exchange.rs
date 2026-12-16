@@ -59,7 +59,7 @@ use bytes::Bytes;
 
 use crate::exec::chunk::type_compatibility::{check_exact, retag_column};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
-use crate::runtime::mem_tracker::MemTracker;
+
 use crate::runtime::observable::Observable;
 use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::format_uuid;
@@ -215,10 +215,6 @@ impl Default for ExecutionExchangeRegistry {
 }
 
 impl ExecutionExchangeRegistry {
-    pub fn poll_memory_pool_decrease(&self) {
-        self.unit_slots.poll_pool_refunds();
-    }
-
     pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
         self.unit_slots.try_flow_snapshot()
     }
@@ -360,7 +356,6 @@ struct ReceiverState {
     recv_chunks: u128,
     recv_rows: u128,
     canceled: bool,
-    mem_tracker: Option<Arc<MemTracker>>,
 }
 
 struct Receiver {
@@ -787,46 +782,9 @@ impl ExecutionExchangeRegistry {
         drop(st);
         Ok(ExchangeReceiverCloseObserver { key, receiver })
     }
-
-    pub fn ensure_receiver_mem_tracker(
-        &self,
-        key: ExchangeKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        if is_key_canceled(self, &key) {
-            return Err(exchange_stopped());
-        }
-        let receiver = get_or_create(self, key);
-        receiver.ensure_mem_tracker(key, root)
-    }
 }
 
-impl Receiver {
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        let mut st = self.mu.lock().expect("exchange receiver lock");
-        if st.canceled {
-            return Err(exchange_stopped());
-        }
-        if let Some(existing) = st.mem_tracker.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-        let label = format!(
-            "exchange receiver queue: task_key={} node_id={}",
-            key.task_key_uuid(),
-            key.node_id
-        );
-        let tracker = MemTracker::new_child(label, root);
-        for chunk in st.chunks.iter_mut() {
-            chunk.transfer_to(&tracker);
-        }
-        st.mem_tracker = Some(Arc::clone(&tracker));
-        Ok(tracker)
-    }
-}
+impl Receiver {}
 
 #[derive(Clone, Debug, Default)]
 pub struct ExchangeRecvStats {
@@ -862,11 +820,6 @@ pub struct ExchangeReceiverPin {
 }
 
 impl ExchangeReceiverPin {
-    pub(crate) fn ensure_mem_tracker(&self, root: &Arc<MemTracker>) -> Result<(), ExchangeFailure> {
-        self.receiver.ensure_mem_tracker(self.key, root)?;
-        Ok(())
-    }
-
     /// Exercises one real receive and publication in a caller-owned fixture.
     #[doc(hidden)]
     pub fn consume_unit_for_fixture(
@@ -2382,7 +2335,7 @@ mod typed_receiver_header_tests {
         )
     }
     fn factory(
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+        tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) -> Arc<dyn InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -2444,13 +2397,12 @@ mod typed_receiver_header_tests {
     #[test]
     fn typed_receiver_first_header_refusal_preserves_actual_tracker_cause() {
         let expected = declaration();
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver first header");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("typed receiver first header");
         let factory = factory(tracker.clone());
         let owner = factory.begin_typed_construction(&expected).unwrap();
         let baseline = tracker.current();
         assert!(baseline > 0);
-        tracker.install_limit_once(baseline + 1).unwrap();
+        tracker.reject_above(baseline + 1);
         let batch = dictionary_batch(1);
         let original_array = batch.column(0).clone();
         let wire = ExchangeWireMeta {
@@ -2496,8 +2448,8 @@ mod typed_receiver_header_tests {
         let ipc_id = 0;
         let ipc_order = false;
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver independent schema");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+            crate::runtime::layout_probe::LayoutProbe::new("typed receiver independent schema");
+        tracker.reject_above(64 * 1024 * 1024);
         let factory = factory(tracker.clone());
         let weak_factory = Arc::downgrade(&factory);
         let registry = ExecutionExchangeRegistry::default();
@@ -2680,7 +2632,7 @@ mod bounded_root_header_tests {
             |_| Ok(()),
         )
         .unwrap();
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("bounded root structures");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("bounded root structures");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();

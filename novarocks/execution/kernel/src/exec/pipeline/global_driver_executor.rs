@@ -30,6 +30,8 @@
 
 #[cfg(test)]
 use crate::exec::pipeline::operator::OperatorLifecycle;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use std::collections::VecDeque;
@@ -1504,19 +1506,16 @@ mod tests {
     #[test]
     fn m03a_driver_polls_and_destroys_each_task_under_its_own_binding() {
         use crate::runtime::execution_services::test_attributed_allocation;
-        use crate::runtime::query_memory::QueryMemoryBinding;
+
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-        use novarocks_memory::{
-            AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
-        };
 
         struct ObservedSource {
-            owner: LaneShards,
+            owner: novarocks_memory::MemoryScope,
             observed: Arc<Mutex<Vec<(bool, bool)>>>,
         }
         impl ObservedSource {
             fn observe(&self, drop: bool) {
-                let expected = self.owner.explicit_owner().reference().unwrap();
+                let expected = self.owner.record_ref();
                 let actual = test_attributed_allocation();
                 self.observed
                     .lock()
@@ -1548,21 +1547,16 @@ mod tests {
             }
         }
 
-        let authority = Arc::new(
-            MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap(),
-        );
+        let manager = crate::runtime::execution_runtime::test_memory_manager();
         let executor = GlobalDriverExecutor::new(1);
         let submit = |id| {
-            let account = authority
-                .create_account(AccountKind::Work, ExternalRef::NONE)
-                .unwrap();
             let execution =
                 QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
             let binding =
-                QueryMemoryBinding::try_new(execution, authority.clone(), account).unwrap();
+                crate::runtime::query_memory::test_query_memory_binding(execution, manager.clone());
             let observed = Arc::new(Mutex::new(Vec::new()));
             let source = ObservedSource {
-                owner: binding.observation().clone(),
+                owner: binding.memory_scope().clone(),
                 observed: observed.clone(),
             };
             let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
@@ -1608,10 +1602,9 @@ mod tests {
 
     #[test]
     fn stopped_observer_sees_driver_owned_backing_already_released() {
-        use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
         struct OwnedBufferOperator {
             _buffer: Vec<u8>,
-            _responsibility: TrackedBytes,
+            _responsibility: crate::runtime::layout_probe::LayoutReceipt,
         }
         impl OperatorLifecycle for OwnedBufferOperator {
             fn name(&self) -> &str {
@@ -1629,8 +1622,9 @@ mod tests {
                 unreachable!("backing-only owner has no data work")
             }
         }
-        let tracker = MemTracker::new_root("driver actual stop backing");
-        let responsibility = TrackedBytes::try_new(512, tracker.clone()).unwrap();
+        let tracker = LayoutProbe::new("driver actual stop backing");
+        let responsibility =
+            crate::runtime::layout_probe::LayoutReceipt::try_new(512, tracker.clone()).unwrap();
         let operator = OwnedBufferOperator {
             _buffer: Vec::with_capacity(512),
             _responsibility: responsibility,
@@ -2173,7 +2167,7 @@ mod tests {
             Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
         ));
         let runtime = Arc::new(RuntimeState::new(
-            None, None, None, None, None, None, None, control,
+            None, None, None, None, None, None, control,
         ));
         let harness =
             PendingHarness::submit_with_runtime(&executor, (51_001, 51_002), true, runtime);
@@ -2376,7 +2370,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 control.clone(),
             ));
             assert!(!runtime.should_report_exec_state());
@@ -2454,7 +2447,6 @@ mod tests {
             owner.view(TaskFailurePhase::Execution),
         )));
         let state = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,
@@ -2578,7 +2570,6 @@ mod tests {
         let cancel_requested = Arc::new(AtomicBool::new(false));
         let owner = DeferredOwner::new();
         let runtime_state = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,
