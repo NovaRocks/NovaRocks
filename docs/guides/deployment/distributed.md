@@ -54,7 +54,7 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 - 如果使用静态对象存储绑定，相关 coordinator/worker 节点须配置覆盖各自用途的访问域、endpoint 和 path-style；REST Catalog 的 vended 执行材料由实际签请求的 worker 按需取得：
   worker 用 catalog 定义中 `DataCredentialVending` 绑定所指的本地身份认证，按 coordinator 冻结的公开路由上下文（完整请求地址与公开路由请求头）发出请求，因此每个 worker 都须能访问 coordinator 会话实际使用的 REST 地址（含 `/v1/config` 的 `overrides.uri`）与服务端给出的凭证端点，且不经重定向。
 - 每个角色从自己的静态角色目录加载 catalog。开发构建支持显式 `catalog.management=dynamic`；coordinator 同时配置 `catalog.store=memory`。
-  coordinator 的 SQLite StateStore 保留 coordinator 领域状态。外部 orchestrator 管理 worker 生命周期，coordinator 在重启后通过 worker announce 和主动 heartbeat 重建 observed registry。SQLite 适用于单 active coordinator。
+  外部 orchestrator 管理 worker 生命周期，coordinator 在重启后通过 worker announce 和主动 heartbeat 重建 observed registry。
 
 ## 生成安装包
 
@@ -265,11 +265,9 @@ query.max-queued-queries=5000
 `coordinator/node.properties` 使用与各 worker 相同的 `node.environment`、独立的 `node.id`，
 并按 coordinator 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 
-`coordinator/novarocks.properties` 指定本地状态库。
+`coordinator/novarocks.properties` 可配置内部通信的接收容量。
 
 ```properties
-novarocks.state-store.cluster-id=production-cluster
-novarocks.state-store.path=meta/fe-state-store.sqlite
 novarocks.runtime.internal-communication-ingress.worker-threads=8
 novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
 novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
@@ -283,7 +281,7 @@ novarocks.cluster.heartbeat-timeout-retries=3
 coordinator 的 RPC 消息上限用于出站客户端。
 将消息上限与 worker 一起部署，结合 transport 队列、worker Task 准备和结果窗口核对实际容量。
 
-匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。SQLite 继续保管 coordinator 本地应用状态。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
+匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
 
 启动 coordinator：
 

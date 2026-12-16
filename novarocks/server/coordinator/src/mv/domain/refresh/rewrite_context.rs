@@ -40,7 +40,7 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowNotIncrementalReason, ConnectorControlRegistry, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorExactSemanticRevision;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings;
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
@@ -81,7 +81,7 @@ pub(crate) fn occurrence_window(
 /// Assemble the one canonical rewrite value from already frozen D/L/P/C and
 /// provider facts. The caller lends its original target and schema observation.
 pub(crate) fn build_neutral_refresh_rewrite_context(
-    projection: Arc<StoredKeyedMvProjection>,
+    projection: Arc<MvKeyedDocumentProjection>,
     rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     current: Vec<MvRewriteSourceSnapshot>,
     previous: Vec<MvRewriteSourceSnapshot>,
@@ -107,7 +107,7 @@ pub(crate) struct RefreshRewriteInputs<'a> {
     pub connector_control: &'a dyn ConnectorControlRegistry,
     pub storage_observation: &'a dyn MvStorageObservationPort,
     pub connector_context: &'a ConnectorRequestContext,
-    pub projection: Arc<StoredKeyedMvProjection>,
+    pub projection: Arc<MvKeyedDocumentProjection>,
     pub rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     pub pin: &'a RefreshSnapshotPin,
     pub state_baseline: &'a RefreshStateBaseline,
@@ -166,7 +166,7 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
             "MV refresh target binding and schema observation name different tables".into(),
         );
     }
-    let facts = &inputs.projection.facts;
+    let facts = &inputs.projection;
     let (binding, interpretation) = inputs.rebuild_layout.as_deref().map_or_else(
         || (facts.binding(), facts.interpretation()),
         |layout| (&layout.binding, &layout.interpretation),

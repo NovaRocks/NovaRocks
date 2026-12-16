@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_coordination_types::ExecutorKind;
-use novarocks_query::cpu::{ElasticExecutorObservation, ElasticExecutorSnapshot};
+use novarocks_query::cpu::ElasticExecutorObservation;
 use prometheus::{
     IntCounterVec, IntGaugeVec, Opts, Registry,
     core::{Collector, Desc},
@@ -24,7 +24,7 @@ use prometheus::{
 };
 
 struct ExecutorMetrics {
-    observations: [(ExecutorKind, Option<ElasticExecutorObservation>); 3],
+    observations: [(ExecutorKind, ElasticExecutorObservation); 2],
     threads: IntGaugeVec,
     running_jobs: IntGaugeVec,
     spawn_failures: IntCounterVec,
@@ -34,18 +34,13 @@ impl ExecutorMetrics {
     fn new(
         dispatcher: ElasticExecutorObservation,
         connector: ElasticExecutorObservation,
-        state_store: Option<ElasticExecutorObservation>,
     ) -> Result<Self, String> {
         let observations = [
-            (ExecutorKind::Dispatcher, Some(dispatcher)),
-            (ExecutorKind::ConnectorIo, Some(connector)),
-            (ExecutorKind::StateStore, state_store),
+            (ExecutorKind::Dispatcher, dispatcher),
+            (ExecutorKind::ConnectorIo, connector),
         ];
         for (kind, observation) in &observations {
-            if observation
-                .as_ref()
-                .is_some_and(|source| source.kind() != *kind)
-            {
+            if observation.kind() != *kind {
                 return Err(format!(
                     "wrong metrics observation for {} executor",
                     kind.label()
@@ -112,14 +107,7 @@ impl Collector for ExecutorMetrics {
         let mut running_jobs = self.running_jobs.collect();
         let mut spawn_failures = self.spawn_failures.collect();
         for (kind, observation) in &self.observations {
-            let snapshot = observation.as_ref().map_or(
-                ElasticExecutorSnapshot {
-                    threads: 0,
-                    running_jobs: 0,
-                    spawn_failures: 0,
-                },
-                ElasticExecutorObservation::snapshot,
-            );
+            let snapshot = observation.snapshot();
             sample(&mut threads, *kind)
                 .mut_gauge()
                 .set_value(snapshot.threads as f64);
@@ -140,9 +128,8 @@ pub(super) fn register(
     registry: &Registry,
     dispatcher: ElasticExecutorObservation,
     connector: ElasticExecutorObservation,
-    state_store: Option<ElasticExecutorObservation>,
 ) -> Result<(), String> {
-    let metrics = ExecutorMetrics::new(dispatcher, connector, state_store)?;
+    let metrics = ExecutorMetrics::new(dispatcher, connector)?;
     registry
         .register(Box::new(metrics))
         .map_err(|error| format!("register coordinator executor metrics: {error}"))

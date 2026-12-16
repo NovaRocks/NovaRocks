@@ -20,7 +20,7 @@
 use crate::mv::domain::analysis::resolve_mv_name;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use novarocks_catalog_types::naming::{TableIdentity, normalize_catalog_name};
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_sql::semantic::ObjectName;
 
 /// A normalized Iceberg MV target identity.  Refresh planning and the domain
@@ -69,7 +69,7 @@ pub fn resolve_refresh_target(
 /// This pure author is shared by synchronous and asynchronous observation.
 pub(crate) fn validate_target_snapshot_observed(
     target: &IcebergMvTarget,
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     binding: &MvTargetBinding,
     observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
 ) -> Result<(), String> {
@@ -80,7 +80,6 @@ pub(crate) fn validate_target_snapshot_observed(
         ));
     }
     mv_definition
-        .facts
         .validate_refresh_fence(&observed.view)
         .map_err(|e| e.to_string())?;
 
@@ -104,37 +103,28 @@ mod tests {
             Some(12),
         )
         .expect("metadata version");
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().expect("projection"),
-        };
+        let projection = fixture.build().expect("projection");
 
-        assert_eq!(projection.facts.publication_snapshot(), Some(12));
+        assert_eq!(projection.publication_snapshot(), Some(12));
     }
 
     #[test]
     fn never_published_is_not_a_published_zero_row_result() {
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
-                None,
-            )
-            .build()
-            .expect("never published projection"),
-        };
-        assert_eq!(projection.facts.publication_snapshot(), None);
+        let projection = ProjectionFixture::new(
+            ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+        )
+        .build()
+        .expect("never published projection");
+        assert_eq!(projection.publication_snapshot(), None);
         let mut empty = ProjectionFixture::new(
             ProductMvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(11),
         );
         let publication = empty.publication.as_mut().expect("published fixture");
         publication.logical_result_rows = Some(0);
-        let empty = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: empty.build().unwrap(),
-        };
-        assert_eq!(empty.facts.publication_snapshot(), Some(11));
+        let empty = empty.build().unwrap();
+        assert_eq!(empty.publication_snapshot(), Some(11));
     }
 
     #[test]
@@ -162,16 +152,12 @@ mod tests {
             Some(11),
         )
         .unwrap();
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().unwrap(),
-        };
-        assert!(projection.facts.never_published());
-        assert_eq!(projection.facts.metadata_version().snapshot_id(), Some(11));
+        let projection = fixture.build().unwrap();
+        assert!(projection.never_published());
+        assert_eq!(projection.metadata_version().snapshot_id(), Some(11));
         let (_, current, _) =
             novarocks_mv::persistence::keyed_documents::keyed_view_fixture(Some(12), false);
         projection
-            .facts
             .validate_refresh_fence(&current)
             .expect("another known-empty slot parent remains a first refresh");
     }

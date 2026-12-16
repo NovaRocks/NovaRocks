@@ -19,7 +19,6 @@
 
 use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
 use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
-use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_sql_parser::ast::Query;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -36,7 +35,6 @@ struct Target {
 
 #[derive(Debug, Eq, PartialEq)]
 enum Action {
-    Wipe,
     DocumentExpiry {
         target: Target,
         token: String,
@@ -226,11 +224,6 @@ impl MvTestControls {
             }) {
                 return Err("duplicate or conflicting MV control action".into());
             }
-            if matches!(action, Action::Wipe)
-                && actions.iter().any(|old| matches!(old.action, Action::Wipe))
-            {
-                return Err("MV family wipe permits only one claim per FE launch".into());
-            }
             actions.push(AuthorizedAction {
                 grant,
                 action,
@@ -358,7 +351,6 @@ impl MvTestControls {
         level: &str,
     ) -> Result<ActionClaim, String> {
         let selected = self.actions.iter().filter(|action| match &action.action {
-            Action::Wipe => level == "wipe",
             Action::Observe {
                 target,
                 level: expected,
@@ -549,8 +541,7 @@ impl MvTestControls {
         if !target.matches(catalog, namespace, mv) {
             return Ok(None);
         }
-        let trigger =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(directory);
+        let trigger = novarocks_dev_controls::mv_known_committed_trigger_path(directory);
         if !trigger.exists() {
             return Ok(None);
         }
@@ -558,20 +549,19 @@ impl MvTestControls {
             Ok(claim) => claim,
             Err(_) => return Ok(None),
         };
-        let marker =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(directory);
+        let marker = novarocks_dev_controls::mv_known_committed_marker_path(directory);
         std::fs::write(
             marker,
             format!(
-                "publication_id={}\nphase=known-committed-before-projector-cas\n",
+                "publication_id={}\nphase=known-committed\n",
                 publication_id.as_uuid()
             ),
         )
-        .map_err(|error| format!("write authorized MV projector marker: {error}"))?;
+        .map_err(|error| format!("write authorized MV publication marker: {error}"))?;
         claim.record_hit().map_err(|error| error.to_string())?;
         eprintln!(
-            "{} publication_id={} phase=known-committed-before-projector-cas action=kill_fe",
-            novarocks_observation_markers::MV_PROJECTOR_PHASE,
+            "{} publication_id={} phase=known-committed action=kill_fe",
+            novarocks_observation_markers::MV_PUBLICATION_CONFIRMED,
             publication_id.as_uuid()
         );
         Ok(Some(AuthorizedBarrier { claim, trigger }))
@@ -716,7 +706,6 @@ impl MvTestControls {
 
 fn same_selection(left: &Action, right: &Action) -> bool {
     match (left, right) {
-        (Action::Wipe, Action::Wipe) => true,
         (
             Action::DocumentExpiry {
                 target: a,
@@ -797,7 +786,6 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
     };
     let action = text("action")?;
     let allowed: &[&str] = match action {
-        "accelerator-wipe" => &["action", "family"],
         "document-observation" => &["action", "catalog", "namespace", "mv", "level"],
         "document-expiry" => &["action", "catalog", "namespace", "mv", "token", "directory"],
         "mv-omit-aggregate-state-summary" | "mv-content-target-enumeration-close" => {
@@ -826,12 +814,6 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err("unknown MV control parameter".into());
-    }
-    if action == "accelerator-wipe" {
-        if text("family")? != MV_ACCELERATOR_STATE_FAMILY.prefix() {
-            return Err("MV wipe names another Accelerator family".into());
-        }
-        return Ok(Action::Wipe);
     }
     let directory = || -> Result<PathBuf, String> {
         let path = PathBuf::from(text("directory")?);
@@ -1081,9 +1063,6 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn wipe_grant() -> Value {
-        json!({"action":"accelerator-wipe","family":MV_ACCELERATOR_STATE_FAMILY.prefix()})
-    }
     fn observation() -> Value {
         json!({"action":"document-observation","catalog":"ice","namespace":"sales","mv":"orders","level":"package"})
     }
@@ -1124,42 +1103,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mv_wipe_is_bound_to_fe_family_and_only_one_claim() {
-        assert!(MvTestControls::from_grants(Vec::new()).is_err());
-        assert!(
-            parse_action(&json!({"action":"accelerator-wipe","family":"catalog/desired-state"}))
-                .is_err()
-        );
-        let be = TestSession::new(vec![wipe_grant()], SessionRole::Worker, 3000);
-        assert!(be.controls().is_err());
-        let fe = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        let controls = fe.controls().unwrap();
-        drop(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .unwrap(),
-        );
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        let duplicate = TestSession::new(
-            vec![wipe_grant(), wipe_grant()],
-            SessionRole::Coordinator,
-            3000,
-        );
-        assert!(duplicate.controls().is_err());
-    }
-
-    #[test]
     fn closing_fe_session_rejects_remaining_mv_actions() {
-        let mut session = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
+        let mut session = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
         let controls = session.controls().unwrap();
         session.close();
         assert!(
             controls
-                .claim_call("ice", "sales", "orders", "wipe")
+                .claim_call("ice", "sales", "orders", "package")
                 .is_err()
         );
     }
@@ -1167,7 +1117,7 @@ pub(crate) mod tests {
     #[test]
     fn mv_grant_parameters_are_closed_and_actions_are_not_interchangeable() {
         assert!(parse_action(&json!({"action":"document-observation","catalog":"ice","namespace":"sales","mv":"orders","level":"wipe"})).is_err());
-        assert!(parse_action(&json!({"action":"accelerator-wipe","family":MV_ACCELERATOR_STATE_FAMILY.prefix(),"extra":true})).is_err());
+        assert!(parse_action(&json!({"action":"accelerator-wipe","family":"mv"})).is_err());
         assert!(parse_action(&json!({"action":"start-empty"})).is_err());
     }
 
@@ -1521,7 +1471,7 @@ pub(crate) mod tests {
     #[test]
     fn mv_controls_reject_foreign_domain_and_mixed_actual_fe_processes() {
         let first = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
-        let second = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
+        let second = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
         assert_ne!(first.role.scope().process(), second.role.scope().process());
         let mut mixed = first.role.scope().grants_for(DOMAIN);
         mixed.extend(second.role.scope().grants_for(DOMAIN));
@@ -1530,7 +1480,7 @@ pub(crate) mod tests {
         assert!(second.role.scope().observations().is_empty());
 
         let foreign = TestSession::new_in_domain(
-            vec![wipe_grant()],
+            vec![observation()],
             SessionRole::Coordinator,
             3000,
             "foreign-mv",
@@ -1591,65 +1541,6 @@ pub(crate) mod tests {
             0
         );
         drop((package, provenance));
-    }
-
-    #[test]
-    fn mv_family_wipe_does_not_renew_by_changing_mv_or_rebuilding_owner() {
-        let mut first = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        let controls = first.controls().unwrap();
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "package")
-                .is_err()
-        );
-        let claim = controls
-            .claim_call("ice", "sales", "orders", "wipe")
-            .unwrap();
-        let reconstructed = first.controls().unwrap();
-        // Wipe is one whole-family authorization, not one authorization per MV.
-        assert!(
-            reconstructed
-                .claim_call("other", "other", "other", "wipe")
-                .is_err()
-        );
-        drop(claim);
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        assert_eq!(
-            first
-                .role
-                .scope()
-                .observations()
-                .iter()
-                .filter(|event| event.event == "hit")
-                .count(),
-            0,
-        );
-        first.close();
-        let replacement = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        assert_ne!(
-            first.role.scope().process(),
-            replacement.role.scope().process()
-        );
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        let new_controls = replacement.controls().unwrap();
-        drop(
-            new_controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .unwrap(),
-        );
-        assert!(
-            new_controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
     }
 
     #[test]
@@ -1837,9 +1728,7 @@ pub(crate) mod tests {
             3000,
         );
         let controls = session.controls().unwrap();
-        let trigger = novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(
-            &directory,
-        );
+        let trigger = novarocks_dev_controls::mv_known_committed_trigger_path(&directory);
         std::fs::write(&trigger, "hold").unwrap();
         let publication = novarocks_connector_types::testkit::lake_publication_id();
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
@@ -1848,12 +1737,11 @@ pub(crate) mod tests {
         let mut waiter =
             Box::pin(controls.known_committed_async("ice", "sales", "orders", &publication));
         assert!(waiter.as_mut().poll(&mut cx).is_pending());
-        let marker =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(&directory);
+        let marker = novarocks_dev_controls::mv_known_committed_marker_path(&directory);
         assert_eq!(
             std::fs::read_to_string(marker).unwrap(),
             format!(
-                "publication_id={}\nphase=known-committed-before-projector-cas\n",
+                "publication_id={}\nphase=known-committed\n",
                 publication.as_uuid()
             )
         );

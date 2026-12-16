@@ -27,12 +27,8 @@ use crate::connector::mutation::{
     CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
     command_error_from_connector, present_catalog_mutation_command_result,
 };
-use crate::mv::domain::{
-    iceberg_guard::{
-        IcebergMvUserMutation,
-        reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async,
-    },
-    readiness::MvReadinessPort,
+use crate::mv::domain::iceberg_guard::{
+    IcebergMvUserMutation, reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async,
 };
 use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
@@ -77,15 +73,11 @@ enum CallResult {
 #[derive(Clone)]
 pub(crate) struct AlterTableMvGuard {
     storage: Arc<dyn MvStorageObservationPort>,
-    readiness: Arc<MvReadinessPort>,
 }
 
 impl AlterTableMvGuard {
-    pub(crate) fn new(
-        storage: Arc<dyn MvStorageObservationPort>,
-        readiness: Arc<MvReadinessPort>,
-    ) -> Self {
-        Self { storage, readiness }
+    pub(crate) fn new(storage: Arc<dyn MvStorageObservationPort>) -> Self {
+        Self { storage }
     }
 
     async fn check(
@@ -110,7 +102,6 @@ impl AlterTableMvGuard {
         reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             self.storage.as_ref(),
             table.planning(),
-            self.readiness.as_ref(),
             &target,
             IcebergMvUserMutation::AlterTable,
             context.clone(),

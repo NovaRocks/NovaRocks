@@ -15,17 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{ProcessRuntime, TargetReadiness};
+//! Logical identity shared by refresh and rewrite. A public name may change
+//! independently of the view UUID, definition version and storage binding.
 
-#[test]
-fn runtime_tracks_readiness_per_target() {
-    let runtime = ProcessRuntime::<String>::default();
-    let target = "ice.analytics.orders_mv".to_string();
-    runtime.set_unavailable(target.clone(), "accelerator projection failed".into());
-    assert!(matches!(
-        runtime.readiness(&target),
-        TargetReadiness::Unavailable(_)
-    ));
-    runtime.set_ready(target.clone());
-    assert_eq!(runtime.readiness(&target), TargetReadiness::Ready);
+use novarocks_connector_types::ConnectorInstanceId;
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct MvIdentity {
+    pub catalog: ConnectorInstanceId,
+    pub view_uuid: [u8; 16],
+}
+
+impl MvIdentity {
+    pub fn new(catalog: ConnectorInstanceId, view_uuid: [u8; 16]) -> Self {
+        Self { catalog, view_uuid }
+    }
 }

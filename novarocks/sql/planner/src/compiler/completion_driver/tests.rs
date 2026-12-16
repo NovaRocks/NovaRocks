@@ -1319,6 +1319,20 @@ fn unsupported_caller_never_discovers_optional_mv_definitions() {
 }
 
 #[test]
+fn analysis_failure_precedes_optional_mv_discovery() {
+    let request = request_with_mv(
+        "SELECT nonexistent FROM orders",
+        SqlCompileIntent::Query,
+        true,
+    );
+    let control = SqlCompileControl::unbounded();
+    let catalog =
+        incomplete(SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap());
+    let facts = catalog_facts(&catalog);
+    assert!(SqlCompiler::finish(catalog, facts, &control).is_err());
+}
+
+#[test]
 fn modern_root_preserves_mv_discovery_across_query_shapes() {
     use crate::sql_mode::SqlMode;
     for (sql, connection_mode) in [
@@ -1349,6 +1363,7 @@ fn modern_root_preserves_mv_discovery_across_query_shapes() {
         let compilation = incomplete(
             SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded()).unwrap(),
         );
+        let compilation = incomplete(answer_catalog(compilation));
         assert!(matches!(
             compilation.needs(),
             SqlNeedBatch::MaterializedViews(_)
@@ -1372,6 +1387,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
     let mv = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded()).unwrap(),
     );
+    let mv = incomplete(answer_catalog(mv));
     let need = match mv.needs() {
         SqlNeedBatch::MaterializedViews(needs) => needs[0].clone(),
         other => panic!("modern query retains MV discovery, got {other:?}"),
@@ -1388,7 +1404,10 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
     )
     .unwrap();
     let definition = SqlMvRewriteDefinitionFacts::try_new(
-        91,
+        crate::compiler::MvIdentity::new(
+            novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+            [91; 16],
+        ),
         [11; 32],
         query,
         SqlMvDefinitionResolutionContext::try_new("iceberg".to_string(), "db".to_string()).unwrap(),
@@ -1443,13 +1462,16 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
     .expect("completion seed");
     let mv = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-            .expect("MV need"),
+            .expect("catalog need"),
     );
+    let mv = incomplete(answer_catalog(mv));
     let mv_need = match mv.needs() {
         SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
         other => panic!("expected one MV need, got {other:?}"),
     };
-    let catalog = incomplete(
+    assert!(mv_need.definition_budget() > 0);
+    assert!(mv_need.definition_budget() < DEFAULT_COMPLETION_LIMITS.max_exchange_bytes);
+    let statistics = incomplete(
         SqlCompiler::finish(
             mv,
             SqlFactBatch::MaterializedViews(Box::from([MaterializedViewFact::missing(
@@ -1461,11 +1483,8 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         )
         .expect("MV round"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
     let provider = incomplete(answer_statistics(statistics));
-
     let completed = answer_provider(provider);
-
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 

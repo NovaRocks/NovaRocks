@@ -88,8 +88,7 @@ fn mul(value: u64, count: usize) -> Result<u64> {
 fn step_restarts_fe(meta: &QueryMeta) -> bool {
     meta.restart_fe_after_step
         || meta.kill_fe_after_step
-        || meta.imv_accelerator_wipe_restart.is_some()
-        || meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta.kill_fe_after_mv_known_committed
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta
             .publication_catalog_fault
@@ -202,9 +201,6 @@ fn budget(
                         !meta.explain_contains.is_empty() || !meta.explain_not_contains.is_empty(),
                     );
                 sum(&mut total, mul(query, helpers)?)?;
-                if meta.imv_accelerator_wipe_restart.is_some() {
-                    sum(&mut total, 60_000)?;
-                }
                 if meta.mv_resume_management.is_some() {
                     sum(&mut total, 120_000)?;
                 }
@@ -393,7 +389,7 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
 }
 
 pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()
@@ -403,7 +399,6 @@ pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
         || meta.execution_observation_attempts.is_some()
         || meta.task_update_replay_barrier == Some(true)
         || meta.imv_stateless_rebuild.is_some()
-        || meta.imv_accelerator_wipe_restart.is_some()
         || meta
             .tags
             .iter()
@@ -618,14 +613,7 @@ pub(crate) fn build(
                     mv_parameters("document-observation", &target),
                 );
             }
-            if meta.imv_accelerator_wipe_restart.is_some() {
-                add(
-                    refs.get_mut(&fe_key).unwrap(),
-                    "mv",
-                    json!({"action":"accelerator-wipe","family":"novarocks/coordinator/mv/accelerator/v4"}),
-                );
-            }
-            if meta.kill_fe_after_mv_known_committed_before_projector_cas {
+            if meta.kill_fe_after_mv_known_committed {
                 let target = step_context.refresh_target(&step.sql)?;
                 add(
                     refs.get_mut(&fe_key).unwrap(),
@@ -906,7 +894,7 @@ mod tests {
     }
     use std::path::PathBuf;
     #[test]
-    fn document_tag_never_grants_wipe_and_reserves_distinct_retry_observations() {
+    fn document_tag_reserves_only_distinct_retry_observations() {
         let input = inputs(vec![step(
             1,
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
@@ -936,16 +924,13 @@ mod tests {
         );
     }
     #[test]
-    fn whole_family_wipe_has_one_old_fe_claim_and_a_normal_successor() {
+    fn document_observation_does_not_grant_the_successor_any_actions() {
         let input = inputs(vec![step(
             1,
-            "SELECT 1",
+            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
             QueryMeta {
-                imv_accelerator_wipe_restart: Some(ImvStatelessDirective {
-                    mv: "db.mv".into(),
-                    level: ImvStatelessLevel::Package,
-                    catalog: None,
-                }),
+                tags: vec![crate::parser::MV_DOCUMENT_OBSERVATION_TAG.into()],
+                restart_fe_after_step: true,
                 ..Default::default()
             },
         )]);
@@ -961,7 +946,7 @@ mod tests {
         assert_eq!(fes.len(), 2);
         assert_eq!(fes[0]["ordinary"], false);
         assert_eq!(fes[1]["ordinary"], true);
-        assert_eq!(fes[0]["grants"][0]["action"], "accelerator-wipe");
+        assert_eq!(fes[0]["grants"][0]["action"], "document-observation");
         assert_eq!(fes[1]["grants"].as_array().unwrap().len(), 0);
         assert_ne!(fes[0]["session_id"], fes[1]["session_id"]);
     }
@@ -1159,7 +1144,7 @@ mod tests {
     fn unrelated_sql_text_and_unknown_tags_cannot_implicitly_request_internal_actions() {
         let input = inputs(vec![step(
             1,
-            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'wipe')",
+            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
             Default::default(),
         )]);
         assert!(!required(&input));

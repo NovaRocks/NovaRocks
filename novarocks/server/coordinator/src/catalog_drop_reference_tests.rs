@@ -20,7 +20,6 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
 use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogApplicationService,
     CatalogCreateCommand, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
@@ -38,12 +37,6 @@ use novarocks_connector_types::{
     ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
     ProviderBindingEpoch,
 };
-use novarocks_mv::dependency::{
-    MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
-};
-use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
-use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore};
-use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
 // ---------------------------------------------------------------------------
 // Minimal connector control fixture
@@ -329,22 +322,8 @@ impl DevelopmentCatalogs {
     }
 }
 
-fn mv_reference_keys(name: &str) -> [Key; 2] {
-    let upstream = MvDependencyObjectRef {
-        catalog: Some(name.to_string()),
-        database_or_namespace: "sales".to_string(),
-        name: "orders".to_string(),
-        object_type: MvDependencyObjectType::Table,
-        storage_engine: MvDependencyStorageEngine::Iceberg,
-    };
-    [
-        target_lookup_key(name, "sales", "orders_mv").expect("MV target lookup key"),
-        dependency_by_upstream_key(&upstream, 1, 0).expect("MV upstream dependency key"),
-    ]
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catalog_drop_with_mv_references_commits_once_and_preserves_the_references() {
+async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
     let fixture = DevelopmentCatalogs::new();
     let name = "catalog.analytics";
     let instance_id = catalog(name);
@@ -352,31 +331,13 @@ async fn catalog_drop_with_mv_references_commits_once_and_preserves_the_referenc
         .application
         .create_catalog(create_command(name))
         .expect("CREATE CATALOG");
-    let store = InMemoryStateStore::new("catalog-drop-with-mv-references");
-    let keys = mv_reference_keys(name);
-    let marker = Bytes::from_static(b"MV reference");
-    let (attempt, _) = store.attempts().reserve().expect("reserve a seed attempt");
-    let mut seed = store
-        .begin_write(attempt, "seed MV reference indexes")
-        .await
-        .expect("begin a seed transaction");
-    for key in &keys {
-        seed.put(
-            key.clone(),
-            marker.clone().try_into().expect("StateStore value"),
-            Precondition::Absent,
-        )
-        .await
-        .expect("seed an MV reference");
-    }
-    assert!(matches!(seed.commit().await, CommitOutcome::Committed(_)));
 
     let receipt = CatalogMutationReceipt::default();
     fixture
         .application
         .drop_catalog_in_memory(drop_command(name), &receipt)
         .await
-        .expect("DROP CATALOG with target and upstream references");
+        .expect("DROP CATALOG");
     assert!(receipt.has_committed_effect());
     assert!(receipt.durable_commit_receipt().is_none());
     assert!(receipt.commit_observation().is_none());
@@ -402,17 +363,6 @@ async fn catalog_drop_with_mv_references_commits_once_and_preserves_the_referenc
         *fixture.publisher.retired.lock().unwrap(),
         [(instance_id, original.generation)]
     );
-
-    let mut read = store.begin_read().await.expect("read MV references");
-    for key in &keys {
-        let record = read
-            .get(key)
-            .await
-            .expect("read a seeded key")
-            .expect("DROP CATALOG retains MV state");
-        assert_eq!(record.value.as_bytes(), marker.as_ref());
-    }
-    read.abort().await.expect("close the observation");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

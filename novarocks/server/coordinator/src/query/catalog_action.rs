@@ -16,7 +16,7 @@
 // under the License.
 
 //! CREATE CATALOG prepares properties on the original planning CPU before
-//! handing the evaluated command to the original StateStore statement action.
+//! handing the evaluated command to the original catalog statement action.
 
 use super::{
     CoordinatorQuerySession, QueryCancellationView, QueryServiceError, StatementResult,
@@ -100,7 +100,7 @@ impl GovernedStatementAction for CatalogCreateAction {
             return Poll::Pending;
         }
         // Once transferred, cancellation and effect custody stay with the
-        // original StateStore action until its own real retirement.
+        // original catalog action until its own real retirement.
         if let Some(inner) = tail.inner.as_mut() {
             let result = inner.poll_action(owner, cx);
             self.delivered |= result.is_ready();

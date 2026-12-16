@@ -29,10 +29,8 @@ use super::classification::{
 /// binary has no reader for them, so registering them would be the compatibility
 /// surface the hard cut exists to remove.
 ///
-/// Maintenance, statistics, and MV process state are likewise absent: their
-/// product crates own those lifetimes and their durable descriptors. Coordinator
-/// must not retain a nominal ownership entry after a product becomes the only
-/// authority.
+/// Product crates own their maintenance and MV lifetimes. The coordinator
+/// only classifies the process-local families it owns.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum StateFamily {
     /// Immutable connector statistics artifacts, keyed by evidence revision.

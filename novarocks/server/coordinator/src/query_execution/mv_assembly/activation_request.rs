@@ -19,7 +19,7 @@
 //!
 //! Public only because the installed activation trait is public. Construction
 //! remains inside this crate; these fields do not grant Root, result, CPU,
-//! Provider, or StateStore authority.
+//! or Provider authority.
 
 use std::sync::Arc;
 
@@ -54,5 +54,4 @@ pub struct OriginalMvWritePreparationRequest {
     pub(crate) turn: MvRefreshTurnCustody,
     pub(crate) owners: CompletionFactOwners,
     pub(crate) capacity: QueryResultCapacityBinding,
-    pub(crate) requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
 }

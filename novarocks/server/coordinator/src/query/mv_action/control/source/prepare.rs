@@ -126,7 +126,7 @@ impl ControlSource {
             documents,
         } = observe_public_view_storage(planning, &public, body.context.clone(), None)
             .await
-            .map_err(|error| projection_failure(error.into()))?
+            .map_err(document_failure)?
         else {
             return Err(connector(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -140,7 +140,7 @@ impl ControlSource {
             &public,
             body.context.clone(),
         )
-        .map_err(|error| projection_failure(error.into()))?;
+        .map_err(document_failure)?;
         body.input
             .activity
             .protect(&current.view.table, &current.view.object_id);

@@ -131,19 +131,7 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
 fn empty_completion_owners(
     dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    runtime: tokio::runtime::Handle,
 ) -> CompletionFactOwners {
-    // MV inventory is unrelated to the held statistics port, but it still
-    // uses the real keyed StateStore owner rather than a legacy adapter.
-    let (product, repository) =
-        runtime.block_on(crate::mv::domain::test_admission::keyed_product());
-    let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        runtime,
-        product.activity_gate(),
-    ));
-    drop(repository);
-    drop(product);
     {
         let trc_catalog =
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -157,7 +145,7 @@ fn empty_completion_owners(
             None,
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
-            inventory.candidate_reader(),
+            Default::default(),
             Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher,
             blocking,
@@ -326,11 +314,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     )
     .unwrap();
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let owners = empty_completion_owners(
-        dispatcher.executor(),
-        blocking.clone(),
-        runtime.handle().clone(),
-    );
+    let owners = empty_completion_owners(dispatcher.executor(), blocking.clone());
     let port = CoordinatorStatisticsFacts::new(owners, scope);
     let need = novarocks_sql::compiler::fixtures::statistics_need(
         1,

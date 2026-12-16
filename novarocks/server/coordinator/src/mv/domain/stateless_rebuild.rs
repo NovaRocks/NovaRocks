@@ -30,25 +30,9 @@
 //! test-only procedure vocabulary. They now mean readable V/B/L/C and an exact
 //! published P respectively. An MV created but never refreshed has no P and
 //! reports `package`.
-//!
-//! There was a `full` level that proved the Accelerator is a rebuildable
-//! cache in-process: it cleared one MV's records and rebuilt them from the
-//! lake. It is retired. Clearing an MV's record is, to this design, the same
-//! event as the provider having dropped it, so the rebuild could only
-//! reinstall a read-only candidate -- reading a view's documents is not
-//! owning it -- and the process was left unable to manage a target it had
-//! just proven it could rebuild, with no way back that does not go through a
-//! recovery barrier and an operator declaration.
-//!
-//! The `wipe` level is what remains of that idea, and it has the right shape:
-//! it clears the Accelerator and returns, and the deployment then restarts the
-//! coordinator so startup rediscovery does the rebuilding through the ordinary
-//! path, barrier and all. The whole property is proven end to end by the
-//! storage contract cases in the `mv-storage` suite on the product topology.
 
 use std::sync::Arc;
 
-use crate::mv::domain::readiness::MvReadinessPort;
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
@@ -72,7 +56,6 @@ pub(crate) enum StatelessLevel {
     Baseline,
     Package,
     Provenance,
-    Wipe,
 }
 
 impl StatelessLevel {
@@ -81,9 +64,8 @@ impl StatelessLevel {
             "baseline" => Ok(Self::Baseline),
             "package" => Ok(Self::Package),
             "provenance" => Ok(Self::Provenance),
-            "wipe" => Ok(Self::Wipe),
             other => Err(format!(
-                "unknown stateless rebuild level `{other}`; expected one of baseline, package, provenance, wipe"
+                "unknown stateless rebuild level `{other}`; expected one of baseline, package, provenance"
             )),
         }
     }
@@ -93,7 +75,6 @@ impl StatelessLevel {
             Self::Baseline => "baseline",
             Self::Package => "package",
             Self::Provenance => "provenance",
-            Self::Wipe => "wipe",
         }
     }
 }
@@ -177,8 +158,7 @@ fn split_table_reference(table: &str, current_database: &str) -> Result<(String,
 
 pub fn execute_typed_novarocks_imv_stateless_rebuild(
     connector_control: &dyn ConnectorControlResolver,
-    readiness: &MvReadinessPort,
-    product: &novarocks_mv::service::MvKeyedProductService,
+    services: &crate::query::mv_action::MvExecutionServices,
     statement: &PreparedMaintenanceCall,
     request: &RequestContext,
     connector_context: ConnectorRequestContext,
@@ -191,8 +171,9 @@ pub fn execute_typed_novarocks_imv_stateless_rebuild(
     else {
         return Ok(None);
     };
-    let controls = readiness
-        .test_controls()
+    let controls = services
+        .controls
+        .as_ref()
         .ok_or_else(|| rebuild_result_error("MV test CALL requires explicit authorization"))?;
     let claim = controls
         .claim_call(
@@ -204,8 +185,7 @@ pub fn execute_typed_novarocks_imv_stateless_rebuild(
         .map_err(rebuild_result_error)?;
     execute_request_with_context(
         connector_control,
-        readiness,
-        product,
+        services.blocking.runtime(),
         &req,
         connector_context,
         claim,
@@ -216,8 +196,7 @@ pub fn execute_typed_novarocks_imv_stateless_rebuild(
 
 fn execute_request_with_context(
     connector_control: &dyn ConnectorControlResolver,
-    readiness: &MvReadinessPort,
-    product: &novarocks_mv::service::MvKeyedProductService,
+    runtime: &tokio::runtime::Handle,
     req: &ImvStatelessRebuildRequest,
     connector_context: ConnectorRequestContext,
     mut claim: novarocks_dev_controls::scope::ActionClaim,
@@ -232,20 +211,13 @@ fn execute_request_with_context(
                 "acquire stateless rebuild catalog generation: {error}"
             ))
         })?;
-    // `wipe` is deliberately not a rebuild level. It proves the exact MV exists
-    // in the lake, clears only the closed current Accelerator family, and
-    // returns with admission permanently stopped. The runner must then kill/restart
-    // that FE; startup observation is the only permitted rebuild path.
-    //
-    // The existence proof reads the same exact document set used by the
-    // non-destructive levels below.
     let identity = ConnectorViewIdentity {
         instance_id,
         namespace: Arc::from(req.namespace.as_str()),
         view: Arc::from(req.mv.as_str()),
     };
     let documents =
-        observe_current_documents(readiness, &exact_lease, identity, connector_context.clone())
+        observe_current_documents(runtime, &exact_lease, identity, connector_context.clone())
             .map_err(rebuild_result_error)?;
     let definition = documents.versions.definition_revision();
     let interpretation = documents.versions.interpretation_revision();
@@ -260,25 +232,6 @@ fn execute_request_with_context(
     let definition = hex::encode(definition.as_bytes());
     let interpretation = hex::encode(interpretation.as_bytes());
     let publication = publication.map(|revision| hex::encode(revision.as_bytes()));
-    if req.required_level == StatelessLevel::Wipe {
-        let result = build_rebuild_result(
-            producer,
-            StatelessLevel::Wipe,
-            &definition,
-            &interpretation,
-            publication.as_deref(),
-            "accelerator-wiped",
-        )?;
-        readiness
-            .block_on_test_observation(readiness.wipe_accelerator_for_test(
-                product,
-                uuid::Uuid::now_v7(),
-                &mut claim,
-                &connector_context,
-            ))
-            .map_err(rebuild_result_error)?;
-        return Ok(StatementResult::Local(result, None));
-    }
 
     claim
         .record_hit()
@@ -303,10 +256,9 @@ fn available_level(has_publication: bool) -> StatelessLevel {
     }
 }
 
-/// Read the view's own documents straight from the lake, so a level that
-/// clears the cache cannot clear the cache of an MV that is not there.
+/// Read the named view and its exact storage directly from the lake.
 fn observe_current_documents(
-    readiness: &MvReadinessPort,
+    runtime: &tokio::runtime::Handle,
     planning: &ConnectorControlPlanningPin,
     identity: ConnectorViewIdentity,
     context: ConnectorRequestContext,
@@ -316,27 +268,30 @@ fn observe_current_documents(
         NamedViewStorage, observe_public_view, observe_public_view_storage,
     };
 
-    readiness
-        .block_on_test_observation(async {
-            let view = observe_public_view(planning, identity, context.clone(), None)
-                .await?
-                .ok_or_else(|| {
-                    ConnectorError::new(ConnectorErrorKind::NotFound, "public view does not exist")
-                })?;
-            let NamedViewStorage::Managed {
-                original,
-                documents,
-            } = observe_public_view_storage(planning, &view, context.clone(), None).await?
-            else {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "public view does not resolve to managed materialized view storage",
-                )
-                .into());
-            };
-            current_from_storage_documents(planning, &original, *documents, &view, context)
-        })
-        .map_err(|error| format!("observe stateless rebuild lake documents: {error}"))
+    let observe = async {
+        let view = observe_public_view(planning, identity, context.clone(), None)
+            .await?
+            .ok_or_else(|| {
+                ConnectorError::new(ConnectorErrorKind::NotFound, "public view does not exist")
+            })?;
+        let NamedViewStorage::Managed {
+            original,
+            documents,
+        } = observe_public_view_storage(planning, &view, context.clone(), None).await?
+        else {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "public view does not resolve to managed materialized view storage",
+            )
+            .into());
+        };
+        current_from_storage_documents(planning, &original, *documents, &view, context)
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(_) => tokio::task::block_in_place(|| runtime.block_on(observe)),
+        Err(_) => runtime.block_on(observe),
+    }
+    .map_err(|error| format!("observe stateless rebuild lake documents: {error}"))
 }
 
 fn build_rebuild_result(
@@ -381,7 +336,6 @@ mod tests {
             ("baseline", StatelessLevel::Baseline),
             ("Package", StatelessLevel::Package),
             ("PROVENANCE", StatelessLevel::Provenance),
-            ("wipe", StatelessLevel::Wipe),
         ] {
             let parsed = StatelessLevel::from_sql(input).unwrap();
             assert_eq!(parsed, expected);
@@ -391,6 +345,7 @@ mod tests {
 
     #[test]
     fn level_rejects_unknown() {
+        assert!(StatelessLevel::from_sql("wipe").is_err());
         let err = StatelessLevel::from_sql("partial").unwrap_err();
         assert!(err.contains("unknown stateless rebuild level"), "{err}");
     }
@@ -447,13 +402,13 @@ mod tests {
     #[test]
     fn typed_call_normalizes_quoted_procedure_and_argument_identifiers() {
         let req = parse_request(
-            "CALL \"ICE\".\"SYSTEM\".\"NOVAROCKS_IMV_STATELESS_REBUILD\"(\"TABLE\" => 'analytics.mv_orders', \"LEVEL\" => 'WIPE')",
+            "CALL \"ICE\".\"SYSTEM\".\"NOVAROCKS_IMV_STATELESS_REBUILD\"(\"TABLE\" => 'analytics.mv_orders', \"LEVEL\" => 'PACKAGE')",
             "default_db",
         )
         .unwrap();
 
         assert_eq!(req.catalog, "ice");
-        assert_eq!(req.required_level, StatelessLevel::Wipe);
+        assert_eq!(req.required_level, StatelessLevel::Package);
     }
 
     #[test]
@@ -504,7 +459,7 @@ mod tests {
             ImvStatelessRebuildRequest::from_typed_call(&call, "analytics").unwrap(),
             Some(expected)
         );
-        let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'orders', level => lower('WIPE'))"#;
+        let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'orders', level => lower('PACKAGE'))"#;
         let TrinoStatement::Call(parsed) = parser::parse_statement(sql).unwrap() else {
             panic!("expected CALL");
         };

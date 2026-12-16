@@ -22,13 +22,7 @@ use novarocks_catalog::{
 };
 use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_types::ConnectorInstanceId;
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
 use novarocks_sql::compiler::CatalogLookupTarget;
-use novarocks_state_store::{
-    AttemptSupervisor, Direction, Key, KeyRange, RangePage, RangeRequest, ReadTransaction,
-    StateRecord, StateStore, StateStoreError, StateStoreErrorKind, StateStoreLimits, StoreIdentity,
-    WriteAttempt, WriteTransaction,
-};
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -37,7 +31,6 @@ use std::time::{Duration, Instant};
 struct ActualPortDependency {
     started: mpsc::Sender<()>,
     release: Mutex<mpsc::Receiver<()>>,
-    async_release: Arc<tokio::sync::Notify>,
     drop_started: mpsc::Sender<()>,
     drop_release: Mutex<mpsc::Receiver<()>>,
     calls: Arc<AtomicUsize>,
@@ -52,12 +45,6 @@ impl ActualPortDependency {
         self.calls.fetch_add(1, Ordering::AcqRel);
         let _ = self.started.send(());
         let _ = self.release.lock().unwrap().recv();
-        self.returned.store(true, Ordering::Release);
-    }
-    async fn enter_async(&self) {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        let _ = self.started.send(());
-        self.async_release.notified().await;
         self.returned.store(true, Ordering::Release);
     }
     fn destroy(&self) {
@@ -103,87 +90,6 @@ impl CatalogApplicationPort for HeldCatalogApplication {
     }
 }
 
-// The real keyed repository runs against this actual StateStore. Hold its
-// original range callback after the seeded row has been read, then its store
-// owner destructor after the callback has returned. No probe owns the store.
-struct HeldMvStateStore {
-    inner: Arc<dyn StateStore>,
-    held: Arc<ActualPortDependency>,
-    expected_range: KeyRange,
-    expected_key: Key,
-}
-impl Drop for HeldMvStateStore {
-    fn drop(&mut self) {
-        self.held.destroy();
-    }
-}
-
-struct HeldMvRead {
-    inner: Box<dyn ReadTransaction>,
-    held: Arc<ActualPortDependency>,
-    expected_range: KeyRange,
-    expected_key: Key,
-    page_size: usize,
-}
-#[async_trait]
-impl ReadTransaction for HeldMvRead {
-    async fn get(&mut self, key: &Key) -> Result<Option<StateRecord>, StateStoreError> {
-        self.held.other_calls.fetch_add(1, Ordering::AcqRel);
-        self.inner.get(key).await
-    }
-    async fn range(&mut self, request: &RangeRequest) -> Result<RangePage, StateStoreError> {
-        let page = self.inner.range(request).await?;
-        self.held.exact.store(
-            request.range == self.expected_range
-                && request.direction == Direction::Forward
-                && request.page_size == self.page_size
-                && request.continuation.is_none()
-                && page.continuation.is_none()
-                && page.records.len() == 1
-                && page.records.first().map(|row| &row.key) == Some(&self.expected_key),
-            Ordering::Release,
-        );
-        self.held.enter_async().await;
-        Err(StateStoreError::new(
-            StateStoreErrorKind::ProviderUnavailable,
-            "actual held keyed candidate range is unavailable",
-        ))
-    }
-    async fn abort(self: Box<Self>) -> Result<(), StateStoreError> {
-        self.inner.abort().await
-    }
-}
-#[async_trait]
-impl StateStore for HeldMvStateStore {
-    fn limits(&self) -> &StateStoreLimits {
-        self.inner.limits()
-    }
-    fn attempts(&self) -> &AttemptSupervisor {
-        self.inner.attempts()
-    }
-    async fn begin_read(&self) -> Result<Box<dyn ReadTransaction>, StateStoreError> {
-        Ok(Box::new(HeldMvRead {
-            inner: self.inner.begin_read().await?,
-            held: self.held.clone(),
-            expected_range: self.expected_range.clone(),
-            expected_key: self.expected_key.clone(),
-            page_size: self.inner.limits().max_page_size,
-        }))
-    }
-    async fn begin_write(
-        &self,
-        attempt: WriteAttempt,
-        purpose: &str,
-    ) -> Result<Box<dyn WriteTransaction>, StateStoreError> {
-        self.held.other_calls.fetch_add(1, Ordering::AcqRel);
-        self.inner.begin_write(attempt, purpose).await
-    }
-    async fn identity(&self) -> Result<StoreIdentity, StateStoreError> {
-        self.held.other_calls.fetch_add(1, Ordering::AcqRel);
-        self.inner.identity().await
-    }
-}
-
 #[derive(Debug)]
 struct NoStart;
 impl novarocks_query::api::LogicalExecutionBackendPort for NoStart {
@@ -218,12 +124,7 @@ impl novarocks_query::session_control::GovernedStatementAction for ActualFactAct
     }
 }
 
-#[derive(Clone, Copy)]
-enum ActualCompletionPort {
-    Catalog,
-    MaterializedView,
-}
-fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindowClass) {
+fn observe_actual_completion_port(class: ResultWindowClass) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(2)
@@ -300,20 +201,16 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let (release_drop, drop_held) = mpsc::channel();
     let (disarm, watch) = mpsc::channel();
     let rescue_call = release_call.clone();
-    let async_release = Arc::new(tokio::sync::Notify::new());
-    let rescue_async = Arc::clone(&async_release);
     let rescue_drop = release_drop.clone();
     let watchdog = std::thread::spawn(move || {
         if watch.recv_timeout(Duration::from_secs(6)).is_err() {
             let _ = rescue_call.send(());
-            rescue_async.notify_one();
             let _ = rescue_drop.send(());
         }
     });
     let original = ActualPortDependency {
         started,
         release: Mutex::new(call_held),
-        async_release: Arc::clone(&async_release),
         drop_started,
         drop_release: Mutex::new(drop_held),
         calls: calls.clone(),
@@ -325,65 +222,8 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     };
     // Move the only external strong dependency owner into the actual owners.
     // Neither the test probes nor watchdog retain a dependency/window alias.
-    let inner: Arc<dyn StateStore> = Arc::new(
-        novarocks_state_store_testkit::testing::InMemoryStateStore::new("completion-held-keyed"),
-    );
-    let (application, store): (Option<Arc<dyn CatalogApplicationPort>>, Arc<dyn StateStore>) =
-        match kind {
-            ActualCompletionPort::Catalog => {
-                (Some(Arc::new(HeldCatalogApplication(original))), inner)
-            }
-            ActualCompletionPort::MaterializedView => {
-                // Seed before installing the hold. This must be an actual keyed
-                // root written by the repository's normal StateStore transaction.
-                let expected_key = runtime.block_on(async {
-                    let repository =
-                        StateStoreMvRepository::open(inner.clone(), Default::default())
-                            .await
-                            .unwrap();
-                    let facts = crate::mv::domain::test_admission::sample_keyed_projection(
-                        novarocks_mv::product::MvTarget::from_parts(
-                            Some("ice.main"),
-                            "db",
-                            "mv_candidate",
-                        ),
-                        Some(9),
-                    );
-                    let loaded = repository
-                        .install_keyed_projection(uuid::Uuid::now_v7(), facts, None)
-                        .await
-                        .unwrap();
-                    novarocks_mv::state_store_repository::key::projection_by_id_key(
-                        loaded.projection.mv_id,
-                    )
-                    .unwrap()
-                });
-                let prefix = novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY
-                    .key_with_suffix("/projection/by-id/")
-                    .unwrap();
-                (
-                    None,
-                    Arc::new(HeldMvStateStore {
-                        inner,
-                        held: Arc::new(original),
-                        expected_range: KeyRange::for_prefix(prefix).unwrap(),
-                        expected_key,
-                    }),
-                )
-            }
-        };
-    let repository = runtime
-        .block_on(StateStoreMvRepository::open(store, Default::default()))
-        .unwrap();
-    let product = novarocks_mv::service::MvKeyedProductService::with_readiness(
-        repository,
-        Default::default(),
-    );
-    let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        runtime.handle().clone(),
-        product.activity_gate(),
-    ));
+    let application: Option<Arc<dyn CatalogApplicationPort>> =
+        Some(Arc::new(HeldCatalogApplication(original)));
     let owners = {
         let trc_catalog =
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -397,7 +237,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             application,
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
-            inventory.candidate_reader(),
+            Default::default(),
             Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher.executor(),
             blocking.clone(),
@@ -409,8 +249,6 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             ),
         )
     };
-    drop(inventory);
-    drop(product); // The actual port/closure now owns the only repository/store aliases.
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
     let stop = ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
@@ -430,35 +268,18 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     )
     .unwrap();
     let original = Box::pin(async move {
-        match kind {
-            ActualCompletionPort::Catalog => {
-                let need = novarocks_sql::compiler::fixtures::catalog_relation_need(
-                    1,
-                    novarocks_catalog_types::naming::TableIdentity::new("ice.main", "db", "orders"),
-                    CatalogLookupTarget::Table {
-                        mode: novarocks_sql::planning::catalog::TableLookupMode::SchemaOnly,
-                    },
-                )
-                .unwrap();
-                let answer = CoordinatorCatalogFacts::new(owners, scope)
-                    .resolve_relations(&[need])
-                    .await;
-                drop(answer);
-            }
-            ActualCompletionPort::MaterializedView => {
-                let need = novarocks_sql::compiler::fixtures::materialized_view_need(
-                    1,
-                    vec![novarocks_catalog_types::naming::TableIdentity::new(
-                        "ice.main", "db", "orders",
-                    )],
-                )
-                .unwrap();
-                let answer = CoordinatorMaterializedViewFacts::new(owners, scope)
-                    .resolve_materialized_views(&[need])
-                    .await;
-                drop(answer);
-            }
-        }
+        let need = novarocks_sql::compiler::fixtures::catalog_relation_need(
+            1,
+            novarocks_catalog_types::naming::TableIdentity::new("ice.main", "db", "orders"),
+            CatalogLookupTarget::Table {
+                mode: novarocks_sql::planning::catalog::TableLookupMode::SchemaOnly,
+            },
+        )
+        .unwrap();
+        let answer = CoordinatorCatalogFacts::new(owners, scope)
+            .resolve_relations(&[need])
+            .await;
+        drop(answer);
     });
     let mut owner = Some(owner);
     let mut action: Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>> =
@@ -510,7 +331,6 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     drop(capacity);
     let during_call = observation.snapshot();
     let _ = release_call.send(());
-    async_release.notify_one();
     let dependency_drop_entered = drop_entered.recv_timeout(Duration::from_secs(2)).is_ok();
     let during_drop = observation.snapshot();
     let dependency_still_held = !destroyed.load(Ordering::Acquire);
@@ -609,23 +429,9 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
 
 #[test]
 fn actual_catalog_admit_keeps_local_window_through_waiter_cancel_and_dependency_drop() {
-    observe_actual_completion_port(ActualCompletionPort::Catalog, ResultWindowClass::Local);
+    observe_actual_completion_port(ResultWindowClass::Local);
 }
 #[test]
 fn actual_catalog_admit_keeps_root_retention_through_waiter_cancel_and_dependency_drop() {
-    observe_actual_completion_port(ActualCompletionPort::Catalog, ResultWindowClass::Internal);
-}
-#[test]
-fn actual_mv_keyed_state_store_range_keeps_local_window_through_waiter_cancel_and_store_drop() {
-    observe_actual_completion_port(
-        ActualCompletionPort::MaterializedView,
-        ResultWindowClass::Local,
-    );
-}
-#[test]
-fn actual_mv_keyed_state_store_range_keeps_root_retention_through_waiter_cancel_and_store_drop() {
-    observe_actual_completion_port(
-        ActualCompletionPort::MaterializedView,
-        ResultWindowClass::Internal,
-    );
+    observe_actual_completion_port(ResultWindowClass::Internal);
 }

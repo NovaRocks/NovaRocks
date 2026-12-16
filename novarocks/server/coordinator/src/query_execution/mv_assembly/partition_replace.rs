@@ -354,7 +354,6 @@ pub(crate) async fn prepare_partition_replacement(
         };
         let definition_occurrence = rewrite
             .mv_definition
-            .facts
             .binding()
             .occurrences
             .iter()

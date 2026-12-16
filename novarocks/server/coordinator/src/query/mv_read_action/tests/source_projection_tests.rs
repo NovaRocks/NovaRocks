@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual SQLite/QB1 refresh reader, named SourceRead gate and public receipt.
+//! Lake-backed refresh reader, named SourceRead gate and public receipt.
 //! Tiny immutable provider facts exercise FE routing, not Iceberg discovery.
 
 use super::*;
@@ -49,7 +49,7 @@ use novarocks_connector_types::{
 use novarocks_mv::persistence::{
     codec::PhysicalFieldLogicalIdentity,
     identity::FieldIdentity,
-    keyed_documents::{MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection},
+    keyed_documents::{MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments},
     test_support::{
         KeyedProjectionFixture, fixture_mapping, fixture_public_view, fixture_type,
         observed_current_keyed,
@@ -76,7 +76,7 @@ pub(super) struct SourceFixture {
     descriptor: ConnectorInstanceDescriptor,
     epoch: ProviderBindingEpoch,
     catalog: CatalogHandle,
-    projection: StoredKeyedMvProjection,
+    projection: MvKeyedDocumentProjection,
     current: MvKeyedObservedCurrentDocuments,
     target_names: BTreeMap<FieldIdentity, String>,
     initial_observations: AtomicUsize,
@@ -144,15 +144,12 @@ impl SourceFixture {
             Some(11),
         );
         let target_names = row_projection(&mut fixture, self_join);
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().unwrap(),
-        };
+        let projection = fixture.build().unwrap();
         let catalog = CatalogHandle::new(
             ConnectorInstanceId::parse("ice").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         );
-        let current = observed_current_keyed(&projection.facts, catalog.clone());
+        let current = observed_current_keyed(&projection, catalog.clone());
         let mut source = Arc::new(Self {
             descriptor: ConnectorInstanceDescriptor {
                 provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
@@ -177,7 +174,7 @@ impl SourceFixture {
         let facts = source.bind_original_projection();
         let source_mut = Arc::get_mut(&mut source).unwrap();
         source_mut.current = observed_current_keyed(&facts, source_mut.catalog.clone());
-        source_mut.projection.facts = facts;
+        source_mut.projection = facts;
         *source_mut.schema_projections.get_mut() = 0;
         source
     }
@@ -235,7 +232,7 @@ impl SourceFixture {
                 },
             )
             .unwrap();
-        let definition = self.projection.facts.definition();
+        let definition = self.projection.definition();
         let query = read_stored_mv_query(
             &definition.query.effective_sql,
             &stored_mv_identity(&self.projection),
@@ -273,7 +270,7 @@ impl SourceFixture {
         )
         .unwrap();
         let sql = analysis.refresh_input.create_persistence_facts().unwrap();
-        let public = self.projection.facts.public_view();
+        let public = self.projection.public_view();
         let observed = observe_mv_view_binding(
             self.as_ref(),
             &sql,
@@ -340,7 +337,7 @@ impl SourceFixture {
             binding: observed.document,
             mapping,
             interpretation,
-            configuration: self.projection.facts.configuration().clone(),
+            configuration: self.projection.configuration().clone(),
             publication: Some(publication),
             metadata_version: self.current.view.metadata_version.clone(),
             file_totals: self.current.view.current_snapshot_file_totals,
@@ -350,7 +347,7 @@ impl SourceFixture {
     }
 
     pub(super) fn view_name(&self) -> &str {
-        &self.projection.facts.public_view().identity.view
+        &self.projection.public_view().identity.view
     }
 
     fn original_public_view(
@@ -360,7 +357,7 @@ impl SourceFixture {
         use crate::mv::domain::rewrite::context::arrow_type_from_provider_type;
         use novarocks_scalar_types::FunctionValueType;
 
-        let facts = &self.projection.facts;
+        let facts = &self.projection;
         let mut public = fixture_public_view(
             &self.current.view.table,
             facts.definition(),
@@ -404,7 +401,7 @@ impl SourceFixture {
 
     fn object(&self) -> ConnectorTableObjectId {
         novarocks_mv::persistence::exact_revision::restore_persisted_object(
-            &self.projection.facts.binding().occurrences[0].object_id,
+            &self.projection.binding().occurrences[0].object_id,
         )
         .unwrap()
     }
@@ -477,7 +474,6 @@ impl SourceFixture {
     fn target_fields(&self) -> Vec<(u32, MvObservedSourceField)> {
         let mut seen = BTreeSet::new();
         self.projection
-            .facts
             .interpretation()
             .target
             .fields
@@ -523,7 +519,7 @@ impl SourceFixture {
         let identity = if source {
             self.source_identity()
         } else {
-            self.projection.facts.source_revision().target.clone()
+            self.projection.source_revision().target.clone()
         };
         let mut fields: Vec<Field> = if source {
             vec![
@@ -619,7 +615,7 @@ impl SourceFixture {
                 version: Some(if source {
                     Bytes::from_static(b"source-schema")
                 } else {
-                    self.projection.facts.metadata_version().payload().clone()
+                    self.projection.metadata_version().payload().clone()
                 }),
                 statistics_data_version: Some(Self::statistics_version(snapshot)),
                 table: novarocks_connector_types::ConnectorTableHandle::try_new(
@@ -712,7 +708,7 @@ impl SourceFixture {
         host
     }
 
-    pub(super) fn ports(self: &Arc<Self>, readiness: Arc<MvReadinessPort>) -> IcebergMvCorePorts {
+    pub(super) fn ports(self: &Arc<Self>) -> IcebergMvCorePorts {
         let host = self.control_host();
         {
             let trc_catalog =
@@ -730,7 +726,7 @@ impl SourceFixture {
                 None,
                 trc_controls.clone(),
                 host,
-                readiness,
+                Default::default(),
                 self.clone(),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -799,7 +795,7 @@ impl ConnectorMetadata for SourceFixture {
         Box::pin(async move {
             assert_eq!(
                 request.table,
-                self.projection.facts.source_revision().target,
+                self.projection.source_revision().target,
                 "source must never late-reload Current through generic metadata"
             );
             self.target_observations.fetch_add(1, Ordering::SeqCst);
@@ -882,11 +878,7 @@ impl ConnectorMetadata for SourceFixture {
                 self.object()
             }
         } else {
-            self.projection
-                .facts
-                .source_revision()
-                .target_object_id
-                .clone()
+            self.projection.source_revision().target_object_id.clone()
         };
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
             self.descriptor.provider_id.clone(),
@@ -911,11 +903,7 @@ impl ConnectorMetadata for SourceFixture {
                 self.object()
             }
         } else {
-            self.projection
-                .facts
-                .source_revision()
-                .target_object_id
-                .clone()
+            self.projection.source_revision().target_object_id.clone()
         };
         assert_eq!(revision.object_identity().value(), object.as_bytes());
         let Some(ConnectorCanonicalReadPoint::Snapshot(Some(id))) = revision.canonical_read_point()
@@ -1333,15 +1321,11 @@ impl MvStorageObservationPort for SourceFixture {
         context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::MvSchemaValidationObservation, ConnectorError>
     {
-        let target = &self.projection.facts.interpretation().target;
+        let target = &self.projection.interpretation().target;
         novarocks_connector_api::connector::MvSchemaValidationObservation::try_new(
             metadata.identity.clone(),
-            self.projection
-                .facts
-                .source_revision()
-                .target_object_id
-                .clone(),
-            self.projection.facts.metadata_version().clone(),
+            self.projection.source_revision().target_object_id.clone(),
+            self.projection.metadata_version().clone(),
             Bytes::copy_from_slice(target.schema_version.as_bytes()),
             Bytes::copy_from_slice(target.partition_spec_version.as_bytes()),
             Bytes::copy_from_slice(target.sort_order_version.as_bytes()),
@@ -1692,10 +1676,11 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
     assert_eq!(column.name.as_ref(), "amount");
     assert_eq!(column.value_type.data_type(), &DataType::Float64);
     let public = view.current.as_ref().unwrap();
-    let head = observe_mv_storage_candidate_in_query(&view, None, &bindings, context.clone())
-        .await
-        .unwrap()
-        .unwrap();
+    let head =
+        observe_mv_storage_candidate_in_query(&view, None, &bindings, context.clone(), |_| true)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(head.current.scan_snapshot, Some(11));
     assert_eq!(
         head.current.servable_publication().unwrap().publication_id,
@@ -1716,6 +1701,7 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
             Some(&edge(snapshot)),
             &bindings,
             context.clone(),
+            |_| true,
         )
         .await
         .unwrap()
@@ -1733,7 +1719,8 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
         );
     }
     let Err(SqlCompileError::CompilationSource(cause)) =
-        observe_mv_storage_candidate_in_query(&view, Some(&edge(10)), &bindings, context).await
+        observe_mv_storage_candidate_in_query(&view, Some(&edge(10)), &bindings, context, |_| true)
+            .await
     else {
         panic!("the requested damaged historical carrier must retain its Provider cause");
     };
@@ -1744,34 +1731,6 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
         Some(ConnectorErrorKind::CorruptData),
     );
     assert_eq!(source.target_observations.load(Ordering::SeqCst), 1);
-}
-
-async fn seed(fixture: &mut Fixture, source: &SourceFixture) {
-    let state = fixture.state.as_mut().unwrap();
-    let store = state.store.as_ref().unwrap();
-    let requests = Arc::new(
-        store
-            .execution_requests(state.binding.transaction_deadline, None)
-            .unwrap(),
-    );
-    let readiness = fixture
-        .readiness_service
-        .as_ref()
-        .unwrap()
-        .in_requests(requests);
-    let mut future =
-        Box::pin(readiness.seed_projection(uuid::Uuid::now_v7(), source.projection.facts.clone()));
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        std::future::poll_fn(|cx| {
-            store.poll_progress(cx).unwrap();
-            state.io.as_ref().unwrap().poll_continuing(cx).unwrap();
-            future.as_mut().poll(cx)
-        }),
-    )
-    .await
-    .unwrap()
-    .unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1805,7 +1764,6 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
             Some(source.clone()),
         )
         .await;
-        seed(&mut fixture, &source).await;
         let result = fixture.business().await;
         let rows = match result {
             Ok(StatementActionValue::Local(rows)) => rows,
@@ -1848,7 +1806,6 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         Some(source.clone()),
     )
     .await;
-    seed(&mut fixture, &source).await;
     let result = fixture.business().await;
     let state = fixture.state.as_ref().unwrap();
     assert!(state.local_health().is_none());
@@ -1922,7 +1879,7 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
     }
     let projections_before = source.schema_projections.load(Ordering::SeqCst);
     let mut occurrences = BTreeSet::new();
-    for occurrence in &source.projection.facts.binding().occurrences {
+    for occurrence in &source.projection.binding().occurrences {
         let (window_facts,observation)=crate::mv::domain::refresh::rewrite_context::project_prepared_change_window_for_table_original(
             explain.reader.original_io_for_test(),source.as_ref(),&table,&from,17,18,&context,
         ).unwrap();

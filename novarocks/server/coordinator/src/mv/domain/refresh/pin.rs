@@ -39,7 +39,7 @@ use std::collections::HashSet;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 #[cfg(test)]
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
 /// One persisted D relation occurrence and the exact provider facts captured
@@ -180,7 +180,7 @@ impl RefreshSnapshotPin {
 /// Rejects a refresh when a persisted base-table identity no longer matches
 /// the identity frozen in this attempt's pin.
 pub fn validate_refresh_pin_table_object_ids(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     pin: &RefreshSnapshotPin,
     base_refs: &[TableIdentity],
 ) -> Result<(), String> {
@@ -194,12 +194,12 @@ pub fn validate_refresh_pin_table_object_ids(
 
 #[cfg(test)]
 fn validate_refresh_pin_table_object_ids_for_operation(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     pin: &RefreshSnapshotPin,
     base_refs: &[TableIdentity],
     unsafe_message: &str,
 ) -> Result<(), String> {
-    let occurrences = &mv_definition.facts.binding().occurrences;
+    let occurrences = &mv_definition.binding().occurrences;
     if occurrences.len() != base_refs.len() {
         return Err(
             "refresh base references do not retain every D relation occurrence".to_string(),
@@ -574,15 +574,10 @@ mod tests {
 
     #[test]
     fn pin_identity_validation_retains_repeated_definition_occurrences() {
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::repeated(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                None,
-            )
-            .build()
-            .expect("projection"),
-        };
+        let projection =
+            ProjectionFixture::repeated(MvTarget::from_parts(Some("ice"), "sales", "mv"), None)
+                .build()
+                .expect("projection");
         let base = make_ref("ice", "sales", "orders");
         let pin = make_pin(&[
             (7, "ice.sales.orders", 42, &[11]),

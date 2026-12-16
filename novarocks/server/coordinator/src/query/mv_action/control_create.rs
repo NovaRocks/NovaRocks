@@ -21,11 +21,8 @@ use super::{CommandInput, MvPhaseFailure, MvWake, original_error, service};
 use crate::{
     mv::domain::{
         application::{MvApplicationError, MvApplicationErrorKind, MvCreateStatement},
-        staged_create::{
-            CurrentProjectionMetadataCpu,
-            create_original::{
-                CreateOriginal, CreateOriginalInput, CreatePhaseFailure, CreatePhaseFuture,
-            },
+        staged_create::create_original::{
+            CreateOriginal, CreateOriginalInput, CreatePhaseFailure, CreatePhaseFuture,
         },
     },
     query_execution::{
@@ -43,7 +40,6 @@ use crate::{
             },
         },
     },
-    state_store::execution::StateStoreOriginalOwner,
 };
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
@@ -63,7 +59,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
-use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
 use std::{
     future::Future,
@@ -80,8 +75,7 @@ struct Preparation {
     received: bool,
 }
 
-/// The command Root retains this cell before any reader or Provider poll. The
-/// StateStore owner stays in that same Root; request views borrow its weak port.
+/// The command Root retains this cell before any reader or Provider poll.
 pub(super) struct MvCreateStepOriginal {
     input: Arc<CommandInput>,
     io: Arc<MetadataIoAdmission>,
@@ -90,7 +84,6 @@ pub(super) struct MvCreateStepOriginal {
     target: SqlMvTarget,
     statement: MvCreateStatement,
     context: ConnectorRequestContext,
-    requests: Arc<dyn StateStoreExecutionRequests>,
     cpu: InternalResultCpu,
     wake: Arc<MvWake>,
     operation: uuid::Uuid,
@@ -122,7 +115,6 @@ impl MvCreateStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         target: SqlMvTarget,
         statement: MvCreateStatement,
         context: ConnectorRequestContext,
@@ -132,14 +124,6 @@ impl MvCreateStepOriginal {
         let root = capacity.root_scope().clone();
         let window = capacity.try_window_alias().map_err(original_error)?;
         let context = context.with_io_admission(io.clone());
-        let requests = Arc::new(
-            store
-                .execution_requests(
-                    input.state_store.transaction_deadline,
-                    Some(context.deadline()),
-                )
-                .map_err(QueryServiceError::from_failure_cause)?,
-        );
         let cpu = input
             .services
             .blocking
@@ -153,7 +137,6 @@ impl MvCreateStepOriginal {
             target,
             statement,
             context,
-            requests,
             cpu,
             wake,
             operation: uuid::Uuid::now_v7(),
@@ -188,8 +171,7 @@ impl MvCreateStepOriginal {
             .and_then(|s| s.external_effect_disposition())
     }
     /// Full cleanup may remain Unknown after every actual call has exited.
-    /// The Root uses this observation to close its same StateStore inventory,
-    /// while retaining this step until poll_closed proves full disposition.
+    /// The Root retains this step until poll_closed proves full disposition.
     pub(super) fn physical_exit_observed(&self) -> bool {
         self.closed
             || self
@@ -216,17 +198,9 @@ impl MvCreateStepOriginal {
                     .and_then(|p| p.gate.local_health_failure())
             })
     }
-    fn progress(&mut self, store: &StateStoreOriginalOwner, cx: &mut Context<'_>) {
+    fn progress(&mut self, cx: &mut Context<'_>) {
         if let Err(error) = self.io.poll_continuing(cx) {
             self.progress_refusal.get_or_insert(error);
-        }
-        if let Err(error) = store.poll_progress(cx) {
-            self.health.get_or_insert_with(|| {
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "CREATE StateStore physical progress is unproven",
-                    Arc::new(error),
-                )
-            });
         }
     }
     fn select(&mut self, result: Result<(), MvPhaseFailure>) -> Poll<Result<(), MvPhaseFailure>> {
@@ -250,7 +224,6 @@ impl MvCreateStepOriginal {
                     cancellation: cancellation.clone(),
                     runtime: runtime.clone(),
                     wake: self.wake.clone(),
-                    requests: self.requests.clone(),
                 },
                 original,
             )
@@ -304,21 +277,19 @@ impl MvCreateStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
-        self.progress(store, cx);
+        self.progress(cx);
         if self.local_health_failure().is_some() {
             return Poll::Pending;
         }
-        let result = self.poll_business_inner(store, owner, cx);
-        self.progress(store, cx);
+        let result = self.poll_business_inner(owner, cx);
+        self.progress(cx);
         result
     }
     fn poll_business_inner(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
@@ -372,7 +343,7 @@ impl MvCreateStepOriginal {
             }
             if let Some(error) = self.primary.clone() {
                 // Failed readers still close their actual CPU/I/O input before
-                // business handoff. Unknown StateStore responsibility stays in Root.
+                // business handoff.
                 self.in_foreign = true;
                 let closed = p.turn.as_mut().unwrap().poll_closed(cx);
                 self.in_foreign = false;
@@ -412,7 +383,7 @@ impl MvCreateStepOriginal {
                 )
                 .into()));
             }
-            let seed = match plan.projection_seed(
+            let seed = match plan.document_seed(
                 &self.statement,
                 self.input.current_catalog.as_deref(),
                 &self.input.current_database,
@@ -433,14 +404,6 @@ impl MvCreateStepOriginal {
             }
             let cancellation =
                 QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
-            let name_metadata_cpu = Arc::new(CurrentProjectionMetadataCpu::business(
-                self.cpu.clone(),
-                self.root.clone(),
-                self.window.clone(),
-                cancellation.clone(),
-                self.input.services.blocking.runtime().clone(),
-                self.wake.clone(),
-            ));
             self.in_foreign = true;
             let constructed = CreateOriginal::new(CreateOriginalInput {
                 public: Some(public),
@@ -454,7 +417,6 @@ impl MvCreateStepOriginal {
                 operation_id: self.operation,
                 context: self.context.clone(),
                 cancellation,
-                name_metadata_cpu,
                 io: self.io.clone(),
                 cpu: p.turn.take().unwrap(),
             });
@@ -479,7 +441,6 @@ impl MvCreateStepOriginal {
                     ),
                     if_not_exists: self.statement.if_not_exists,
                     definition: seed.definition.clone(),
-                    refresh: seed.refresh.clone(),
                     dependencies: seed.dependencies.clone(),
                 },
             ));
@@ -505,14 +466,6 @@ impl MvCreateStepOriginal {
             phase: &mut self.phase,
             result: &mut self.phase_result,
             primary: &mut self.primary,
-            store,
-            requests: &self.requests,
-            io: &self.io,
-            root: &self.root,
-            window: &self.window,
-            cpu: &self.cpu,
-            input: &self.input,
-            wake: &self.wake,
         };
         self.in_foreign = true;
         let progress =
@@ -617,14 +570,6 @@ struct CreatePort<'a> {
     phase: &'a mut Option<CreatePhaseFuture>,
     result: &'a mut Option<Result<(), CreatePhaseFailure>>,
     primary: &'a mut Option<MvPhaseFailure>,
-    store: &'a StateStoreOriginalOwner,
-    requests: &'a Arc<dyn StateStoreExecutionRequests>,
-    io: &'a Arc<MetadataIoAdmission>,
-    root: &'a WorkScope,
-    window: &'a ResultWindowAlias,
-    cpu: &'a InternalResultCpu,
-    input: &'a Arc<CommandInput>,
-    wake: &'a Arc<MvWake>,
 }
 impl CreatePort<'_> {
     fn receive(&mut self, result: &Result<(), CreatePhaseFailure>) {
@@ -698,78 +643,6 @@ impl MvCreateProgressPort for CreatePort<'_> {
         self.receive(&result);
         Poll::Ready(result.map_err(|error| provider_failure(&error)))
     }
-    fn poll_install_created_projection(
-        &mut self,
-        cx: &mut Context<'_>,
-        _: MvOperationContext,
-        _: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.phase.is_none() {
-            let result = (|| -> Result<(), CreatePhaseFailure> {
-                if let Some(cpu) = self.source.observed_projection_cpu()? {
-                    *self.phase = Some(self.source.project(Arc::clone(self.requests), cpu));
-                    return Ok(());
-                }
-                let needed = self
-                    .source
-                    .needed_committed()
-                    .ok_or_else(|| invalid("CREATE Current has no actual Needed receipt"))?;
-                if needed.effect != ExternalMutationEffect::Applied {
-                    return Err(invalid("CREATE NoOp cannot grant Current").into());
-                }
-                let context = self
-                    .source
-                    .existing_finalization_context()
-                    .ok_or_else(|| invalid("CREATE Current has no cached finite Context"))?
-                    .map_err(|error| {
-                        MvApplicationError::from_connector(
-                            MvApplicationErrorKind::KnownCommittedFinalizeFailed,
-                            error,
-                        )
-                    })?;
-                let obligation = self
-                    .io
-                    .existing_metadata_obligation(self.root, &context)
-                    .map_err(|cause| CreatePhaseFailure {
-                        service: QueryServiceError::from_failure_cause(cause),
-                        domain: None,
-                    })?;
-                let requests = self
-                    .store
-                    .existing_obligation_requests(
-                        self.input.state_store.transaction_deadline,
-                        obligation,
-                    )
-                    .map_err(|cause| CreatePhaseFailure {
-                        service: QueryServiceError::from_failure_cause(cause),
-                        domain: None,
-                    })?;
-                let cpu = Arc::new(CurrentProjectionMetadataCpu::existing_obligation(
-                    self.cpu.clone(),
-                    self.root.clone(),
-                    self.window.clone(),
-                    self.io.clone(),
-                    context,
-                    self.input.services.blocking.runtime().clone(),
-                    self.wake.clone(),
-                ));
-                *self.phase = Some(self.source.project(requests, cpu));
-                Ok(())
-            })();
-            if let Err(error) = result {
-                self.receive(&Err(error.clone()));
-                return Poll::Ready(Err(provider_failure(&error)));
-            }
-        }
-        std::task::ready!(Pin::new(self.phase.as_mut().unwrap()).poll(cx));
-        self.source
-            .take_phase_result_in(self.result)
-            .map_err(|error| provider_failure(&CreatePhaseFailure::from(error)))?;
-        self.phase.take();
-        let result = self.result.take().unwrap();
-        self.receive(&result);
-        Poll::Ready(result.map_err(|error| provider_failure(&error)))
-    }
     fn poll_register_target(
         &mut self,
         cx: &mut Context<'_>,
@@ -807,9 +680,6 @@ fn phase_failure(error: CreatePhaseFailure) -> MvPhaseFailure {
 }
 fn domain_failure(error: MvApplicationError) -> MvPhaseFailure {
     phase_failure(error.into())
-}
-fn invalid(message: impl Into<String>) -> MvApplicationError {
-    MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
 fn contract_provider(message: &str) -> MvProviderFailure {
     MvProviderFailure::new(MvProviderFailureKind::Corruption, message)
@@ -888,10 +758,7 @@ fn select_product_result(
 mod tests {
     use super::*;
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    use novarocks_mv::{
-        persistence::definition::CreateMvDefinitionRequest,
-        repository::InitialMvRefreshConfiguration,
-    };
+    use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
     use novarocks_query::persisted_query_definition::{
         PersistedQueryDefinition, PersistedQueryDialect,
     };
@@ -915,7 +782,6 @@ mod tests {
                 target_table: Some("mv".into()),
                 created_at_ms: 1,
             },
-            refresh: InitialMvRefreshConfiguration::default(),
             dependencies: Vec::new(),
         }
     }
@@ -963,14 +829,6 @@ mod tests {
         ) -> Poll<Result<(), MvProviderFailure>> {
             panic!("NoOp cannot abort")
         }
-        fn poll_install_created_projection(
-            &mut self,
-            _: &mut Context<'_>,
-            _: MvOperationContext,
-            _: &MvCreatedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
-            panic!("NoOp cannot install Current")
-        }
         fn poll_register_target(
             &mut self,
             _: &mut Context<'_>,
@@ -982,7 +840,7 @@ mod tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn actual_create_product_noop_never_aborts_and_preserves_the_original_phase_failure() {
-        let (service, _) = crate::mv::domain::test_admission::keyed_product().await;
+        let service = novarocks_mv::service::MvKeyedProductService::default();
         let operations = service.original_operations();
         let original = novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::Unavailable,
@@ -1027,10 +885,14 @@ mod tests {
     }
     #[tokio::test(flavor = "current_thread")]
     async fn unexpected_noop_keeps_the_actual_product_corruption_instead_of_aborting() {
-        let (service, _) = crate::mv::domain::test_admission::keyed_product().await;
+        let service = novarocks_mv::service::MvKeyedProductService::default();
         let operations = service.original_operations();
         let mut port = NoOpPort {
-            failure: invalid("independent NoOp finalization failure").into(),
+            failure: MvApplicationError::new(
+                MvApplicationErrorKind::InvalidRequest,
+                "independent NoOp finalization failure",
+            )
+            .into(),
             primary: None,
             events: Vec::new(),
         };
@@ -1212,31 +1074,20 @@ mod create_contract_tests {
                 Ok(())
             })
         }
-        fn poll_install_created_projection(
-            &mut self,
-            _: &mut Context<'_>,
-            _: MvOperationContext,
-            _: &MvCreatedTarget,
-        ) -> Poll<Result<(), MvProviderFailure>> {
-            self.events.push("install");
-            Poll::Ready(Err(self.refusal()))
-        }
         fn poll_register_target(
             &mut self,
             _: &mut Context<'_>,
             _: MvOperationContext,
             _: &MvCreatedTarget,
         ) -> Poll<Result<(), MvProviderFailure>> {
-            panic!("failed projection must not register a target");
+            self.events.push("register");
+            Poll::Ready(Err(self.refusal()))
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn actual_create_cleanup_and_committed_failures_do_not_publish_pure_refusal_code() {
-        use novarocks_mv::{
-            persistence::definition::CreateMvDefinitionRequest,
-            repository::InitialMvRefreshConfiguration,
-        };
+        use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
         use novarocks_query::persisted_query_definition::{
             PersistedQueryDefinition, PersistedQueryDialect,
         };
@@ -1248,7 +1099,7 @@ mod create_contract_tests {
         };
         let diagnostic = analyze.to_string();
         let public = analyze.to_user_error(None).to_string();
-        let (service, _) = crate::mv::domain::test_admission::keyed_product().await;
+        let service = novarocks_mv::service::MvKeyedProductService::default();
         let operations = service.original_operations();
         for (finalize, abort_fails) in [(false, false), (false, true), (true, false)] {
             let mut effects = Effects {
@@ -1276,7 +1127,6 @@ mod create_contract_tests {
                     target_table: Some("mv".into()),
                     created_at_ms: 1,
                 },
-                refresh: InitialMvRefreshConfiguration::default(),
                 dependencies: Vec::new(),
             };
             let mut transition = MvCreateTransition::new(
@@ -1295,7 +1145,7 @@ mod create_contract_tests {
             assert_eq!(
                 effects.events,
                 if finalize {
-                    vec!["stage", "publish", "install"]
+                    vec!["stage", "publish", "register"]
                 } else {
                     vec!["stage", "publish", "abort"]
                 }
@@ -1359,10 +1209,7 @@ mod create_contract_tests {
     }
 
     fn aggregate_command() -> MvCreateCommand {
-        use novarocks_mv::{
-            persistence::definition::CreateMvDefinitionRequest,
-            repository::InitialMvRefreshConfiguration,
-        };
+        use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
         use novarocks_query::persisted_query_definition::{
             PersistedQueryDefinition, PersistedQueryDialect,
         };
@@ -1384,7 +1231,6 @@ mod create_contract_tests {
                 target_table: Some("mv".into()),
                 created_at_ms: 1,
             },
-            refresh: InitialMvRefreshConfiguration::default(),
             dependencies: Vec::new(),
         }
     }
@@ -1395,7 +1241,7 @@ mod create_contract_tests {
         let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
             "private original CREATE compiler source",
         ));
-        let (service, _) = crate::mv::domain::test_admission::keyed_product().await;
+        let service = novarocks_mv::service::MvKeyedProductService::default();
         let operations = service.original_operations();
         for (finalize, abort_fails) in [(false, true), (true, false)] {
             let mut effects = Effects {

@@ -232,7 +232,6 @@ pub(super) async fn prepare_equality_delete_statement_async(
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
         state.mv_storage_observation().as_ref(),
         &planning_pin,
-        state.mv_readiness().as_ref(),
         target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Delete,
         connector_context.clone(),

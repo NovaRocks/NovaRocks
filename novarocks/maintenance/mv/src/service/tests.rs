@@ -27,7 +27,6 @@ use crate::ports::{
     MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
     MvProviderFailureKind, MvRefreshProgressPort,
 };
-use crate::process_runtime::ProcessRuntime;
 use crate::product::{
     MvCommand, MvCreateCommand, MvCreatedTarget, MvOperationContext, MvProductErrorKind,
     MvProductResult, MvStagedTarget, MvTarget,
@@ -36,16 +35,12 @@ use crate::publication::{
     MvRefreshPublicationBase, MvRefreshPublicationFinalizationFacts, MvRefreshPublicationIntent,
     MvRefreshPublicationTechnique,
 };
-use crate::readiness::MvDropReadiness;
-use crate::repository::InitialMvRefreshConfiguration;
-use crate::state_store_repository::StateStoreMvRepository;
 use bytes::Bytes;
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
-use novarocks_state_store_testkit::testing::InMemoryStateStore;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -54,9 +49,7 @@ struct CreateEffects {
     fail_stage: bool,
     fail_abort: bool,
     fail_publish: Option<MvProviderFailureKind>,
-    fail_projection: bool,
-    fail_known_committed_projection: bool,
-    drop_absent: bool,
+    fail_registration: bool,
 }
 
 impl CreateEffects {
@@ -124,21 +117,6 @@ impl MvCreateProviderPort for CreateEffects {
         }
         Ok(())
     }
-
-    fn install_created_projection(
-        &self,
-        _operation: MvOperationContext,
-        _target: &MvCreatedTarget,
-    ) -> Result<(), MvProviderFailure> {
-        self.record("install");
-        if self.fail_projection {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::Unavailable,
-                "projection failed",
-            ));
-        }
-        Ok(())
-    }
 }
 
 impl MvCreateCatalogRegistrationPort for CreateEffects {
@@ -148,48 +126,40 @@ impl MvCreateCatalogRegistrationPort for CreateEffects {
         _target: &MvCreatedTarget,
     ) -> Result<(), MvProviderFailure> {
         self.record("register");
+        if self.fail_registration {
+            return Err(MvProviderFailure::new(
+                MvProviderFailureKind::Unavailable,
+                "registration failed",
+            ));
+        }
         Ok(())
     }
 }
 
 struct RefreshExecutionEffects {
-    effects: Arc<CreateEffects>,
     published: MvRefreshPublicationFinalizationFacts,
     execution: Option<Result<(), MvProviderFailure>>,
-    projection: Option<Result<(), MvProviderFailure>>,
     execute_released: bool,
-    projection_released: bool,
     execution_started: bool,
-    projection_started: bool,
     execution_starts: usize,
-    projections: usize,
     execution_polls: usize,
-    projection_polls: usize,
     drops: Arc<AtomicUsize>,
     observed: Option<(MvTarget, crate::product::MvRefreshAttemptIdentity)>,
     execution_panic: Option<Arc<str>>,
-    projection_panic: Option<Arc<str>>,
 }
 
 impl RefreshExecutionEffects {
-    fn new(effects: Arc<CreateEffects>, published: MvRefreshPublicationFinalizationFacts) -> Self {
+    fn new(published: MvRefreshPublicationFinalizationFacts) -> Self {
         Self {
-            effects,
             published,
             execution: None,
-            projection: None,
             execute_released: true,
-            projection_released: true,
             execution_started: false,
-            projection_started: false,
             execution_starts: 0,
-            projections: 0,
             execution_polls: 0,
-            projection_polls: 0,
             drops: Arc::new(AtomicUsize::new(0)),
             observed: None,
             execution_panic: None,
-            projection_panic: None,
         }
     }
 }
@@ -236,38 +206,6 @@ impl MvRefreshProgressPort for RefreshExecutionEffects {
             Ok(()) => Ok(&self.published),
             Err(error) => Err(error),
         })
-    }
-
-    fn poll_project_known_committed(
-        &mut self,
-        _cx: &mut Context<'_>,
-        _target: &MvTarget,
-    ) -> Poll<()> {
-        self.projection_polls += 1;
-        if !self.projection_started {
-            self.projection_started = true;
-            self.projections += 1;
-            self.effects.record("project_known_committed");
-        }
-        if !self.projection_released {
-            return Poll::Pending;
-        }
-        self.projection = Some(if self.effects.fail_known_committed_projection {
-            Err(MvProviderFailure::new(
-                MvProviderFailureKind::Unavailable,
-                "known-committed projection failed",
-            ))
-        } else {
-            Ok(())
-        });
-        if let Some(cause) = &self.projection_panic {
-            std::panic::panic_any(Arc::clone(cause));
-        }
-        Poll::Ready(())
-    }
-
-    fn projection_outcome(&self) -> Option<&Result<(), MvProviderFailure>> {
-        self.projection.as_ref()
     }
 }
 
@@ -330,26 +268,6 @@ fn finalization_facts(
     .expect("published facts")
 }
 
-async fn repository() -> Arc<StateStoreMvRepository> {
-    StateStoreMvRepository::open(
-        Arc::new(InMemoryStateStore::new("keyed-service-tests")),
-        Default::default(),
-    )
-    .await
-    .expect("open real StateStore MV owner")
-}
-
-async fn service_with_refresh_readiness() -> MvKeyedProductService {
-    MvKeyedProductService::with_readiness(
-        repository().await,
-        Arc::<ProcessRuntime<MvTarget>>::default(),
-    )
-}
-
-// Product effect-order tests use the port's generic witness, never forge
-// a readiness/CAS guard. Real keyed guards are tested by readiness.
-struct EffectOrderDropGuard(MvTarget);
-
 fn create_command() -> MvCreateCommand {
     MvCreateCommand {
         target: MvTarget::from_parts(Some("iceberg"), "db", "mv"),
@@ -369,7 +287,6 @@ fn create_command() -> MvCreateCommand {
             target_table: Some("mv".to_string()),
             created_at_ms: 1,
         },
-        refresh: InitialMvRefreshConfiguration::default(),
         dependencies: Vec::new(),
     }
 }
@@ -392,43 +309,38 @@ fn create_runs_product_effects_in_required_order() {
     assert!(matches!(result, MvProductResult::Created(_)));
     // One atomic point: the target and its documents become visible
     // together. No visible empty table, no post-create descriptor sync.
-    assert_eq!(
-        effects.events(),
-        ["stage", "publish", "install", "register"]
-    );
+    assert_eq!(effects.events(), ["stage", "publish", "register"]);
 }
 
 #[tokio::test]
-async fn known_committed_refresh_projection_is_product_finalization() {
-    let service = service_with_refresh_readiness().await;
-    let effects = Arc::new(CreateEffects::default());
+async fn known_committed_refresh_accepts_the_reserved_publication() {
+    let service = MvKeyedProductService::default();
     let target = MvTarget::from_parts(Some("iceberg"), "db", "mv");
     let attempt = service.reserve_refresh_attempt();
     let published = finalization_facts(&target, &attempt);
 
-    let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
+    let mut execution = RefreshExecutionEffects::new(published);
     let result =
-        finish_refresh(&service, target, attempt, &mut execution).expect("projection succeeds");
+        finish_refresh(&service, target, attempt, &mut execution).expect("publication validated");
 
     assert!(matches!(result, MvProductResult::Acknowledged));
-    assert_eq!(effects.events(), ["project_known_committed"]);
+    assert_eq!(execution.execution_starts, 1);
 }
 
 #[tokio::test]
-async fn known_committed_refresh_rejects_a_different_publication_before_projection() {
-    let service = service_with_refresh_readiness().await;
-    let effects = Arc::new(CreateEffects::default());
+async fn known_committed_refresh_rejects_a_different_publication_before_acknowledgment() {
+    let service = MvKeyedProductService::default();
     let target = MvTarget::from_parts(Some("iceberg"), "db", "mv");
     let attempt = service.reserve_refresh_attempt();
     let other_attempt = service.reserve_refresh_attempt();
     let published = finalization_facts(&target, &other_attempt);
 
-    let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
+    let mut execution = RefreshExecutionEffects::new(published);
     let error = finish_refresh(&service, target, attempt, &mut execution)
         .expect_err("different publication identity must be rejected");
 
     assert_eq!(error.kind(), MvProductErrorKind::Corruption);
-    assert!(effects.events().is_empty());
+    assert_eq!(execution.execution_starts, 1);
     use novarocks_failure_types::{
         FailureClass, FailureProjection, FailureReason, SharedFailureCause, domain,
     };
@@ -448,29 +360,6 @@ async fn known_committed_refresh_rejects_a_different_publication_before_projecti
         MvProductErrorKind::Corruption
     );
     assert_eq!(execution.execution_starts, 1);
-    assert_eq!(execution.projections, 0);
-}
-
-#[tokio::test]
-async fn known_committed_refresh_keeps_external_commit_when_projection_fails() {
-    let service = service_with_refresh_readiness().await;
-    let effects = Arc::new(CreateEffects {
-        fail_known_committed_projection: true,
-        ..Default::default()
-    });
-    let target = MvTarget::from_parts(Some("iceberg"), "db", "mv");
-    let attempt = service.reserve_refresh_attempt();
-    let published = finalization_facts(&target, &attempt);
-
-    let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
-    let error = finish_refresh(&service, target, attempt, &mut execution)
-        .expect_err("projection finalization fails");
-
-    assert_eq!(
-        error.kind(),
-        MvProductErrorKind::KnownCommittedFinalizeFailed
-    );
-    assert_eq!(effects.events(), ["project_known_committed"]);
 }
 
 #[test]
@@ -543,16 +432,16 @@ fn a_proven_committed_publication_finalization_failure_keeps_its_stage() {
 }
 
 #[test]
-fn create_marks_projection_failure_after_target_commit() {
+fn create_marks_registration_failure_after_target_commit() {
     let service = MvKeyedProductService::default();
     let effects = CreateEffects {
-        fail_projection: true,
+        fail_registration: true,
         ..Default::default()
     };
 
     let error = service
         .create(operation(), create_command(), &effects, &effects)
-        .expect_err("projection failed after target commit");
+        .expect_err("registration failed after target commit");
 
     assert_eq!(
         error.kind(),
@@ -560,71 +449,9 @@ fn create_marks_projection_failure_after_target_commit() {
     );
     assert_eq!(
         effects.events(),
-        ["stage", "publish", "install"],
+        ["stage", "publish", "register"],
         "a finalization failure must not undo the published create"
     );
-}
-
-#[test]
-fn drop_orders_provider_projection_and_catalog_effects() {
-    let service = MvKeyedProductService::default();
-    let effects = CreateEffects::default();
-    let target = MvTarget::from_parts(Some("iceberg"), "db", "mv");
-
-    let mut transition = super::MvDropTransition::new(operation(), target, false);
-    let mut execution = SuspendedDrop {
-        effects: &effects,
-        yielded: [true; 4],
-        guard: None,
-    };
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(
-        service
-            .poll_drop(&mut cx, &mut transition, &mut execution)
-            .is_ready()
-    );
-    let result = transition
-        .result()
-        .expect("DROP transition completed")
-        .as_ref()
-        .expect("drop succeeds");
-
-    assert!(matches!(result, MvProductResult::Dropped));
-    assert_eq!(
-        effects.events(),
-        ["prepare_drop", "drop", "delete_projection", "unregister"]
-    );
-}
-
-#[test]
-fn drop_if_exists_absence_emits_no_external_effect() {
-    let service = MvKeyedProductService::default();
-    let effects = CreateEffects {
-        drop_absent: true,
-        ..Default::default()
-    };
-    let target = MvTarget::from_parts(Some("iceberg"), "db", "missing_mv");
-
-    let mut transition = super::MvDropTransition::new(operation(), target, true);
-    let mut execution = SuspendedDrop {
-        effects: &effects,
-        yielded: [true; 4],
-        guard: None,
-    };
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(
-        service
-            .poll_drop(&mut cx, &mut transition, &mut execution)
-            .is_ready()
-    );
-    let result = transition
-        .result()
-        .expect("DROP transition completed")
-        .as_ref()
-        .expect("missing IF EXISTS target is acknowledged");
-
-    assert!(matches!(result, MvProductResult::Acknowledged));
-    assert_eq!(effects.events(), ["prepare_drop"]);
 }
 
 #[test]
@@ -694,12 +521,11 @@ fn a_committed_finalization_failure_cannot_become_a_pure_admission_refusal() {
 
 #[tokio::test]
 async fn cancelling_a_borrowed_refresh_wait_retains_the_original_execution() {
-    let service = service_with_refresh_readiness().await;
-    let effects = Arc::new(CreateEffects::default());
+    let service = MvKeyedProductService::default();
     let target = MvTarget::from_parts(Some("iceberg"), "db", "borrowed");
     let attempt = service.reserve_refresh_attempt();
     let published = finalization_facts(&target, &attempt);
-    let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
+    let mut execution = RefreshExecutionEffects::new(published);
     execution.execute_released = false;
     let drops = Arc::clone(&execution.drops);
     let mut transition = MvRefreshTransition::new(target.clone(), attempt.clone());
@@ -721,7 +547,6 @@ async fn cancelling_a_borrowed_refresh_wait_retains_the_original_execution() {
     );
     assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.observed.as_ref(), Some(&(target, attempt)));
-    assert!(effects.events().is_empty());
     execution.execute_released = true;
     assert!(
         service
@@ -732,122 +557,57 @@ async fn cancelling_a_borrowed_refresh_wait_retains_the_original_execution() {
         transition.result(),
         Some(Ok(MvProductResult::Acknowledged))
     ));
-    let polls = (execution.execution_polls, execution.projection_polls);
+    let polls = execution.execution_polls;
     assert!(
         service
             .poll_refresh(&mut cx, &mut transition, &mut execution)
             .is_ready()
     );
-    assert_eq!(
-        (execution.execution_polls, execution.projection_polls),
-        polls
-    );
+    assert_eq!(execution.execution_polls, polls);
     assert_eq!(execution.execution_starts, 1);
-    assert_eq!(execution.projections, 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(execution);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn cancelling_a_projection_wait_retains_the_same_known_commit_without_reexecution() {
-    let service = service_with_refresh_readiness().await;
-    let effects = Arc::new(CreateEffects::default());
-    let target = MvTarget::from_parts(Some("iceberg"), "db", "projection_wait");
+async fn a_foreign_refresh_unwind_retains_the_received_fact_and_never_repolls_or_finishes() {
+    let service = MvKeyedProductService::default();
+    let target = MvTarget::from_parts(Some("iceberg"), "db", "poisoned");
     let attempt = service.reserve_refresh_attempt();
     let published = finalization_facts(&target, &attempt);
-    let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
-    execution.projection_released = false;
-    let original_facts = &execution.published as *const _;
+    let mut execution = RefreshExecutionEffects::new(published);
+    let cause: Arc<str> = Arc::from("original foreign refresh panic");
+    execution.execution_panic = Some(Arc::clone(&cause));
     let drops = Arc::clone(&execution.drops);
     let mut transition = MvRefreshTransition::new(target, attempt);
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    {
-        let mut borrowed = Box::pin(std::future::poll_fn(|cx| {
-            service.poll_refresh(cx, &mut transition, &mut execution)
-        }));
-        assert!(borrowed.as_mut().poll(&mut cx).is_pending());
-        drop(borrowed);
-    }
-    assert_eq!(execution.execution_starts, 1);
-    assert_eq!(execution.projections, 1);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.poll_refresh(&mut cx, &mut transition, &mut execution)
+    }))
+    .expect_err("the original Source receives the foreign panic");
+    let raw = raw.downcast::<Arc<str>>().expect("same raw cause type");
+    assert!(Arc::ptr_eq(raw.as_ref(), &cause));
+    assert!(execution.execution_outcome().unwrap().is_ok());
     assert!(transition.result().is_none());
-    assert_eq!(
-        execution.execution_outcome().unwrap().unwrap() as *const _,
-        original_facts
-    );
-    let execution_polls = execution.execution_polls;
+    let polls = execution.execution_polls;
     assert!(
         service
             .poll_refresh(&mut cx, &mut transition, &mut execution)
             .is_pending()
     );
-    assert_eq!(execution.execution_polls, execution_polls);
-    execution.projection_released = true;
-    assert!(
-        service
-            .poll_refresh(&mut cx, &mut transition, &mut execution)
-            .is_ready()
-    );
-    assert!(matches!(
-        transition.result(),
-        Some(Ok(MvProductResult::Acknowledged))
-    ));
-    assert_eq!(execution.execution_starts, 1);
-    assert_eq!(execution.projections, 1);
-    assert_eq!(effects.events(), ["project_known_committed"]);
-}
-
-#[tokio::test]
-async fn a_foreign_refresh_unwind_retains_the_received_fact_and_never_repolls_or_finishes() {
-    for during_projection in [false, true] {
-        let service = service_with_refresh_readiness().await;
-        let effects = Arc::new(CreateEffects::default());
-        let target = MvTarget::from_parts(Some("iceberg"), "db", "poisoned");
-        let attempt = service.reserve_refresh_attempt();
-        let published = finalization_facts(&target, &attempt);
-        let mut execution = RefreshExecutionEffects::new(Arc::clone(&effects), published);
-        let cause: Arc<str> = Arc::from("original foreign refresh panic");
-        if during_projection {
-            execution.projection_panic = Some(Arc::clone(&cause));
-        } else {
-            execution.execution_panic = Some(Arc::clone(&cause));
-        }
-        let drops = Arc::clone(&execution.drops);
-        let mut transition = MvRefreshTransition::new(target, attempt);
-        let mut cx = Context::from_waker(std::task::Waker::noop());
-        let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            service.poll_refresh(&mut cx, &mut transition, &mut execution)
-        }))
-        .expect_err("the original Source receives the foreign panic");
-        let raw = raw.downcast::<Arc<str>>().expect("same raw cause type");
-        assert!(Arc::ptr_eq(raw.as_ref(), &cause));
-        assert!(execution.execution_outcome().unwrap().is_ok());
-        assert_eq!(execution.projection.is_some(), during_projection);
-        assert!(transition.result().is_none());
-        let polls = (execution.execution_polls, execution.projection_polls);
-        assert!(
-            service
-                .poll_refresh(&mut cx, &mut transition, &mut execution)
-                .is_pending()
-        );
-        assert_eq!(
-            (execution.execution_polls, execution.projection_polls),
-            polls
-        );
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        // This fixture owns no physical request. Explicit disposal ends the test;
-        // production retains the same poisoned Action through the existing QA owner.
-        drop(execution);
-        drop(transition);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
+    assert_eq!(execution.execution_polls, polls);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    // This fixture owns no physical request. Explicit disposal ends the test;
+    // production retains the same poisoned Action through the existing QA owner.
+    drop(execution);
+    drop(transition);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn active_original_operations_do_not_retain_the_service() {
-    let service = Arc::new(service_with_refresh_readiness().await);
+    let service = Arc::new(MvKeyedProductService::default());
     let weak_service = Arc::downgrade(&service);
     let original = service.original_operations();
     let weak_operations = Arc::downgrade(&original);
@@ -873,7 +633,7 @@ async fn active_original_operations_do_not_retain_the_service() {
 /// before each phase. Expected events come from the existing product contract.
 struct SuspendedCreate<'a> {
     effects: &'a CreateEffects,
-    yielded: [bool; 5],
+    yielded: [bool; 4],
     panic_stage: bool,
     publish_noop: bool,
 }
@@ -934,24 +694,13 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
         }
         Poll::Ready(self.effects.abort_staged_target(operation, staged))
     }
-    fn poll_install_created_projection(
-        &mut self,
-        cx: &mut Context<'_>,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.yield_once(3, cx) {
-            return Poll::Pending;
-        }
-        Poll::Ready(self.effects.install_created_projection(operation, target))
-    }
     fn poll_register_target(
         &mut self,
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         target: &MvCreatedTarget,
     ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.yield_once(4, cx) {
+        if self.yield_once(3, cx) {
             return Poll::Pending;
         }
         Poll::Ready(self.effects.register_target(operation, target))
@@ -964,18 +713,13 @@ fn borrowed_create_wait_drop_keeps_original_product_order_and_single_execution()
     let effects = CreateEffects::default();
     let mut execution = SuspendedCreate {
         effects: &effects,
-        yielded: [false; 5],
+        yielded: [false; 4],
         panic_stage: false,
         publish_noop: false,
     };
     let mut transition = super::MvCreateTransition::new(operation(), create_command());
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    for expected in [
-        vec![],
-        vec!["stage"],
-        vec!["stage", "publish"],
-        vec!["stage", "publish", "install"],
-    ] {
+    for expected in [vec![], vec!["stage"], vec!["stage", "publish"]] {
         let mut waiting = Box::pin(std::future::poll_fn(|cx| {
             product.poll_create(cx, &mut transition, &mut execution)
         }));
@@ -993,7 +737,7 @@ fn borrowed_create_wait_drop_keeps_original_product_order_and_single_execution()
         transition.result(),
         Some(Ok(MvProductResult::Created(_)))
     ));
-    let expected = vec!["stage", "publish", "install", "register"];
+    let expected = vec!["stage", "publish", "register"];
     assert_eq!(effects.events(), expected);
     assert!(
         product
@@ -1009,7 +753,7 @@ fn create_foreign_stage_unwind_cannot_replay_or_advance_publication() {
     let effects = CreateEffects::default();
     let mut execution = SuspendedCreate {
         effects: &effects,
-        yielded: [true; 5],
+        yielded: [true; 4],
         panic_stage: true,
         publish_noop: false,
     };
@@ -1028,139 +772,14 @@ fn create_foreign_stage_unwind_cannot_replay_or_advance_publication() {
     assert_eq!(effects.events(), vec!["stage-unwind"]);
 }
 
-struct SuspendedDrop<'a> {
-    effects: &'a CreateEffects,
-    yielded: [bool; 4],
-    guard: Option<EffectOrderDropGuard>,
-}
-impl SuspendedDrop<'_> {
-    fn yield_once(&mut self, index: usize, cx: &mut Context<'_>) -> bool {
-        if self.yielded[index] {
-            return false;
-        }
-        self.yielded[index] = true;
-        cx.waker().wake_by_ref();
-        true
-    }
-}
-impl crate::ports::MvDropProgressPort<EffectOrderDropGuard> for SuspendedDrop<'_> {
-    fn poll_prepare_drop(
-        &mut self,
-        cx: &mut Context<'_>,
-        _operation: MvOperationContext,
-        target: &MvTarget,
-        _if_exists: bool,
-    ) -> Poll<Result<MvDropReadiness<EffectOrderDropGuard>, MvProviderFailure>> {
-        if self.yield_once(0, cx) {
-            return Poll::Pending;
-        }
-        self.effects.record("prepare_drop");
-        Poll::Ready(Ok(if self.effects.drop_absent {
-            MvDropReadiness::AlreadyAbsent
-        } else {
-            MvDropReadiness::ReadyToDrop(EffectOrderDropGuard(target.clone()))
-        }))
-    }
-    fn poll_drop_target(
-        &mut self,
-        cx: &mut Context<'_>,
-        _operation: MvOperationContext,
-        _target: &MvTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.yield_once(1, cx) {
-            return Poll::Pending;
-        }
-        self.effects.record("drop");
-        Poll::Ready(Ok(()))
-    }
-    fn poll_delete_after_provider_drop(
-        &mut self,
-        cx: &mut Context<'_>,
-        _operation: MvOperationContext,
-        guard: &mut Option<EffectOrderDropGuard>,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.guard.is_none() {
-            self.guard = guard.take();
-        }
-        if self.yield_once(2, cx) {
-            return Poll::Pending;
-        }
-        let guard = self
-            .guard
-            .take()
-            .expect("same DROP guard in original Source");
-        assert_eq!(guard.0, create_command().target);
-        self.effects.record("delete_projection");
-        Poll::Ready(Ok(()))
-    }
-    fn poll_unregister_target(
-        &mut self,
-        cx: &mut Context<'_>,
-        _operation: MvOperationContext,
-        _target: &MvTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        if self.yield_once(3, cx) {
-            return Poll::Pending;
-        }
-        self.effects.record("unregister");
-        Poll::Ready(Ok(()))
-    }
-}
 #[test]
-fn borrowed_drop_wait_drop_preserves_exact_guard_and_provider_before_projection() {
-    let product = MvKeyedProductService::default();
-    let effects = CreateEffects::default();
-    let mut execution = SuspendedDrop {
-        effects: &effects,
-        yielded: [false; 4],
-        guard: None,
-    };
-    let mut transition = super::MvDropTransition::new(operation(), create_command().target, false);
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    for (index, expected) in [
-        vec![],
-        vec!["prepare_drop"],
-        vec!["prepare_drop", "drop"],
-        vec!["prepare_drop", "drop", "delete_projection"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut waiting = Box::pin(std::future::poll_fn(|cx| {
-            product.poll_drop(cx, &mut transition, &mut execution)
-        }));
-        assert!(waiting.as_mut().poll(&mut cx).is_pending());
-        drop(waiting);
-        assert_eq!(effects.events(), expected);
-        assert!(transition.result().is_none());
-        if index == 2 {
-            assert!(execution.guard.is_some());
-        }
-    }
-    assert!(
-        product
-            .poll_drop(&mut cx, &mut transition, &mut execution)
-            .is_ready()
-    );
-    assert!(matches!(
-        transition.result(),
-        Some(Ok(MvProductResult::Dropped))
-    ));
-    assert!(execution.guard.is_none());
-    assert_eq!(
-        effects.events(),
-        vec!["prepare_drop", "drop", "delete_projection", "unregister"]
-    );
-}
-
-#[test]
-fn create_noop_preserves_the_verdict_without_projection_registration_or_abort() {
+fn create_noop_preserves_the_verdict_without_registration_or_abort() {
     for if_not_exists in [false, true] {
         let product = MvKeyedProductService::default();
         let effects = CreateEffects::default();
         let mut execution = SuspendedCreate {
             effects: &effects,
-            yielded: [false; 5],
+            yielded: [false; 4],
             panic_stage: false,
             publish_noop: true,
         };

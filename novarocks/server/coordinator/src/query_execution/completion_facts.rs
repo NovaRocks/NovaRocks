@@ -79,15 +79,13 @@ use crate::catalog_application::query_materializer::{
     CatalogServiceMaterializer, iceberg_table_binding_loader,
 };
 use crate::connector::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvCandidateReader;
-use crate::mv::domain::rewrite_prep::{
-    freeze_materialized_view_fact_with_ports_async, is_statement_control_failure,
-};
+use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
 use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::query_execution::provider_read_facts::{
     CoordinatorProviderReadFacts, FrozenProviderRead, ProviderCreatorMode,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_mv::rewrite_index::RewriteIndex;
 
 /// The owners in this process that can answer a compilation question, and the
 /// lane their synchronous calls are admitted through.
@@ -104,8 +102,7 @@ pub(crate) struct CompletionFactOwners {
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<ConnectorControlHost>,
     statistics: Arc<UnifiedStatisticsResolver>,
-    materialized_views: MvCandidateReader,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
+    materialized_views: RewriteIndex,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     view_read_functions: Option<view_storage::ViewReadFunctions>,
     dispatch_executor: novarocks_query::cpu::DispatchExecutor,
@@ -136,13 +133,6 @@ impl CompletionFactOwners {
         self
     }
 
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
     pub(crate) fn system_relations(
         &self,
     ) -> &Arc<novarocks_query::system_tables::SystemTableRegistry> {
@@ -157,7 +147,7 @@ impl CompletionFactOwners {
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<ConnectorControlHost>,
         statistics: Arc<UnifiedStatisticsResolver>,
-        materialized_views: MvCandidateReader,
+        materialized_views: RewriteIndex,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         dispatch_executor: novarocks_query::cpu::DispatchExecutor,
         blocking: ConnectorBlockingIoSupervisor,
@@ -174,7 +164,6 @@ impl CompletionFactOwners {
             connector_control,
             statistics,
             materialized_views,
-            state_store: None,
             required_constants,
             #[cfg(test)]
             catalog_requests: None,
@@ -199,7 +188,6 @@ pub(crate) enum SystemTableSourcePolicy {
 /// against whatever the catalog holds at the moment the question is asked.
 #[derive(Clone)]
 pub(crate) struct StatementFactScope {
-    state_store: StatementStateStore,
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ProviderCreatorMode,
     ordinary_query_reads: bool,
@@ -222,11 +210,6 @@ struct StatementPlanningInputs {
     batch_target_rows: usize,
     control: novarocks_sql::compiler::SqlCompileControl,
     cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-}
-#[derive(Clone)]
-enum StatementStateStore {
-    Legacy,
-    Governed(Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>),
 }
 impl StatementFactScope {
     pub(crate) fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
@@ -261,7 +244,6 @@ impl StatementFactScope {
             creator_mode: ProviderCreatorMode::BindingOnly,
             ordinary_query_reads: false,
             statement_start: None,
-            state_store: StatementStateStore::Legacy,
             system_table_sources: SystemTableSourcePolicy::Query,
             bindings,
             connector_context,
@@ -282,35 +264,12 @@ impl StatementFactScope {
         self.rewrite_observation = observer;
         self
     }
-    /// Retained pre-Original callers select their legacy MV adapter explicitly.
-    /// Their Provider I/O is governed, but their StateStore migration is separate.
     pub(crate) fn governed_read_io(
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
         work_scope: &novarocks_workload_control::WorkScope,
         capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
-        let mut scope = Self::governed_read_io_in(
-            bindings,
-            connector_context,
-            current_catalog,
-            work_scope,
-            capacity,
-            None,
-        )?;
-        scope.state_store = StatementStateStore::Legacy;
-        Ok(scope)
-    }
-    /// Migrated Read explicitly supplies its request view. Missing Original
-    /// execution makes optional MV rewrite unavailable, never a legacy fallback.
-    pub(crate) fn governed_read_io_in(
-        bindings: Arc<QueryTableBindingStore>,
-        connector_context: ConnectorRequestContext,
-        current_catalog: Option<&str>,
-        work_scope: &novarocks_workload_control::WorkScope,
-        capacity: QueryResultCapacityBinding,
-        state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     ) -> Result<Self, novarocks_workload_control::WorkError> {
         if connector_context
             .io_admission()
@@ -327,7 +286,6 @@ impl StatementFactScope {
             capacity,
         )?;
         scope.creator_mode = ProviderCreatorMode::GovernedReadIo;
-        scope.state_store = StatementStateStore::Governed(state_store);
         Ok(scope)
     }
     pub(crate) fn with_snapshot_planning_owned(
@@ -562,18 +520,6 @@ pub(crate) struct CoordinatorMaterializedViewFacts {
     catalog: Arc<CoordinatorCatalogFacts>,
 }
 
-impl CoordinatorMaterializedViewFacts {
-    #[cfg(test)]
-    pub(crate) fn new(owners: CompletionFactOwners, scope: StatementFactScope) -> Self {
-        let catalog = Arc::new(CoordinatorCatalogFacts::new(owners.clone(), scope.clone()));
-        Self {
-            owners,
-            scope,
-            catalog,
-        }
-    }
-}
-
 #[async_trait]
 impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
     /// A missing candidate is an optional fact. Original statement control
@@ -582,44 +528,14 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
         &self,
         needs: &[MaterializedViewNeed],
     ) -> Result<Vec<MaterializedViewFact>, SqlCompileError> {
-        let candidate = match &self.scope.state_store {
-            StatementStateStore::Legacy => self.owners.materialized_views.clone(),
-            StatementStateStore::Governed(Some(requests)) => self
-                .owners
-                .materialized_views
-                .in_requests(Arc::clone(requests)),
-            StatementStateStore::Governed(None) => {
-                return Ok(needs
-                    .iter()
-                    .map(|need| {
-                        MaterializedViewFact::missing(
-                            need,
-                            "materialized-view original execution is unavailable",
-                        )
-                        .expect("a static MV capability diagnostic is non-empty")
-                    })
-                    .collect());
-            }
-        };
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
-            // MV discovery may be the first completion question. Resolve the
-            // original relation needs on the catalog fact owner's same memo.
-            // Optional discovery cannot change the error outcome of base SQL.
-            if let Err(error) = self.catalog.resolve_relations(need.relation_needs()).await {
-                if is_statement_control_failure(&error) {
-                    return Err(error);
-                }
-                tracing::debug!(%error, "skip MV rewrite without original catalog observations");
-                facts.push(MaterializedViewFact::observed(need, Vec::new()));
-                continue;
-            }
             let fact = freeze_materialized_view_fact_with_ports_async(
                 need,
-                &candidate,
-                self.owners.connector_control.as_ref(),
+                &self.owners.materialized_views,
+                self.owners.catalog_application.as_deref(),
                 &self.scope.bindings,
-                Some(self.catalog.as_ref()),
+                self.catalog.as_ref(),
                 &self.scope.connector_context,
             )
             .await?;

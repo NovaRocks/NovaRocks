@@ -35,7 +35,7 @@ use novarocks_mv::persistence::{
     },
     exact_revision::{persist_exact_connector_revision, restore_exact_query_revision},
     identity::{DocumentRevision, PartitionSpecVersion},
-    keyed_documents::StoredKeyedMvProjection,
+    keyed_documents::MvKeyedDocumentProjection,
     runtime_bindings::{
         MvExactTargetSchemaFacts, MvPhysicalFieldFacts, MvRuntimeBindings,
         reconstruct_keyed_runtime_bindings, reconstruct_runtime_bindings,
@@ -98,10 +98,10 @@ pub(crate) struct MvRewriteRebuildLayout {
 #[derive(Debug)]
 pub struct IcebergMvRewriteContext {
     pub target: TableIdentity,
-    pub mv_id: i64,
+
     pub current_catalog: Option<String>,
     pub current_database: String,
-    pub mv_definition: Arc<StoredKeyedMvProjection>,
+    pub mv_definition: Arc<MvKeyedDocumentProjection>,
     pub(crate) rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     pub canonical_select_query: Arc<novarocks_sql_parser::ast::Query>,
     /// Ordered, one entry per base scan, in D's own occurrence order.
@@ -123,7 +123,7 @@ pub struct IcebergMvRewriteContext {
 
 impl IcebergMvRewriteContext {
     pub(crate) fn previous_publication(&self) -> Option<&KeyedPublicationDocument> {
-        self.mv_definition.facts.publication()
+        self.mv_definition.publication()
     }
 
     pub(crate) fn content_join_contract(&self) -> Option<&SqlImvJoinContractFacts> {
@@ -143,7 +143,7 @@ impl IcebergMvRewriteContext {
     }
 
     pub(crate) fn from_parts(
-        projection: Arc<StoredKeyedMvProjection>,
+        projection: Arc<MvKeyedDocumentProjection>,
         rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
         current: Vec<MvRewriteSourceSnapshot>,
         previous: Vec<MvRewriteSourceSnapshot>,
@@ -151,7 +151,7 @@ impl IcebergMvRewriteContext {
         target_observation: &MvSchemaValidationObservation,
         analysis: MvRewriteAnalysisFacts,
     ) -> Result<Self, String> {
-        let facts = &projection.facts;
+        let facts = &projection;
         let (binding, interpretation) = rebuild_layout
             .as_deref()
             .map(|layout| (&layout.binding, &layout.interpretation))
@@ -251,7 +251,7 @@ impl IcebergMvRewriteContext {
                 namespace: target.namespace().to_string(),
                 table: target.name().to_string(),
             },
-            mv_id: projection.mv_id,
+
             current_catalog: Some(definition.query.resolution.default_catalog.clone()),
             current_database: definition.query.resolution.default_namespace.clone(),
             mv_definition: projection,
@@ -277,15 +277,14 @@ impl IcebergMvRewriteContext {
     }
 
     pub(crate) fn binding(&self) -> &BindingDocument {
-        self.rebuild_layout.as_deref().map_or_else(
-            || self.mv_definition.facts.binding(),
-            |layout| &layout.binding,
-        )
+        self.rebuild_layout
+            .as_deref()
+            .map_or_else(|| self.mv_definition.binding(), |layout| &layout.binding)
     }
 
     pub(crate) fn interpretation(&self) -> &InterpretationDocument {
         self.rebuild_layout.as_deref().map_or_else(
-            || self.mv_definition.facts.interpretation(),
+            || self.mv_definition.interpretation(),
             |layout| &layout.interpretation,
         )
     }
@@ -463,7 +462,7 @@ impl IcebergMvRewriteContext {
     ) -> Result<Vec<novarocks_sql::compiler::SqlImvContentField>, String> {
         use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
-        let mapping = &self.mv_definition.facts.mapping().columns;
+        let mapping = &self.mv_definition.mapping().columns;
         let outputs = &self.runtime_bindings.outputs;
         if self.interpretation().is_aggregate() || mapping.len() != outputs.len() {
             return Err("MV content target requires all mapped non-aggregate outputs".to_string());
@@ -523,7 +522,6 @@ impl IcebergMvRewriteContext {
         let fields = self.content_target_fields(target_metadata)?;
         let demand_fields = self
             .mv_definition
-            .facts
             .mapping()
             .columns
             .iter()
@@ -544,8 +542,7 @@ impl IcebergMvRewriteContext {
         &self,
         target_binding: SqlTableBindingId,
     ) -> Result<SqlImvRewriteSnapshotHandle, String> {
-        let mut builder =
-            SqlImvRewriteSnapshotBuilder::try_new(self.target.clone(), target_binding, self.mv_id)?;
+        let mut builder = SqlImvRewriteSnapshotBuilder::new(self.target.clone(), target_binding);
         for occurrence in &self.binding().occurrences {
             let id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
             let pin = self

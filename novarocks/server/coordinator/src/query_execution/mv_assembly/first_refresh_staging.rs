@@ -171,7 +171,7 @@ pub(crate) fn validate_frozen_mv_rewrite_identity(
     target_name: &str,
     facts: &MvFirstRefreshLogicalContext,
 ) -> Result<novarocks_catalog_types::naming::TableIdentity, String> {
-    let persisted_target = facts.mv_definition.facts.target();
+    let persisted_target = facts.mv_definition.target();
     let target_identity = novarocks_catalog_types::naming::TableIdentity {
         catalog: persisted_target
             .catalog()
@@ -254,10 +254,7 @@ fn validate_frozen_join_base_facts(facts: &MvFirstRefreshLogicalContext) -> Resu
     let occurrences = &facts
         .rebuild_layout
         .as_deref()
-        .map_or_else(
-            || facts.mv_definition.facts.binding(),
-            |layout| &layout.binding,
-        )
+        .map_or_else(|| facts.mv_definition.binding(), |layout| &layout.binding)
         .occurrences;
     if occurrences.len() != facts.pin.len()
         || occurrences
@@ -293,19 +290,13 @@ mod tests {
     use novarocks_connector_types::{
         ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
     };
-    use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+    use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
     use novarocks_mv::product::MvTarget;
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 17,
-            facts: ProjectionFixture::repeated(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                None,
-            )
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::repeated(MvTarget::from_parts(Some("ice"), "sales", "mv"), None)
             .build()
-            .unwrap(),
-        }
+            .unwrap()
     }
 
     fn source(occurrence_id: u32) -> crate::mv::domain::rewrite::context::MvRewriteSourceSnapshot {
@@ -327,9 +318,9 @@ mod tests {
     #[test]
     fn sql_pin_preserves_sparse_definition_occurrence_order() {
         let projection = projection();
-        let pin = sql_snapshot_pin(projection.facts.binding(), &[source(7), source(8)]).unwrap();
+        let pin = sql_snapshot_pin(projection.binding(), &[source(7), source(8)]).unwrap();
         assert_eq!(pin.occurrences()[0].occurrence_id().get(), 7);
         assert_eq!(pin.occurrences()[1].occurrence_id().get(), 8);
-        assert!(sql_snapshot_pin(projection.facts.binding(), &[source(8), source(7)]).is_err());
+        assert!(sql_snapshot_pin(projection.binding(), &[source(8), source(7)]).is_err());
     }
 }

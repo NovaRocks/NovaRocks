@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Foreground activity protects shutdown, accelerator wipe and explicit cleanup.
+//! Foreground activity protects shutdown and explicit cleanup.
 //! Each Action owns one registration, including its original child requests.
 pub use crate::product::MvTarget as CanonicalMvTarget;
 use novarocks_connector_types::{ConnectorTableIdentity, ConnectorTableObjectId};
@@ -39,8 +39,6 @@ struct State {
 #[derive(Clone, Default)]
 pub struct MvActivityGate {
     state: Arc<Mutex<State>>,
-    #[cfg(novarocks_dev_controls)]
-    drained: Arc<tokio::sync::Notify>,
 }
 
 impl MvActivityGate {
@@ -74,20 +72,6 @@ impl MvActivityGate {
             .expect("MV activity lock poisoned")
             .objects
             .contains_key(&(table.clone(), object.clone()))
-    }
-
-    /// Only the development wipe waits. Closing admission first makes idle
-    /// permanent, even when a statement reported success before retirement.
-    #[cfg(novarocks_dev_controls)]
-    pub async fn stop_and_drain_for_wipe(&self) {
-        self.begin_stopping();
-        loop {
-            let drained = self.drained.notified();
-            if !self.has_active_activity() {
-                return;
-            }
-            drained.await;
-        }
     }
 
     pub fn begin_stopping(&self) {
@@ -153,11 +137,6 @@ impl Drop for Registration {
             }
         }
         state.actions -= 1;
-        #[cfg(novarocks_dev_controls)]
-        if state.stopping && state.actions == 0 {
-            drop(state);
-            self.gate.drained.notify_waiters();
-        }
     }
 }
 

@@ -48,7 +48,7 @@ pub(crate) enum MvStagedRefreshWriteMode {
 /// artifact contains its logical plan only; persistence and refresh-context
 /// reconstruction stay at this application boundary.
 pub(crate) struct MvFirstRefreshLogicalContext {
-    pub(crate) mv_definition: novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    pub(crate) mv_definition: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     pub(crate) rebuild_layout:
         Option<Arc<crate::mv::domain::rewrite::context::MvRewriteRebuildLayout>>,
     pub(crate) base_refs: Vec<novarocks_catalog_types::naming::TableIdentity>,

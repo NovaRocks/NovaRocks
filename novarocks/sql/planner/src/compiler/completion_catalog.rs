@@ -53,8 +53,6 @@ pub(super) struct CatalogCompletionState {
     discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
-    deferred_rewrite_relations: Vec<TableIdentity>,
-    completing_rewrite_relations: bool,
     discovery_round: bool,
     exchange_budget: Option<super::completion::CatalogExchangeBudget>,
     next_need_ordinal: u32,
@@ -184,8 +182,6 @@ impl CatalogCompletionState {
             discovered_views: HashMap::new(),
             root_local_view_shadow: true,
             definition_target: None,
-            deferred_rewrite_relations: Vec::new(),
-            completing_rewrite_relations: false,
             discovery_round: false,
             exchange_budget: None,
             needs,
@@ -195,16 +191,40 @@ impl CatalogCompletionState {
         })
     }
 
-    /// Complete the executable query first. Optional rewrite inputs must not
-    /// apply a view reader's policy or take an exact key from a named read later
-    /// revealed by expansion of the executable query.
-    pub(super) fn with_deferred_rewrite_relations(mut self, relations: Vec<TableIdentity>) -> Self {
-        self.deferred_rewrite_relations = relations;
-        self
+    /// Only relations actually resolved for the executable query can drive
+    /// discovery. Never ask the catalog for a candidate's extra dependencies.
+    /// A persisted definition names its catalog explicitly. Once an implicit
+    /// lookup resolved to a table, its exact binding is also usable under that
+    /// qualified name. Never promote a local view or a historical selection.
+    pub(super) fn rewrite_catalog(&self) -> Result<FactBackedCatalog, SqlCompileError> {
+        let mut catalog = self.completed_catalog()?;
+        for fact in &self.facts {
+            if !matches!(fact.outcome(), CatalogRelationOutcome::Resolved(_))
+                || fact.selection_key().is_some()
+                || !(fact.allows_local_view_shadow() || fact.is_definition_context())
+            {
+                continue;
+            }
+            let mut key = CatalogFactKey::from_fact(fact);
+            let Some(entry) = catalog.entries.remove(&key) else {
+                continue;
+            };
+            key.local_view_shadow = false;
+            key.definition_context = false;
+            catalog.entries.entry(key).or_insert(entry);
+        }
+        Ok(catalog)
     }
 
-    pub(super) const fn is_query_catalog_round(&self) -> bool {
-        !self.completing_rewrite_relations
+    pub(super) fn rewrite_relations(&self) -> Vec<TableIdentity> {
+        let mut seen = HashSet::new();
+        self.facts
+            .iter()
+            .filter(|fact| matches!(fact.outcome(), CatalogRelationOutcome::Resolved(_)))
+            .map(|fact| fact.relation())
+            .filter(|relation| seen.insert(*relation))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn allow_fresh_mv_storage(&mut self) {
@@ -474,17 +494,6 @@ impl CatalogCompletionState {
             collector.keys = keys;
             collector.next_need_ordinal = next;
             collector.needs.extend(needs);
-        }
-        if collector.needs.is_empty() && !self.deferred_rewrite_relations.is_empty() {
-            self.completing_rewrite_relations = true;
-            for relation in std::mem::take(&mut self.deferred_rewrite_relations) {
-                collector.add_need(
-                    relation,
-                    CatalogLookupTarget::Table {
-                        mode: self.lookup_mode,
-                    },
-                )?;
-            }
         }
         let keys = std::mem::take(&mut collector.keys);
         let (needs, next) = collector.finish()?;
@@ -2151,6 +2160,40 @@ mod tests {
             )),
         };
         ResolvedAnalyzerTable::from_planner(Some(&identity.catalog), &identity.namespace, planner)
+    }
+
+    #[test]
+    fn rewrite_uses_the_resolved_implicit_table_under_its_exact_catalog() {
+        let mut state = state("SELECT * FROM orders");
+        let need = &state.needs()[0];
+        assert!(need.allows_local_view_shadow());
+        let table = resolved_table(
+            need.relation(),
+            SqlScanKind::Data {
+                version: SqlTableVersionSelector::Current,
+            },
+        );
+        let original = table.planner.source.clone();
+        let fact = CatalogRelationFact::resolved(need, table).unwrap();
+        state
+            .accept_facts(
+                Box::from([fact]),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+        assert!(state.needs().is_empty());
+        let catalog = state.rewrite_catalog().unwrap();
+        let resolved = catalog
+            .resolve_table_for_analysis(Some("session_catalog"), "session_db", "orders")
+            .unwrap();
+        let ScanSource::Sql(expected) = original;
+        let ScanSource::Sql(actual) = resolved.planner.source;
+        assert_eq!(expected, actual);
+        assert!(
+            catalog
+                .resolve_table_for_analysis(Some("different_catalog"), "session_db", "orders")
+                .is_err()
+        );
     }
 
     #[test]

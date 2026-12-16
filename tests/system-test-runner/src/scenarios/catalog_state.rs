@@ -117,12 +117,26 @@ impl Scenario for CatalogAttachmentRestart {
         );
         context.action("created attachment and verified a distributed public-SQL read");
 
+        // No catalog references in the body can mask loss of the process-local view.
+        connection
+            .execute("CREATE VIEW local_probe AS SELECT 1 AS x")
+            .context("create a local view")?;
+        let local = sql::integer_column(
+            &connection
+                .execute("SELECT * FROM local_probe")
+                .context("read through the local view before restart")?,
+        )?;
+        ensure!(
+            local == vec![1],
+            "unexpected local view rows before restart: {local:?}"
+        );
+
         drop(connection);
         let deadline = context.deadline();
         context
             .handle()
             .restart_fe_until(deadline)
-            .context("restart FE with its StateStore retained")?;
+            .context("restart FE after defining a local view")?;
         require_catalog_absent(context, "tst3_attachment")?;
         context.action("verified the process-local catalog disappeared after ordinary FE restart");
         context.remaining("reconnect after catalog attachment restart")?;
@@ -130,6 +144,22 @@ impl Scenario for CatalogAttachmentRestart {
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("recreate development catalog with the same definition")?;
+        let local_after = connection.execute("SELECT * FROM local_probe");
+        let local_error = match local_after {
+            Ok(rows) => anyhow::bail!(
+                "a local view outlived the coordinator incarnation that defined it: {rows:?}"
+            ),
+            Err(sql::StatementFailure::Trino(error)) => error,
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            local_error.error_name == "TABLE_NOT_FOUND"
+                && local_error.error_code == 46
+                && local_error.message.contains("local_probe"),
+            "expected a missing local view after restart, got: {local_error:?}"
+        );
+        context.action("verified the local view did not outlive its coordinator");
+
         let restored = attachment_rows(
             &connector_control_plan::query(
                 context,

@@ -6,7 +6,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_mv::repository::InitialMvRefreshConfiguration;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{
@@ -57,7 +56,6 @@ impl TrinoMvPropertyPreparation<'_> {
             replace: statement.replace,
             comment: statement.comment,
             policy,
-            refresh: InitialMvRefreshConfiguration::default(),
             select_sql,
             select_query: statement.query,
             storage: MvCreateStorage {

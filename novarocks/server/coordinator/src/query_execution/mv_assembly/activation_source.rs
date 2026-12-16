@@ -68,7 +68,6 @@ pub struct MvWritePreparationCustody {
     provider: Arc<CoordinatorCompletionCustody>,
     owners: CompletionFactOwners,
     capacity: QueryResultCapacityBinding,
-    requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
     kernel: QueryPreparationKernel,
     execution: QueryExecutionContext,
     options: novarocks_rpc_codec::lifecycle::QueryOptions,
@@ -99,7 +98,6 @@ impl MvWritePreparationCustody {
         mut turn: MvRefreshTurnCustody,
         owners: CompletionFactOwners,
         capacity: QueryResultCapacityBinding,
-        requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
         options: novarocks_rpc_codec::lifecycle::QueryOptions,
     ) -> Self {
         let kernel = input.kernel.clone();
@@ -117,7 +115,6 @@ impl MvWritePreparationCustody {
             provider: CoordinatorCompletionCustody::new(),
             owners,
             capacity,
-            requests,
             kernel,
             execution,
             options,
@@ -267,13 +264,12 @@ impl MvWritePreparationCustody {
             },
         );
         self.retire_transferred()?;
-        let scope = StatementFactScope::governed_read_io_in(
+        let scope = StatementFactScope::governed_read_io(
             self.bindings.as_ref().unwrap().clone(),
             self.context.clone(),
             None,
             self.capacity.scope(),
             self.capacity.clone(),
-            Some(self.requests.clone()),
         )
         .map_err(|error| F::Turn(MvTurnFailure::Admission(error)))?;
         install_coordinator_fact_source(

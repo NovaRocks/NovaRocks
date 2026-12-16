@@ -18,8 +18,6 @@
 //! Same metadata Source and dynamically retained original request cells.
 //! Provider I/O never owns the WorkOwner. Every foreign poll/Drop/wake occurs
 //! after the metadata mutex is released, with original custody restored on unwind.
-mod existing_obligation;
-pub(crate) use existing_obligation::ExistingMetadataObligation;
 
 use futures::task::AtomicWaker;
 use novarocks_connector_api::connector::{
@@ -578,7 +576,7 @@ impl MetadataIoQuiescence {
     }
 }
 
-// Keep the selected Provider and actual StateStore routes in the same initial
+// Keep the selected Provider routes in the same initial
 // Root capture. No origin is inferred from a scope, vocabulary or provider name.
 pub(super) fn extend_original_dependencies(
     dependencies: &mut Vec<SharedDependency>,
@@ -1053,31 +1051,7 @@ impl MetadataIoAdmission {
         super::rewrite_capture::borrow_positive_capture(self, context)
     }
 
-    pub(crate) fn check_existing_metadata_obligation_context(
-        self: &Arc<Self>,
-        root: &WorkScope,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<(), WorkError> {
-        let original: Arc<dyn ConnectorIoAdmissionPort> = self.clone();
-        if !context
-            .io_admission()
-            .is_some_and(|selected| std::sync::Weak::ptr_eq(selected, &Arc::downgrade(&original)))
-        {
-            return Err(WorkError::Conflict);
-        }
-        self.check_existing_metadata_obligation(root)
-    }
-
-    /// Borrow only the already registered obligation's own finite control.
-    /// This neither proves Applied nor retains a new payload or Root owner.
-    pub(crate) fn existing_metadata_obligation(
-        self: &Arc<Self>,
-        root: &WorkScope,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<ExistingMetadataObligation, novarocks_failure_types::SharedFailureCause> {
-        ExistingMetadataObligation::capture(self, root, context)
-    }
-
+    #[cfg(test)]
     pub(crate) fn check_existing_metadata_obligation(
         &self,
         root: &WorkScope,
@@ -1967,11 +1941,10 @@ mod original_governor_tests {
     }
 
     #[test]
-    fn metadata_obligation_token_requires_the_same_positive_source_and_preserves_its_control() {
+    fn positive_payload_and_original_publication_control_survive_business_cancellation() {
         use novarocks_connector_api::connector::{
             ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
         };
-        use novarocks_failure_types::FailureProjection;
         let (control, root) = original_governor();
         let source = MetadataIoAdmission::for_original_source(
             &root.owner,
@@ -2003,25 +1976,7 @@ mod original_governor_tests {
             source.check_existing_metadata_obligation(binding.scope()),
             Err(WorkError::NotReady)
         ));
-        assert!(
-            source
-                .existing_metadata_obligation(binding.scope(), &context)
-                .is_err(),
-            "positive bytes alone do not assert a publication obligation"
-        );
         source.publication_obligation_started();
-        let foreign_context = ConnectorRequestContext::try_new(
-            context.deadline(),
-            business_stop.view(),
-            1024,
-            4096,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .unwrap();
-        assert!(matches!(
-            source.existing_metadata_obligation(binding.scope(), &foreign_context),
-            Err(error) if matches!(error.downcast_ref::<WorkError>(), Some(WorkError::Conflict))
-        ));
         let ordinary =
             super::super::rewrite_capture::borrow_positive_capture(&source, &context).unwrap();
         let obligation_stop = ConnectorStopOwner::new();
@@ -2035,30 +1990,17 @@ mod original_governor_tests {
             source.root_capacity().is_err(),
             "no new result alias is minted after business cancellation"
         );
-        let settlement = source
-            .existing_metadata_obligation(binding.scope(), &obligation)
-            .unwrap();
-        assert!(settlement.check_active(binding.scope()).is_ok());
+        assert!(obligation.check_active().is_ok());
         assert!(
             source
                 .check_existing_metadata_obligation(binding.scope())
                 .is_ok()
         );
         obligation_stop.request_stop();
-        assert!(obligation.check_active().is_err());
-        let refused = settlement.check_active(binding.scope()).unwrap_err();
         assert_eq!(
-            refused
-                .downcast_ref::<novarocks_connector_types::ConnectorError>()
-                .expect("the original obligation control cause")
-                .kind(),
+            obligation.check_active().unwrap_err().kind(),
             novarocks_connector_types::ConnectorErrorKind::Cancelled
         );
-        assert_eq!(
-            refused.failure_fact(),
-            obligation.check_active().unwrap_err().failure_fact()
-        );
-        drop(settlement);
         drop(ordinary);
         drop(binding);
         drop(source);

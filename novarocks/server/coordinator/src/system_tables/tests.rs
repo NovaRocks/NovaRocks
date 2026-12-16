@@ -1081,12 +1081,12 @@ async fn original_view_provider_failure_precedes_a_concurrent_stop() {
 }
 
 // These state-table assertions use immutable projection input and an isolated
-// fake fact source; SQLite and full completion coverage live with the Source.
+// fake fact source; lake reads and full completion coverage live with the Source.
 async fn state_mv(
-    manageability: novarocks_mv::readiness::MvListedManageability,
+    manageability: novarocks_mv::management::MvListedManageability,
     publication: bool,
 ) -> MaterializedViewFacts {
-    use crate::mv::domain::test_admission::{KeyedProjectionFixture, keyed_repository};
+    use crate::mv::domain::test_admission::KeyedProjectionFixture;
     let mut facts = mv(false);
     let mut fixture = KeyedProjectionFixture::new(
         novarocks_mv::product::MvTarget::from_parts(
@@ -1110,12 +1110,7 @@ async fn state_mv(
     } else {
         fixture.publication = None;
     }
-    let loaded = keyed_repository()
-        .await
-        .install_keyed_projection(uuid::Uuid::now_v7(), fixture.build().unwrap(), None)
-        .await
-        .unwrap();
-    let projection = loaded.projection.facts;
+    let projection = fixture.build().unwrap();
     facts.name = projection.public_view().identity.view.to_string();
     facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
     facts.state = Some(super::source::MaterializedViewStateFacts {
@@ -1158,7 +1153,7 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
 #[tokio::test]
 async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
     use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
-    use novarocks_mv::readiness::MvListedManageability as R;
+    use novarocks_mv::management::MvListedManageability as R;
     let mut source = Source::new();
     source.mvs = vec![state_mv(R::Manageable, true).await];
     source.upstream = Ok(vec!["ice.db.upstream".into()]);
@@ -1262,7 +1257,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
 }
 #[tokio::test]
 async fn state_manageability_preserves_reasons_and_missing_publication_without_dependency_io() {
-    use novarocks_mv::readiness::MvListedManageability as R;
+    use novarocks_mv::management::MvListedManageability as R;
     for (readiness, expected, reason) in [
         (R::Manageable, "MANAGEABLE", None),
         (
@@ -1316,7 +1311,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
 }
 #[tokio::test]
 async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
-    use novarocks_mv::readiness::MvListedManageability as R;
+    use novarocks_mv::management::MvListedManageability as R;
     let original = ConnectorError::new(
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",

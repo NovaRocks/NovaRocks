@@ -61,6 +61,8 @@ pub use delete_absorption::DeleteAbsorption;
 mod write_assignment;
 pub use write_assignment::{SqlWriteAssignmentSite, SqlWriteAssignments};
 mod logical_explain;
+mod mv_identity;
+pub use mv_identity::MvIdentity;
 mod scalar_presence_catalog;
 mod statement_system_relation;
 pub use crate::planner::distributed::build::{
