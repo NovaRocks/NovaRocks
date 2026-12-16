@@ -1920,7 +1920,6 @@ Coordinator state lifecycle and restart behavior
 **System primary**
 
 - `system-scenario:coordinator-lifecycle/static-file-disposable-carrier` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
-- `system-scenario:state-family/wipe-start-rebuild` · [definition](../system-test-runner/src/scenarios/state_family.rs)
 
 ### `statistics`
 
