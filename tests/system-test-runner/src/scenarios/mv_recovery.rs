@@ -5029,8 +5029,9 @@ impl Scenario for MvCurrentDependencyRecheck {
     ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
-        let (fixture, launch) =
+        let (fixture, mut launch) =
             ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
+        super::mv_uea7_documents::install_document_diagnostics(scenario_root, &mut launch)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5159,16 +5160,15 @@ impl Scenario for MvCurrentDependencyRecheck {
         )?;
         assert_rest_snapshot_state_unchanged(&before_injection, &after_injection)
             .context("external interpretation removal changed the MV snapshot state")?;
+        let diagnostics = super::mv_uea7_documents::DocumentDiagnostics::capture(context)?;
         prepared.remove()?;
         context.action("verify an externally changed L stops the old refresh before commit");
         match held_refresh.recv_timeout(context.remaining("receive stale MV refresh")?) {
-            Ok(Err(error))
-                if format!("{error:#}")
-                    .to_ascii_lowercase()
-                    .contains("corrupt")
-                    && format!("{error:#}").contains(&missing_key) => {}
             Ok(Err(error)) => {
-                return Err(error).context("stale MV refresh failed for another reason");
+                let failure = error.downcast_ref::<StatementFailure>().with_context(|| {
+                    format!("stale MV refresh failed for another reason: {error:#}")
+                })?;
+                diagnostics.require_corruption(context, failure, &missing_key, "orders_mv")?;
             }
             Ok(Ok(())) => bail!("stale MV refresh published after L changed"),
             Err(error) => bail!("stale MV refresh did not finish: {error}"),
