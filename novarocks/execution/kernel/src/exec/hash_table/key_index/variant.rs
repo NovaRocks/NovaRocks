@@ -91,7 +91,7 @@ fn with_key_work<T>(
     run: impl FnOnce() -> Result<T, ValueFailure<ExecutionFailure>>,
 ) -> ExecutionResult<T> {
     let (result, refusal) = match &input.allocator {
-        AggregateAllocator::Funded(host) => {
+        AggregateAllocator::Instance(host) => {
             with_allocation_receipt(AllocationOperationOwner::of(host.as_ref()), run)
         }
         AggregateAllocator::Tracker(_) => (run(), None),

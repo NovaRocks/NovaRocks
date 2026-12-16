@@ -384,26 +384,16 @@ impl KeyIndex {
     pub(crate) fn new_aggregate(
         spec: KeySpec,
         purpose: IndexPurpose,
-        tracker: Arc<MemTracker>,
-        binding: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
+        host: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
-        let Some(binding) = binding.filter(|binding| binding.memory_scope().is_some()) else {
-            return Self::new(spec, purpose, tracker, owner);
-        };
         let policy = LocalHashPolicy::new(&spec, owner)?;
-        let host = Arc::new(
-            crate::runtime::tracked_state_allocator::TrackedStateAllocator::for_aggregate(
-                tracker,
-                Some(binding),
-            )?,
-        );
         Self::new_with_resources(
             spec,
             purpose,
             policy,
             HashLayout::incremental(),
-            AggregateAllocator::Funded(Arc::clone(&host)),
+            AggregateAllocator::Instance(Arc::clone(&host)),
             host,
             owner,
         )

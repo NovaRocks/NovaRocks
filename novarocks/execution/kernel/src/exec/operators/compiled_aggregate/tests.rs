@@ -811,3 +811,94 @@ fn compiled_aggregate_output_steps_emit_each_group_once_at_fixed_boundaries() {
     drop(last);
     assert_eq!(tracker.current(), 0);
 }
+
+fn bound_aggregate_state(limit: u64) -> RuntimeState {
+    use crate::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    let manager = LocalMemoryManager::for_worker(1 << 26, 0, limit).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(3),
+        )
+        .unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, task)
+        .unwrap()
+        .for_operator(None);
+    RuntimeState::default().with_query_memory(Some(binding))
+}
+
+#[test]
+fn compiled_aggregate_real_limit_reaches_the_original_error_before_reentry() {
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let (mut processor, input, _, _) = processor();
+    let state = bound_aggregate_state(100 * 1024);
+    processor.bind_runtime_state(&state).unwrap();
+    let task = state.query_memory().unwrap().memory_scope().unwrap();
+    let mut held = task.growth();
+    held.set_bytes(90 * 1024).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(20 * 1024 - 8, 8).unwrap();
+    let observable = state.error_state().stop_observable();
+    let generation = observable.generation();
+    let first = task
+        .run(|| {
+            // SAFETY: original pointer and layout are returned to the allocator below.
+            let block = unsafe { allocator.alloc(layout) };
+            assert!(!block.is_null());
+            let failure = processor.apply_for_test(&state, input.clone()).unwrap_err();
+            unsafe { allocator.dealloc(block, layout) };
+            failure
+        })
+        .unwrap();
+    let fact = first.failure_fact();
+    let resource = fact.resource().unwrap();
+    assert_eq!(resource.committed, Some(90 * 1024));
+    assert_eq!(resource.requested, Some(20 * 1024));
+    assert_eq!(resource.required_growth, None);
+    assert!(state.error().unwrap().same_occurrence(&first));
+    assert_failed_reentry(&mut processor, &first, &input);
+    assert_eq!(observable.generation(), generation + 1);
+    drop(held);
+    assert_eq!(task.accounted_bytes(), 0);
+    assert_eq!(task.query().outstanding_growth_bytes(), 0);
+}
+
+#[test]
+fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indices() {
+    let program = super::schema_prepare_tests::count_star_program();
+    let state = bound_aggregate_state(1 << 23);
+    let memory = state.query_memory().unwrap().operator_memory().unwrap();
+    let factory = CompiledAggregateProcessorFactory::try_new(
+        program.clone(),
+        program.graph().root(),
+        state.error_state(),
+    )
+    .unwrap();
+    let tracker = MemTracker::new_root("empty count star");
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
+        tracker.clone(),
+        state.error_state(),
+    ));
+    operator.set_mem_tracker(tracker);
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    assert_eq!(memory.peak_bytes(), Some(0));
+    let mut driver = crate::exec::pipeline::test_driver::TestDriver::new(operator.as_mut(), &state);
+    driver.signal_eos().unwrap();
+    let result = driver.advance_to_boundary().unwrap().output.unwrap();
+    assert_eq!(result.len(), 1);
+    let count = result.columns()[0]
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(count.value(0), 0);
+    assert!(memory.peak_bytes().unwrap() > std::mem::size_of::<usize>() as u64);
+    assert_eq!(memory.scope().unwrap().accounted_bytes(), 0);
+}

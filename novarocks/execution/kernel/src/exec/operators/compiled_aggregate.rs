@@ -776,12 +776,26 @@ impl CompiledAggregateProcessor {
         }
     }
 
+    fn state_allocator(&self) -> ExecutionResult<Arc<TrackedStateAllocator>> {
+        if let Some(binding) = self.control.query_memory()
+            && binding.memory_scope().is_some()
+        {
+            let memory = binding.operator_memory().ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "compiled aggregate requires an operator memory binding",
+                ))
+            })?;
+            return Ok(Arc::new(TrackedStateAllocator::for_aggregate(memory)?));
+        }
+        Ok(Arc::new(TrackedStateAllocator::new(self.tracker()?)))
+    }
+
     /// Create the key table and the state columns on first use.
     fn ensure_state(&mut self) -> ExecutionResult<()> {
         if self.states.is_some() {
             return Ok(());
         }
-        let tracker = self.tracker()?;
+        let host = self.state_allocator()?;
         if self.group_roots > 0 {
             let schema = Arc::clone(self.prepared_output()?);
             let owner = self.control.construction_owner(schema.as_ref())?;
@@ -790,16 +804,11 @@ impl CompiledAggregateProcessor {
             self.key_table = Some(KeyIndex::new_aggregate(
                 spec,
                 IndexPurpose::KeyIds,
-                MemTracker::new_child("CompiledAggregateKeys", &tracker),
-                self.control.query_memory(),
+                Arc::clone(&host),
                 owner.as_ref(),
             )?);
         }
-        let allocator: Arc<dyn AggregateStateAllocator> =
-            Arc::new(TrackedStateAllocator::for_aggregate(
-                MemTracker::new_child("CompiledAggregateStates", &tracker),
-                self.control.query_memory(),
-            )?);
+        let allocator: Arc<dyn AggregateStateAllocator> = host;
         let mut states = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             let stride = call.handle.state_layout().pad_to_align().size().max(1);
@@ -1133,15 +1142,9 @@ impl CompiledAggregateProcessor {
         }
         // This temporary releases its actual allocation at the end of emit;
         // its capacity never becomes part of a late output schema's lifetime.
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let index_allocator = match &self.key_table {
             Some(table) => table.backing_allocator().clone(),
-            None => {
-                AggregateAllocator::for_aggregate(Arc::clone(tracker), self.control.query_memory())?
-            }
+            None => AggregateAllocator::Instance(self.state_allocator()?),
         };
         let mut indices =
             crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator.clone());
@@ -1414,6 +1417,14 @@ mod schema_prepare_tests {
     };
 
     fn program(name: &str, argument: FunctionValueType) -> Arc<LocalProgram> {
+        build_program(name, argument, false)
+    }
+
+    pub(super) fn count_star_program() -> Arc<LocalProgram> {
+        build_program("count", int64(false), true)
+    }
+
+    fn build_program(name: &str, argument: FunctionValueType, star: bool) -> Arc<LocalProgram> {
         let fixture_sources =
             crate::exec::operators::family_fixture::constant_sources::Sources::new();
         let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -1423,7 +1434,15 @@ mod schema_prepare_tests {
         } else {
             aggregate_catalog(&[(name, PureKernelAbi::AggregateWindowV1)])
         };
-        let mut bound = bind(&catalogue, name, std::slice::from_ref(&argument));
+        let mut bound = bind(
+            &catalogue,
+            name,
+            if star {
+                &[]
+            } else {
+                std::slice::from_ref(&argument)
+            },
+        );
         // These are the fixture call's original lexical options. The state
         // interpretation is published with the call and merely forwarded by
         // freezing/preparation; consumers never manufacture missing facts.
@@ -1442,7 +1461,10 @@ mod schema_prepare_tests {
                 &fixture_sources,
             );
         let source = builder.reserve_node_id().unwrap();
-        let arguments = values(&mut builder, source, &[argument], &[]);
+        let mut arguments = values(&mut builder, source, &[argument], &[]);
+        if star {
+            arguments.clear();
+        }
         let (root, _) = add_aggregate(
             &mut builder,
             source,

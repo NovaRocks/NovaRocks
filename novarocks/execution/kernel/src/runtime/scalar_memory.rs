@@ -56,10 +56,12 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         Ok(self
             .control
             .query_memory()
-            .and_then(QueryMemoryBinding::memory_scope)
-            .map(|scope| {
+            .and_then(QueryMemoryBinding::operator_memory)
+            .map(|memory| {
                 Arc::new(
-                    super::tracked_state_allocator::RetainedScalarAllocator::new(scope.clone()),
+                    super::tracked_state_allocator::RetainedScalarAllocator::new(Arc::clone(
+                        memory,
+                    )),
                 ) as Arc<dyn ScalarRetentionAllocator>
             }))
     }
