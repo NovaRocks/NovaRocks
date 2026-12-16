@@ -33,7 +33,9 @@ impl PreparedCatalogSend for Fault {
     async fn send_once(
         self: Box<Self>,
         _: crate::catalog::publication::EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> CatalogSendCompletion {
+        handoff.authorize().unwrap();
         self.calls.fetch_add(1, Ordering::SeqCst);
         CatalogSendCompletion::evidence(self.evidence)
     }
@@ -98,6 +100,89 @@ fn positive(uuid: Uuid) -> PositiveAttributionObservation {
 }
 
 #[tokio::test]
+async fn publication_notification_failure_is_not_sent_after_the_recovery_timestamp() {
+    use crate::catalog::publication_send::{test_authority::Gate, tests::OriginalAdmission};
+    let (journal, context) = super::tests::catalog_journal();
+    let gate = Arc::new(Gate::default());
+    let port = Arc::new(OriginalAdmission);
+    let context = context
+        .with_statement_publication(Some(gate.clone()))
+        .with_io_admission(port.clone());
+    drop(port);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let entry = publish(&journal, &context, applied(), calls.clone())
+        .await
+        .unwrap();
+    assert!(
+        journal
+            .entry_descriptor(entry)
+            .unwrap()
+            .first_send_started_ms
+            .is_some()
+    );
+    assert!(!journal.catalog_send_started());
+    assert_eq!(gate.counts(), (1, 0));
+    assert_eq!(
+        gate.facts(),
+        (Some(LakePublicationDisposition::KnownUncommitted), false)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        journal.catalog_entry_outcome(entry),
+        ExternalMutationOutcome::KnownUncommitted { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_prepared_stage_cannot_publish_the_final_create() {
+    use crate::catalog::publication_send::test_authority::Gate;
+    let (prototype, context) = super::tests::catalog_journal();
+    let gate = Arc::new(Gate::default());
+    let context = context.with_statement_publication(Some(gate.clone()));
+    let journal = PublicationJournal::new(prototype.operation);
+    let checked = prototype.current_checked().unwrap();
+    journal
+        .prepare_catalog_with_receipts(
+            checked.evidence.clone(),
+            PublicationReceipts::staged_target("stage".to_string()),
+            vec!["db.t".into()],
+            b"stage".to_vec(),
+            AttributionPlan::ObserveOnly,
+            context.clone(),
+        )
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stage = publish(&journal, &context, applied(), calls.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        journal.catalog_entry_outcome(stage),
+        ExternalMutationOutcome::KnownCommitted { .. }
+    ));
+    assert_eq!(gate.facts(), (None, false));
+    let final_create = journal.next_frontier().unwrap();
+    final_create
+        .prepare_catalog(
+            checked.evidence,
+            "final".to_string(),
+            vec!["db.t".into()],
+            b"create".to_vec(),
+            AttributionPlan::ObserveOnly,
+            context.clone(),
+        )
+        .unwrap();
+    gate.close();
+    let entry = publish(&final_create, &context, applied(), calls.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        final_create.catalog_entry_outcome(entry),
+        ExternalMutationOutcome::KnownUncommitted { .. }
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn journal_advances_only_on_typed_adapter_evidence() {
     let kind = ConnectorMutationFailureKind::NotFound;
     for (evidence, expected) in [
@@ -106,10 +191,21 @@ async fn journal_advances_only_on_typed_adapter_evidence() {
         (unknown(kind), "unknown"),
     ] {
         let (journal, context) = super::tests::catalog_journal();
+        let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
+        let context = context.with_statement_publication(Some(gate.clone()));
         let calls = Arc::new(AtomicUsize::new(0));
         let entry = publish(&journal, &context, evidence, Arc::clone(&calls))
             .await
             .unwrap();
+        use novarocks_connector_types::LakePublicationDisposition as Effect;
+        let effect = match expected {
+            "applied" => Effect::KnownCommitted,
+            "rejected" => Effect::KnownUncommitted,
+            "unknown" => Effect::CommitUnknown,
+            _ => unreachable!(),
+        };
+        assert_eq!(gate.counts(), (1, 1));
+        assert_eq!(gate.facts(), (Some(effect), false));
         match (expected, journal.catalog_entry_outcome(entry)) {
             ("applied", ExternalMutationOutcome::KnownCommitted { .. }) => {}
             ("rejected", ExternalMutationOutcome::KnownUncommitted { failure, .. }) => {
@@ -224,6 +320,8 @@ async fn lost_response_closes_mutation_authority() {
 #[tokio::test]
 async fn adjudication_upgrades_only_on_exact_positive_evidence() {
     let (journal, context) = property_journal();
+    let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
+    let context = context.with_statement_publication(Some(gate.clone()));
     let calls = Arc::new(AtomicUsize::new(0));
     let entry = publish(
         &journal,
@@ -251,6 +349,10 @@ async fn adjudication_upgrades_only_on_exact_positive_evidence() {
         journal.catalog_entry_outcome(entry),
         ExternalMutationOutcome::CommitUnknown { .. }
     ));
+    assert_eq!(
+        gate.facts(),
+        (Some(LakePublicationDisposition::CommitUnknown), false)
+    );
     journal
         .append_positive_proof_with_finalization(
             key,
@@ -262,6 +364,11 @@ async fn adjudication_upgrades_only_on_exact_positive_evidence() {
         journal.catalog_entry_outcome(entry),
         ExternalMutationOutcome::KnownCommitted { .. }
     ));
+    assert_eq!(gate.counts(), (1, 1));
+    assert_eq!(
+        gate.facts(),
+        (Some(LakePublicationDisposition::KnownCommitted), false)
+    );
     let state = journal.state.lock().unwrap();
     assert!(
         matches!(

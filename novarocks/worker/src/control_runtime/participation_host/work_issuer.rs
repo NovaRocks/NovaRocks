@@ -196,6 +196,20 @@ impl ParticipationWorkRegistry {
             }),
         })))
     }
+    pub(super) fn has_independent_work(&self) -> bool {
+        let state = self
+            .0
+            .state
+            .lock()
+            .expect("Participation work registry lock");
+        // The instance grant itself stays live until release. Merely holding
+        // that grant while waiting on a Task is not another active callback.
+        state.entries.values().any(|entry| {
+            entry.parent != self.0.lifetime.work.work
+                || entry.panic.has_panic()
+                || entry.custody.phase() == ExitCustodyPhase::Unresolved
+        })
+    }
     pub(crate) fn issue_instance(
         &self,
     ) -> Result<ParticipationInstanceGrant, ParticipationWorkError> {

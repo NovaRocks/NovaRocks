@@ -78,7 +78,8 @@ pub use codec::{
 };
 pub use context::{
     ConnectorAttemptContext, ConnectorDeadline, ConnectorOperationControl,
-    ConnectorOperationControlView, ConnectorPlanningContext, ConnectorRequestContext,
+    ConnectorOperationControlView, ConnectorPlanningContext, ConnectorPublication,
+    ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
     ConnectorRequestInitiation, ConnectorRequestScope, ConnectorScanBinding,
     ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
 };

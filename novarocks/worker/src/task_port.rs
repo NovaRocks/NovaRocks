@@ -320,6 +320,7 @@ impl ExecutionExitNotice for TaskExitNotice {
 }
 
 pub(crate) struct TaskRuntimePort {
+    local_work: std::sync::OnceLock<crate::WorkerLocalWork>,
     identity: TaskIdentity,
     proposals: Arc<TaskProposalIngress>,
     published: PublishedSnapshot<TaskProjection>,
@@ -349,6 +350,11 @@ pub(crate) struct TaskExecutionView {
     measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 impl TaskExecutionView {
+    pub(crate) fn begin_cleanup(&self) {
+        if let Some(owner) = self.owner() {
+            owner.begin_cleanup();
+        }
+    }
     fn owner(&self) -> Option<Arc<TaskRuntimePort>> {
         if self.retired.load(Ordering::Acquire) {
             return None;
@@ -393,6 +399,17 @@ impl novarocks_execution_types::failure::FailureProjection for ProtocolOwnerFail
     }
 }
 impl TaskRuntimePort {
+    pub(crate) fn bind_activity(&self, role: crate::WorkerLocalActivity) {
+        self.local_work.get_or_init(|| role.task(self.identity));
+    }
+    pub(crate) fn local_work(&self) -> Option<crate::WorkerLocalWork> {
+        self.local_work.get().cloned()
+    }
+    pub(crate) fn begin_cleanup(&self) {
+        if let Some(work) = self.local_work.get() {
+            work.begin_cleanup();
+        }
+    }
     /// The admission owner retains the role and its storage reservation. This
     /// constructor grants no authority to admit another role or callback.
     pub(crate) fn from_admitted(
@@ -419,6 +436,7 @@ impl TaskRuntimePort {
             );
         };
         Self {
+            local_work: std::sync::OnceLock::new(),
             identity,
             proposals,
             pending,
@@ -498,12 +516,18 @@ impl TaskRuntimePort {
                 unreachable!("Task route")
             }
         };
+        if let Some(work) = self.local_work.get() {
+            work.unresolved();
+        }
         self.submit(TaskConclusionProposal::Failed {
             cause: ExecutionFailure::from_domain(fault),
             phase,
         });
     }
     pub(crate) fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
+        if !matches!(&proposal, TaskConclusionProposal::Succeeded) {
+            self.begin_cleanup();
+        }
         let _ready = ProposalReadyAfterHandoff(self.pending.as_ref());
         let handoff = self.proposals.submit(proposal);
         // Any rejected source destructor runs on the submitting host after
@@ -695,6 +719,7 @@ impl TaskRuntimePort {
     /// Waiting producers see the conclusion before the stop bit, even when
     /// every physical disposal worker is still inside a destructor.
     pub(crate) fn signal_stopped(&self) {
+        self.begin_cleanup();
         assert!(
             self.published.borrow().neutral_accepted().is_some(),
             "stop notification follows actual conclusion publication"

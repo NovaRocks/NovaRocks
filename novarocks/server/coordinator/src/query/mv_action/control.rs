@@ -34,7 +34,6 @@ use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_mv::ports::MvProviderFailure;
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
-    cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
@@ -222,8 +221,7 @@ impl MvControlStepOriginal {
             if let Some(error) = &self.progress_refusal {
                 return self.select(Err(original_error(error.clone()).into()));
             }
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+            let cancellation = owner.query_cancellation();
             let source = ControlSource::new(
                 self.input.clone(),
                 self.request.clone(),

@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original process-health failures retained by the logical execution owner.
+//! Original local exit failures retained by the statement owner.
 
 use std::sync::Arc;
 
-/// Process-health failure: this original owner cannot prove a local exit.
-/// It is not a domain query failure and cannot change Task/SQL conclusions.
-/// The original typed source is retained by the process supervision owner.
+/// The original owner cannot prove a local exit. Preserve the typed cause
+/// with that statement without changing prior Task or SQL conclusions.
 #[derive(Clone, Debug)]
 pub struct StatementBackendHealthFailure {
     detail: &'static str,
@@ -40,6 +39,7 @@ impl StatementBackendHealthFailure {
     pub fn cause(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
         self.cause.as_ref()
     }
+    #[cfg(test)]
     pub(crate) fn into_parts(self) -> (&'static str, Arc<dyn std::error::Error + Send + Sync>) {
         (self.detail, self.cause)
     }

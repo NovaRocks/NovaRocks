@@ -172,6 +172,7 @@ impl super::publication_send::PreparedCatalogSend for RecordedSend {
     async fn send_once(
         self: Box<Self>,
         context: super::publication::EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> super::publication_send::CatalogSendCompletion {
         (self.recorder)(&self.requirements, &self.updates);
         let fault = self
@@ -179,6 +180,7 @@ impl super::publication_send::PreparedCatalogSend for RecordedSend {
             .as_ref()
             .and_then(|fault| fault.lock().expect("send fault lock poisoned").take());
         if let Some(kind) = fault {
+            handoff.authorize().unwrap();
             use crate::commit::attempt::observation::{CatalogSendEvidence, ProtocolObservation};
             use novarocks_connector_api::connector::{
                 ConnectorMutationFailure, ConnectorMutationFailureKind,
@@ -213,7 +215,7 @@ impl super::publication_send::PreparedCatalogSend for RecordedSend {
                 }
             });
         }
-        let completion = self.inner.send_once(context).await;
+        let completion = self.inner.send_once(context, handoff).await;
         match &self.completion_transformer {
             Some(transformer) => transformer(completion),
             None => completion,

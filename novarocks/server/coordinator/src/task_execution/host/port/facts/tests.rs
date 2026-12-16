@@ -591,6 +591,38 @@ fn settle_actual_logical_failure(
     position.close_after_exit().unwrap();
     assert!(f.runtime.take_failure_payload(actor).unwrap().is_some());
 }
+#[tokio::test(start_paused = true)]
+async fn original_receipt_time_survives_delayed_local_cleanup_without_admitting_late_evidence() {
+    use std::time::Duration;
+    for arrival_ms in [9, 10, 11] {
+        let mut f = Fixture::new();
+        let (bank, _) = bank(&f);
+        let closure = original_evidence();
+        let ticket = f.emit(false, convergence_effect(31, Some(closure.clone())));
+        let mut loan = bank.try_loan(FactRole::Lifecycle).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+        tokio::time::advance(Duration::from_millis(arrival_ms)).await;
+        loan.publish_now(&f.runtime, &ticket, convergence(31, Some(closure.clone())))
+            .unwrap();
+        drop(loan);
+        f.runtime.effect_completed(ticket).unwrap();
+        // Do not read the bank until local cleanup already missed the cut.
+        tokio::time::advance(Duration::from_millis(30)).await;
+        let timely = bank.completion_received_before(deadline.into_std());
+        assert_eq!(timely.is_some(), arrival_ms < 10);
+        assert!(Arc::ptr_eq(
+            bank.completion_receipt().unwrap().closure(),
+            &closure
+        ));
+        finish(f, &bank);
+        assert_eq!(
+            bank.completion_received_before(deadline.into_std())
+                .is_some(),
+            arrival_ms < 10
+        );
+    }
+}
+
 #[test]
 fn original_completion_receipt_survives_failed_input_disposal_and_actual_bank_close() {
     let mut f = Fixture::new();

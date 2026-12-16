@@ -24,6 +24,12 @@ use crate::commit::attempt::observation::CatalogSendEvidence;
 use crate::commit::publication_descriptor::RecoveryBinding;
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ExternalMutationFinalization;
+use novarocks_connector_api::connector::{ConnectorPublication, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, LakePublicationDisposition};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Preparation has never entered a mutation interval. Preserve its typed
 /// refusal independently of an SDK error kind or a later transport fact.
@@ -82,12 +88,55 @@ impl CatalogSendCompletion {
     }
 }
 
+/// Shared with the journal for this exact prepared operation. The timestamp
+/// in its recovery descriptor predates the final local admission and is never
+/// used as evidence of transport handoff.
+#[derive(Clone)]
+pub(crate) struct CatalogHandoff {
+    operation: ConnectorPublication,
+    issued: Arc<AtomicBool>,
+}
+
+impl CatalogHandoff {
+    pub(crate) fn open(
+        context: &ConnectorRequestContext,
+        id: [u8; 16],
+    ) -> Result<Self, ConnectorError> {
+        Ok(Self {
+            operation: context.open_catalog_publication(id)?,
+            issued: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(crate) fn authorize(&self) -> Result<(), ConnectorError> {
+        self.operation.authorize()?;
+        self.issued.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn issued(&self) -> bool {
+        self.issued.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn observe(&self, disposition: Option<LakePublicationDisposition>) {
+        self.operation.observe(
+            disposition,
+            false,
+            disposition != Some(LakePublicationDisposition::CommitUnknown),
+        );
+    }
+}
+
 #[async_trait]
 pub(crate) trait PreparedCatalogSend: Send {
     /// Consumes the exact prepared request once. REST session/authentication
     /// and request encoding are complete; the retained filesystem protocol
     /// still loads, validates and encodes its metadata in this interval.
-    async fn send_once(self: Box<Self>, evidence: EvidenceContext) -> CatalogSendCompletion;
+    async fn send_once(
+        self: Box<Self>,
+        evidence: EvidenceContext,
+        handoff: CatalogHandoff,
+    ) -> CatalogSendCompletion;
 }
 
 #[async_trait]
@@ -138,6 +187,7 @@ impl EvidenceContext {
                 original.max_total_payload_bytes(),
                 original.identity().clone(),
             )?
+            .with_publication_from(original)?
             .after_external_effect();
             if let Some(resolver) = original.storage_resolver() {
                 request = request.with_storage_resolver(std::sync::Arc::clone(resolver));
@@ -157,7 +207,80 @@ impl EvidenceContext {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_authority {
+    use novarocks_connector_api::connector::{
+        ConnectorPublicationAuthority, ConnectorPublicationOperation,
+    };
+    use novarocks_connector_types::LakePublicationDisposition as Effect;
+    use std::sync::{Arc, Mutex};
+
+    /// One original operation, with the cut controlled independently of I/O.
+    #[derive(Default, Clone)]
+    pub(crate) struct Gate(Arc<Mutex<State>>);
+
+    #[derive(Default)]
+    struct State {
+        closed: bool,
+        opened: usize,
+        authorized: usize,
+        disposition: Option<Effect>,
+        confirmed: bool,
+        close_after_confirmation: bool,
+    }
+
+    impl Gate {
+        pub(crate) fn close(&self) {
+            self.0.lock().unwrap().closed = true;
+        }
+        pub(crate) fn close_after_confirmation(&self) {
+            self.0.lock().unwrap().close_after_confirmation = true;
+        }
+        pub(crate) fn counts(&self) -> (usize, usize) {
+            let state = self.0.lock().unwrap();
+            (state.opened, state.authorized)
+        }
+        pub(crate) fn facts(&self) -> (Option<Effect>, bool) {
+            let state = self.0.lock().unwrap();
+            (state.disposition, state.confirmed)
+        }
+    }
+    impl ConnectorPublicationAuthority for Gate {
+        fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return None;
+            }
+            state.opened += 1;
+            state.disposition = Some(Effect::KnownUncommitted);
+            Some(Arc::new(self.clone()))
+        }
+    }
+    impl ConnectorPublicationOperation for Gate {
+        fn authorize(&self) -> bool {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return false;
+            }
+            state.authorized += 1;
+            state.disposition = Some(Effect::CommitUnknown);
+            true
+        }
+        fn observe(&self, disposition: Option<Effect>, confirmed: bool, _: bool) {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.disposition = disposition;
+            state.confirmed |= confirmed;
+            if confirmed && state.close_after_confirmation {
+                state.closed = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorOperationControl,
@@ -193,7 +316,7 @@ mod tests {
         }
     }
 
-    struct OriginalAdmission;
+    pub(crate) struct OriginalAdmission;
 
     impl ConnectorIoAdmissionPort for OriginalAdmission {
         fn request_owned(
@@ -246,6 +369,8 @@ mod tests {
             Some(port) => original.with_io_admission(Arc::clone(port)),
             None => original,
         };
+        let gate = Arc::new(super::test_authority::Gate::default());
+        let original = original.with_statement_publication(Some(gate.clone()));
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);
         let policy = CatalogEvidencePolicy::default();
         let grant = policy.begin_finalization().unwrap();
@@ -306,6 +431,21 @@ mod tests {
                 assert!(context.io_admission().is_none());
             }
         }
+        assert_eq!(
+            gate.counts(),
+            (0, 0),
+            "control projection is not a mutation"
+        );
+        let operations = [&necessary, &nested_io, &final_io, &cleanup]
+            .map(|context| context.open_publication().unwrap());
+        gate.close();
+        for operation in operations {
+            assert_eq!(
+                operation.authorize().unwrap_err().kind(),
+                ConnectorErrorKind::Cancelled
+            );
+        }
+        assert_eq!(gate.counts(), (4, 0));
         phase_stop.request_stop();
         for context in [&nested_io, &final_io] {
             assert_eq!(context.deadline(), grant.deadline());

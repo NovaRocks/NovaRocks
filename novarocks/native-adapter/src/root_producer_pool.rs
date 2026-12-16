@@ -72,17 +72,38 @@ pub(crate) trait RootProducerJob: Send + Sync {
     fn memory_observation(&self) -> &LaneShards {
         test_job_observation()
     }
+    /// Bounded CPU work. Foreign input and error owners leave through
+    /// retire_turn while this same slot remains exclusively running.
     fn turn(&self) -> RootProducerTurn;
+    #[cfg(not(test))]
+    fn retire_turn(&self) -> RootCleanupProgress;
+    #[cfg(test)]
+    fn retire_turn(&self) -> RootCleanupProgress {
+        unreachable!("only jobs with a turn tail can request retirement")
+    }
     fn cancel(&self);
-    /// Each supplied synchronous phase is invoked once. The domain must move
-    /// each real holder into its own once state before foreign code, retain the
-    /// original input/scratch grant on unknown exit, and return its exact
-    /// receipt. This is not the whole job/issuer observation or a polling hook.
+    /// Start this original phase once. A bounded action may return Exited
+    /// directly. A potentially blocking action transfers its one completion
+    /// to an independent executor and returns Pending. Completion may race
+    /// the return. Never poll by restarting the phase. Unresolved means that
+    /// physical proof was lost, so retain its grants and run only independent
+    /// remaining steps. None of these receipts proves whole job/issuer exit.
     fn cleanup_step(
         &self,
         phase: u16,
         predecessors: RootCleanupPredecessors,
+        completion: RootCleanupCompletion,
     ) -> RootCleanupProgress;
+}
+
+#[cfg(test)]
+fn test_activity() -> novarocks_worker::WorkerLocalActivity {
+    novarocks_worker::WorkerLocalActivity::with_clock(
+        novarocks_execution::runtime::termination::Termination::worker(
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        ),
+        Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
+    )
 }
 
 #[cfg(test)]
@@ -94,6 +115,8 @@ pub(crate) fn test_job_observation() -> &'static LaneShards {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RootCleanupProgress {
+    /// The original completion owns the only remaining result.
+    Pending,
     /// This one supplied cleanup obligation actually exited.
     Exited,
     /// This obligation has unknown exit; later independent phases still run.
@@ -102,6 +125,8 @@ pub(crate) enum RootCleanupProgress {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RootProducerTurn {
+    RetireThenYield,
+    RetireThenComplete,
     Yielded,
     Blocked,
     Idle,
@@ -257,6 +282,9 @@ impl RootProducerExitObservation {
                 slot.generation == self.0.ticket.generation && slot.phase != Phase::Free
             }) {
                 slot.metadata_failed = true;
+                if let Some(work) = &slot.local_work {
+                    work.unresolved();
+                }
             }
             core.changed.notify_all();
         }
@@ -374,7 +402,9 @@ struct Slot {
     cleaning: bool,
     activated: bool,
     next_cleanup: usize,
-    // An in-flight phase is represented by running + next_cleanup. Only a
+    cleanup_result: Option<RootCleanupProgress>,
+    local_work: Option<novarocks_worker::WorkerLocalWork>,
+    // The ordinal stays fixed until its result has been consumed. Only a
     // normal Exited callback advances this prefix; an unknown gap stays open.
     cleanup_exited_through: usize,
     cancel_requested: bool,
@@ -393,7 +423,9 @@ struct State {
     custody: Option<Arc<Core>>,
 }
 struct Core {
-    termination: novarocks_execution::runtime::termination::Termination,
+    activity: novarocks_worker::WorkerLocalActivity,
+    blocking: tokio::runtime::Handle,
+    service: LaneShards,
     state: Mutex<State>,
     changed: Condvar,
     health: Arc<ExecutionHealth>,
@@ -672,7 +704,8 @@ fn spawn_worker(worker: Arc<Core>, stack_bytes: usize) -> std::io::Result<JoinHa
 
 impl RootProducerPool {
     pub(crate) fn start(
-        termination: novarocks_execution::runtime::termination::Termination,
+        activity: novarocks_worker::WorkerLocalActivity,
+        blocking: tokio::runtime::Handle,
         limits: RootProducerLimits,
         service: &LaneShards,
         health: Arc<ExecutionHealth>,
@@ -680,8 +713,10 @@ impl RootProducerPool {
     ) -> Result<Arc<Self>, String> {
         service.run_service(|| {
             Self::start_with_spawn(
-                termination,
+                activity,
+                blocking,
                 limits,
+                service,
                 health,
                 #[cfg(test)]
                 fixture_budget,
@@ -700,10 +735,12 @@ impl RootProducerPool {
     ) -> Result<Arc<Self>, String> {
         let limits = RootProducerLimits::try_new(threads.get(), positions.get(), stack_bytes)?;
         Self::start_with_spawn(
-            novarocks_execution::runtime::termination::Termination::worker(
-                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-            ),
+            test_activity(),
+            crate::worker_test_support::test_worker_data_runtime()
+                .handle()
+                .clone(),
             limits,
+            test_job_observation(),
             health,
             budget,
             spawn_worker,
@@ -711,8 +748,10 @@ impl RootProducerPool {
     }
 
     fn start_with_spawn(
-        termination: novarocks_execution::runtime::termination::Termination,
+        activity: novarocks_worker::WorkerLocalActivity,
+        blocking: tokio::runtime::Handle,
         limits: RootProducerLimits,
+        service: &LaneShards,
         health: Arc<ExecutionHealth>,
         #[cfg(test)] fixture_budget: Arc<ResultRetainedBudget>,
         mut spawn: impl FnMut(Arc<Core>, usize) -> std::io::Result<JoinHandle<()>>,
@@ -743,8 +782,11 @@ impl RootProducerPool {
             .try_reserve_exact(threads)
             .map_err(|_| "root producer handle allocation failed")?;
 
+        activity.bind_schedule_observation(service);
         let core = Arc::new(Core {
-            termination,
+            activity,
+            blocking,
+            service: service.clone(),
             state: Mutex::new(State {
                 slots,
                 ready,
@@ -891,8 +933,17 @@ impl RootProducerPool {
             ticket,
             _metadata: metadata,
         }));
+        let local_work = match exit.origin() {
+            Some(ExecutionExitOrigin::Task { identity, .. }) => Some(
+                self.core
+                    .activity
+                    .root_producer(identity, index, generation),
+            ),
+            _ => None,
+        };
         *slot = Slot {
             generation,
+            local_work,
             phase: Phase::Reserved,
             exit: Some(exit.clone()),
             plan: plan.0,
@@ -929,7 +980,7 @@ impl RootProducerPool {
         self.reserve_inner(plan, RootExitMetadata::Test { _credit: credit })
     }
     pub(crate) fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
-        &self.core.termination
+        self.core.activity.termination()
     }
 
     pub(crate) fn execution_health(&self) -> Arc<ExecutionHealth> {
@@ -1060,6 +1111,19 @@ impl Drop for RootProducerRegistration {
     }
 }
 impl RootProducerWake {
+    pub(crate) fn begin_cleanup(&self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let state = core.state.lock().expect("root producer pool lock");
+        if let Some(slot) = state.slots.get(self.ticket.index)
+            && slot.generation == self.ticket.generation
+            && let Some(work) = &slot.local_work
+        {
+            work.begin_cleanup();
+        }
+    }
+
     /// Pure metadata request, including while construction owns a Reserved
     /// position. It neither invokes a foreign hook nor proves physical exit.
     pub(crate) fn request_cancel(&self) -> Result<(), RootProducerControlFailure> {
@@ -1074,6 +1138,9 @@ impl RootProducerWake {
             .filter(|slot| slot.generation == self.ticket.generation && slot.phase != Phase::Free)
             .ok_or(RootProducerControlFailure::RegistrationExpired)?;
         slot.cancel_requested = true;
+        if let Some(work) = &slot.local_work {
+            work.begin_cleanup();
+        }
         if slot.job.is_some() && !matches!(slot.phase, Phase::Disposing | Phase::Unresolved) {
             queue(&mut state, self.ticket);
         }
@@ -1117,6 +1184,9 @@ impl RootProducerWake {
 fn queue(state: &mut State, ticket: Ticket) {
     let slot = &mut state.slots[ticket.index];
     if slot.job.is_none() || matches!(slot.phase, Phase::Disposing | Phase::Unresolved) {
+        return;
+    }
+    if slot.cleanup_result == Some(RootCleanupProgress::Pending) {
         return;
     }
     if slot.running {
@@ -1173,6 +1243,9 @@ fn settle_exit(
                 let mut state = core.state.lock().expect("root producer pool lock");
                 let slot = &mut state.slots[ticket.index];
                 slot.metadata_failed = true;
+                if let Some(work) = &slot.local_work {
+                    work.unresolved();
+                }
                 slot.phase = Phase::Unresolved;
                 slot.running = false;
             }
@@ -1187,6 +1260,9 @@ fn settle_exit(
         } else {
             let mut state = core.state.lock().expect("root producer pool lock");
             let slot = &mut state.slots[ticket.index];
+            if let Some(work) = slot.local_work.take() {
+                work.exited();
+            }
             let generation = slot.generation;
             *slot = Slot {
                 generation,
@@ -1206,6 +1282,9 @@ fn execution_unresolved(core: &Arc<Core>, ticket: Ticket, kind: RootProducerPool
     // cleanup never clears its responsibility or permits final job disposal.
     let first = !slot.execution_failed;
     slot.execution_failed = true;
+    if let Some(work) = &slot.local_work {
+        work.unresolved();
+    }
     slot.cleaning = true;
     let exit = slot.exit.as_ref().expect("installed Root work").clone();
     drop(state);
@@ -1237,6 +1316,12 @@ fn stop(core: &Arc<Core>) {
         for (index, slot) in slots.iter_mut().enumerate() {
             if slot.job.is_some() && !matches!(slot.phase, Phase::Disposing | Phase::Unresolved) {
                 slot.cancel_requested = true;
+                if let Some(work) = &slot.local_work {
+                    work.begin_cleanup();
+                }
+                if slot.cleanup_result == Some(RootCleanupProgress::Pending) {
+                    continue;
+                }
                 if slot.running {
                     slot.woken = true;
                 } else if !slot.queued {
@@ -1262,6 +1347,9 @@ fn stop(core: &Arc<Core>) {
     }
     core.changed.notify_all();
 }
+mod cleanup;
+pub(crate) use cleanup::RootCleanupCompletion;
+
 #[derive(Clone, Copy)]
 enum Call {
     Turn,
@@ -1273,6 +1361,48 @@ enum Call {
     },
     Dispose,
 }
+fn dispose_on_host(core: &Arc<Core>, ticket: Ticket) {
+    let (exit, work, cell) = {
+        let mut state = core.state.lock().expect("root producer pool lock");
+        let slot = &mut state.slots[ticket.index];
+        (
+            slot.exit.as_ref().unwrap().clone(),
+            if slot.execution_failed {
+                None
+            } else {
+                slot.job.take()
+            },
+            slot.plan.len() + 2,
+        )
+    };
+    if let Some(work) = work {
+        // The scope must outlive the last copy of the job.
+        let observation = work.memory_observation().clone();
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| observation.run(|| drop(work)))) {
+            execution_fault(
+                core,
+                ticket,
+                RootProducerPoolFailure::JobDrop,
+                cell,
+                payload,
+                &observation,
+            );
+        }
+    }
+    let unknown =
+        core.state.lock().expect("root producer pool lock").slots[ticket.index].execution_failed;
+    settle_exit(
+        core,
+        ticket,
+        exit,
+        if unknown {
+            RootProducerExitStatus::Unresolved
+        } else {
+            RootProducerExitStatus::Exited
+        },
+    );
+}
+
 fn run(core: Arc<Core>) {
     CURRENT_POOL.with(|p| p.set(Arc::as_ptr(&core) as usize));
     loop {
@@ -1292,6 +1422,19 @@ fn run(core: Arc<Core>) {
                         );
                     }
                     slot.queued = false;
+                    if let Some(result) = slot.cleanup_result.take() {
+                        assert_ne!(
+                            result,
+                            RootCleanupProgress::Pending,
+                            "unfinished Root stage was queued"
+                        );
+                        if result == RootCleanupProgress::Exited
+                            && slot.cleanup_exited_through == slot.next_cleanup
+                        {
+                            slot.cleanup_exited_through += 1;
+                        }
+                        slot.next_cleanup += 1;
+                    }
                     slot.running = true;
                     slot.woken = false;
                     let call = if slot.cancel_requested && !slot.cancel_called {
@@ -1302,7 +1445,7 @@ fn run(core: Arc<Core>) {
                         slot.phase = Phase::Cleanup;
                         if let Some(id) = slot.plan.get(slot.next_cleanup).copied() {
                             let ordinal = slot.next_cleanup;
-                            slot.next_cleanup += 1;
+                            slot.cleanup_result = Some(RootCleanupProgress::Pending);
                             Call::Cleanup {
                                 id,
                                 ordinal,
@@ -1338,47 +1481,7 @@ fn run(core: Arc<Core>) {
             }
         };
         if matches!(call, Call::Dispose) {
-            let (exit, work, cell) = {
-                let mut state = core.state.lock().expect("root producer pool lock");
-                let slot = &mut state.slots[ticket.index];
-                (
-                    slot.exit.as_ref().unwrap().clone(),
-                    if slot.execution_failed {
-                        None
-                    } else {
-                        slot.job.take()
-                    },
-                    slot.plan.len() + 2,
-                )
-            };
-            if let Some(work) = work {
-                // The scope must outlive the last copy of the job.
-                let observation = work.memory_observation().clone();
-                if let Err(payload) =
-                    catch_unwind(AssertUnwindSafe(|| observation.run(|| drop(work))))
-                {
-                    execution_fault(
-                        &core,
-                        ticket,
-                        RootProducerPoolFailure::JobDrop,
-                        cell,
-                        payload,
-                        &observation,
-                    );
-                }
-            }
-            let unknown = core.state.lock().expect("root producer pool lock").slots[ticket.index]
-                .execution_failed;
-            settle_exit(
-                &core,
-                ticket,
-                exit,
-                if unknown {
-                    RootProducerExitStatus::Unresolved
-                } else {
-                    RootProducerExitStatus::Exited
-                },
-            );
+            cleanup::dispose(&core, ticket);
             continue;
         }
         let job = borrowed.as_ref().unwrap();
@@ -1386,12 +1489,27 @@ fn run(core: Arc<Core>) {
         let mut requeue = true;
         match call {
             Call::Turn => match catch_unwind(AssertUnwindSafe(|| observation.run(|| job.turn()))) {
-                Ok(RootProducerTurn::Complete) => {
-                    core.state.lock().expect("root producer pool lock").slots[ticket.index]
-                        .cleaning = true
+                Ok(turn) => {
+                    if matches!(
+                        turn,
+                        RootProducerTurn::Complete | RootProducerTurn::RetireThenComplete
+                    ) {
+                        let mut state = core.state.lock().expect("root producer pool lock");
+                        let slot = &mut state.slots[ticket.index];
+                        slot.cleaning = true;
+                        if let Some(work) = &slot.local_work {
+                            work.begin_cleanup();
+                        }
+                    }
+                    if matches!(
+                        turn,
+                        RootProducerTurn::RetireThenComplete | RootProducerTurn::RetireThenYield
+                    ) {
+                        cleanup::retire_turn(&core, ticket, borrowed.unwrap());
+                        continue;
+                    }
+                    requeue = !matches!(turn, RootProducerTurn::Idle | RootProducerTurn::Blocked);
                 }
-                Ok(RootProducerTurn::Yielded) => {}
-                Ok(RootProducerTurn::Blocked | RootProducerTurn::Idle) => requeue = false,
                 Err(payload) => {
                     execution_fault(
                         &core,
@@ -1423,49 +1541,58 @@ fn run(core: Arc<Core>) {
                 id,
                 ordinal,
                 predecessors,
-            } => match catch_unwind(AssertUnwindSafe(|| {
-                observation.run(|| job.cleanup_step(id, predecessors))
-            })) {
-                Ok(RootCleanupProgress::Exited) => {
-                    let mut state = core.state.lock().expect("root producer pool lock");
-                    let slot = &mut state.slots[ticket.index];
-                    if slot.cleanup_exited_through == ordinal {
-                        slot.cleanup_exited_through += 1;
+            } => {
+                let completion = RootCleanupCompletion {
+                    core: Arc::downgrade(&core),
+                    ticket,
+                    ordinal,
+                };
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    observation.run(|| job.cleanup_step(id, predecessors, completion.clone()))
+                }));
+                match result {
+                    Ok(RootCleanupProgress::Pending) => {}
+                    Ok(receipt) => {
+                        completion.complete(receipt);
+                    }
+                    Err(payload) => {
+                        execution_fault(
+                            &core,
+                            ticket,
+                            RootProducerPoolFailure::Cleanup,
+                            ordinal + 2,
+                            payload,
+                            observation,
+                        );
+                        completion.complete(RootCleanupProgress::Unresolved);
                     }
                 }
-                Ok(RootCleanupProgress::Unresolved) => {
-                    execution_unresolved(&core, ticket, RootProducerPoolFailure::Cleanup);
-                }
-                Err(payload) => execution_fault(
-                    &core,
-                    ticket,
-                    RootProducerPoolFailure::Cleanup,
-                    ordinal + 2,
-                    payload,
-                    observation,
-                ),
-            },
+            }
             Call::Dispose => unreachable!(),
         }
         // The original strong work remains in the slot. This local borrowed
         // reference cannot perform the last job destructor on an unwind path.
         drop(borrowed);
-        {
-            let mut state = core.state.lock().expect("root producer pool lock");
-            let slot = &mut state.slots[ticket.index];
-            slot.running = false;
-            requeue |= slot.woken || slot.cleaning || slot.cancel_requested;
-            slot.phase = if slot.cleaning {
-                Phase::Cleanup
-            } else {
-                Phase::Installed
-            };
-            if requeue {
-                queue(&mut state, ticket);
-            }
-        }
-        core.changed.notify_all();
+        finish_call(&core, ticket, requeue);
     }
+}
+
+fn finish_call(core: &Arc<Core>, ticket: Ticket, mut requeue: bool) {
+    {
+        let mut state = core.state.lock().expect("root producer pool lock");
+        let slot = &mut state.slots[ticket.index];
+        slot.running = false;
+        requeue |= slot.woken || slot.cleaning || slot.cancel_requested;
+        slot.phase = if slot.cleaning {
+            Phase::Cleanup
+        } else {
+            Phase::Installed
+        };
+        if requeue && slot.cleanup_result != Some(RootCleanupProgress::Pending) {
+            queue(&mut state, ticket);
+        }
+    }
+    core.changed.notify_all();
 }
 #[cfg(test)]
 mod tests;

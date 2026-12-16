@@ -382,7 +382,7 @@ async fn real_backend_result_position_is_committed_before_source_supplies_separa
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn original_source_freezes_host_cut_before_delayed_cleanup_job_and_never_renews_it() {
     let mut f = Fixture::new(false);
     f.until(|f| {
@@ -406,6 +406,7 @@ async fn original_source_freezes_host_cut_before_delayed_cleanup_job_and_never_r
     // Delay the original Host after the Core fence, then run it without
     // yielding this current-thread Tokio runtime to the queued cleanup job.
     f.clock.advance_to(Tick(50_000_000));
+    let observed_at = tokio::time::Instant::now();
     for _ in 0..64 {
         let Some(turn) = f.runtime.claim_host_actor() else {
             break;
@@ -427,14 +428,21 @@ async fn original_source_freezes_host_cut_before_delayed_cleanup_job_and_never_r
         std::time::Duration::from_millis(150)
     );
 
+    assert_eq!(
+        original.absolute,
+        (observed_at + std::time::Duration::from_millis(100)).into_std()
+    );
     // Starting that future later must use its retained cut, not 120ms + 100ms.
     f.clock.advance_to(Tick(120_000_000));
+    tokio::time::advance(std::time::Duration::from_millis(70)).await;
     f.until(|f| f.failure.cuts_for_fixture().1.is_some()).await;
     assert_eq!(
         f.failure.cuts_for_fixture(),
         (Some(original), Some(original))
     );
     f.clock.advance_to(Tick(240_000_000));
+    tokio::time::advance(std::time::Duration::from_millis(120)).await;
+    assert!(original.absolute < tokio::time::Instant::now().into_std());
     for _ in 0..4 {
         f.round().await;
     }

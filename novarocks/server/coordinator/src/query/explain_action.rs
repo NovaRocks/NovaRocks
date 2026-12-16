@@ -491,8 +491,7 @@ impl GovernedStatementAction for ExplainStatementAction {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(result) => result,
         };
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let Some(reason) = cancellation.reason() else {
             return Poll::Ready(result);
         };

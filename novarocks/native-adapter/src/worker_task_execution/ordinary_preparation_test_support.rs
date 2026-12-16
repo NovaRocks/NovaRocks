@@ -220,10 +220,15 @@ pub fn observe_original_native_preparation(
     let health = runtime.execution_health();
     let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
         .expect("fixture producer limits");
+    let data = crate::worker_test_support::test_worker_data_runtime();
     let pool = RootProducerPool::start(
-        novarocks_execution::runtime::termination::Termination::worker(
-            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        novarocks_worker::WorkerLocalActivity::with_clock(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
+            Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         ),
+        data.handle().clone(),
         producer_limits,
         &pool_service,
         health.clone(),
@@ -231,7 +236,6 @@ pub fn observe_original_native_preparation(
         budget.clone(),
     )
     .unwrap();
-    let data = crate::worker_test_support::test_worker_data_runtime();
     let completion = TaskCompletionSupervisor::start(data.handle().clone());
     let capabilities = TaskInboundCapabilities::new();
     let mut host = RpcTaskExecutionHost::new(

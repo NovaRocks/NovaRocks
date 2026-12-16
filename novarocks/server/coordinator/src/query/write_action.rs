@@ -315,8 +315,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let root_owner = owner
             .execution_owner_slot()
             .as_ref()

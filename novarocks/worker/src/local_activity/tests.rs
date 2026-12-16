@@ -1,0 +1,119 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Check original timer keys and ownership, which are private to the role.
+
+use super::*;
+use crate::ManualClock;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+
+const TIMEOUT: Duration = Duration::from_millis(20);
+
+fn fixture() -> (
+    Arc<ManualClock>,
+    WorkerLocalActivity,
+    ParticipationRef,
+    TaskIdentity,
+) {
+    let clock = Arc::new(ManualClock::new());
+    let role = WorkerLocalActivity::with_clock(Termination::worker(TIMEOUT), clock.clone());
+    let participation = ParticipationRef::new(
+        QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let task = TaskIdentity::new(
+        participation.query_execution_id(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        participation.worker_process_id(),
+    );
+    (clock, role, participation, task)
+}
+
+#[test]
+fn only_actual_exit_cancels_the_first_deadline_and_old_notifications_cannot_reach_a_new_slot() {
+    let (clock, role, _, task) = fixture();
+    let old = role.task(task);
+    old.begin_cleanup();
+    clock.advance(TIMEOUT / 2);
+    let deadline = role.advance(role.now()).unwrap();
+    old.exited();
+    assert!(!role.has_active_local_work());
+    assert_eq!(role.waiting_deadlines(), 0);
+
+    let work = role.task(task);
+    work.begin_cleanup();
+    old.unresolved();
+    old.exited();
+    clock.advance(TIMEOUT / 2);
+    assert_eq!(role.now(), deadline);
+    work.begin_cleanup();
+    work.unresolved();
+    assert!(role.advance(role.now()).is_some());
+    assert!(role.has_active_local_work());
+    clock.advance(TIMEOUT / 2);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Task), 1);
+    assert!(!role.has_active_local_work());
+    work.unresolved();
+    role.detach_for_shutdown();
+    assert_eq!(role.waiting_deadlines(), 0);
+    assert_eq!(role.detached_count(WorkKind::Task), 1);
+    work.exited();
+    assert_eq!(role.detached_count(WorkKind::Task), 0);
+}
+
+#[tokio::test]
+async fn only_the_root_is_counted_when_both_ancestors_wait_for_its_original_return() {
+    let (clock, role, id, task) = fixture();
+    let participation = role.participation(id);
+    let host = role.task(task);
+    let root = role.root_producer(task, 1, 1);
+    clock.advance(TIMEOUT * 2);
+    assert_eq!(role.advance(role.now()), None);
+    participation.begin_cleanup();
+    participation.set_own_activity(false);
+    host.begin_cleanup();
+    root.begin_cleanup();
+    assert_eq!(role.waiting_deadlines(), 2);
+    let drained = role.wait_for_local_work_exit();
+    tokio::pin!(drained);
+    assert!(futures::poll!(drained.as_mut()).is_pending());
+    clock.advance(TIMEOUT);
+    assert_eq!(role.advance(role.now()), Some(role.now()));
+    assert!(role.has_active_local_work());
+    role.observe_deadline();
+    drained.await;
+    role.wait_for_local_work_exit().await;
+    role.detach_for_shutdown();
+    assert_eq!(role.detached_count(WorkKind::Participation), 0);
+    assert_eq!(role.detached_count(WorkKind::Task), 0);
+    assert_eq!(role.detached_count(WorkKind::RootProducer), 1);
+    root.exited();
+    assert!(role.has_active_local_work());
+    assert_eq!(role.detached_count(WorkKind::RootProducer), 0);
+    assert_eq!(role.waiting_deadlines(), 1);
+    // A real child exit can unblock this Task while independent original
+    // Participation callbacks remain. Keep their initial close time.
+    host.exited();
+    participation.set_own_activity(true);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Participation), 1);
+    participation.exited();
+    assert!(!role.has_active_local_work());
+}

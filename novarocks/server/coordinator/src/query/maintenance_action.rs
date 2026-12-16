@@ -142,8 +142,7 @@ impl MetadataMaintenanceAction {
                 "maintenance action has a foreign original owner",
             )));
         }
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         if !self.started {
             if let Some(reason) = cancellation.reason() {
                 return Poll::Ready(Err(cancellation_error(reason)));

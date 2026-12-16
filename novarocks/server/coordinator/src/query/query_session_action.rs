@@ -196,10 +196,7 @@ impl GovernedStatementAction for ScopedQueryAction {
                     .cancellation()
                     .deadline()
                     .map(tokio::time::Instant::into_std),
-                cancellation: QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                ),
+                cancellation: owner.query_cancellation(),
                 window,
                 parameters: prepared.parameters,
                 planning_cpu: Some(Arc::clone(&self.planning_cpu)),

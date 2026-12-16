@@ -62,6 +62,16 @@ struct Wake {
     waker: futures::task::AtomicWaker,
     observation: std::sync::Mutex<Option<ConnectorCleanupAsyncObservation>>,
 }
+impl Wake {
+    fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
+        let observer = self
+            .observation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        observer.map_or((None, false), |source| source.publication_fact())
+    }
+}
 impl std::fmt::Debug for Wake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CleanupWake")
@@ -339,7 +349,7 @@ impl State {
             .take()
             .ok_or_else(|| service("cleanup original Product result is absent"))?;
         self.selected = true;
-        let disposition = self.disposition();
+        let (disposition, _) = self.wake.publication_fact();
         let outcome = result.map_err(|error| {
             let error = match super::iceberg::invalid_procedure_error(&error) {
                 Some(public) => public,
@@ -371,15 +381,6 @@ impl State {
         )
     }
 
-    fn disposition(&self) -> Option<LakePublicationDisposition> {
-        let observer = self
-            .wake
-            .observation
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        observer.and_then(|source| source.publication_disposition())
-    }
     fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.io
             .as_ref()
@@ -469,7 +470,7 @@ impl GovernedStatementAction for Action {
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
         self.state
             .as_ref()
-            .and_then(State::disposition)
+            .and_then(|state| state.wake.publication_fact().0)
             .map(crate::query::external_effect_from_lake)
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -643,10 +644,10 @@ async fn execute_cleanup(
     *wake.observation.lock().unwrap_or_else(|p| p.into_inner()) = Some(source.observation());
 
     let output = std::future::poll_fn(|cx| source.poll_output(cx)).await;
+    let (disposition, applied) = wake.publication_fact();
     // Keep the Product guard through actual source exit. An ordinary business
     // failure in the output is not proof that its physical future exited.
     let exit = std::future::poll_fn(|cx| source.poll_closed(cx)).await;
-    let (disposition, applied) = source.publication_fact();
     let output = output.map_err(|error| {
         super::iceberg::retention_format_error(
             source_terminal(error, disposition, applied),
@@ -654,7 +655,7 @@ async fn execute_cleanup(
             target,
         )
     })?;
-    exit.map_err(TerminalError::from_original_cause)?;
+    exit.map_err(|error| source_terminal(error, disposition, applied))?;
     let metrics = output
         .metrics
         .map(|metrics| {
@@ -706,9 +707,32 @@ mod tests {
         use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_coordination_types::ExecutionEffect;
 
+        use novarocks_connector_api::connector::{
+            ConnectorCleanupAsyncOutput, ConnectorCleanupAsyncSource,
+        };
+        struct Pending;
+        impl ConnectorCleanupAsyncSource for Pending {
+            fn poll_output(
+                &self,
+                _: &mut Context<'_>,
+            ) -> Poll<Result<ConnectorCleanupAsyncOutput, ConnectorError>> {
+                panic!("observing a partial delete must not drive the source")
+            }
+            fn poll_closed(&self, _: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+                Poll::Pending
+            }
+            fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
+                (Some(LakePublicationDisposition::CommitUnknown), true)
+            }
+        }
+        let source = ConnectorCleanupAsyncExecution::from_original(Arc::new(Pending));
+        let wake = Wake::default();
+        *wake.observation.lock().unwrap() = Some(source.observation());
+        let (disposition, confirmed) = wake.publication_fact();
+        assert_eq!(disposition, Some(LakePublicationDisposition::CommitUnknown));
+        assert!(confirmed);
         let error = ConnectorError::new(ConnectorErrorKind::Cancelled, "original cleanup stopped");
-        let terminal =
-            source_terminal(error, Some(LakePublicationDisposition::CommitUnknown), true);
+        let terminal = source_terminal(error, disposition, confirmed);
         assert_eq!(terminal.effect, Some(ExecutionEffect::External));
         assert_eq!(
             terminal.selected_failure_fact().unwrap().class(),

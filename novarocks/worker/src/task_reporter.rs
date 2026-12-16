@@ -54,6 +54,9 @@ impl TaskStatusReporter {
         );
         Self { view, read }
     }
+    pub(crate) fn begin_cleanup(&self) {
+        self.view.begin_cleanup();
+    }
     pub(crate) fn exit_health(
         &self,
     ) -> std::sync::Weak<novarocks_execution::runtime::execution_health::ExecutionHealth> {

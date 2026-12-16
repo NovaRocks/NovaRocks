@@ -757,7 +757,9 @@ impl QueryControlPort for QueryApplicationControl {
         }
         let generation = entry.next_statement_generation.wrapping_add(1).max(1);
         let token = StatementToken::new(session, generation);
+        let SessionOrigin::ClientStatement(query) = &entry.origin;
         let decision = crate::cancellation::StatementDecision::new(
+            Arc::from(query.as_str()),
             token,
             &cancellation,
             self.termination_timeout,
@@ -765,7 +767,6 @@ impl QueryControlPort for QueryApplicationControl {
         let registration =
             GovernedStatementRegistration::new(decision.clone(), entry.claimed_client_query);
         if entry.claimed_client_query {
-            let SessionOrigin::ClientStatement(query) = &entry.origin;
             state
                 .client_queries
                 .install_statement(query, token, Some(decision.clone()))?;

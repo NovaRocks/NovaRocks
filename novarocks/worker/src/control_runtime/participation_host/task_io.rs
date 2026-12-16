@@ -431,6 +431,9 @@ impl TaskIoState {
             .expect("original owned Task readiness")
             .insert(task);
     }
+    pub(super) fn has_retiring_tasks(&self) -> bool {
+        !self.retiring_tasks.is_empty()
+    }
     pub(super) fn is_idle(&self) -> bool {
         self.sources.is_empty()
             && self.domain_feedback_cuts.is_empty()
@@ -793,6 +796,14 @@ impl ParticipationHostRecord {
                 }
                 return Err(reject(TaskIoError::Task(error), ticket));
             }
+            if self.local_work.is_some()
+                && let Some(protocol) = &ports.protocol_events
+            {
+                self.task(task)
+                    .expect("original adopted Task")
+                    .port()
+                    .bind_activity(protocol.local_activity());
+            }
             assert!(self.task_io.notices.insert(task, task_notice).is_none());
             let before = ports.capacity.as_ref().map(|capacity| capacity.revision());
             let result = self
@@ -1102,6 +1113,7 @@ impl ParticipationHostRecord {
                     ticket,
                 ));
             };
+            owner.port().begin_cleanup();
             if !finalize_execution_only
                 && let Some(filters) = owner.dynamic_filters()
                 && let Err(error) = filters.close_read_admission(&ticket)
@@ -1318,6 +1330,7 @@ impl ParticipationHostRecord {
                     ticket,
                 ));
             };
+            owner.port().begin_cleanup();
             let job = match owner
                 .host_call(crate::control_runtime::task_host_call::TaskHostCallKind::Stop)
                 .handoff_stop_effect(ticket, notice)

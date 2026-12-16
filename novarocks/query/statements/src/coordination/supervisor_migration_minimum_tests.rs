@@ -524,13 +524,11 @@ mod supervisor_minimum_bank_migration {
             .supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await;
-        assert!(matches!(
-            shutdown,
-            Err(LogicalExecutionSupervisorShutdownError::SupervisorFailed(_))
-        ));
+        shutdown.unwrap();
+        assert_eq!(original.supervisor.registry.recovery().count(), 1);
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
         original.retained_exits.clear();
-        original.supervisor.abandon_for_process_exit();
+        original.supervisor.registry.recovery().release_fixture();
         assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
         tokio::time::timeout(Duration::from_secs(2), first_scope.wait_released())
             .await

@@ -34,6 +34,7 @@ use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 /// its validated application contracts. Attempts read those values without a
 /// serialization or decoding layer.
 pub struct QueryExecutionRequest {
+    pub(crate) decision: Option<Arc<crate::cancellation::StatementDecision>>,
     description: FrozenExecutionDescription,
     seed: BackendLogicalExecutionSeed,
     internal_consumer: Option<Arc<dyn InternalComputationConsumer>>,
@@ -45,6 +46,15 @@ impl QueryExecutionRequest {
     /// This does not install an actor or admit any Backend work.
     pub fn with_logical_runtime(mut self, runtime: crate::api::LogicalRuntimeComposition) -> Self {
         self.seed.bind_runtime(runtime);
+        self
+    }
+
+    /// Preserve the statement decision across pre-install failure and original role exit.
+    pub fn with_statement_decision(
+        mut self,
+        decision: Option<Arc<crate::cancellation::StatementDecision>>,
+    ) -> Self {
+        self.decision = decision;
         self
     }
 
@@ -66,6 +76,7 @@ impl QueryExecutionRequest {
     ) -> Self {
         let seed = BackendLogicalExecutionSeed::issue(description.plan_identity(), attempts);
         Self {
+            decision: None,
             description,
             seed,
             internal_consumer: None,
@@ -157,6 +168,7 @@ impl QueryExecutionRequest {
             return Err(BackendExecutionContractError::ForeignLogicalSeedPlan);
         }
         Ok(Self {
+            decision: None,
             description,
             seed,
             internal_consumer: None,
@@ -268,7 +280,6 @@ impl ReservedExecutionIdentity {
 
 /// Crate-private process driver behind the bounded client capability.
 pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
-    fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure);
     fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError>;
     fn prepare_observed_start(
         &self,
@@ -360,12 +371,6 @@ impl QueryExecutionClient {
         Self {
             driver: Arc::new(driver),
         }
-    }
-
-    /// Report an original process-owned source whose local exit is unproven.
-    /// This neither creates a logical execution nor disposes the source.
-    pub fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure) {
-        self.driver.report_process_failure(failure);
     }
 
     /// Construct the original move-only input header before borrowing a stable

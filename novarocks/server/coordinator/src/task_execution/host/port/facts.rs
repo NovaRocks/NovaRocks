@@ -267,6 +267,26 @@ struct Slot {
     logical_waiting: bool,
     failure_waiting: bool,
 }
+/// A replay of the same original remains at its first accepted instant.
+/// The logical supervisor can be busy with an unrelated local cleanup then.
+struct ReceivedCompletion {
+    receipt: OriginalAttemptCompletionReceipt,
+    at: tokio::time::Instant,
+}
+
+impl ReceivedCompletion {
+    fn new(receipt: OriginalAttemptCompletionReceipt) -> Self {
+        Self {
+            receipt,
+            at: tokio::time::Instant::now(),
+        }
+    }
+
+    fn same_original(&self, other: &OriginalAttemptCompletionReceipt) -> bool {
+        self.receipt.same_original(other)
+    }
+}
+
 struct State {
     slots: [Slot; FactRole::ALL.len()],
     closing: bool,
@@ -274,7 +294,7 @@ struct State {
     remaining: usize,
     rescan_requested: bool,
     live: usize,
-    accepted: Option<OriginalAttemptCompletionReceipt>,
+    accepted: Option<ReceivedCompletion>,
     producer_exited: bool,
 }
 /// O(1) passive projection retained before moving the original message. Only
@@ -491,7 +511,22 @@ impl AttemptFactBank {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
+    #[cfg(test)]
     pub(crate) fn completion_receipt(&self) -> Option<OriginalAttemptCompletionReceipt> {
+        self.received_completion(None)
+    }
+
+    pub(crate) fn completion_received_before(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Option<OriginalAttemptCompletionReceipt> {
+        self.received_completion(Some(deadline.into()))
+    }
+
+    fn received_completion(
+        &self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Option<OriginalAttemptCompletionReceipt> {
         let committed = self.committed_failed_receiver_receipt();
         let mut state = self.lock();
         if let Some(receipt) = committed {
@@ -500,10 +535,14 @@ impl AttemptFactBank {
                     old.same_original(&receipt),
                     "same original committed completion"
                 ),
-                None => state.accepted = Some(receipt),
+                None => state.accepted = Some(ReceivedCompletion::new(receipt)),
             }
         }
-        state.accepted.clone()
+        state
+            .accepted
+            .as_ref()
+            .filter(|accepted| deadline.is_none_or(|end| accepted.at < end))
+            .map(|accepted| accepted.receipt.clone())
     }
     /// One persistent observer belongs to the original failure job. notify_one
     /// retains a permit if a real change precedes its next state inspection.
@@ -890,7 +929,7 @@ impl FactPositionLoanObligation {
                     "same original accepted AP completion"
                 );
             } else {
-                state.accepted = Some(prepared);
+                state.accepted = Some(ReceivedCompletion::new(prepared));
             }
         }
         self.changed = true;

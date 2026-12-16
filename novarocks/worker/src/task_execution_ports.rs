@@ -65,7 +65,7 @@ pub trait TaskExecutionMetrics: Send + Sync {
 /// The complete role-local effect set one Worker task owner drives.
 #[derive(Clone)]
 pub struct TaskExecutionPorts {
-    termination: novarocks_execution::runtime::termination::Termination,
+    activity: crate::WorkerLocalActivity,
     observer: Arc<dyn TaskProtocolObserver>,
     participation_observer: Option<Arc<dyn ParticipationLifecycleObserver>>,
     result_lifecycle: Arc<dyn TaskResultLifecycle>,
@@ -83,7 +83,7 @@ impl TaskExecutionPorts {
     ) -> Self {
         Self {
             observer,
-            termination,
+            activity: crate::WorkerLocalActivity::new(termination),
             participation_observer: None,
             result_lifecycle,
             metrics,
@@ -92,7 +92,10 @@ impl TaskExecutionPorts {
     }
 
     pub fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
-        &self.termination
+        self.activity.termination()
+    }
+    pub fn local_activity(&self) -> crate::WorkerLocalActivity {
+        self.activity.clone()
     }
 
     pub fn with_participation_observer(

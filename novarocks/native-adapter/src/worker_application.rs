@@ -620,8 +620,17 @@ fn compose_worker_application_services(
     let root_producer_service = local_memory.create_service_observation();
     let termination =
         novarocks_execution::runtime::termination::Termination::worker(termination_timeout);
+    let execution_ports = worker_task_execution_ports(
+        termination,
+        execution_runtime.execution_health(),
+        #[cfg(novarocks_dev_controls)]
+        test_session.and_then(|session| session.observation.clone()),
+        #[cfg(novarocks_dev_controls)]
+        test_session.and_then(|session| session.participation_observer()),
+    );
     let root_producer_pool = RootProducerPool::start(
-        termination.clone(),
+        execution_ports.local_activity(),
+        data_runtime.handle().clone(),
         root_producer_limits,
         &root_producer_service,
         execution_runtime.execution_health(),
@@ -720,14 +729,7 @@ fn compose_worker_application_services(
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         participation_factory: rpc_participation_host.clone(),
         execution: execution_host,
-        execution_ports: worker_task_execution_ports(
-            termination,
-            execution_runtime.execution_health(),
-            #[cfg(novarocks_dev_controls)]
-            test_session.and_then(|session| session.observation.clone()),
-            #[cfg(novarocks_dev_controls)]
-            test_session.and_then(|session| session.participation_observer()),
-        ),
+        execution_ports,
         control: resolved.control,
         participation: resolved.participation,
         tickets: resolved.tickets,

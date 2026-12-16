@@ -378,7 +378,12 @@ async fn drop_public_view(
         let operation = documents
             .prepare_mv_table_purge(table, object, condition)
             .map_err(command_error_from_connector)?;
-        invoke(input, operation, cleanup_context.clone(), effects).await?;
+        let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let context = cleanup_context
+            .clone()
+            .for_original_mv_cleanup(id, &operation)
+            .map_err(command_error_from_connector)?;
+        invoke_identified(input, id, operation, context, effects).await?;
     }
     Ok(())
 }

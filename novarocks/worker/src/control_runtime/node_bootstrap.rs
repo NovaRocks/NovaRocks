@@ -855,6 +855,15 @@ impl WorkerNodeRuntime {
     pub fn execution_ports(&self) -> &TaskExecutionPorts {
         self.original.execution_ports()
     }
+    pub fn local_activity(&self) -> crate::WorkerLocalActivity {
+        self.original.node().local_activity()
+    }
+    pub fn has_active_local_work(&self) -> bool {
+        self.local_activity().has_active_local_work()
+    }
+    pub async fn wait_for_local_work_exit(&self) {
+        self.local_activity().wait_for_local_work_exit().await
+    }
     pub fn serving_observation(&self) -> Arc<crate::WorkerDrainState> {
         self.original.node().serving().clone()
     }

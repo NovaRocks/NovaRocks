@@ -462,6 +462,7 @@ impl RootProducerJob for GatedTurn {
         &self,
         _phase: u16,
         _predecessors: RootCleanupPredecessors,
+        _completion: crate::root_producer_pool::RootCleanupCompletion,
     ) -> RootCleanupProgress {
         RootCleanupProgress::Exited
     }

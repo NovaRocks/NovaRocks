@@ -400,6 +400,8 @@ impl StatisticsState {
                         self.context.identity().clone(),
                     )
                     .map_err(service_error)?
+                    .with_publication_from(&self.context)
+                    .map_err(service_error)?
                     .with_io_admission(self.io.clone());
                     let program = self
                         .session

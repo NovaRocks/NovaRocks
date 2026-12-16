@@ -1413,6 +1413,13 @@ impl WorkerNodeHost {
         // The original Participation cleanup workers share the validated
         // capacity signal, independently of the Task disposal pool.
         tasks.control = Some(participations.clone());
+        let runtime = root.runtime().clone();
+        tasks
+            .protocol_events
+            .as_ref()
+            .expect("validated Task ports")
+            .local_activity()
+            .bind_node(clock.clone(), move || runtime.notify_pollers());
         Ok(Self {
             clock,
             runtime: root.runtime().clone(),
@@ -1990,7 +1997,8 @@ impl WorkerNodeHost {
         workers: usize,
     ) -> Result<PollerPool<WorkerActor>, std::io::Error> {
         let node = self.clone();
-        PollerPool::start_with_host(
+        let activity = self.local_activity();
+        PollerPool::start_with_host_timer(
             self.runtime.clone(),
             self.clock.clone(),
             workers,
@@ -2006,8 +2014,18 @@ impl WorkerNodeHost {
                     );
                 }
             },
+            move |now| activity.advance(now),
         )
     }
+
+    pub(crate) fn local_activity(&self) -> crate::WorkerLocalActivity {
+        self.tasks
+            .protocol_events
+            .as_ref()
+            .expect("validated Task ports")
+            .local_activity()
+    }
+
     pub(crate) fn advance(
         &self,
         _now: Tick,
@@ -2304,6 +2322,10 @@ impl WorkerNodeHost {
                     .directory
                     .participation(participation)
                     .expect("same adopted Participation address");
+                target
+                    .lock()
+                    .expect("original Participation host")
+                    .bind_local_activity(self.local_activity());
                 tracing::debug!(participation = ?participation, "Worker Node adopted original Participation address");
                 self.control
                     .handoff_materialization(ticket, target, self.factory.clone())
@@ -2599,6 +2621,7 @@ impl WorkerNodeHost {
                     ));
                 }
             };
+            host.bind_local_activity(self.local_activity());
             if let Err(original) = host.install_cold_failure(admission) {
                 return Err(NodeHostRefusal::new(
                     "Participation original cold failure install",
@@ -2628,6 +2651,7 @@ impl WorkerNodeHost {
                 ));
             }
         };
+        host.observe_local_activity();
         let detached = host
             .try_detach_execution(&mut turn, self.clock.as_ref())
             .map_err(|original| {

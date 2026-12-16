@@ -413,7 +413,13 @@ impl CompletionShared {
         // Only Waiting can install a first fact. No job can hold this work
         // lock yet, and duplicate/reentrant publication never takes it.
         assert_eq!(slot.phase, CompletionPhase::Waiting);
-        slot.work.lock().expect(COMPLETION_STATE_LOCK).fact = Some(fact);
+        {
+            let mut work = slot.work.lock().expect(COMPLETION_STATE_LOCK);
+            if let Some(reporter) = &work.reporter {
+                reporter.begin_cleanup();
+            }
+            work.fact = Some(fact);
+        }
         slot.fact_received = true;
         if slot.creation_committed {
             self.enqueue_locked(&mut state, identity);
@@ -452,6 +458,9 @@ impl CompletionShared {
         }
         if slot.creation_committed || slot.withdrawn || slot.phase != CompletionPhase::Waiting {
             return;
+        }
+        if let Some(reporter) = &slot.work.lock().expect(COMPLETION_STATE_LOCK).reporter {
+            reporter.begin_cleanup();
         }
         slot.withdrawn = true;
         self.enqueue_locked(&mut state, identity);

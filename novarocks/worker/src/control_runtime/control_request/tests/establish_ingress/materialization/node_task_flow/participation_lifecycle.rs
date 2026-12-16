@@ -199,6 +199,23 @@ fn hold_output_across_local_expiry(
         ));
     }
     assert!(matches!(attempts.try_recv(), Err(TryRecvError::Empty)));
+    // There is no fresh protocol deadline or host work to wake the poller.
+    // Only the original Task owns the blocked preparation. Its parent still
+    // owes a real receipt, and neither owner can manufacture one on timeout.
+    let activity = scene.node.local_activity();
+    use novarocks_execution::runtime::termination::WorkKind;
+    assert!(activity.has_active_local_work());
+    scene.advance_past_local_timeout();
+    if !wait_until(|| {
+        activity.detached_count(WorkKind::Task) == 1 && !activity.has_active_local_work()
+    }) {
+        return Err(Box::new(
+            "the idle Node did not detach the original blocked Task",
+        ));
+    }
+    assert_eq!(activity.detached_count(WorkKind::Participation), 0);
+    assert_eq!(scope.snapshot().unwrap().id, original_scope_id);
+    assert!(matches!(attempts.try_recv(), Err(TryRecvError::Empty)));
     bundle.prepare.release();
 
     let deadline = Instant::now() + Duration::from_secs(5);

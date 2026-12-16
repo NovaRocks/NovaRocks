@@ -199,11 +199,13 @@ impl PublicationFacts {
 /// Allows the mutation author to bind one operation to this original
 /// statement without handing it the authority to fail, seal or cut delivery.
 #[derive(Clone)]
-pub struct StatementPublication(pub(crate) Arc<crate::cancellation::StatementDecision>);
+pub struct StatementPublication(pub(crate) std::sync::Weak<crate::cancellation::StatementDecision>);
 
 impl StatementPublication {
     pub fn operation(&self) -> Option<crate::cancellation::PublicationOperation> {
-        self.0.operation()
+        // Publication evidence can be kept on the decision's own error.
+        // It must not keep the statement alive or recreate its authority.
+        self.0.upgrade()?.operation()
     }
 }
 

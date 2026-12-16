@@ -4660,7 +4660,9 @@ mod eager_attempt_io_tests {
         async fn send_once(
             self: Box<Self>,
             _: crate::catalog::publication::EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
         ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.owner.sends.fetch_add(1, Ordering::SeqCst);
             let evidence = match self.owner.behavior {
                 SendBehavior::Conflict => CatalogSendEvidence::Rejected {

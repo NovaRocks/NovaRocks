@@ -58,7 +58,6 @@ use novarocks_mv::{
 };
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
-    cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
@@ -234,8 +233,7 @@ impl MvCreateStepOriginal {
         Poll::Ready(result)
     }
     fn install_reader(&mut self, owner: &GovernedActionContext<'_>) -> Result<(), MvPhaseFailure> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let runtime = self.input.services.blocking.runtime().clone();
         let original = self
             .io
@@ -431,8 +429,7 @@ impl MvCreateStepOriginal {
             if let Err(error) = p.turn.as_mut().unwrap().retire_transferred() {
                 return self.select(Err(service(error).into()));
             }
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+            let cancellation = owner.query_cancellation();
             let name_metadata_cpu = Arc::new(CurrentProjectionMetadataCpu::business(
                 self.cpu.clone(),
                 self.root.clone(),

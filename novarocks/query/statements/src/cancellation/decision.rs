@@ -98,6 +98,7 @@ pub struct StatementCut {
 /// This capability is bound once at registration. It cannot be rebound to
 /// another generation through a session lookup or a replaced stop token.
 pub struct StatementDecision {
+    query_id: Arc<str>,
     token: StatementToken,
     view: CancellationView,
     requester: WorkCancellationRequester,
@@ -109,11 +110,13 @@ pub struct StatementDecision {
 
 impl StatementDecision {
     pub(crate) fn new(
+        query_id: Arc<str>,
         token: StatementToken,
         cancellation: &GovernedStatementCancellation,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
+            query_id,
             token,
             view: cancellation.view().clone(),
             requester: cancellation.requester().clone(),
@@ -122,6 +125,10 @@ impl StatementDecision {
             state: Mutex::default(),
             changed: Notify::new(),
         })
+    }
+
+    pub fn query_id(&self) -> &Arc<str> {
+        &self.query_id
     }
 
     pub fn token(&self) -> StatementToken {
@@ -177,6 +184,14 @@ impl StatementDecision {
 
     pub fn first(&self) -> Option<FirstFailure> {
         self.state.lock().unwrap().first(&self.view)
+    }
+
+    /// Read the original limit without starting or extending a timer.
+    pub fn cleanup_deadline(&self) -> Option<Instant> {
+        let state = self.state.lock().unwrap();
+        state
+            .first(&self.view)
+            .map(|first| self.cut(&state, &first))
     }
 
     pub fn shorten_cleanup(&self, at: Instant) {
@@ -295,7 +310,7 @@ impl StatementDecision {
             },
         );
         Some(PublicationOperation {
-            statement: self.clone(),
+            statement: Arc::downgrade(self),
             id,
         })
     }
@@ -304,7 +319,7 @@ impl StatementDecision {
 /// All batches and final evidence for one business operation share its identity.
 #[derive(Clone)]
 pub struct PublicationOperation {
-    statement: Arc<StatementDecision>,
+    statement: std::sync::Weak<StatementDecision>,
     id: u64,
 }
 
@@ -312,8 +327,11 @@ impl PublicationOperation {
     /// Claim a single new step. The caller must immediately invoke the
     /// transport, native mutation or delete batch after a successful claim.
     pub fn authorize(&self) -> bool {
-        let mut state = self.statement.state.lock().unwrap();
-        if state.frozen.is_some() || state.failure.is_some() || !self.statement.view.is_open() {
+        let Some(statement) = self.statement.upgrade() else {
+            return false;
+        };
+        let mut state = statement.state.lock().unwrap();
+        if state.frozen.is_some() || state.failure.is_some() || !statement.view.is_open() {
             return false;
         }
         let Some(op) = state.current.get_mut(&self.id) else {
@@ -329,7 +347,10 @@ impl PublicationOperation {
     /// Evidence for this original operation replaces its provisional result.
     /// Already confirmed deletion is monotonic across batches.
     pub fn observe(&self, facts: PublicationFacts, finished: bool) {
-        let mut state = self.statement.state.lock().unwrap();
+        let Some(statement) = self.statement.upgrade() else {
+            return;
+        };
+        let mut state = statement.state.lock().unwrap();
         if state.frozen.is_some() {
             return;
         }

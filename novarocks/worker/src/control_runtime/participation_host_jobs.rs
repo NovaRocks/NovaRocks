@@ -931,6 +931,18 @@ impl ParticipationHostJobs {
             .r
             .delivered
     }
+    pub(super) fn has_active_callback(&self) -> bool {
+        let state = self
+            .0
+            .state
+            .lock()
+            .expect("original Participation callbacks");
+        state.fault.is_some()
+            || state.domain_borrowers != 0
+            || (state.m_issued && !state.m.retired)
+            || (state.r_issued && !state.r.retired)
+            || (state.h_issued && !state.h.retired)
+    }
     pub(crate) fn fault(&self) -> Option<ParticipationHostReturned> {
         self.0
             .state

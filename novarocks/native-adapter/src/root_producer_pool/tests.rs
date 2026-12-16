@@ -41,6 +41,7 @@ impl RootProducerJob for FakeJob {
         &self,
         phase: u16,
         _predecessors: RootCleanupPredecessors,
+        _completion: RootCleanupCompletion,
     ) -> RootCleanupProgress {
         assert_eq!(phase, 0);
         (self.exit)();
@@ -165,6 +166,27 @@ fn complete_new_job(pool: &RootProducerPool, budget: &Arc<ResultRetainedBudget>)
 }
 
 #[test]
+fn first_termination_on_a_producer_does_not_charge_the_role_timer_to_that_producer() {
+    use novarocks_memory::attribution::binding::flush_current;
+    let memory = crate::worker_test_support::test_local_memory();
+    let producer = memory.create_service_observation();
+    let service = memory.create_service_observation();
+    let activity = test_activity();
+    activity.bind_schedule_observation(&service);
+    let task = prefix_channel().spec().task;
+    let work = activity.root_producer(task, 0, 1);
+    let before = service.snapshot().tagged_bytes;
+    producer.run(|| work.begin_cleanup());
+    flush_current();
+    assert!(service.snapshot().tagged_bytes > before);
+    assert_eq!(producer.snapshot().tagged_bytes, 0);
+    assert!(activity.has_active_local_work());
+    work.exited();
+    assert!(!activity.has_active_local_work());
+    assert_eq!(producer.snapshot().tagged_bytes, 0);
+}
+
+#[test]
 fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
     use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, binding::flush_current};
     use std::hint::black_box;
@@ -204,9 +226,24 @@ fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
             &self,
             _phase: u16,
             _predecessors: RootCleanupPredecessors,
+            completion: RootCleanupCompletion,
         ) -> RootCleanupProgress {
             self.record("cleanup");
-            RootCleanupProgress::Exited
+            let observation = self.observation.clone();
+            let phases = self.phases.clone();
+            completion.defer(self.observation.clone(), move || {
+                let before = observation.snapshot().tagged_bytes;
+                let held = black_box(vec![0u8; 1024]);
+                flush_current();
+                assert_eq!(
+                    observation.snapshot().tagged_bytes - before,
+                    (1024 + ATTRIBUTION_TOKEN_BYTES) as i128,
+                    "the deferred callback must retain the original job observation",
+                );
+                drop(black_box(held));
+                phases.lock().unwrap().push("cleanup return");
+                RootCleanupProgress::Exited
+            })
         }
     }
     impl Drop for ObservedJob {
@@ -217,7 +254,7 @@ fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
 
     let owner = crate::worker_test_support::test_local_memory().create_service_observation();
     let (pool, budget) = pool(1);
-    let phases = Arc::new(Mutex::new(Vec::with_capacity(4)));
+    let phases = Arc::new(Mutex::new(Vec::with_capacity(5)));
     let gate = Arc::new(Gate::default());
     let release = ReleaseGate(gate.clone());
     let job = Arc::new(ObservedJob {
@@ -234,7 +271,7 @@ fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
     assert_eq!(exit.status(), RootProducerExitStatus::Exited);
     assert_eq!(
         &*phases.lock().unwrap(),
-        &["turn", "cancel", "cleanup", "dispose"]
+        &["turn", "cancel", "cleanup", "cleanup return", "dispose"]
     );
     assert_eq!(owner.snapshot().tagged_bytes, 0);
 }
@@ -282,6 +319,7 @@ impl RootProducerJob for PrefixJob {
         &self,
         phase: u16,
         predecessors: RootCleanupPredecessors,
+        completion: RootCleanupCompletion,
     ) -> RootCleanupProgress {
         self.receipts[usize::from(phase - 6)].store(
             if predecessors.all_exited() { 1 } else { 2 },
@@ -294,7 +332,15 @@ impl RootProducerJob for PrefixJob {
             }
             7 => {
                 let capture = self.builder.lock().unwrap().take();
-                drop(capture);
+                let unknown = self.unknown_phase == Some(phase);
+                return completion.defer(self.memory_observation().clone(), move || {
+                    drop(capture);
+                    if unknown {
+                        RootCleanupProgress::Unresolved
+                    } else {
+                        RootCleanupProgress::Exited
+                    }
+                });
             }
             8 => {
                 if !crate::root_result_session::encoder_cleanup_ready(
@@ -447,10 +493,23 @@ fn an_in_flight_capture_does_not_advance_the_original_cleanup_prefix() {
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     gate.wait_entered();
-    let (running, scheduled, exited) = {
+    let (parked, scheduled, exited) = {
         let state = pool.core.state.lock().unwrap();
+        let (state, _) = pool
+            .core
+            .changed
+            .wait_timeout_while(state, WAIT, |state| {
+                state.slots[registration.ticket.index].running
+            })
+            .unwrap();
         let slot = &state.slots[registration.ticket.index];
-        (slot.running, slot.next_cleanup, slot.cleanup_exited_through)
+        (
+            !slot.running
+                && !slot.queued
+                && slot.cleanup_result == Some(RootCleanupProgress::Pending),
+            slot.next_cleanup,
+            slot.cleanup_exited_through,
+        )
     };
     let field_empty = job.builder.lock().unwrap().is_none();
     let encoder_held = job.producer.lock().unwrap().is_some();
@@ -458,10 +517,10 @@ fn an_in_flight_capture_does_not_advance_the_original_cleanup_prefix() {
     drop(release);
     wait_drained(&pool);
     pool.shutdown().unwrap();
-    assert!(running && field_empty && encoder_held);
+    assert!(parked && field_empty && encoder_held);
     assert_eq!(
         (scheduled, exited),
-        (2, 1),
+        (1, 1),
         "Started is not Exited while the actual destructor is still running"
     );
     assert_eq!(observed, RootProducerExitStatus::Pending);
@@ -819,6 +878,7 @@ impl RootProducerJob for FaultJob {
         &self,
         phase: u16,
         _predecessors: RootCleanupPredecessors,
+        _completion: RootCleanupCompletion,
     ) -> RootCleanupProgress {
         self.phases[usize::from(phase)].fetch_add(1, Ordering::SeqCst);
         if self.fault == 2 && phase == 0 {
@@ -1205,9 +1265,10 @@ fn larger_worker_layouts_complete_work_without_charging_result_retention() {
             panic!("fresh result budget must be fully available");
         };
         let pool = RootProducerPool::start(
-            novarocks_execution::runtime::termination::Termination::worker(
-                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-            ),
+            test_activity(),
+            crate::worker_test_support::test_worker_data_runtime()
+                .handle()
+                .clone(),
             limits,
             &service,
             Arc::new(ExecutionHealth::new()),
@@ -1254,10 +1315,12 @@ fn partial_spawn_failure_stops_and_joins_the_already_started_workers() {
     let observed_exit = Arc::new(AtomicUsize::new(0));
     let mut attempts = 0;
     let started = RootProducerPool::start_with_spawn(
-        novarocks_execution::runtime::termination::Termination::worker(
-            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        ),
+        test_activity(),
+        crate::worker_test_support::test_worker_data_runtime()
+            .handle()
+            .clone(),
         RootProducerLimits::try_new(3, 1, MIN_STACK).unwrap(),
+        test_job_observation(),
         health.clone(),
         budget.clone(),
         |core, _| {
@@ -1360,6 +1423,7 @@ impl RootProducerJob for DropPanicJob {
         &self,
         phase: u16,
         _predecessors: RootCleanupPredecessors,
+        _completion: RootCleanupCompletion,
     ) -> RootCleanupProgress {
         assert_eq!(phase, 0);
         self.phases.fetch_add(1, Ordering::SeqCst);
@@ -1683,6 +1747,7 @@ impl RootProducerJob for UnresolvedPhaseJob {
         &self,
         phase: u16,
         _predecessors: RootCleanupPredecessors,
+        _completion: RootCleanupCompletion,
     ) -> RootCleanupProgress {
         assert_eq!(self.data.len(), 64 * 1024);
         assert!(self.data.iter().all(|byte| *byte == 151));
@@ -1827,3 +1892,5 @@ fn root_thread_panic_stops_before_any_shutdown_join() {
         "{log}"
     );
 }
+
+mod pending;

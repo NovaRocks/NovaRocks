@@ -379,7 +379,7 @@ fn present_command_result(
         ResolvedCatalogMutation::ContractFailure { error, send_state } => (
             connector_failure_cause(error.clone()),
             match send_state {
-                // The lease acquisition failed before any Provider call.
+                // Lease or original capability validation failed before the Provider call.
                 MutationSendState::ConfirmedNotSent => Some(D::KnownUncommitted),
                 MutationSendState::PossiblySent => Some(D::CommitUnknown),
             },
@@ -443,6 +443,12 @@ pub fn resolve_catalog_mutation_with_lease(
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
 ) -> ResolvedCatalogMutation {
+    if let Err(error) = context.check_catalog_mutation(operation_id, &operation) {
+        return ResolvedCatalogMutation::ContractFailure {
+            error,
+            send_state: MutationSendState::ConfirmedNotSent,
+        };
+    }
     let outcome = match lease.execute_operation(operation_id, operation, context.clone()) {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -467,6 +473,12 @@ pub fn invoke_catalog_mutation_once_with_lease(
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
 ) -> ResolvedCatalogMutation {
+    if let Err(error) = context.check_catalog_mutation(operation_id, &operation) {
+        return ResolvedCatalogMutation::ContractFailure {
+            error,
+            send_state: MutationSendState::ConfirmedNotSent,
+        };
+    }
     match lease.execute_operation(operation_id, operation, context) {
         Ok(outcome) => resolved_catalog_mutation_outcome(outcome),
         Err(error) => ResolvedCatalogMutation::ContractFailure {
@@ -1486,6 +1498,19 @@ mod tests {
             descriptor: descriptor.clone(),
             incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
         });
+        let denied = resolve_catalog_mutation(
+            &OuterErrorResolver(mutation.clone()),
+            &descriptor.instance_id,
+            create_namespace_operation(descriptor.instance_id.clone()),
+            test_context().with_statement_publication(None),
+        );
+        assert!(matches!(
+            denied,
+            ResolvedCatalogMutation::ContractFailure {
+                send_state: MutationSendState::ConfirmedNotSent,
+                ..
+            }
+        ));
         let resolution = resolve_catalog_mutation(
             &OuterErrorResolver(mutation),
             &descriptor.instance_id,

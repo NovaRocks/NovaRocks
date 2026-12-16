@@ -25,18 +25,118 @@ use super::*;
 #[derive(Clone)]
 pub struct LogicalOwnerFailureObserver {
     original: Weak<OriginalLogicalExit>,
+    registry: LogicalExecutionRuntimeRegistryHandle,
+    clock: Arc<dyn MonotonicClock>,
 }
 impl LogicalOwnerFailureObserver {
     pub fn report(&self, error: QueryExecutionError) -> bool {
         let Some(original) = self.original.upgrade() else {
             return false;
         };
-        let first = original.retain_owner_failure_silent(error);
-        original.notify();
-        if first {
-            original.notify_owner_failure();
-        }
+        original.report_failure(error);
         true
+    }
+
+    /// Anchor both clocks once at the first failure fence. The original
+    /// statement, an earlier Ready cut or shutdown can only shorten this cut.
+    pub fn cleanup_deadline(&self, end: MonotonicInstant) -> (MonotonicInstant, Instant) {
+        let fixed = absolute_deadline(self.clock.as_ref(), end);
+        let decision = self.original.upgrade().and_then(|s| s.decision.clone());
+        let Some(decision) = decision else {
+            return (end, fixed);
+        };
+        decision.shorten_cleanup(fixed.into());
+        let earlier = decision
+            .cleanup_deadline()
+            .map_or(fixed, |deadline| fixed.min(deadline.into_std()));
+        let shortened = end
+            .since_origin()
+            .saturating_sub(fixed.saturating_duration_since(earlier));
+        (MonotonicInstant::from_origin(shortened), earlier)
+    }
+
+    /// A shutdown decision may shorten the original window during a local
+    /// await. Reuse the same absolute time without sampling a fresh budget.
+    pub fn earlier_cleanup_deadline(&self, until: Instant) -> Instant {
+        self.original
+            .upgrade()
+            .and_then(|source| source.decision.as_ref()?.cleanup_deadline())
+            .map_or(until, |deadline| until.min(deadline.into_std()))
+    }
+
+    pub async fn wait_cleanup_deadline(&self, until: Instant) {
+        let decision = self
+            .original
+            .upgrade()
+            .and_then(|source| source.decision.clone());
+        if let Some(decision) = decision {
+            tokio::select! {
+                _ = tokio::time::sleep_until(until.into()) => (),
+                _ = decision.due() => (),
+            }
+        } else {
+            tokio::time::sleep_until(until.into()).await;
+        }
+    }
+
+    /// The original role runtime is already polling the only cleanup future.
+    /// At the deadline transfer that future, including partially polled jobs,
+    /// without recreating the operation or reporting its physical exit.
+    pub async fn supervise_cleanup(
+        &self,
+        until: Instant,
+        mut work: crate::reclaim::RemainingQueryWork,
+    ) {
+        use crate::reclaim::QueryWorkKind;
+        let Some(source) = self.original.upgrade() else {
+            if let Err(original) = work.await {
+                let _held = std::mem::ManuallyDrop::new(original);
+            }
+            return;
+        };
+        let completed = tokio::select! {
+            biased;
+            _ = self.wait_cleanup_deadline(until) => None,
+            outcome = &mut work => Some(outcome),
+        };
+        let registry = self.registry.clone();
+        let outcome = match completed {
+            Some(outcome) => outcome,
+            None => {
+                if let Some(port) = self.registry.recovery().port.get()
+                    && source.detach_cleanup()
+                {
+                    let query = source.detached_query(QueryWorkKind::LogicalCleanup);
+                    // The carrier validates the original WorkPhase::Started
+                    // credential on every publication and on finish. Preserve
+                    // its actual body until the same transferred future ends.
+                    let (release, finished) = tokio::sync::oneshot::channel();
+                    port.continue_cleanup(
+                        query,
+                        Box::pin(async move {
+                            if let Err(original) = work.await {
+                                registry.retain_failed_registration(&source, original);
+                            }
+                            let result = if source.finish_cleanup() {
+                                Ok("logical_cleanup_finished")
+                            } else {
+                                Err(Box::new(source) as Box<dyn Send>)
+                            };
+                            let _ = release.send(());
+                            result
+                        }),
+                    );
+                    let _ = finished.await;
+                    return;
+                }
+                // A prior unproven return already detached this source.
+                // Continue in the original credentialed role job, uncounted.
+                work.await
+            }
+        };
+        if let Err(original) = outcome {
+            registry.retain_failed_registration(&source, original);
+        }
     }
 }
 
@@ -166,6 +266,8 @@ impl BackendExecutor {
     pub fn owner_failure_observer(&self) -> LogicalOwnerFailureObserver {
         LogicalOwnerFailureObserver {
             original: self.original_exit.clone(),
+            registry: self.registry.clone(),
+            clock: self.clock.clone(),
         }
     }
 
@@ -321,5 +423,114 @@ impl BackendExecutor {
             preparation: Some(preparation),
             active,
         })
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::coordination::LogicalExecutionRuntimeRegistry;
+    use crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original;
+    use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    #[derive(Default)]
+    struct Receiver {
+        continued: Mutex<Option<RemainingQueryWork>>,
+        retained: Mutex<Vec<Box<dyn Send>>>,
+    }
+    impl QueryReclaimer for Receiver {
+        fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
+            assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
+            assert!(self.continued.lock().unwrap().replace(work).is_none());
+        }
+        fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
+            assert!(matches!(query.kind, QueryWorkKind::LogicalCleanup));
+            self.retained.lock().unwrap().push(original);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_and_stalled_cleanup_keep_one_original_and_retire_the_matching_registration() {
+        for stalled in [false, true] {
+            let receiver = Arc::new(Receiver::default());
+            let mut registry = LogicalExecutionRuntimeRegistry::new();
+            assert!(registry.recovery().port.set(receiver.clone()).is_ok());
+            let source = OriginalLogicalExit::new();
+            let observer = LogicalOwnerFailureObserver {
+                original: Arc::downgrade(&source),
+                registry: registry.handle(),
+                clock: Arc::new(crate::coordination::ProcessMonotonicClock::new()),
+            };
+            let execution = QueryExecutionId::new(
+                novarocks_execution_types::QueryId::new(81, 27),
+                novarocks_execution_types::AttemptId::new(1).unwrap(),
+            )
+            .unwrap();
+            let (_, _, _no_exit) = install_backend_component_runtime_for_original(
+                &registry.handle(),
+                execution,
+                vec![],
+                Some(source.clone()),
+            );
+            observer.report(protocol("logical owner failure"));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = calls.clone();
+            let capture = Arc::new(());
+            let held = Arc::downgrade(&capture);
+            let (release, gate) = tokio::sync::oneshot::channel();
+            let job: RemainingQueryWork = Box::pin(async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                if stalled {
+                    gate.await.unwrap();
+                }
+                Err(Box::new(capture) as Box<dyn Send>)
+            });
+            let until = tokio::time::Instant::now() + Duration::from_millis(10);
+            let mut original = Box::pin(observer.supervise_cleanup(until.into_std(), job));
+            let mut draining =
+                Box::pin(registry.shutdown_until((until + Duration::from_secs(1)).into_std()));
+            assert!(futures::poll!(&mut draining).is_pending());
+            if stalled {
+                assert!(futures::poll!(&mut original).is_pending());
+                tokio::time::advance(Duration::from_millis(10)).await;
+                assert!(
+                    futures::poll!(&mut original).is_pending(),
+                    "the credential remains active until the actual work returns"
+                );
+                let continuation = receiver
+                    .continued
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("original future transferred on deadline");
+                release.send(()).unwrap();
+                let Err(unproven) = continuation.await else {
+                    panic!("no actual exit was observed")
+                };
+                assert!(
+                    receiver.retained.lock().unwrap().is_empty(),
+                    "the late error cannot detach a second time"
+                );
+                receiver.retained.lock().unwrap().push(unproven);
+            }
+            original.await;
+            assert!(tokio::time::Instant::now() <= until);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(receiver.retained.lock().unwrap().len(), 1);
+            assert!(
+                matches!(futures::poll!(&mut draining), Poll::Ready(Ok(()))),
+                "a retained actor no longer blocks a pending shutdown"
+            );
+            assert!(held.upgrade().is_some());
+            let exit = crate::api::LogicalExecutionExitObserver::new(source);
+            assert_eq!(
+                exit.view().unwrap().actor_phase(),
+                crate::api::LogicalActorExitPhase::Installed
+            );
+        }
     }
 }

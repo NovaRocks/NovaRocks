@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_send::{PreparationResult, PreparedPublication};
+use crate::catalog::publication_send::{CatalogHandoff, PreparationResult, PreparedPublication};
 use crate::commit::publication_descriptor::RecoveryBinding;
 use std::future::Future;
 
@@ -154,15 +154,31 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             )
         });
         let entry_ref = JournalEntryRef(claim.key);
+        let handoff = match CatalogHandoff::open(&preparation, self.operation.to_bytes()) {
+            Ok(handoff) => handoff,
+            Err(error) => {
+                let failure = ConnectorMutationFailure::from_connector(error);
+                if let Some(activity) = &self.activity {
+                    activity.preparation_failed(&failure);
+                }
+                claim.refuse(failure);
+                return Ok(PendingPublicationFinalization::settled(
+                    self.clone(),
+                    entry_ref,
+                    policy,
+                ));
+            }
+        };
         let (descriptor, generation, recorded_cap) = {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = state
                 .entries
-                .get(&entry_ref.0)
+                .get_mut(&entry_ref.0)
                 .expect("claimed entry exists");
+            entry.handoff = Some(handoff.clone());
             (
                 entry.checked.descriptor.clone(),
                 entry.checked.evidence.incarnation(),
@@ -279,17 +295,21 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         self.mark_send_start(entry_ref);
         // The journal has entered its original non-abortable evidence interval;
         // subsequent real requests continue as existing Settlement obligations.
-        preparation
-            .publication_obligation_started()
-            .map_err(|error| {
-                Error::new(
-                    ErrorKind::Unexpected,
-                    "Original publication I/O source is unavailable",
-                )
-                .with_source(error)
-            })?;
+        if let Err(error) = preparation.publication_obligation_started() {
+            self.conclude_entry(
+                entry_ref,
+                CatalogSendEvidence::NotSent {
+                    failure: ConnectorMutationFailure::from_connector(error),
+                },
+            );
+            return Ok(PendingPublicationFinalization::settled(
+                self.clone(),
+                entry_ref,
+                policy,
+            ));
+        }
         // No statement cancellation branch may drop a sent mutation.
-        let mut future = send.send_once(evidence_context);
+        let mut future = send.send_once(evidence_context, handoff);
         let completion = std::future::poll_fn(|cx| future.as_mut().poll(cx)).await;
         // Receive canonical send evidence before the ready child's Drop.
         // The caller may now preserve Applied without invoking foreign code.
@@ -675,6 +695,11 @@ impl<R> CatalogSendClaim<R> {
         );
         entry.phase = EntryPhase::Concluded(CatalogSendEvidence::NotSent { failure });
         self.completed = true;
+        let handoff = entry.handoff.take();
+        drop(state);
+        if let Some(handoff) = handoff {
+            handoff.observe(Some(LakePublicationDisposition::KnownUncommitted));
+        }
     }
 }
 
@@ -706,7 +731,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for DelayedSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.sends.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_one();
             self.exit.notified().await;
@@ -863,7 +893,10 @@ mod tests {
     async fn preparation_waits_for_started_work_to_exit_and_preserves_cancellation_kind() {
         let (journal, preparation) = super::super::tests::catalog_journal();
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
-        let preparation = preparation.with_additional_stop(stop.view());
+        let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
+        let preparation = preparation
+            .with_statement_publication(Some(gate.clone()))
+            .with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
         let observed = journal.clone();
@@ -887,6 +920,14 @@ mod tests {
                 .await
         });
         entered.notified().await;
+        assert!(matches!(journal.phase(), Phase::Waiting));
+        assert!(!journal.catalog_send_started());
+        assert_eq!(gate.counts(), (1, 0));
+        gate.close();
+        assert_eq!(
+            gate.facts(),
+            (Some(LakePublicationDisposition::KnownUncommitted), false)
+        );
         stop.request_stop();
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
@@ -996,7 +1037,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for ActivitySend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.entered.notify_one();
             self.exit.notified().await;
             CatalogSendCompletion {
@@ -1185,8 +1231,12 @@ mod tests {
     struct RealRestActivitySend(crate::rest_protocol::mutation::prepared::PreparedRestMutation);
     #[async_trait]
     impl PreparedCatalogSend for RealRestActivitySend {
-        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
-            let observed = match self.0.send(context).await {
+        async fn send_once(
+            self: Box<Self>,
+            context: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            let observed = match self.0.send(context, handoff).await {
                 Ok(observed) => observed.send_evidence(),
                 Err(original) => CatalogSendEvidence::NotSent {
                     failure:
@@ -1304,7 +1354,12 @@ mod tests {
     struct CapturedGrantFinalization(CapturedGrantSend);
     #[async_trait]
     impl PreparedCatalogSend for CapturedGrantSend {
-        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            context: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.grants.lock().unwrap().push(context);
             CatalogSendCompletion {
                 evidence: CatalogSendEvidence::Applied {
@@ -1450,7 +1505,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for NonAppliedSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             CatalogSendCompletion {
                 evidence: self.evidence,
                 finalization: Some(Box::new(UnexpectedFinalization(self.polls))),
@@ -1552,7 +1612,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for BudgetSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             CatalogSendCompletion {
                 evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
@@ -1688,10 +1753,12 @@ mod tests {
         fn send_once<'async_trait>(
             self: Box<Self>,
             _: EvidenceContext,
+            handoff: CatalogHandoff,
         ) -> std::pin::Pin<Box<dyn Future<Output = CatalogSendCompletion> + Send + 'async_trait>>
         where
             Self: 'async_trait,
         {
+            handoff.authorize().unwrap();
             Box::pin(CutChild {
                 completion: Some(CatalogSendCompletion {
                     evidence: CatalogSendEvidence::Applied {

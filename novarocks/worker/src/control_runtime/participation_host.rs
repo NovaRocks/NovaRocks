@@ -316,6 +316,7 @@ impl std::fmt::Debug for ParticipationHostRefusal {
 /// The Participation's actual host-side owner. This table contains the original
 /// Task custodians, rather than copies of their protocol state or quota counts.
 pub(crate) struct ParticipationHostRecord {
+    local_work: Option<crate::WorkerLocalWork>,
     identity: ParticipationRef,
     actor: ActorId,
     control: ActorId,
@@ -355,6 +356,50 @@ pub(crate) struct ParticipationHostRecord {
     >,
 }
 impl ParticipationHostRecord {
+    pub(crate) fn bind_local_activity(&mut self, activity: crate::WorkerLocalActivity) {
+        self.local_work
+            .get_or_insert_with(|| activity.participation(self.identity));
+    }
+    fn begin_local_cleanup(&self) {
+        if let Some(work) = &self.local_work {
+            work.begin_cleanup();
+        }
+    }
+    fn finish_local_cleanup(&mut self) {
+        if let Some(work) = self.local_work.take() {
+            work.exited();
+        }
+    }
+    pub(crate) fn observe_local_activity(&self) {
+        let Some(work) = self.local_work.as_ref() else {
+            return;
+        };
+        if !work.cleanup_started() {
+            return;
+        }
+        // A child's retained execution and its disposal tail are charged to
+        // that child. Independent M/R/H callbacks and sends still count here.
+        let child = !self.tasks.is_empty() || self.task_io.has_retiring_tasks();
+        // Before the Task cursor finishes, SealRoot is still waiting on
+        // installation results from those original Tasks. Only the retained
+        // Root seal issued after that cut is independent Participation work.
+        let sealing_retained =
+            self.resources.pending_host_jobs.actor_seal.is_some() && self.task_io_roots_sealed();
+        let own = !child
+            || sealing_retained
+            || self
+                .resources
+                .host_jobs
+                .as_ref()
+                .is_some_and(|jobs| jobs.has_active_callback())
+            || self
+                .resources
+                .work_registry
+                .as_ref()
+                .is_some_and(|registry| registry.has_independent_work());
+        work.set_own_activity(own);
+    }
+
     pub(super) fn requires_task_catalogs(&self) -> bool {
         self.establishment.semantics.requires_task_catalogs
     }
@@ -593,6 +638,7 @@ impl ParticipationHostRecord {
             tasks: BTreeMap::new(),
             retired_task_reads: BTreeMap::new(),
             task_read_waiters: Default::default(),
+            local_work: None,
             task_io: task_io::TaskIoState::new(),
             #[cfg(test)]
             normal_retire_handoff_gate: None,

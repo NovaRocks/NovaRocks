@@ -4218,6 +4218,7 @@ dependencies = [
  "novarocks-function-types",
  "novarocks-logical-execution",
  "novarocks-physical-plan",
+ "novarocks-process-stop",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",

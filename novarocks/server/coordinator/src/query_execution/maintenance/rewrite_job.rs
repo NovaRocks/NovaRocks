@@ -337,6 +337,8 @@ impl RewriteDomain {
                 self.context.identity().clone(),
             )
             .map_err(service)?
+            .with_publication_from(&self.context)
+            .map_err(service)?
             .with_io_admission(self.io.clone());
             let context = computation
                 .preparation_context(

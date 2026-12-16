@@ -143,10 +143,17 @@ impl QueryCancellationView {
         view
     }
 
+    pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
+        self.decision.as_ref()
+    }
+
     /// Only registered SQL contexts carry an original publication authority.
     /// A replacement stop source cannot create one.
     pub fn publication(&self) -> Option<crate::api::StatementPublication> {
-        self.decision.clone().map(crate::api::StatementPublication)
+        self.decision
+            .as_ref()
+            .map(Arc::downgrade)
+            .map(crate::api::StatementPublication)
     }
 
     pub(crate) fn governed_timeout_for_scope(

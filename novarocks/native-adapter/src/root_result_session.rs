@@ -1120,6 +1120,7 @@ impl RootSessionState {
     /// A real producer return supplies the original source outside its state
     /// lock. A later contender is disposed on that original supervised stack.
     fn capture_failure(&self, cause: ExecutionFailure) {
+        self.wake.begin_cleanup();
         let mut cause = Some(cause);
         {
             let mut state = self.state();
@@ -1668,29 +1669,40 @@ impl RootProducerJob for RpcRootWork {
         let after = self.shared.channel.snapshot();
         let published_end = turn_has_published_end(turn, after.end_sequence);
         state.completed |= published_end;
+        let retire =
+            state.failed.is_some() || state.input.as_ref().is_some_and(|input| input.retiring);
         #[cfg(novarocks_dev_controls)]
         let completion_observation = completion_observation
             .filter(|_| published_end)
             .map(|sample| (sample.query.accounted_bytes(), sample));
         drop(state);
+        if turn == RootProducerTurn::Complete {
+            self.shared.wake.begin_cleanup();
+        }
         #[cfg(novarocks_dev_controls)]
         if let Some((committed, sample)) = completion_observation
             && sample.observer.is_active()
         {
             sample.emit(after, committed);
         }
+        if !retire {
+            return turn;
+        }
+        match turn {
+            RootProducerTurn::Complete => RootProducerTurn::RetireThenComplete,
+            RootProducerTurn::Yielded => RootProducerTurn::RetireThenYield,
+            _ => unreachable!("only completed work retires input or a failure source"),
+        }
+    }
+    fn retire_turn(&self) -> RootCleanupProgress {
         if self
             .shared
             .retire_failure_source(FailureRecordKind::Primary)
             == RootCleanupProgress::Unresolved
         {
-            return RootProducerTurn::Complete;
+            return RootCleanupProgress::Unresolved;
         }
-        if self.shared.retire_completed_input() == RootCleanupProgress::Unresolved {
-            // No new Task cause or normal End: the exact owner is unresolved.
-            return RootProducerTurn::Complete;
-        }
-        turn
+        self.shared.retire_completed_input()
     }
     fn cancel(&self) {
         // A sealed channel supplies a local terminal observation. Its cleanup
@@ -1706,7 +1718,26 @@ impl RootProducerJob for RpcRootWork {
         &self,
         phase: u16,
         predecessors: RootCleanupPredecessors,
+        completion: crate::root_producer_pool::RootCleanupCompletion,
     ) -> RootCleanupProgress {
+        // Work with opaque holders, destruction or observer callbacks must
+        // leave the shared CPU pool. Empty slots need only a metadata check.
+        let dispatch = match phase {
+            1 => !self.shared.state().completed,
+            2..=5 => self.shared.state().input.is_some(),
+            6 => self.shared.state().client_types.is_some(),
+            7 => self.shared.state().builder.is_some(),
+            14 => self.shared.state().failed.is_some(),
+            15 => self.shared.state().cleanup_failure.is_some(),
+            12 | 13 => cfg!(test),
+            _ => true,
+        };
+        if dispatch {
+            let shared = self.shared.clone();
+            return completion.defer(self.observation.clone(), move || {
+                shared.cleanup_step(phase, predecessors)
+            });
+        }
         self.shared.cleanup_step(phase, predecessors)
     }
 }
@@ -1725,6 +1756,7 @@ impl RootSessionState {
             .then(|| RootSessionFailure::InputNotAccepting.into())
     }
     fn request_abort(&self, reason: ResultAbort) {
+        self.wake.begin_cleanup();
         let mut state = self.state();
         state.completed |= self.channel.snapshot().end_sequence.is_some();
         if state.completed || state.cleanup_started {
