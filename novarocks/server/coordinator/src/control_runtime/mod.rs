@@ -52,7 +52,7 @@ use crate::task_execution::host::adapter::{
 };
 use crate::task_execution::host::funding::AttemptHostFunding;
 use crate::task_execution::host::observations::{
-    ObservationBudget, ObservationError, backing::ObservationBackingQuote,
+    backing::OBSERVATION_BACKING_BYTES, credits::OBSERVATION_WINDOW_BYTES,
 };
 use crate::task_execution::host::startup::AttemptStartup;
 use crate::task_execution::host::transport::AttemptCallSource;
@@ -81,7 +81,6 @@ pub(crate) struct CoordinatorControlRuntimeConfig {
     /// The actual worker count of the role's data runtime.
     pub(crate) pollers: NonZeroUsize,
     pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) workload_scope_limit: NonZeroUsize,
     pub(crate) history: Option<HistoryCapture>,
 }
 #[derive(Debug)]
@@ -91,7 +90,6 @@ pub(crate) struct CoordinatorControlRuntimeConfig {
 )]
 pub(crate) enum CoordinatorControlStartError {
     Ledger(RuntimeError),
-    Observation(ObservationError),
     Pollers(std::io::Error),
 }
 #[derive(Clone, Copy, Debug)]
@@ -214,22 +212,10 @@ impl CoordinatorControlRuntime {
         let layout = data.transport_capacity().clone();
         let clock: Arc<dyn Clock> = Arc::new(CoordinatorClock(config.clock));
         let observation = RuntimeObservation::new(Some(clock.clone()));
-        let budget = ObservationBudget::for_task_attempt();
-        let observation_windows = budget
-            .byte_windows(config.workload_scope_limit)
-            .map_err(CoordinatorControlStartError::Ledger)?;
-        let observation_backing =
-            ObservationBackingQuote::process_limit(budget, config.workload_scope_limit)
-                .map_err(CoordinatorControlStartError::Observation)?;
-        let limits = layout
-            .process_limits()
-            .checked_add(&observation_windows)
-            .and_then(|limits| limits.checked_add(&observation_backing))
-            .map_err(|error| CoordinatorControlStartError::Ledger(error.into()))?;
-        let ledger = RuntimeLedger::with_keyed_families_and_observation(
-            limits,
+        let ledger = RuntimeLedger::with_measured_dimensions(
+            layout.process_limits(),
             layout.keyed_families(),
-            [],
+            [OBSERVATION_WINDOW_BYTES, OBSERVATION_BACKING_BYTES],
             config.history.clone(),
             observation.clone(),
         )

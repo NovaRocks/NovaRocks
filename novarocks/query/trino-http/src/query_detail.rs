@@ -111,6 +111,7 @@ struct QueryStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     end_time: Option<String>,
     elapsed_time: String,
+    queued_time: String,
     #[serde(flatten)]
     counters: Counters,
     #[serde(flatten)]
@@ -283,12 +284,16 @@ impl Serialize for QueryInfo<'_> {
             execution_start_time: detail.execution_started.map(timestamp),
             end_time: base.end.map(timestamp),
             elapsed_time: format!("{}ms", detail.elapsed.as_millis()),
+            queued_time: format!("{}ms", base.queued.as_millis()),
             counters: detail.execution.counters.into(),
             memory: detail.execution.memory.into(),
         };
         let mut query = serializer.serialize_map(None)?;
         query.serialize_entry("queryId", query_id)?;
         query.serialize_entry("state", base.state.as_str())?;
+        if let Some(admission) = &base.admission {
+            query.serialize_entry("resourceGroupId", &[admission.group().as_str()])?;
+        }
         query.serialize_entry("queryStats", &stats)?;
         query.serialize_entry("pruned", &detail.pruned)?;
         if let Some(text) = base.query.as_ref() {
@@ -308,6 +313,29 @@ impl Serialize for QueryInfo<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct ResultBytes {
+    retained: u64,
+    buffer: u64,
+    snapshot: u64,
+    internal: u64,
+    replay: u64,
+    response: u64,
+}
+
+impl ResultBytes {
+    fn new(retained: u64, [buffer, snapshot, internal, replay, response]: [u64; 5]) -> Self {
+        Self {
+            retained,
+            buffer,
+            snapshot,
+            internal,
+            replay,
+            response,
+        }
+    }
+}
+
 struct QueryNova<'a> {
     query_id: &'a str,
     detail: &'a ClientQueryDetail,
@@ -317,6 +345,38 @@ impl Serialize for QueryNova<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let detail = self.detail;
         let mut nova = serializer.serialize_map(None)?;
+        if let Some(admission) = &detail.observation.admission {
+            let base = &detail.observation;
+            nova.serialize_entry(
+                "resourceGroupWaitMillis",
+                &base.resource_group_wait.as_millis(),
+            )?;
+            for (field, event) in [
+                ("queuedAt", admission.queued_at()),
+                ("dequeuedAt", admission.dequeued_at()),
+                ("grantedAt", admission.granted_at()),
+                ("releasedAt", admission.released_at()),
+            ] {
+                if let Some(time) = event.and_then(|event| base.group_event_time(event)) {
+                    nova.serialize_entry(field, &timestamp(time))?;
+                }
+            }
+            if admission.released_at().is_some() && base.end.is_some() {
+                let reason = base
+                    .error
+                    .map_or_else(|| base.state.as_str(), |error| error.name);
+                nova.serialize_entry("releaseReason", reason)?;
+            }
+            let bytes = admission.result_bytes();
+            nova.serialize_entry(
+                "resultBytes",
+                &ResultBytes::new(bytes.retained, bytes.current),
+            )?;
+            nova.serialize_entry(
+                "peakResultBytes",
+                &ResultBytes::new(bytes.peak_retained, bytes.peak),
+            )?;
+        }
         if let Some(nodes) = detail.execution.nodes {
             nova.serialize_entry("nodes", &nodes)?;
         }

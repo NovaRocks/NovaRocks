@@ -48,7 +48,6 @@ use novarocks_worker_decisions::retention::ParticipationRetirementIdentity;
 use std::collections::VecDeque;
 
 pub(crate) const CONTROL_INTERNAL_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1,
     batches: 1,
     effects: ControlCore::MAX_STEP_WORK,

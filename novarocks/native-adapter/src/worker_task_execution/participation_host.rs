@@ -65,7 +65,7 @@ use novarocks_execution_types::task_execution::identity::{ParticipationRef, Task
 use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::domain::stored_message;
+use novarocks_rpc_codec::domain::{WireCredential, stored_message};
 use novarocks_rpc_codec::lifecycle::QueryTerminationReason;
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use tracing::error;
@@ -745,25 +745,15 @@ impl RpcParticipationHost {
 
     fn install_shared_facts(
         &self,
-        request: SharedFactsRequest<'_>,
+        participation: ParticipationRef,
         installed: &InstalledParticipation,
         issuer: &InstanceWorkIssuer,
+        catalogs: CatalogInstallation,
+        contribution: &proto::RuntimeFilterContribution,
+        options: EstablishedQueryOptions,
+        material: &WireCredential,
         stopped: &dyn Fn() -> bool,
     ) -> Result<(), HostRejection> {
-        let participation = request.participation();
-        let options_fingerprint = request.query_options().fingerprint();
-        let catalogs = CatalogInstallation::decode(
-            request.catalog_binding().as_ref(),
-            self.catalog_management_mode,
-        )?;
-        let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
-        let mut options = query_options(request.query_options().as_ref())?;
-        options.query_deadline = request
-            .query_deadline()
-            .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
-        let material = credential_material(request.initial_credential())?;
-        self.still_establishing(installed)?;
-        let identity = request.identity().clone();
         if stopped() {
             return Err(cancelled_establish());
         }
@@ -790,7 +780,7 @@ impl RpcParticipationHost {
             .queries
             .establish_participation_query_resources(
                 execution_id,
-                (&options).into(),
+                options.runtime().as_ref().into(),
                 installed
                     .memory_limit
                     .get_or_init(|| Arc::new(novarocks_memory::AttemptMemoryLimit::new())),
@@ -827,11 +817,7 @@ impl RpcParticipationHost {
                 return Err(cancelled_establish());
             }
             facts.catalog_authority = catalog_authority;
-            facts.query_options = Some(EstablishedQueryOptions::new(
-                Arc::new(options),
-                options_fingerprint,
-                identity,
-            ));
+            facts.query_options = Some(options);
         }
 
         if let Some(decoded) = self.decode_contribution(participation, installed, contribution)? {
@@ -1239,11 +1225,34 @@ impl ParticipationHostInstance for RpcParticipationInstance {
                 ParticipationFactsFailure::AlreadyMaterialized,
             ));
         }
-        let result =
-            self.host
-                .install_shared_facts(request, &self.installed, &self.issuer, &|| {
-                    control.is_stopped()
-                });
+        let result = (|| {
+            let options_fingerprint = request.query_options().fingerprint();
+            let catalogs = CatalogInstallation::decode(
+                request.catalog_binding().as_ref(),
+                self.host.catalog_management_mode,
+            )?;
+            let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
+            let mut options = query_options(request.query_options().as_ref())?;
+            options.query_deadline = request
+                .query_deadline()
+                .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
+            let material = credential_material(request.initial_credential())?;
+            self.host.still_establishing(&self.installed)?;
+            self.host.install_shared_facts(
+                self.participation,
+                &self.installed,
+                &self.issuer,
+                catalogs,
+                contribution,
+                EstablishedQueryOptions::new(
+                    Arc::new(options),
+                    options_fingerprint,
+                    request.identity().clone(),
+                ),
+                material,
+                &|| control.is_stopped(),
+            )
+        })();
         if result.is_err() {
             // R may already have run while M was installing. Repeat only this
             // same instance's rollback; no successor can occupy its directory

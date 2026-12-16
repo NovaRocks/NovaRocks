@@ -153,8 +153,7 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use novarocks_scalar_types::ValueTypeStorageLifetime;
 
-    let root_limit = novarocks_execution_types::result_support::ResultSupportGeometry::V1
-        .root_original_input_backing_capacity_bytes as usize;
+    let root_limit = novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize;
     let limits = RootArrayStorageLimits {
         bytes: root_limit,
         nodes: 32,

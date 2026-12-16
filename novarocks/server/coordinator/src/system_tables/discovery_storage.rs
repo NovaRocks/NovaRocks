@@ -22,7 +22,7 @@ impl DiscoveryStorage {
         let layout =
             arc_layout(Layout::new::<Self>()).map_err(|_| WorkError::ArithmeticOverflow)?;
         let header = u64::try_from(layout.size()).map_err(|_| WorkError::ArithmeticOverflow)?;
-        let bytes = window.reserve_payload_bytes(header)?;
+        let bytes = window.track_snapshot_bytes(header)?;
         Ok(Arc::new(Self {
             bytes: Mutex::new(bytes),
         }))
@@ -77,11 +77,13 @@ mod tests {
         let retained = window.retained_payload_bytes();
         assert_eq!(retained, header_only + 100);
 
-        let too_wide = usize::try_from(window.payload_capacity_bytes()).unwrap();
+        let overflow = window.track_snapshot_bytes(u64::MAX - retained).unwrap();
+        let too_wide = 1;
         let error = allocation
             .request(Layout::array::<u8>(too_wide).unwrap())
             .unwrap_err();
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+        drop(overflow);
         assert_eq!(window.retained_payload_bytes(), retained);
 
         let alias = Arc::clone(&allocation).retention();

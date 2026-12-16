@@ -328,7 +328,7 @@ fn the_original_paid_rpc_survives_a_blocked_getter_and_a_blocked_raw_destructor(
     let cleaner = thread::spawn(move || disposal.run());
     dropping.entered.wait();
     let prematurely_retired = f.root.reap_ready_requests(8).unwrap();
-    let held = f.ledger.used(Dimension::Requests.id());
+    let held = f.root.request_ready().registered() as u64;
     dropping.resume.wait();
     let source_exited = cleaner.join().unwrap();
     assert_eq!(prematurely_retired, 0);
@@ -365,7 +365,7 @@ fn an_unstarted_cleanup_child_retires_the_original_raw_request_after_parent_stop
     assert_eq!(drops.load(Ordering::SeqCst), 4);
     assert_eq!(f.root.reap_ready_requests(8).unwrap(), 1);
     assert!(f.runtime.input_custody(actor(), input).unwrap().is_none());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(f.root.request_ready().registered() as u64, 0);
     f.finish();
 }
 
@@ -438,7 +438,7 @@ fn independent_raw_field_panics_never_unwind_through_another_field_or_return_rpc
     let retired = f.root.reap_ready_requests(8).unwrap();
     let original_still_owned = f.root.resources().requests.contains_key(&input)
         && f.root.request_ready().registered() == 1;
-    let held = f.ledger.used(Dimension::Requests.id());
+    let held = f.root.request_ready().registered() as u64;
     pools.finish();
     // The original Source child is genuinely unresolved. The healthy R
     // supervisor preserves that custody and charge; no invariant failure,
@@ -625,7 +625,7 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     drop(external.try_take().unwrap());
     drop(external);
     let retired = f.root.reap_ready_requests(8).unwrap();
-    let fee = f.ledger.used(Dimension::Requests.id());
+    let fee = f.root.request_ready().registered() as u64;
     let participation_still_owned = !participation_work.actual_exit_ready().unwrap();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     resume.wait();
@@ -689,7 +689,7 @@ fn a_started_getter_can_withdraw_only_after_its_raw_child_really_exits_and_witho
     drop(external);
     let cleanup = f.root.begin_unsubmitted_withdrawal(input).unwrap().unwrap();
     assert_eq!(f.root.reap_ready_requests(8).unwrap(), 0);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.root.request_ready().registered() as u64, 1);
     assert!(thread::spawn(move || cleanup.run()).join().unwrap());
     assert_eq!(f.root.reap_ready_requests(8).unwrap(), 1);
     assert!(f.runtime.input_custody(actor(), input).unwrap().is_none());
@@ -763,7 +763,7 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
     drop(external);
     let source_exited = thread::spawn(move || disposal.run()).join().unwrap();
     let retired = f.root.reap_ready_requests(8).unwrap();
-    let fee = f.ledger.used(Dimension::Requests.id());
+    let fee = f.root.request_ready().registered() as u64;
     f.finish();
     assert!(panicked);
     assert!(actor_alive);
@@ -807,7 +807,6 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     let foreign_core = ControlCore::new(
         f.participation.worker_process_id(),
         ControlConfig {
-            max_pending_requests: 1,
             step_budget: ControlCore::MAX_STEP_WORK,
         },
         AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap(),
@@ -823,7 +822,6 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
         ProcessControlBinding {
             actor: foreign_actor,
             generation: generation(),
-            request_positions: NonZeroUsize::new(1).unwrap(),
             actor_config: ActorConfig {
                 mailbox: [4, 4, 4, 1],
                 max_batches: 8,

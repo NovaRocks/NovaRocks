@@ -15,126 +15,37 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original FE deadline service also drives the one joint progress owner.
-
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use novarocks_workload_control::DeadlineExpiryHandle;
-use novarocks_workload_control::joint_admission::{JointProgress, JointProgressDriver};
 use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
-use tokio::time::{Instant, Sleep};
-
-/// Explicit process policy; this type supplies no admission or readiness right.
-#[derive(Clone, Copy)]
-pub(super) struct CoordinatorWorkloadProgressPolicy {
-    recheck_interval: Duration,
-    first_recheck: Instant,
-}
-impl CoordinatorWorkloadProgressPolicy {
-    pub(super) fn validate(recheck_interval: Duration) -> Result<Self, &'static str> {
-        if recheck_interval.is_zero() {
-            return Err("joint backing recheck interval must be nonzero");
-        }
-        let first_recheck = Instant::now()
-            .checked_add(recheck_interval)
-            .ok_or("joint backing recheck interval exceeds the clock range")?;
-        Ok(Self {
-            recheck_interval,
-            first_recheck,
-        })
-    }
-}
-
 /// A bounded error marker. The original JoinError stays in its supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CoordinatorWorkloadProgressFailed;
 
-/// This is custody of the one existing driver, not a second progress author.
-/// The mutex protects only an Option move; callbacks never run under it.
-struct DriverCustody {
-    driver: Mutex<Option<Box<JointProgressDriver>>>,
-}
-impl DriverCustody {
-    fn with_driver<R>(&self, operation: impl FnOnce(&mut JointProgressDriver) -> R) -> R {
-        let driver = {
-            self.driver
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-        }
-        .expect("the unique deadline worker owns the original driver turn");
-        let mut lease = DriverLoan {
-            custody: self,
-            driver: Some(driver),
-        };
-        let result = operation(lease.driver.as_deref_mut().expect("original driver lease"));
-        drop(lease);
-        result
-    }
-}
-struct DriverLoan<'a> {
-    custody: &'a DriverCustody,
-    driver: Option<Box<JointProgressDriver>>,
-}
-impl Drop for DriverLoan<'_> {
-    fn drop(&mut self) {
-        let driver = self
-            .driver
-            .take()
-            .expect("return the same original driver once");
-        let previous = {
-            self.custody
-                .driver
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .replace(driver)
-        };
-        assert!(
-            previous.is_none(),
-            "original joint driver custody was replaced"
-        );
-    }
-}
-
-/// One existing FE service and its original join. Neither the service nor a
-/// cancellable shutdown await owns the only copy of the actual driver.
 pub(super) struct CoordinatorWorkloadDeadlineSupervisor {
     worker: Option<JoinHandle<()>>,
     worker_failure: Option<JoinError>,
-    driver: Option<Arc<DriverCustody>>,
     stop: Option<tokio::sync::watch::Sender<bool>>,
     shutdown_requested: bool,
     unexpected_exit: bool,
     shutdown_complete: bool,
 }
 impl CoordinatorWorkloadDeadlineSupervisor {
-    pub(super) fn start(
-        runtime: &Handle,
-        deadlines: DeadlineExpiryHandle,
-        driver: JointProgressDriver,
-        policy: CoordinatorWorkloadProgressPolicy,
-    ) -> Self {
+    pub(super) fn start(runtime: &Handle, deadlines: DeadlineExpiryHandle) -> Self {
         let (stop, stopped) = tokio::sync::watch::channel(false);
-        let driver = Arc::new(DriverCustody {
-            driver: Mutex::new(Some(Box::new(driver))),
-        });
-        // Establish stable original custody before spawn can call foreign code.
         let mut owner = Self {
             worker: None,
             worker_failure: None,
-            driver: Some(Arc::clone(&driver)),
             stop: Some(stop),
             shutdown_requested: false,
             unexpected_exit: false,
             shutdown_complete: false,
         };
-        owner.worker =
-            Some(runtime.spawn(run_original_progress(deadlines, driver, stopped, policy)));
+        owner.worker = Some(runtime.spawn(run_original_progress(deadlines, stopped)));
         owner
     }
 
@@ -187,8 +98,7 @@ impl CoordinatorWorkloadDeadlineSupervisor {
     }
 
     /// Call only after the SAME aggregate proved its WC actually drained.
-    /// Canceling this await keeps the original join and driver in Self.
-    /// A failed worker is never restarted and its unwound driver is not repolled.
+    /// Canceling this await keeps the original join in Self.
     pub(super) async fn shutdown_after_workload_drained(
         &mut self,
     ) -> Result<(), CoordinatorWorkloadProgressFailed> {
@@ -212,7 +122,6 @@ impl CoordinatorWorkloadDeadlineSupervisor {
         // canceled borrowed await cannot mark shutdown complete or take it.
         poll_fn(|cx| self.poll_exit(cx)).await?;
         self.shutdown_complete = true;
-        // Keep the actual driver here until this original supervisor exits.
         Ok(())
     }
 
@@ -231,10 +140,9 @@ impl Drop for CoordinatorWorkloadDeadlineSupervisor {
     fn drop(&mut self) {
         if !self.shutdown_complete {
             // Illegal owner loss, not normal shutdown. Preserve the ORIGINAL
-            // finite driver/turn/join/cause to process exit before any foreign
+            // join and cause to process exit before any foreign
             // callback or destructor; do not abort-and-detach or close requests.
             std::mem::forget(self.worker.take());
-            std::mem::forget(self.driver.take());
             std::mem::forget(self.worker_failure.take());
             std::mem::forget(self.stop.take());
         }
@@ -243,57 +151,29 @@ impl Drop for CoordinatorWorkloadDeadlineSupervisor {
 
 async fn run_original_progress(
     deadlines: DeadlineExpiryHandle,
-    driver: Arc<DriverCustody>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
-    policy: CoordinatorWorkloadProgressPolicy,
 ) {
-    // One owned timer frame for this original process service. Reset
-    // the same frame; do not create per-Work or per-turn timers.
-    let mut timer: std::pin::Pin<Box<Sleep>> =
-        Box::pin(tokio::time::sleep_until(policy.first_recheck));
-    let mut next_recheck = policy.first_recheck;
     loop {
         if *stopped.borrow() {
             return;
         }
         deadlines.expire_deadlines();
-        let now = Instant::now();
-        if now >= next_recheck {
-            driver.with_driver(JointProgressDriver::recheck_retired_backing);
-            next_recheck = now
-                .checked_add(policy.recheck_interval)
-                .expect("joint backing recheck exceeded the clock range");
-        }
-        let progress = driver.with_driver(JointProgressDriver::step);
-        match progress {
-            JointProgress::More => {
-                // Check deadlines, stop and the absolute recheck time
-                // again after yielding; hot work cannot defer that tick.
-                tokio::task::yield_now().await;
+        // Capture the revision before reading the frontier, so installing an
+        // earlier deadline cannot be missed between inspection and sleep.
+        let marker = deadlines.progress_revision();
+        let next = deadlines.next_deadline();
+        tokio::select! {
+            changed = stopped.changed() => {
+                if changed.is_err() || *stopped.borrow() { return; }
             }
-            JointProgress::Idle(marker) => {
-                let wake_at = deadlines
-                    .next_deadline()
-                    .map_or(next_recheck, |deadline| deadline.min(next_recheck));
-                timer.as_mut().reset(wake_at);
-                tokio::select! {
-                    changed = stopped.changed() => {
-                        if changed.is_err() || *stopped.borrow() { return; }
-                    }
-                    _ = deadlines.wait_state_change(marker) => {}
-                    _ = timer.as_mut() => {}
+            _ = deadlines.wait_state_change(marker) => {}
+            _ = async {
+                if let Some(when) = next {
+                    tokio::time::sleep_until(when).await;
+                } else {
+                    std::future::pending::<()>().await;
                 }
-            }
+            } => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn recheck_policy_requires_a_nonzero_owned_service_interval() {
-        assert!(CoordinatorWorkloadProgressPolicy::validate(Duration::ZERO).is_err());
-        assert!(CoordinatorWorkloadProgressPolicy::validate(Duration::from_millis(25)).is_ok());
     }
 }

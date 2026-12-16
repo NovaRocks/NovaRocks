@@ -173,7 +173,6 @@ fn host_projection_requires_the_exact_original_reference_without_reclassificatio
 fn wait_verdict_in_a_terminal_error_branch_remains_an_invariant() {
     for outcome in [
         OperationOutcome::NotReady,
-        OperationOutcome::PreparationBusy,
         OperationOutcome::ReleaseNotReady,
         OperationOutcome::AdmissionTicketStillActive,
     ] {

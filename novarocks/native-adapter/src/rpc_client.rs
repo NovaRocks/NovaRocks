@@ -409,9 +409,8 @@ async fn get_or_create_channel(
     // One Channel is one connection; its stream positions live with it.
     let channel = RpcLaneChannel::new(channel, lane, runtime.transport_admission());
     leader
-        .publish(channel.clone())
-        .map_err(|error| format!("RPC channel publication refused: {error}"))?;
-    Ok(channel)
+        .publish(channel)
+        .map_err(|error| format!("RPC channel publication refused: {error}"))
 }
 
 #[cfg(test)]

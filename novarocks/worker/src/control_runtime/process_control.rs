@@ -78,7 +78,6 @@ const TIMER: usize = 1;
 const FAILURE: usize = 2;
 
 pub(crate) const PROCESS_CONTROL_BOOTSTRAP_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1,
     batches: 1,
     effects: ControlActor::MAX_STEP_ACTIONS,
@@ -96,7 +95,6 @@ pub(crate) struct ProcessControlBinding {
     pub actor_config: ActorConfig,
     /// Actual process ingress positions, including admitted waiting calls.
     /// This bounds the ready index; each request still pays its own role.
-    pub request_positions: NonZeroUsize,
     pub admission_storage: AdmissionStorage,
 }
 #[derive(Debug)]
@@ -224,7 +222,6 @@ pub(super) struct RegisteredControl {
     runtime: ActorRuntime<WorkerActor>,
     ledger: RuntimeLedger,
     actor: ActorId,
-    requests: NonZeroUsize,
     process_source_parent: novarocks_control_runtime::obligation::WorkChildAuthority,
 }
 impl RegisteredControl {
@@ -234,14 +231,12 @@ impl RegisteredControl {
         ActorRuntime<WorkerActor>,
         RuntimeLedger,
         ActorId,
-        NonZeroUsize,
         novarocks_control_runtime::obligation::WorkChildAuthority,
     ) {
         (
             self.runtime,
             self.ledger,
             self.actor,
-            self.requests,
             self.process_source_parent,
         )
     }
@@ -280,7 +275,7 @@ impl ProcessControlOwner {
         runtime: &ActorRuntime<WorkerActor>,
         ledger: &RuntimeLedger,
         core: ControlCore,
-        mut binding: ProcessControlBinding,
+        binding: ProcessControlBinding,
     ) -> Result<Self, ProcessBootstrapRefusal> {
         let invalid = || ProcessBootstrapRefusal {
             error: ProcessBootstrapError::InvalidGeometry,
@@ -293,22 +288,6 @@ impl ProcessControlOwner {
         {
             return Err(invalid());
         }
-        binding.actor_config.mailbox
-            [novarocks_control_runtime_core::mailbox::InputClass::Control.index()] = binding
-            .actor_config
-            .mailbox[novarocks_control_runtime_core::mailbox::InputClass::Control.index()]
-        .checked_add(binding.request_positions.get())
-        .ok_or_else(invalid)?;
-        binding.actor_config.max_batches = binding
-            .actor_config
-            .max_batches
-            .checked_add(binding.request_positions.get())
-            .ok_or_else(invalid)?;
-        let effect_positions = binding
-            .actor_config
-            .max_batches
-            .checked_mul(binding.actor_config.max_effects_per_step)
-            .ok_or_else(invalid)?;
         let need = PROCESS_CONTROL_BOOTSTRAP_STORAGE
             .resources()
             .map_err(|_| invalid())?;
@@ -331,18 +310,18 @@ impl ProcessControlOwner {
             scope: scope.clone(),
             metadata_resources: Vec::with_capacity(KINDS.len()),
             registered: false,
-            request_ready: ControlRequestReady::new(binding.request_positions, runtime.clone()),
+            request_ready: ControlRequestReady::new(runtime.clone()),
             requests: BTreeMap::new(),
             request_header_routes: BTreeMap::new(),
             request_partials: request_partial::RootRequestPartials::default(),
             rejected_ingress: None,
-            dispatch: EffectDispatch::control(runtime.clone(), binding.actor, effect_positions),
+            dispatch: EffectDispatch::control(runtime.clone(), binding.actor),
             internal: None,
             internal_partial: None,
             teardown: teardown::ProcessControlTeardown::default(),
             task_capacity: None,
             route_waiters: BTreeMap::new(),
-            ready_routes: ReadyRoutes::new(binding.request_positions),
+            ready_routes: ReadyRoutes::new(),
             next_route_order: 0,
             return_routes: BTreeMap::new(),
         };
@@ -455,7 +434,6 @@ impl ProcessControlOwner {
                 runtime: runtime.clone(),
                 ledger: ledger.clone(),
                 actor: binding.actor,
-                requests: binding.request_positions,
                 process_source_parent,
             }),
             resources,
@@ -1194,7 +1172,6 @@ impl ProcessControlOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control_admission::Dimension;
     use novarocks_worker_decisions::admission::AdmissionTicketConfig;
     use novarocks_worker_decisions::{control::ControlConfig, lease::MonotonicInstant};
     use std::time::Duration;
@@ -1212,7 +1189,6 @@ mod tests {
         ControlCore::new(
             backend,
             ControlConfig {
-                max_pending_requests: 1,
                 step_budget: ControlCore::MAX_STEP_WORK,
             },
             AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap(),
@@ -1225,7 +1201,6 @@ mod tests {
         ProcessControlBinding {
             actor: actor(),
             generation: generation(),
-            request_positions: NonZeroUsize::new(1).unwrap(),
             actor_config: ActorConfig {
                 mailbox: [1; 4],
                 max_batches: 4,
@@ -1502,8 +1477,7 @@ mod tests {
         use crate::control_runtime::control_internal::CONTROL_INTERNAL_STORAGE;
         use novarocks_control_runtime_core::mailbox::InputClass;
         let config = binding();
-        let control_positions = config.actor_config.mailbox[InputClass::Control.index()]
-            + config.request_positions.get();
+        let control_positions = config.actor_config.mailbox[InputClass::Control.index()];
         let unused = StorageNeed {
             inputs: control_positions,
             work: 1,
@@ -1778,7 +1752,7 @@ mod tests {
                 .reap_scope_ready(owner.resources().scope.id(), 5)
                 .unwrap();
             assert_eq!(owner.request_ready().registered(), 0);
-            assert_eq!(ledger.used(Dimension::Requests.id()), 0);
+            assert_eq!(owner.request_ready().registered(), 0);
             assert_eq!(
                 owner.resources().scope.snapshot().unwrap().work,
                 3,

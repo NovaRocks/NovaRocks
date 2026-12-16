@@ -145,6 +145,7 @@ impl DirectIntentOwner {
                         | "registry-hold"
                         | "preparation-hold"
                         | "prepared-failure-exit-hold"
+                        | "unused-create-disposal-hold"
                         | "participation-owner-panic-on-renew"
                 ),
                 "unsupported Direct execution action"
@@ -162,7 +163,12 @@ impl DirectIntentOwner {
                 .context("Direct RPC target query outside frozen set")?;
             ensure!(
                 task_id.is_some()
-                    == matches!(action, "preparation-hold" | "prepared-failure-exit-hold"),
+                    == matches!(
+                        action,
+                        "preparation-hold"
+                            | "prepared-failure-exit-hold"
+                            | "unused-create-disposal-hold"
+                    ),
                 "Direct RPC target has wrong Task specificity"
             );
             let token = if shared_backend_token {
@@ -184,7 +190,11 @@ impl DirectIntentOwner {
             } else {
                 parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
             }
-            let trigger_operation = (action == "participation-owner-panic-on-renew").then(|| {
+            let trigger_operation = (matches!(
+                action,
+                "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+            ))
+            .then(|| {
                 novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
                     .expect("fresh UUIDv7 is a valid TaskOperationId")
                     .to_bytes()

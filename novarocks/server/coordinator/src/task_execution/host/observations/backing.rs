@@ -35,7 +35,6 @@ use novarocks_control_runtime_core::{
 use novarocks_scalar_types::owned_resources::{btree::node_layout, layout::arc_layout};
 use std::{
     alloc::Layout,
-    num::NonZeroUsize,
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -122,12 +121,10 @@ impl ObservationBackingQuote {
         &self.quota
     }
 
-    /// Use the existing WC scope inventory for both the number of Sources
-    /// and each Source's maximum frozen roster. This conservative envelope
-    /// accommodates a closed Source still held by a physical alias.
+    #[cfg(test)]
     pub(crate) fn process_limit(
         budget: ObservationBudget,
-        scopes: NonZeroUsize,
+        scopes: std::num::NonZeroUsize,
     ) -> Result<ResourceVector, ObservationError> {
         let per_source = Self::new(budget, scopes.get())?;
         let bytes = per_source

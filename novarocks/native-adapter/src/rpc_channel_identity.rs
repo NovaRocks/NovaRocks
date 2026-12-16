@@ -91,6 +91,7 @@ impl InlineRpcChannelIdentity {
         })
     }
 
+    #[cfg(test)]
     pub(crate) const fn peer(&self) -> Option<WorkerProcessId> {
         self.peer
     }

@@ -107,7 +107,6 @@ async fn observed_unissued_start_keeps_ready_exit_and_original_footer_separate()
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        acknowledge_all_control(&control);
         assert!(
             !retirement.is_reclaimed().unwrap(),
             "receipt still owns the exact original footer"
@@ -122,7 +121,6 @@ async fn observed_unissued_start_keeps_ready_exit_and_original_footer_separate()
         .unwrap();
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -196,7 +194,6 @@ async fn observed_real_open_panic_survives_cancelled_wait_until_original_health_
         );
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -305,7 +302,6 @@ async fn rejected_late_health_completion_and_callback_panic_return_the_same_bank
         );
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -407,7 +403,6 @@ async fn actual_root_abort_closes_ingress_before_first_poll_and_after_real_prepa
         drop(client);
         let after_disposition = dropped.load(Ordering::SeqCst);
         let mut control = control;
-        acknowledge_all_control(&control);
         // Explicit process-exit disposal destroys the unpolled original owner
         // as Orphaned; it does not author normal completion or WC Drained.
         control.finish_for_process_exit().await;
@@ -512,13 +507,11 @@ async fn cancelled_real_preparation_wait_closes_original_session_before_local_ex
             .unwrap();
         drop(receipt);
         drop(observer);
-        acknowledge_all_control(&control);
         tokio::time::timeout(Duration::from_secs(2), scope.wait_released())
             .await
             .unwrap();
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }
 
@@ -547,7 +540,6 @@ async fn actual_root_cancel_closes_bank_ingress_after_statement_wake_panics() {
         statements
             .install(
                 crate::query_control::QueryApplicationControl::service(),
-                control.statement_source_slots,
             )
             .unwrap();
         let statement_waker = std::task::Waker::from(Arc::new(StopWake {
@@ -561,7 +553,7 @@ async fn actual_root_cancel_closes_bank_ingress_after_statement_wake_panics() {
         let idle_waker = futures::task::noop_waker();
         let mut idle_cx = std::task::Context::from_waker(&idle_waker);
         let mut idle = false;
-        for _ in 0..=control.statement_source_slots.get() {
+        for _ in 0..2 {
             if statements
                 .poll_turn(&mut cursor, budget, &mut idle_cx)
                 .is_pending()
@@ -653,6 +645,5 @@ async fn actual_root_cancel_closes_bank_ingress_after_statement_wake_panics() {
         retirement.dispose_for_process_exit();
         control
     };
-    acknowledge_all_control(&control);
     control.finish().await;
 }

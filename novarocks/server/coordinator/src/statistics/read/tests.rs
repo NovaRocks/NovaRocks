@@ -109,10 +109,8 @@ fn io_profile() -> novarocks_connector_api::connector::ConnectorMetadataMaintena
 
 #[test]
 fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
-    use crate::query_execution::maintenance::io_admission::fixtures::{
-        drive_original, original_governor,
-    };
-    let (control, mut driver, root) = original_governor();
+    use crate::query_execution::maintenance::io_admission::fixtures::original_governor;
+    let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(
         root.owner.scope(),
         io_profile(),
@@ -120,10 +118,6 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
     )
     .unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(!io.poll_progress(&root.owner, &mut cx).unwrap());
-    // Grant the original reply without installing it into the source. A
-    // cancelled residual must withdraw that exact bootstrap before success.
-    drive_original(&mut driver);
     root.owner
         .cancel(novarocks_workload_control::CancellationReason::Requested);
     let mut ordinary = None;
@@ -139,7 +133,6 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
     root.business.release();
     root.owner.complete_after_terminal_cancel_settled();
     control.close_admission();
-    drive_original(&mut driver);
     assert!(
         control.shutdown().is_ok(),
         "the original reply and bootstrap actually retired"
@@ -148,12 +141,10 @@ fn residual_withdraws_the_original_uninstalled_bootstrap_after_cancellation() {
 
 #[test]
 fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
-    use crate::query_execution::maintenance::io_admission::fixtures::{
-        drive_original, original_governor,
-    };
+    use crate::query_execution::maintenance::io_admission::fixtures::original_governor;
     use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
     use novarocks_resource_api::SharedDependency;
-    let (control, mut driver, root) = original_governor();
+    let (control, root) = original_governor();
     let io = MetadataIoAdmission::new(
         root.owner.scope(),
         io_profile(),
@@ -167,7 +158,6 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
         if ready {
             break;
         }
-        drive_original(&mut driver);
     }
     assert!(ready);
     let request = io.request(SharedDependency::LocalHost).unwrap();
@@ -180,7 +170,6 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
             break;
         }
         io.poll_continuing(&mut cx).unwrap();
-        drive_original(&mut driver);
     }
     assert!(
         permit.is_some(),
@@ -200,7 +189,6 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     let mut refusal = None;
     for _ in 0..256 {
         io.poll_continuing(&mut cx).unwrap();
-        drive_original(&mut driver);
         match refused_request.poll_admitted_in(&mut refused_permit, &mut cx) {
             Poll::Ready(Err(error)) => {
                 refusal = Some(error);
@@ -237,7 +225,6 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     drop(request);
     let mut exited = false;
     for _ in 0..256 {
-        drive_original(&mut driver);
         match poll_read_io_retirement(&io, &mut ordinary, &mut closed, &mut cx) {
             Poll::Ready(Ok(())) => {
                 exited = true;
@@ -260,6 +247,5 @@ fn residual_keeps_ordinary_cancellation_separate_from_real_request_exit() {
     root.business.release();
     root.owner.complete_after_terminal_cancel_settled();
     control.close_admission();
-    drive_original(&mut driver);
     assert!(control.shutdown().is_ok(), "same original WC really drains");
 }

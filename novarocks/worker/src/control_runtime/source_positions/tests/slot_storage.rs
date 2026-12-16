@@ -34,9 +34,6 @@ struct PaidFixture {
 }
 impl PaidFixture {
     fn new(source_roles: usize) -> Self {
-        Self::with_limit(1, source_roles)
-    }
-    fn with_limit(limit: usize, source_roles: usize) -> Self {
         let paid = SOURCE_SLOT_STORAGE
             .checked_mul(source_roles)
             .unwrap()
@@ -64,7 +61,7 @@ impl PaidFixture {
         let task = task();
         let pending = Arc::new(Pending(AtomicUsize::new(0)));
         let health = Arc::new(ExecutionHealth::default());
-        let bank = SourcePositions::new(task, limit, pending.clone(), health.clone());
+        let bank = SourcePositions::new(task, pending.clone(), health.clone());
         Self {
             ledger,
             scope,
@@ -314,7 +311,7 @@ fn a_foreign_generation_with_matching_numeric_scope_cannot_rebind_the_original_s
 }
 
 #[test]
-fn a_full_bank_returns_the_same_paid_whole_admission_for_real_unexposed_cleanup() {
+fn address_exhaustion_returns_the_original_admission_for_unexposed_cleanup() {
     let mut f = PaidFixture::new(2);
     let first = f.admission();
     let key = f.bank.append_admitted(first).unwrap();
@@ -322,10 +319,11 @@ fn a_full_bank_returns_the_same_paid_whole_admission_for_real_unexposed_cleanup(
     let second_work = second.reported().work().reference();
     let second_report = second.reported().report().clone();
     let version = f.ledger.change_version();
+    f.bank.next_position = usize::MAX;
     let (error, second) = f.bank.append_admitted(second).unwrap_err();
     assert_eq!(second.reported().work().reference(), second_work);
     assert!(second.reported().report().same_slot(&second_report));
-    let unchanged = error == SourcePositionError::Full
+    let unchanged = error == SourcePositionError::IdentityExhausted
         && f.ledger.change_version() == version
         && f.work_count() == 3
         && f.bank.len() == 1;
@@ -351,7 +349,7 @@ fn a_full_bank_returns_the_same_paid_whole_admission_for_real_unexposed_cleanup(
 
 #[test]
 fn a_foreign_second_pair_generation_returns_both_roles_without_rebinding_either_original() {
-    let mut f = PaidFixture::with_limit(2, 5);
+    let mut f = PaidFixture::new(5);
     let mut other = PaidFixture::new(1);
     let first = f.admission();
     let second = f.admission();

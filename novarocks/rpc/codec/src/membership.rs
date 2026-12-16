@@ -60,7 +60,6 @@ impl WorkerProcessDescriptor {
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
         node_version: NodeVersion,
-        preparing_positions: usize,
         node_id: InstallationNodeId,
     ) -> Result<Self, ProtocolError> {
         let endpoint =
@@ -85,7 +84,6 @@ impl WorkerProcessDescriptor {
             deployment_id,
             build_identity,
             node_version,
-            preparing_positions,
             Some(node_id),
         )
         .map(Self::from_contract)
@@ -179,22 +177,6 @@ impl WorkerProcessDescriptor {
                     format!("backend process endpoint is invalid: {error}"),
                 )
             })?;
-        let preparing_positions = usize::try_from(raw.preparing_positions).map_err(|_| {
-            invalid(
-                FieldPath::root("worker_process_descriptor").field("preparing_positions"),
-                "backend preparation capacity cannot be represented on this host",
-            )
-        })?;
-        let support = raw
-            .bounded_root_support
-            .as_ref()
-            .map(|support| {
-                decode_bounded_root_support(
-                    support,
-                    FieldPath::root("worker_process_descriptor").field("bounded_root_support"),
-                )
-            })
-            .transpose()?;
         let descriptor = ContractWorkerProcessDescriptor::try_new(
             process_id,
             endpoint,
@@ -202,7 +184,6 @@ impl WorkerProcessDescriptor {
             raw.deployment_id.as_str(),
             raw.build_identity.as_str(),
             node_version,
-            preparing_positions,
             node_id,
         )
         .map_err(|error| {
@@ -211,17 +192,6 @@ impl WorkerProcessDescriptor {
                 error.to_string(),
             )
         })?;
-        let descriptor = match support {
-            Some(support) => descriptor
-                .with_bounded_root_support(support)
-                .map_err(|error| {
-                    invalid(
-                        FieldPath::root("worker_process_descriptor").field("bounded_root_support"),
-                        error.to_string(),
-                    )
-                })?,
-            None => descriptor,
-        };
         if local_version.is_some_and(|local| local != descriptor.node_version()) {
             return Ok(descriptor);
         }
@@ -255,7 +225,6 @@ impl WorkerProcessDescriptor {
                     .as_proto()
                     .clone(),
                 ),
-                preparing_positions: descriptor.preparing_positions() as u64,
                 control_endpoint: Some(
                     QueryControlEndpoint::new(
                         descriptor.control_endpoint().host(),
@@ -265,9 +234,6 @@ impl WorkerProcessDescriptor {
                     .as_proto()
                     .clone(),
                 ),
-                bounded_root_support: descriptor
-                    .bounded_root_support()
-                    .map(encode_bounded_root_support),
                 catalog_manifest: descriptor.catalog_manifest().map(|manifest| {
                     catalog::CatalogManifestCommitment {
                         mode: encode_catalog_management_mode(manifest.mode()),
@@ -419,157 +385,6 @@ fn prefix_path(prefix: FieldPath, error: ProtocolError) -> ProtocolError {
     )
 }
 
-fn encode_bounded_root_support(
-    value: &novarocks_execution_types::result_support::BoundedRootSupport,
-) -> novarocks::BoundedRootSupport {
-    novarocks::BoundedRootSupport {
-        control_endpoint: Some(
-            QueryControlEndpoint::new(
-                value.control_endpoint().host(),
-                value.control_endpoint().port() as u16,
-            )
-            .expect("validated control endpoint")
-            .as_proto()
-            .clone(),
-        ),
-        profile_id: value.profile().get(),
-        geometry: Some(encode_support_geometry(value.geometry())),
-    }
-}
-fn decode_bounded_root_support(
-    value: &novarocks::BoundedRootSupport,
-    path: FieldPath,
-) -> Result<novarocks_execution_types::result_support::BoundedRootSupport, ProtocolError> {
-    let profile =
-        crate::root_result::decode_profile(value.profile_id, path.clone().field("profile_id"))?;
-    let geometry = value.geometry.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("geometry"),
-            "complete result support geometry is required",
-        )
-    })?;
-    if geometry
-        != &encode_support_geometry(
-            novarocks_execution_types::result_support::ResultSupportGeometry::V1,
-        )
-    {
-        return Err(invalid(
-            path.clone().field("geometry"),
-            "result support geometry does not match the frozen profile",
-        ));
-    }
-    let control =
-        QueryControlEndpoint::parse(value.control_endpoint.clone().ok_or_else(|| {
-            missing(
-                path.clone().field("control_endpoint"),
-                "independent control endpoint is required",
-            )
-        })?)?;
-    let control = RuntimeEndpoint::new(control.host(), i32::from(control.port()))
-        .map_err(|error| invalid(path.field("control_endpoint"), error.to_string()))?;
-    Ok(novarocks_execution_types::result_support::BoundedRootSupport::new(control, profile))
-}
-fn encode_support_geometry(
-    value: novarocks_execution_types::result_support::ResultSupportGeometry,
-) -> novarocks::ResultSupportGeometry {
-    novarocks::ResultSupportGeometry {
-        coordinator_client_compute_positions: value.coordinator_client_compute_positions,
-        coordinator_short_tail_positions: value.coordinator_short_tail_positions,
-        coordinator_client_window_positions: value.coordinator_client_window_positions,
-        coordinator_local_positions: value.coordinator_local_positions,
-        coordinator_internal_positions: value.coordinator_internal_positions,
-        coordinator_supported_cancel_burst: value.coordinator_supported_cancel_burst,
-        coordinator_sustained_cancels_per_second: value.coordinator_sustained_cancels_per_second,
-        transport_authenticated_live_coordinators_per_worker: value
-            .transport_authenticated_live_coordinators_per_worker,
-        transport_worst_case_roots_per_coordinator_per_worker: value
-            .transport_worst_case_roots_per_coordinator_per_worker,
-        transport_connections_per_coordinator_worker_result: value
-            .transport_connections_per_coordinator_worker_result,
-        transport_connections_per_coordinator_worker_observation: value
-            .transport_connections_per_coordinator_worker_observation,
-        transport_connections_per_coordinator_worker_submission: value
-            .transport_connections_per_coordinator_worker_submission,
-        transport_connections_per_coordinator_worker_lifecycle_control: value
-            .transport_connections_per_coordinator_worker_lifecycle_control,
-        transport_streams_per_connection: value.transport_streams_per_connection,
-        transport_tonic_pending_per_connection: value.transport_tonic_pending_per_connection,
-        transport_h2_frame_bytes: value.transport_h2_frame_bytes,
-        transport_h2_header_bytes: value.transport_h2_header_bytes,
-        transport_h2_send_buffer_bytes: value.transport_h2_send_buffer_bytes,
-        transport_h2_adaptive_window: value.transport_h2_adaptive_window,
-        transport_connect_deadline_ms: value.transport_connect_deadline_ms,
-        transport_fetch_deadline_ms: value.transport_fetch_deadline_ms,
-        transport_short_tail_exit_deadline_ms: value.transport_short_tail_exit_deadline_ms,
-        transport_handshake_deadline_ms: value.transport_handshake_deadline_ms,
-        transport_maximum_live_workers: value.transport_maximum_live_workers,
-        transport_h2_connection_receive_window_bytes: value
-            .transport_h2_connection_receive_window_bytes,
-        transport_h2_stream_receive_window_bytes: value.transport_h2_stream_receive_window_bytes,
-        transport_h2_pending_resets: value.transport_h2_pending_resets,
-        transport_connection_all_independent_backings_bytes: value
-            .transport_connection_all_independent_backings_bytes,
-        transport_stream_bookkeeping_bytes: value.transport_stream_bookkeeping_bytes,
-        transport_idle_decoder_bytes: value.transport_idle_decoder_bytes,
-        transport_header_raw_and_expanded_bytes: value.transport_header_raw_and_expanded_bytes,
-        transport_nonroot_producer_positions: value.transport_nonroot_producer_positions,
-        transport_nonroot_encode_positions: value.transport_nonroot_encode_positions,
-        transport_nonroot_decode_positions: value.transport_nonroot_decode_positions,
-        transport_nonroot_producer_expanded_bytes: value.transport_nonroot_producer_expanded_bytes,
-        transport_nonroot_wire_actual_backing_bytes: value
-            .transport_nonroot_wire_actual_backing_bytes,
-        transport_nonroot_decoded_expanded_bytes: value.transport_nonroot_decoded_expanded_bytes,
-        transport_nonroot_wire_logical_bytes: value.transport_nonroot_wire_logical_bytes,
-        transport_nonroot_compression: value.transport_nonroot_compression,
-        transport_coordinator_rpc_additional_bytes: value
-            .transport_coordinator_rpc_additional_bytes,
-        transport_data_handshake_positions: value.transport_data_handshake_positions,
-        transport_control_handshake_positions: value.transport_control_handshake_positions,
-        transport_exchange_connections_per_peer: value.transport_exchange_connections_per_peer,
-        transport_runtime_filter_connections_per_peer: value
-            .transport_runtime_filter_connections_per_peer,
-        transport_exchange_inflight_per_peer: value.transport_exchange_inflight_per_peer,
-        transport_exchange_short_tails_per_peer: value.transport_exchange_short_tails_per_peer,
-        transport_runtime_filter_inflight_per_peer: value
-            .transport_runtime_filter_inflight_per_peer,
-        transport_runtime_filter_short_tails_per_peer: value
-            .transport_runtime_filter_short_tails_per_peer,
-        root_joint_retained_bytes_per_root: value.root_joint_retained_bytes_per_root,
-        root_joint_retained_bytes_per_process: value.root_joint_retained_bytes_per_process,
-        root_maximum_root_drivers: value.root_maximum_root_drivers,
-        root_shared_input_positions: value.root_shared_input_positions,
-        root_shared_encoding_cursors: value.root_shared_encoding_cursors,
-        root_original_input_backing_capacity_bytes: value
-            .root_original_input_backing_capacity_bytes,
-        root_additional_hydrate_backing_capacity_bytes: value
-            .root_additional_hydrate_backing_capacity_bytes,
-        root_scratch_capacity_bytes: value.root_scratch_capacity_bytes,
-        root_small_row_staging_bytes: value.root_small_row_staging_bytes,
-        root_active_segment_positions: value.root_active_segment_positions,
-        root_queued_segment_positions: value.root_queued_segment_positions,
-        root_terminal_positions: value.root_terminal_positions,
-        root_segment_backing_capacity_bytes: value.root_segment_backing_capacity_bytes,
-        root_live_send_holders: value.root_live_send_holders,
-        root_fixed_schema_cursor_driver_capacity_bytes: value
-            .root_fixed_schema_cursor_driver_capacity_bytes,
-        root_actual_exit_deadline_ms: value.root_actual_exit_deadline_ms,
-        root_retired_segment_tail_positions: value.root_retired_segment_tail_positions,
-        coordinator_window_all_objects_bytes: value.coordinator_window_all_objects_bytes,
-        coordinator_minimum_open_file_limit: value.coordinator_minimum_open_file_limit,
-        worker_minimum_open_file_limit: value.worker_minimum_open_file_limit,
-        transport_connecting_positions_per_lane: value.transport_connecting_positions_per_lane,
-        transport_closing_positions_per_lane: value.transport_closing_positions_per_lane,
-        transport_exchange_connecting_positions_per_peer: value
-            .transport_exchange_connecting_positions_per_peer,
-        transport_exchange_closing_positions_per_peer: value
-            .transport_exchange_closing_positions_per_peer,
-        transport_runtime_filter_connecting_positions_per_peer: value
-            .transport_runtime_filter_connecting_positions_per_peer,
-        transport_runtime_filter_closing_positions_per_peer: value
-            .transport_runtime_filter_closing_positions_per_peer,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{WorkerProcessDescriptor, WorkerProcessId};
@@ -588,7 +403,6 @@ mod tests {
             "warehouse-a",
             "build-identity",
             NodeVersion::try_new("NovaRocks-β07").unwrap(),
-            4096,
             InstallationNodeId::try_new("worker-West_05").unwrap(),
         )
         .expect("descriptor")
@@ -762,33 +576,8 @@ mod tests {
     }
 
     #[test]
-    fn backend_preparation_capacity_is_exact_and_missing_is_rejected() {
-        let descriptor = descriptor();
-        assert_eq!(
-            descriptor.to_contract().unwrap().preparing_positions(),
-            4096
-        );
-        let mut raw = descriptor.as_proto().clone();
-        raw.preparing_positions = 2;
-        assert_eq!(
-            WorkerProcessDescriptor::parse(raw.clone())
-                .unwrap()
-                .to_contract()
-                .unwrap()
-                .preparing_positions(),
-            2
-        );
-        raw.preparing_positions = 0;
-        assert!(
-            WorkerProcessDescriptor::parse(raw).is_err(),
-            "a missing hard-cut capability cannot be defaulted from another backend"
-        );
-    }
-
-    #[test]
     fn descriptor_requires_valid_independent_control_even_without_root_support() {
         let original = descriptor();
-        assert!(original.as_proto().bounded_root_support.is_none());
         let mut missing = original.as_proto().clone();
         missing.control_endpoint = None;
         let error = WorkerProcessDescriptor::parse(missing).unwrap_err();
@@ -841,7 +630,6 @@ mod tests {
         let original = descriptor();
         let contract = original.to_contract().unwrap();
         assert_eq!(contract.control_endpoint().port(), 9091);
-        assert!(contract.bounded_root_support().is_none());
         assert_eq!(
             WorkerProcessDescriptor::from_contract(contract.clone()),
             original
@@ -859,98 +647,5 @@ mod tests {
         assert_eq!(contract.endpoint(), changed_contract.endpoint());
         assert_ne!(contract, changed_contract);
         assert_ne!(original, changed);
-    }
-
-    #[test]
-    fn bounded_root_support_is_preserved_in_membership_and_requires_exact_geometry() {
-        use novarocks_execution_types::{RuntimeEndpoint, result_support::BoundedRootSupport};
-        use novarocks_result_types::RootProfileId;
-
-        let legacy = descriptor().to_contract().unwrap();
-        assert!(legacy.require_bounded_root_support().is_err());
-        let contract = legacy
-            .with_bounded_root_support(BoundedRootSupport::new(
-                RuntimeEndpoint::new("be-0.internal", 9091).unwrap(),
-                RootProfileId::V1,
-            ))
-            .unwrap();
-        let encoded = WorkerProcessDescriptor::from_contract(contract.clone());
-        assert_eq!(
-            WorkerProcessDescriptor::parse(encoded.as_proto().clone())
-                .unwrap()
-                .to_contract()
-                .unwrap(),
-            contract
-        );
-
-        let mut missing_control = encoded.as_proto().clone();
-        missing_control
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .control_endpoint = None;
-        assert!(WorkerProcessDescriptor::parse(missing_control).is_err());
-        let mut missing_mandatory_control = encoded.as_proto().clone();
-        missing_mandatory_control.control_endpoint = None;
-        let error = WorkerProcessDescriptor::parse(missing_mandatory_control).unwrap_err();
-        assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::MissingField);
-        assert_eq!(
-            error.path().to_string(),
-            "worker_process_descriptor.control_endpoint"
-        );
-        let mut drifting_support = encoded.as_proto().clone();
-        drifting_support
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .control_endpoint = Some(
-            QueryControlEndpoint::new("be-0.internal", 9092)
-                .unwrap()
-                .as_proto()
-                .clone(),
-        );
-        let error = WorkerProcessDescriptor::parse(drifting_support).unwrap_err();
-        assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::InvalidValue);
-        assert_eq!(
-            error.path().to_string(),
-            "worker_process_descriptor.bounded_root_support"
-        );
-        let mut same_endpoint = encoded.as_proto().clone();
-        same_endpoint
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .control_endpoint = same_endpoint.endpoint.clone();
-        assert!(WorkerProcessDescriptor::parse(same_endpoint).is_err());
-        let mut missing_geometry = encoded.as_proto().clone();
-        missing_geometry
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .geometry = None;
-        assert!(WorkerProcessDescriptor::parse(missing_geometry).is_err());
-        let mut insufficient = encoded.as_proto().clone();
-        insufficient
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .geometry
-            .as_mut()
-            .unwrap()
-            .transport_streams_per_connection = 127;
-        assert!(WorkerProcessDescriptor::parse(insufficient).is_err());
-        let mut excessive = encoded.as_proto().clone();
-        excessive
-            .bounded_root_support
-            .as_mut()
-            .unwrap()
-            .geometry
-            .as_mut()
-            .unwrap()
-            .root_live_send_holders = 3;
-        assert!(WorkerProcessDescriptor::parse(excessive).is_err());
-        let mut unknown = encoded.as_proto().clone();
-        unknown.bounded_root_support.as_mut().unwrap().profile_id = 2;
-        assert!(WorkerProcessDescriptor::parse(unknown).is_err());
     }
 }

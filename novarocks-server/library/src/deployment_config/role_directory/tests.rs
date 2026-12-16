@@ -22,6 +22,52 @@ use super::*;
 use crate::deployment_config::declared;
 
 #[test]
+fn retired_workload_settings_name_the_original_file_and_current_migration() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cwd = temporary.path().canonicalize().unwrap();
+    fs::write(cwd.join("config.properties"), "").unwrap();
+    for namespace in ["coordinator-workload", "frontend-workload"] {
+        for name in [
+            "concurrency-limit",
+            "waiting-limit",
+            "capacity-wait-timeout-ms",
+            "client-result-all-objects-bytes",
+            "internal-result-positions",
+            "internal-result-all-objects-bytes",
+            "control-inflight-limit",
+            "control-ready-limit",
+            "unknown-creates-limit",
+            "obligation-records-limit",
+            "scope-records-limit",
+            "joint-progress-turn-budget",
+            "retired-backing-recheck-ms",
+        ] {
+            let key = format!("novarocks.runtime.{namespace}.{name}");
+            fs::write(cwd.join("novarocks.properties"), format!("{key}=1\n")).unwrap();
+            let error = RoleDirectory::read_with_env(
+                &cwd,
+                &cwd,
+                &cwd,
+                ClusterRole::Coordinator,
+                cfg!(novarocks_dev_controls),
+                |_| None,
+            )
+            .err()
+            .expect("retired key")
+            .to_string();
+            let hint = match name {
+                "concurrency-limit" => "query.max-concurrent-queries",
+                "waiting-limit" => "query.max-queued-queries",
+                _ => "Remove this key",
+            };
+            for required in [key.as_str(), "novarocks.properties", hint] {
+                assert!(error.contains(required), "missing {required} in {error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn retired_executor_keys_report_the_original_sidecar_key() {
     for key in [
         "novarocks.runtime.query-blocking-worker-threads",

@@ -23,7 +23,7 @@ use super::actors::{WorkerAction, WorkerActor};
 use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
-use novarocks_execution_types::{AcceptedTaskConclusion, RetainedTaskSource};
+use novarocks_execution_types::AcceptedTaskConclusion;
 use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -41,7 +41,7 @@ pub(crate) struct TaskPublicationRefusal {
     pub error: TaskPublicationError,
     pub projection: Option<Arc<TaskProjection>>,
     pub conclusion: Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>>,
-    pub source: Option<RetainedTaskSource<ExecutionFailure>>,
+    pub source: Option<ExecutionFailure>,
 }
 impl std::fmt::Debug for TaskPublicationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -176,7 +176,7 @@ mod tests {
     //! These tests cover publication custody, not runtime host body execution.
     use super::*;
     use crate::{
-        control_admission::{AdmissionStorage, Dimension},
+        control_admission::AdmissionStorage,
         control_runtime::{
             actors::{ParticipationActor, ParticipationMessage, RequestMetadata, WorkerMessage},
             effect_dispatch::EffectDispatch,
@@ -255,13 +255,7 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            let ledger = RuntimeLedger::new(
-                ResourceVector::new([
-                    (Dimension::PreparingTasks.id(), 1),
-                    (Dimension::PreparingBytes.id(), 100),
-                ])
-                .unwrap(),
-            );
+            let ledger = RuntimeLedger::new(ResourceVector::default());
             let scope = ledger.open_scope_next(None, generation()).unwrap();
             let mut obligation_pairs = Vec::new();
             for (index, kind) in [WorkKind::Cleanup, WorkKind::Step, WorkKind::Step]
@@ -296,10 +290,6 @@ mod tests {
             );
             let config = ParticipationConfig {
                 request_horizon: crate::RequestHorizon::DEFAULT,
-                max_creation_waiters: 2,
-                max_pending_requests: 4,
-                max_preparing: 1,
-                max_task_bytes: 100,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: Duration::from_millis(100),
@@ -319,8 +309,8 @@ mod tests {
                         core,
                         scope.clone(),
                         AdmissionStorage {
-                            loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, control_running: 1, control_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
-                            accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, control_running: 1, control_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
+                            loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
+                            accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
                             participation: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
                         },
                         obligation_pairs[1].0.reference(),
@@ -501,7 +491,6 @@ mod tests {
                                 participation: self.participation,
                                 task_source: ActorId::new(2).unwrap(),
                                 protocol_generation: generation(),
-                                max_cuts: 4,
                                 registration: self.registration.clone(),
                                 pending: Arc::new(Pending),
                                 health: Arc::new(ExecutionHealth::default()),

@@ -4061,7 +4061,6 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
- "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -4208,7 +4207,6 @@ dependencies = [
  "novarocks-function-types",
  "novarocks-logical-execution",
  "novarocks-physical-plan",
- "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -4786,7 +4784,9 @@ dependencies = [
 name = "novarocks-transport-io"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4802,6 +4802,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "hyper",
+ "loom",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4866,6 +4867,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "loom",
  "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -4906,10 +4908,9 @@ dependencies = [
 name = "novarocks-workload-control"
 version = "0.1.0"
 dependencies = [
+ "loom",
  "novarocks-failure-types",
- "novarocks-resource-api",
  "tokio",
- "url",
 ]
 
 [[package]]

@@ -18,7 +18,7 @@
 //! Original opaque opening-F custody through the current subscription Source.
 //! No second subscription registry/reaper or Backend retry policy is installed.
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::child_tests as wc;
 use crate::task_execution::host::{
     custody::{OriginalTransportJoinObligation, tests::original_transport_join_id},
     subscriptions::{
@@ -162,19 +162,16 @@ impl SubscriptionFailureCustody for NoFrames {
 
 async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: bool) {
     let f = Fixture::new(if publisher_full { 1 } else { 8 }, 4);
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
     let source =
-        SubscriptionSource::from_cohort(f.key.participation, &scope, &cohort, f.input.clone())
-            .unwrap();
+        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
     let original_scope = source.scope().unwrap();
     let key = StreamKey {
         generation: NonZeroU64::new(2).unwrap(),
@@ -361,7 +358,6 @@ async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: 
         f.input.job_closed(other).unwrap();
         f.input.retire_stream(other).unwrap();
     }
-    assert_eq!(cohort.remaining(), 0);
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
     tokio::time::timeout(Duration::from_secs(2), original_scope.wait_released())
@@ -371,19 +367,10 @@ async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: 
         original_scope.check(),
         Err(novarocks_workload_control::WorkError::Released)
     ));
-    drop((
-        role,
-        phase,
-        source,
-        original_scope,
-        cohort,
-        grant,
-        capacity,
-        scope,
-    ));
+    drop((role, phase, source, original_scope, grant, capacity, scope));
     drop(release_on_exit);
     watchdog.join().unwrap();
-    wc::finish(control, root, driver);
+    wc::finish(control, root);
     f.finish();
 }
 

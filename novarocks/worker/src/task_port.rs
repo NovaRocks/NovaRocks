@@ -36,9 +36,8 @@ use novarocks_execution::runtime::{
     task::ExecutionFailure,
 };
 use novarocks_execution_types::{
-    AcceptedConclusion, AcceptedTaskConclusion, ConclusionSourceError, RetainedTaskSource,
-    SafeDetail, TaskConclusion, TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus,
-    failure::FailureFact,
+    AcceptedConclusion, AcceptedTaskConclusion, ConclusionSourceError, SafeDetail, TaskConclusion,
+    TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TaskStatus, failure::FailureFact,
 };
 use novarocks_worker_decisions::{
     convergence::TaskConvergenceSnapshot,
@@ -133,7 +132,7 @@ pub(crate) enum ProjectionError {
 /// The executor disposes it only in its original supervised teardown lane.
 pub(crate) struct TaskConclusionRefusal {
     pub error: ProjectionError,
-    pub source: Option<RetainedTaskSource<ExecutionFailure>>,
+    pub source: Option<ExecutionFailure>,
 }
 impl std::fmt::Debug for TaskConclusionRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -576,7 +575,7 @@ impl TaskRuntimePort {
                 other => ProjectionError::SourcePosition(other),
             })
         })?;
-        AcceptedTaskConclusion::from_retained_source(neutral, retained)
+        AcceptedTaskConclusion::with_original_failure(neutral, retained)
             .map(Arc::new)
             .map_err(|(error, source)| TaskConclusionRefusal {
                 error: ProjectionError::InvalidSource(error),
@@ -596,19 +595,31 @@ impl TaskRuntimePort {
     pub(crate) fn stop_observable(&self) -> Arc<Observable> {
         self.stop.clone()
     }
-    /// This is a host effect after the actual conclusion/status commits. The
-    /// poller only hands off its pending role, never invokes these observers.
-    pub(crate) fn notify_stopped(&self) {
+    /// This part of the committed Stop handoff cannot call foreign code.
+    /// Waiting producers see the conclusion before the stop bit, even when
+    /// every physical disposal worker is still inside a destructor.
+    pub(crate) fn signal_stopped(&self) {
         assert!(
-            self.published.read().neutral_accepted().is_some(),
+            self.published.borrow().neutral_accepted().is_some(),
             "stop notification follows actual conclusion publication"
         );
-        {
-            let _wait = self.wait.lock().expect("Task stop wait metadata");
-            self.stop_published.store(true, Ordering::Release);
+        let _wait = self.wait.lock().expect("Task stop wait metadata");
+        if !self.stop_published.swap(true, Ordering::AcqRel) {
             self.changed.notify_all();
         }
+    }
+    /// Run arbitrary observers only on the physical, generation-fenced host.
+    pub(crate) fn notify_stop_observers(&self) {
+        assert!(
+            self.is_stopped(),
+            "the original stop signal must precede observation"
+        );
         self.stop.notify_observers();
+    }
+    #[cfg(test)]
+    pub(crate) fn notify_stopped(&self) {
+        self.signal_stopped();
+        self.notify_stop_observers();
     }
     pub(crate) fn wait_until_stopped(&self, duration: Duration) -> bool {
         let wait = self.wait.lock().expect("Task stop wait metadata");
@@ -836,10 +847,12 @@ mod tests {
             .unwrap()
         });
         let health = Arc::new(ExecutionHealth::default());
-        let ingress = Arc::new(
-            TaskProposalIngress::from_admitted(identity, 2, roles, pending.clone(), health.clone())
-                .unwrap_or_else(|_| panic!("the original paid source roles fit")),
-        );
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
+            identity,
+            roles,
+            pending.clone(),
+            health.clone(),
+        ));
         let port = Arc::new(TaskRuntimePort::from_admitted(
             identity,
             &registration,
@@ -1784,7 +1797,7 @@ mod tests {
             ProjectionError::InvalidSource(ConclusionSourceError::UnexpectedOriginatingFailure)
         );
         let retained = refusal.source.expect("the unchanged original source guard");
-        assert!(std::ptr::eq(retained.cause().cause(), original.cause()));
+        assert!(std::ptr::eq(retained.cause(), original.cause()));
         let observation = f.port.ingress().source_inventory(id).unwrap();
         assert_eq!(observation.phase, SourcePositionPhase::Taken);
         assert_eq!(observation.source, Some(id));

@@ -375,22 +375,17 @@ fn preparation_projects_exact_owner_ledger_in_both_formats() {
     assert!(rows.iter().any(|row| row["tags"]["metric"]
         == "novarocks_task_preparation_snapshot_available"
         && row["value"].as_f64() == Some(1.0)));
-    for (resource, used, limit) in [
-        ("positions", snapshot.positions, snapshot.position_limit),
-        (
-            "participation_positions",
-            snapshot.participation_positions,
-            snapshot.participation_position_limit,
-        ),
-        (
-            "queued_positions",
-            snapshot.queued_positions,
-            snapshot.position_limit,
-        ),
-        ("workers", snapshot.workers, snapshot.worker_limit),
-        ("bytes", snapshot.bytes, snapshot.byte_limit),
+    for (resource, dimension, value) in [
+        ("positions", "used", snapshot.positions),
+        ("waiting", "used", snapshot.waiting),
+        ("queued_positions", "used", snapshot.queued_positions),
+        ("workers", "used", snapshot.workers),
+        ("workers", "limit", snapshot.worker_limit),
+        ("bytes", "used", snapshot.bytes),
+        ("withdrawn", "total", snapshot.withdrawn),
+        ("exited", "total", snapshot.exited),
     ] {
-        for (dimension, value) in [("used", used), ("limit", limit)] {
+        {
             assert!(prometheus.contains(&format!("novarocks_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}} {value}")), "{prometheus}");
             assert!(
                 rows.iter()

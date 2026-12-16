@@ -326,6 +326,38 @@ class ReferenceInputTests(unittest.TestCase):
                     value.preflight()
                 write.assert_not_called()
 
+    def test_jdbc_oss_cleanup_uses_only_the_original_namespace_and_propagates_errors(self):
+        value = self.probe(mode="jdbc-probe")
+        value.token = "a" * 32
+        value.purpose = "jdbc"
+        warehouse = "s3://test-bucket/warehouse"
+        value.values = {
+            "NOVA_ENV_OBJECT_STORE_KIND": "aliyun-oss",
+            "NOVA_OSS_OPS_PYTHON": "/fixture/python",
+            "NOVA_ENV_OBJECT_STORE_CONFIG": "/fixture/store.json",
+            "NOVAROCKS_ICEBERG_REST_WAREHOUSE": warehouse + "/",
+        }
+        value.command = Mock(side_effect=probe.ProbeFailure("cleanup failed"))
+        with self.assertRaisesRegex(probe.ProbeFailure, "cleanup scope"):
+            value.cleanup_owned_prefix()
+        value.command.assert_not_called()
+        value.scope = warehouse + "/nr_trc_jdbc_" + value.token
+        with self.assertRaisesRegex(probe.ProbeFailure, "cleanup failed"):
+            value.cleanup_owned_prefix()
+        value.command.assert_called_once_with([
+            "/fixture/python", Path("/repository/docker/iceberg-rest/oss_ops.py"),
+            "--config", "/fixture/store.json", "cleanup-directories",
+            "--uri", warehouse, "--directories", json.dumps([value.scope]),
+        ], "cleanup-owned-prefix", cleanup=True)
+
+    def test_jdbc_minio_keeps_spark_cleanup(self):
+        value = self.probe(mode="jdbc-probe")
+        value.purpose = "jdbc"
+        value.values = {"NOVA_ENV_OBJECT_STORE_KIND": "minio"}
+        with patch.object(probe.trino_view_roundtrip, "cleanup_storage") as cleanup:
+            value.cleanup_owned_prefix()
+        cleanup.assert_called_once_with(value, value.scope, "cleanup-owned-prefix")
+
     def test_missing_driver_fails_before_any_jdbc_command(self):
         value = self.probe()
         value.args.trino_jdbc_jar = None
@@ -436,7 +468,7 @@ class ReferenceInputTests(unittest.TestCase):
                                          [named_id, immediate_id])
                         self.assertEqual([entry[0][0].name for entry in write.call_args_list],
                                          ["idle.json", "before-true.json", "waiting-true.json", "after-true.json",
-                                          "before-false.json", "waiting-false.json", "after-false.json", "holder-delete.json"])
+                                          "before-false.json", "waiting-false.json", "after-false.json", "holder-delete.json", "released.json"])
                     else:
                         with self.assertRaisesRegex(probe.ProbeFailure, "observed waiter|EXCEEDED_TIME_LIMIT"):
                             value.jdbc_queued_timeouts()
@@ -450,7 +482,7 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"schema_version":6,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+            return 200, b"", b'{"schema_version":7,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"queued_queries":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
@@ -460,15 +492,15 @@ class ReferenceInputTests(unittest.TestCase):
     def test_jdbc_queue_observer_requires_the_current_cluster_schema(self):
         value = self.probe(metrics="http://127.0.0.1:9090/metrics?type=json")
         value.budget = Mock()
-        data = {"schema_version": 6, "workload": {
+        data = {"schema_version": 7, "workload": {
             "active": {"statement": 2},
-            "governance": {"admitted_queries": 1, "waiting_records": 1},
+            "governance": {"admitted_queries": 1, "queued_queries": 1},
         }}
         value.request = Mock(return_value=(200, b"", json.dumps(data).encode()))
         self.assertEqual(value.wait_jdbc_workload((2, 1, 1)), data)
-        data["schema_version"] = 5
+        data["schema_version"] = 6
         value.request.return_value = (200, b"", json.dumps(data).encode())
-        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*5"):
+        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*6"):
             value.wait_jdbc_workload((2, 1, 1))
 
     def test_entry_image_argument_is_forwarded_unchanged(self):

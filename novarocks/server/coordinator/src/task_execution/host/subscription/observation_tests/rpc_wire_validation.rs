@@ -19,7 +19,7 @@
 use super::backend_all_frames::{consume_actual_inputs, retire_actual_work, start_generation};
 use super::*;
 use crate::{
-    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
@@ -79,18 +79,15 @@ async fn original_wire_failure(case: ForeignSource) {
     peer.expect_covered_frames_then_hold(Vec::new());
     let task = f.input.root_binding().root();
     let participation = f.key.participation;
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
-    let source =
-        SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let generation = NonZeroU64::new(if matches!(case, ForeignSource::Core) {
         1
@@ -319,7 +316,6 @@ async fn original_wire_failure(case: ForeignSource) {
         request,
         source,
         source_scope,
-        cohort,
         grant,
         capacity,
         scope,
@@ -335,7 +331,7 @@ async fn original_wire_failure(case: ForeignSource) {
         .unwrap();
     assert_eq!(peer.subscription_requests().len(), 1);
     assert!(peer.settle().await);
-    wc::finish(control, root, driver);
+    wc::finish(control, root);
     f.finish();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -404,10 +400,8 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
     start.plan.graph.tasks = [(identity.task_id(), task)].into();
     start.plan.graph.stages = [(identity.stage_id(), Box::<[_]>::from([identity]))].into();
     let epoch = *start.plan.admission_epochs.values().next().unwrap();
-    let positions = *start.plan.preparation_positions.values().next().unwrap();
     let material = *start.plan.establish_material.values().next().unwrap();
     start.plan.admission_epochs = [(identity.worker_process_id(), epoch)].into();
-    start.plan.preparation_positions = [(identity.worker_process_id(), positions)].into();
     start.plan.establish_material = [(original.participation, material)].into();
     start.activation.identity =
         AttemptActivationIdentity::from_parts(92, identity.query_execution_id(), 1);

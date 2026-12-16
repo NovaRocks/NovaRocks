@@ -27,8 +27,6 @@ use novarocks_control_runtime::actor::ActorConfig;
 pub struct IngressPositionLimits {
     pub ordinary_running: usize,
     pub ordinary_waiting: usize,
-    pub control_running: usize,
-    pub control_waiting: usize,
     pub max_batch_items: usize,
     pub root_read_holders: usize,
 }
@@ -45,7 +43,7 @@ pub enum PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::ZeroRunningPositions => "control runtime running positions must be positive",
+            Self::ZeroRunningPositions => "ordinary running positions must be positive",
             Self::ZeroBatchItems => "control runtime batch items must be positive",
             Self::ZeroRootReadHolders => "control runtime root read holders must be positive",
             Self::Overflow => "control runtime storage geometry overflowed",
@@ -61,8 +59,8 @@ impl std::fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 impl IngressPositionLimits {
-    pub fn request_positions(self) -> Result<usize, PolicyError> {
-        if self.ordinary_running == 0 || self.control_running == 0 {
+    fn validate(self) -> Result<(), PolicyError> {
+        if self.ordinary_running == 0 {
             return Err(PolicyError::ZeroRunningPositions);
         }
         if self.max_batch_items == 0 {
@@ -71,12 +69,7 @@ impl IngressPositionLimits {
         if self.root_read_holders == 0 {
             return Err(PolicyError::ZeroRootReadHolders);
         }
-        self.ordinary_running
-            .checked_add(self.ordinary_waiting)
-            .and_then(|n| n.checked_add(self.control_running))
-            .and_then(|n| n.checked_add(self.control_waiting))
-            .and_then(|n| n.checked_mul(self.max_batch_items))
-            .ok_or(PolicyError::Overflow)
+        Ok(())
     }
 }
 
@@ -92,8 +85,6 @@ pub struct StorageNeed {
     pub completions: usize,
     pub captures: usize,
     pub work: usize,
-    /// Actual external request positions, not a count of reply cells.
-    pub requests: usize,
 }
 
 /// The extra actual Root data body. Its request author and Source pair are
@@ -107,16 +98,11 @@ pub(crate) const ROOT_READ_DATA_STORAGE: StorageNeed = StorageNeed {
     completions: 1,
     captures: 1,
     work: 1,
-    requests: 0,
 };
 
 impl StorageNeed {
     pub fn checked_sub(self, other: Self) -> Result<Self, PolicyError> {
         Ok(Self {
-            requests: self
-                .requests
-                .checked_sub(other.requests)
-                .ok_or(PolicyError::InvalidStorageGeometry)?,
             inputs: self
                 .inputs
                 .checked_sub(other.inputs)
@@ -153,10 +139,6 @@ impl StorageNeed {
     }
     pub fn checked_add(self, other: Self) -> Result<Self, PolicyError> {
         Ok(Self {
-            requests: self
-                .requests
-                .checked_add(other.requests)
-                .ok_or(PolicyError::Overflow)?,
             inputs: self
                 .inputs
                 .checked_add(other.inputs)
@@ -194,10 +176,6 @@ impl StorageNeed {
 
     pub fn checked_mul(self, count: usize) -> Result<Self, PolicyError> {
         Ok(Self {
-            requests: self
-                .requests
-                .checked_mul(count)
-                .ok_or(PolicyError::Overflow)?,
             inputs: self
                 .inputs
                 .checked_mul(count)
@@ -232,12 +210,6 @@ impl StorageNeed {
     /// itself can retain one callback/input capture and one reliable exit.
     /// Each candidate additionally owns its original cleanup Work and report;
     /// a cleanup effect alone cannot account for its opaque source destructor.
-    /// One actual shared R can carry an incoming Task cut and one independent
-    /// planned-domain feedback cut. Context compare/application use the same
-    /// maximum with two distinct direct returns, never another R position.
-    pub(crate) fn domain_request() -> Result<Self, PolicyError> {
-        Self::causal_cut_storage(true).checked_add(Self::causal_cut_storage(false))
-    }
     pub fn causal_cut_storage(reply: bool) -> Self {
         Self {
             inputs: novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
@@ -246,7 +218,6 @@ impl StorageNeed {
                 * novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
             cuts: 1,
             replies: usize::from(reply),
-            requests: usize::from(reply),
             completions: 3,
             // Reply R owns the in-flight, pending and external replacement
             // notification captures in addition to its original Source2.
@@ -304,44 +275,17 @@ impl TaskLifecycleInputKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ControlRuntimePolicy {
     pub ingress: IngressPositionLimits,
-    /// Independently admitted Root RPCs, outside the operation-batch gates.
-    pub root_request_positions: usize,
-    /// Long-lived status streams use their actual independent transport lane,
-    /// without monopolizing ordinary operation setup positions.
-    pub observation_request_positions: usize,
-    pub request_positions: usize,
     pub task_base: StorageNeed,
     /// Creating owns these original positions before any input getter runs.
     /// Accepted reserves only the remainder, never the same storage twice.
     pub loading: StorageNeed,
     pub accepted: StorageNeed,
-    /// Maximum per-Task cut geometry, including a possible concentration of
-    /// the shared request pool. These positions are not all reserved per Task.
-    pub max_task_cuts: usize,
-    pub request_pool: StorageNeed,
     pub root_read_pool_per_root: StorageNeed,
 }
 
 impl ControlRuntimePolicy {
     pub fn try_new(ingress: IngressPositionLimits) -> Result<Self, PolicyError> {
-        Self::try_new_with_root_requests(ingress, 0)
-    }
-    pub fn try_new_with_root_requests(
-        ingress: IngressPositionLimits,
-        root_request_positions: usize,
-    ) -> Result<Self, PolicyError> {
-        Self::try_new_with_request_sources(ingress, root_request_positions, 0)
-    }
-    pub fn try_new_with_request_sources(
-        ingress: IngressPositionLimits,
-        root_request_positions: usize,
-        observation_request_positions: usize,
-    ) -> Result<Self, PolicyError> {
-        let request_positions = ingress
-            .request_positions()?
-            .checked_add(root_request_positions)
-            .and_then(|positions| positions.checked_add(observation_request_positions))
-            .ok_or(PolicyError::Overflow)?;
+        ingress.validate()?;
         // Provider callback phases own no independent causal roles. Only the
         // actual Task lifecycle authors contribute fixed cuts; the Accepted
         // preparation body has its own Work/report/capture footprint below.
@@ -421,24 +365,11 @@ impl ControlRuntimePolicy {
         loading =
             loading.checked_add(crate::control_runtime::task_disposal::TASK_DISPOSAL_STORAGE)?;
         let accepted = task_base.checked_sub(loading)?;
-        let max_task_cuts = fixed_roles
-            .checked_add(
-                request_positions
-                    .checked_mul(2)
-                    .ok_or(PolicyError::Overflow)?,
-            )
-            .and_then(|n| n.checked_add(ingress.root_read_holders))
-            .ok_or(PolicyError::Overflow)?;
         Ok(Self {
             ingress,
-            root_request_positions,
-            observation_request_positions,
-            request_positions,
             task_base,
             loading,
             accepted,
-            max_task_cuts,
-            request_pool: StorageNeed::domain_request()?.checked_mul(request_positions)?,
             root_read_pool_per_root: ROOT_READ_DATA_STORAGE
                 .checked_mul(ingress.root_read_holders)?,
         })
@@ -459,20 +390,11 @@ impl ControlRuntimePolicy {
     }
 
     pub fn participation_actor(self) -> Result<ActorConfig, PolicyError> {
-        let lifecycle = self
-            .request_positions
-            .checked_mul(3)
-            .ok_or(PolicyError::Overflow)?;
-        let ordinary = self.request_positions;
-        let control = self.request_positions;
-        let inputs = lifecycle
-            .checked_add(ordinary)
-            .and_then(|n| n.checked_add(control))
-            .and_then(|n| n.checked_add(1))
-            .ok_or(PolicyError::Overflow)?;
+        // The base actor has one mailbox head per class. Task roles and
+        // requests bring their own inputs and associated batch storage.
         ActorConfig {
-            mailbox: [lifecycle, control, ordinary, 1],
-            max_batches: inputs,
+            mailbox: [1; 4],
+            max_batches: 4,
             max_effects_per_step:
                 crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
             max_dependencies_per_effect:
@@ -491,8 +413,6 @@ pub(crate) fn tests_loading_storage()
     ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         max_batch_items: 1,
         root_read_holders: 1,
     })
@@ -509,33 +429,20 @@ mod tests {
         IngressPositionLimits {
             ordinary_running: 3,
             ordinary_waiting: 2,
-            control_running: 2,
-            control_waiting: 1,
             max_batch_items: 7,
             root_read_holders: 2,
         }
     }
 
     #[test]
-    fn request_storage_counts_every_batch_item_in_each_actual_ingress_position() {
-        let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        assert_eq!(policy.request_positions, (3 + 2 + 2 + 1) * 7);
-        assert_eq!(policy.request_pool.replies, policy.request_positions);
-        assert_eq!(policy.request_pool.requests, policy.request_positions);
-        assert_eq!(policy.task_base.requests, 0);
-        assert_eq!(policy.root_read_pool_per_root.requests, 0);
-        assert_eq!(policy.request_pool.cuts, 2 * policy.request_positions);
-        assert_eq!(policy.request_pool.inputs, 4 * policy.request_positions);
-        let actor = policy.participation_actor().unwrap();
-        assert_eq!(
-            actor.mailbox,
-            [
-                3 * policy.request_positions,
-                policy.request_positions,
-                policy.request_positions,
-                1
-            ]
-        );
+    fn request_storage_follows_the_actual_feedback_and_return() {
+        let request = StorageNeed::causal_cut_storage(true)
+            .checked_add(StorageNeed::causal_cut_storage(false))
+            .unwrap();
+        assert_eq!(request.replies, 1);
+        assert_eq!(request.cuts, 2);
+        assert_eq!(request.inputs, 4);
+        assert_eq!(request.resources().unwrap().quota, Default::default());
     }
 
     #[test]
@@ -570,13 +477,11 @@ mod tests {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })
         .unwrap();
-        let live_tasks = policy.request_positions + 1;
+        let live_tasks = 3;
         let config = policy.participation_actor().unwrap();
         let ledger = RuntimeLedger::new(ResourceVector::new([]).unwrap());
         let scope = ledger
@@ -587,7 +492,7 @@ mod tests {
         let registration = runtime
             .register_bound(actor, scope.clone(), Idle, config)
             .unwrap_or_else(|(error, _)| panic!("actual mailbox registration: {error:?}"));
-        let request_permits = (0..policy.request_positions)
+        let request_permits = (0..config.mailbox[InputClass::Ordinary.index()])
             .map(|_| {
                 runtime
                     .reserve_input(actor, actor, InputClass::Ordinary)
@@ -646,21 +551,15 @@ mod tests {
     }
 
     #[test]
-    fn process_request_pool_is_shared_rather_than_multiplied_by_each_task() {
+    fn loading_and_accepted_cover_each_task_once() {
         let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
         assert_eq!(
             policy.loading.checked_add(policy.accepted).unwrap(),
             policy.task_base
         );
         assert!(policy.loading.work > 0 && policy.loading.completions > 0);
-        assert_eq!(policy.request_pool.requests, policy.request_positions);
         assert_eq!(policy.root_read_pool_per_root.inputs, 0);
         assert_eq!(policy.root_read_pool_per_root.cuts, 0);
-        assert_eq!(policy.root_read_pool_per_root.requests, 0);
-        assert_eq!(
-            policy.max_task_cuts,
-            policy.task_base.cuts + 2 * policy.request_positions + policy.ingress.root_read_holders
-        );
     }
 
     #[test]
@@ -673,10 +572,9 @@ mod tests {
         assert_eq!(small.loading, large.loading);
         assert_eq!(small.accepted, large.accepted);
         assert_eq!(small.task_input_positions(), large.task_input_positions());
-        let extra_pool = large.request_pool.checked_sub(small.request_pool).unwrap();
         assert_eq!(
-            extra_pool.requests,
-            large.request_positions - small.request_positions
+            small.participation_actor().unwrap().mailbox,
+            large.participation_actor().unwrap().mailbox
         );
     }
 
@@ -767,52 +665,11 @@ mod tests {
             Err(PolicyError::ZeroBatchItems)
         );
         limits.max_batch_items = usize::MAX;
+        assert!(ControlRuntimePolicy::try_new(limits).is_ok());
+        limits.root_read_holders = 0;
         assert_eq!(
             ControlRuntimePolicy::try_new(limits),
-            Err(PolicyError::Overflow)
-        );
-    }
-
-    #[test]
-    fn request_geometry_is_checked_independently_of_reply_cell_count() {
-        let one = StorageNeed {
-            requests: 1,
-            ..StorageNeed::default()
-        };
-        assert_eq!(one.checked_add(one).unwrap().requests, 2);
-        assert_eq!(one.checked_mul(3).unwrap().requests, 3);
-        assert_eq!(one.checked_sub(one).unwrap(), StorageNeed::default());
-        assert_eq!(
-            StorageNeed::default().checked_sub(one),
-            Err(PolicyError::InvalidStorageGeometry)
-        );
-        let full = StorageNeed {
-            requests: usize::MAX,
-            ..StorageNeed::default()
-        };
-        assert_eq!(full.checked_add(one), Err(PolicyError::Overflow));
-        assert_eq!(full.checked_mul(2), Err(PolicyError::Overflow));
-        let cells = StorageNeed {
-            replies: 3,
-            ..StorageNeed::default()
-        };
-        assert_eq!(
-            cells.requests, 0,
-            "a reply cell alone is not an external request grant"
-        );
-        assert_eq!(StorageNeed::causal_cut_storage(false).requests, 0);
-        assert_eq!(StorageNeed::causal_cut_storage(true).requests, 1);
-        assert_eq!(
-            crate::control_runtime::control_request::ESTABLISH_REQUEST_STORAGE.requests,
-            1
-        );
-        assert_eq!(
-            crate::control_runtime::control_request::ESTABLISH_REQUEST_STORAGE
-                .checked_sub(crate::control_runtime::control_request::CONTROL_REQUEST_STORAGE)
-                .unwrap()
-                .requests,
-            0,
-            "Establish's extra source/route storage does not buy a second R"
+            Err(PolicyError::ZeroRootReadHolders)
         );
     }
 }

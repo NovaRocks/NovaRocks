@@ -70,7 +70,6 @@ fn same_identity_loading_fixture(identity: ParticipationRef) -> (Harness, TaskId
                 participation: f.identity,
                 task_source: ActorId::new(86).unwrap(),
                 protocol_generation: generation(),
-                max_cuts: 4,
                 pending: Arc::new(RpcTaskPending),
                 health: Arc::new(
                     novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -172,14 +171,6 @@ fn finish_failed_accepted_task_fixture(
         "the original Participation holders must retire through their actual fixture exits"
     );
 }
-fn usage(ledger: &RuntimeLedger) -> [u64; 3] {
-    [
-        Dimension::PreparingTasks,
-        Dimension::PreparingBytes,
-        Dimension::Requests,
-    ]
-    .map(|dimension| ledger.used(dimension.id()))
-}
 fn retire_call(call: &TaskHostCall, ledger: &RuntimeLedger) {
     let mut retired = false;
     for _ in 0..64 {
@@ -257,10 +248,8 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
     let (mut f, task, preparation) = accepted_task_fixture();
     // Both original calls and their bound storage were admitted at Task bootstrap.
     // These are observer aliases of that inventory, not replacement admissions.
-    let paid = usage(&f.ledger);
     let stop = original_call(&mut f, task, TaskHostCallKind::Stop);
     let close = original_call(&mut f, task, TaskHostCallKind::RetireBorrowing);
-    assert_eq!(usage(&f.ledger), paid);
     let port = original_port(&mut f, task);
     let failure_input = publish_failure(&mut f);
     {
@@ -290,6 +279,11 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
             let participation = participation_address.lock().unwrap();
             let stage = participation.failure_publication_stage().unwrap();
             let job = call.take_failure_job(&stage).unwrap();
+            // Signal and condition-variable wake are independent of the
+            // unstarted physical callback, including on owner failure.
+            assert!(port.stop_signal().is_set());
+            assert!(port.wait_until_stopped(Duration::ZERO));
+            assert_eq!(gate.calls.load(Ordering::SeqCst), 0);
             assert!(matches!(
                 call.take_failure_job(&stage).err().unwrap(),
                 TaskHostCallError::AlreadyIssued
@@ -311,7 +305,6 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
         // Gather observations while the real callback is blocked, then always
         // release/join before assertions so a failed oracle cannot park a host.
         let pending = call.poll_return();
-        let held = usage(&f.ledger);
         let phase = call.phase();
         let progressed = f
             .service
@@ -335,10 +328,6 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
         assert_ne!(callback_thread, metadata_thread);
         assert!(pending.unwrap().is_none());
         assert_eq!(phase, ExitCustodyPhase::Started);
-        assert_eq!(
-            held, paid,
-            "host-call storage grants no additional process quota"
-        );
         assert!(progressed.unwrap());
         assert_eq!(
             borrowing_closed,
@@ -353,7 +342,6 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
         // observer nor the slot fee may retire merely because the thread joined.
         assert_eq!(call.phase(), ExitCustodyPhase::Exited);
         assert!(!call.is_retired());
-        assert_eq!(usage(&f.ledger), held);
         if call.kind() == TaskHostCallKind::Stop {
             // Borrowers have truly exited: obtain the same original Retire job
             // before consuming Stop's return or report, and before its fee refund.
@@ -362,7 +350,6 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
                     .unwrap()
                     .expect("actual Stop exit opens borrowing retirement"),
             );
-            assert_eq!(usage(&f.ledger), held);
             assert_eq!(stop.phase(), ExitCustodyPhase::Exited);
             assert!(!stop.is_retired());
             assert!(matches!(
@@ -376,9 +363,7 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
             call.poll_return().unwrap(),
             Some(TaskHostCallOutcome::Completed)
         ));
-        assert_eq!(usage(&f.ledger), held);
         retire_call(call, &f.ledger);
-        assert_eq!(usage(&f.ledger), held);
         assert!(
             call.is_retired(),
             "the same actual call header must be reaped"
@@ -403,7 +388,6 @@ fn stop_and_borrowing_close_run_on_hosts_and_return_consumption_precedes_header_
     assert!(prepared_close.is_none());
     assert!(port.is_stopped());
     assert!(port.prepare_source_retirement().is_ok());
-    assert_eq!(usage(&f.ledger), paid);
     assert!(stop.is_retired() && close.is_retired());
     drop((port, stop, close));
     finish_failed_accepted_task_fixture(f, task, preparation, failure_input);
@@ -425,7 +409,6 @@ fn observer_panic_keeps_the_original_payload_port_and_storage_in_unknown_custody
     let (mut f, task, preparation) = accepted_task_fixture();
     let call = original_call(&mut f, task, TaskHostCallKind::Stop);
     let ledger = f.ledger.clone();
-    let held = usage(&ledger);
     let port = original_port(&mut f, task);
     let health = port.health();
     let failure_input = publish_failure(&mut f);
@@ -481,7 +464,6 @@ fn observer_panic_keeps_the_original_payload_port_and_storage_in_unknown_custody
         TaskHostCallError::AlreadyIssued
     ));
     assert!(!call.is_retired());
-    assert_eq!(usage(&ledger), held);
     assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(!health.is_healthy());
@@ -528,7 +510,6 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
     let port = original_port(&mut f, task);
     let before = scope.snapshot().unwrap();
     let other_before = foreign_scope.snapshot().unwrap();
-    let held = usage(&f.ledger);
     let mut refusal = TaskHostCall::from_unbound_admitted(
         TaskHostCallOwner {
             kind: TaskHostCallKind::Stop,
@@ -554,7 +535,6 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
     );
     assert_eq!(scope.snapshot().unwrap(), before);
     assert_eq!(foreign_scope.snapshot().unwrap(), other_before);
-    assert_eq!(usage(&f.ledger), held);
 
     // Retry the exact returned Work/report/bundle through production's
     // two-phase owner. A refused port attachment leaves this same paid call
@@ -563,7 +543,6 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
     let call =
         TaskHostCall::from_unbound_admitted(refusal._original_owner, refusal.original).unwrap();
     assert_eq!(call.key(), (scope.id(), work));
-    let paid_before_attachment = usage(&f.ledger);
     let owner_before_attachment = scope.snapshot().unwrap();
     let foreign_port = supervised_foreign_port(&mut other, other_task);
     assert_eq!(foreign_port.identity(), port.identity());
@@ -577,11 +556,9 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
     assert_eq!(call.key(), (scope.id(), work));
     assert_eq!(scope.snapshot().unwrap(), owner_before_attachment);
     assert_eq!(foreign_scope.snapshot().unwrap(), other_before);
-    assert_eq!(usage(&f.ledger), paid_before_attachment);
     call.attach_port(&port).unwrap();
     assert_eq!(call.key(), (scope.id(), work));
     assert_eq!(scope.snapshot().unwrap(), owner_before_attachment);
-    assert_eq!(usage(&f.ledger), paid_before_attachment);
     let mut retired = false;
     for _ in 0..64 {
         if call.retire_unused(&f.ledger).unwrap() {
@@ -590,16 +567,10 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
         }
     }
     assert!(retired && call.is_retired());
-    assert_eq!(
-        usage(&f.ledger),
-        paid_before_attachment,
-        "object retirement never refunds unrelated process quotas"
-    );
     // An actual unused withdrawal is not an unissued executable job. Keep
     // the original port alive and use a real stage for the late handoff check.
     let failure_input = publish_failure(&mut f);
     let before_late_handoff = scope.snapshot().unwrap();
-    let paid_before_late_handoff = usage(&f.ledger);
     {
         let host_address = f.service.participation(f.identity).unwrap();
         let host = host_address.lock().unwrap();
@@ -613,7 +584,6 @@ fn foreign_runtime_with_equal_scope_numbers_returns_the_whole_paid_original_for_
     }
     assert!(call.retire_unused(&f.ledger).unwrap());
     assert_eq!(scope.snapshot().unwrap(), before_late_handoff);
-    assert_eq!(usage(&f.ledger), paid_before_late_handoff);
     release_funder(&f, payer);
     drop(call);
     finish_failed_accepted_task_fixture(f, task, preparation, failure_input);
@@ -711,7 +681,6 @@ fn a_queued_normal_stop_losing_its_generation_waits_for_the_real_failure_stage()
     let (mut f, task, preparation) = accepted_task_fixture();
     let call = original_call(&mut f, task, TaskHostCallKind::Stop);
     let key = call.key();
-    let paid = usage(&f.ledger);
     let port = original_port(&mut f, task);
     let (summary_input, stop) = normal_stop_ticket(&mut f, task);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -719,7 +688,12 @@ fn a_queued_normal_stop_losing_its_generation_waits_for_the_real_failure_stage()
     let subscription = port.stop_observable().subscribe(Arc::new(move || {
         observed.fetch_add(1, Ordering::SeqCst);
     }));
+    let signal = port.stop_signal();
+    assert!(!signal.is_set());
     let queued = call.take_stop_effect_job(&stop).unwrap();
+    assert!(signal.is_set());
+    assert!(port.wait_until_stopped(Duration::ZERO));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let unknown = crate::control_runtime::actors::tests::task(f.identity, 999);
     let failed_input = model_fact(&mut f, ParticipationInput::Installed { task: unknown }, 9);
     assert!(f.runtime.snapshot(participation_actor()).unwrap().failed);
@@ -730,7 +704,6 @@ fn a_queued_normal_stop_losing_its_generation_waits_for_the_real_failure_stage()
     assert!(call.poll_return().unwrap().is_none());
     assert_eq!(call.phase(), ExitCustodyPhase::Admitted);
     assert!(!call.has_panic());
-    assert_eq!(usage(&f.ledger), paid);
     assert_eq!(call.key(), key);
     assert!(call.take_stop_effect_job(&stop).is_err());
     assert!(matches!(
@@ -777,16 +750,13 @@ fn a_queued_normal_stop_losing_its_generation_waits_for_the_real_failure_stage()
             .unwrap()
     };
     assert_eq!(call.key(), key);
-    assert_eq!(usage(&f.ledger), paid);
     thread::spawn(move || actual.run()).join().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(matches!(
         call.poll_return().unwrap(),
         Some(TaskHostCallOutcome::Completed)
     ));
-    assert_eq!(usage(&f.ledger), paid);
     retire_call(&call, &f.ledger);
-    assert_eq!(usage(&f.ledger), paid);
     assert!(
         call.is_retired(),
         "same actual header retires after its original report"

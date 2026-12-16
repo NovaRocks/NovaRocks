@@ -22,7 +22,7 @@ use super::backend_all_frames::{
 };
 use super::*;
 use crate::{
-    query_execution::backend_execution_adapter::source_cohort::{BackendSourceCohort, tests as wc},
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
@@ -67,10 +67,8 @@ struct Pressure {
     data_runtime: Option<CoordinatorDataRuntime>,
     control: Option<novarocks_workload_control::WorkloadControl>,
     root: Option<novarocks_workload_control::RootWork>,
-    driver: Option<novarocks_workload_control::joint_admission::JointProgressDriver>,
     capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
     window: Option<novarocks_workload_control::ResultWindowGrant>,
-    cohort: Option<BackendSourceCohort>,
     source: Option<Arc<SubscriptionSource<Recorder>>>,
     jobs: [Option<OriginalGeneration>; 2],
     observed: Vec<ReceivedObservation>,
@@ -224,17 +222,10 @@ impl Pressure {
         let child = source.scope().unwrap();
         source.close_new_jobs();
         source.close_after_jobs().unwrap();
-        wc::drive(self.driver.as_mut().unwrap());
         tokio::time::timeout(Duration::from_secs(3), child.wait_released())
             .await
             .unwrap();
-        drop((
-            source,
-            child,
-            self.window.take(),
-            self.cohort.take(),
-            self.capacity.take(),
-        ));
+        drop((source, child, self.window.take(), self.capacity.take()));
         let data_runtime = self.data_runtime.as_mut().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         data_runtime
@@ -249,11 +240,7 @@ impl Pressure {
         assert_eq!(self.peer.as_ref().unwrap().control_requests(), 0);
         assert!(self.peer.as_mut().unwrap().settle().await);
         drop((self.data_runtime.take(), self.peer.take()));
-        wc::finish(
-            self.control.take().unwrap(),
-            self.root.take().unwrap(),
-            self.driver.take().unwrap(),
-        );
+        wc::finish(self.control.take().unwrap(), self.root.take().unwrap());
         self.f.take().unwrap().finish();
     }
 }
@@ -321,18 +308,15 @@ async fn actual_pressure(case: Case) {
     let peer = Loopback::start().await;
     peer.expect_covered_frames_then_hold(wire);
     peer.expect_covered_frames_then_hold(Vec::new());
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let parent = root.owner.scope();
-    wc::bind(&parent, &mut driver);
     let window = capacity
         .try_acquire(&parent, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&parent, 1, &mut driver);
-    let source =
-        SubscriptionSource::from_cohort(participation, &parent, &cohort, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(participation, &parent, f.input.clone()).unwrap();
     let data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
         Arc::from([peer.descriptor(participation.worker_process_id())]),
@@ -361,10 +345,8 @@ async fn actual_pressure(case: Case) {
         data_runtime: Some(data_runtime),
         control: Some(control),
         root: Some(root),
-        driver: Some(driver),
         capacity: Some(capacity),
         window: Some(window),
-        cohort: Some(cohort),
         source: Some(source),
         jobs: [None, None],
         observed: Vec::new(),
@@ -625,11 +607,6 @@ async fn actual_pressure(case: Case) {
         .unwrap();
         assert_eq!(second_wire.generation, next);
         assert_eq!(second_wire.resume_revision, next_request.resume);
-        assert_eq!(
-            c.cohort.as_ref().unwrap().remaining(),
-            0,
-            "next generation uses the same paid stable Source child"
-        );
         c.close_job(1, &next_request).await;
         drop(next_request);
     } else {

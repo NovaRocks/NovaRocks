@@ -188,16 +188,11 @@ impl EffectDispatch {
             control: false,
         }
     }
-    pub(crate) fn control(
-        runtime: ActorRuntime<WorkerActor>,
-        actor: ActorId,
-        limit: usize,
-    ) -> Self {
+    pub(crate) fn control(runtime: ActorRuntime<WorkerActor>, actor: ActorId) -> Self {
         Self {
-            shared: effect_dispatch::EffectDispatch::with_completion_runtime(
+            shared: effect_dispatch::EffectDispatch::with_runtime_owned_index(
                 runtime,
                 actor,
-                limit,
                 WorkerLanePolicy { control: true },
             ),
             control: true,

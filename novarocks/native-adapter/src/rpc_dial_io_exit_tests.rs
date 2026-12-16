@@ -29,6 +29,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::*;
+use crate::rpc_lane::RpcTransportObserver;
 
 async fn bounded<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), future)
@@ -51,14 +52,12 @@ async fn sockets(listener: &TcpListener) -> (TcpStream, TcpStream) {
 #[derive(Default)]
 struct ExitFacts {
     used_positions: AtomicUsize,
-    connecting_still_held: AtomicBool,
     socket_destroyed: AtomicBool,
 }
 
 struct ObservedSocket {
     socket: Option<TcpStream>,
     admission: RpcTransportAdmission,
-    key: Option<InlineRpcChannelIdentity>,
     facts: Arc<ExitFacts>,
 }
 
@@ -66,23 +65,9 @@ impl Drop for ObservedSocket {
     fn drop(&mut self) {
         // Record rather than assert here: an observer may already be unwinding.
         self.facts.used_positions.store(
-            self.admission.positions(TransportClass::Data)
-                - self.admission.available_positions(TransportClass::Data),
+            self.admission.connections(TransportClass::Data),
             Ordering::SeqCst,
         );
-        if let Some(key) = self.key {
-            match self.admission.core.connection_keys.claim(key) {
-                Err(error) => self
-                    .facts
-                    .connecting_still_held
-                    .store(error.kind() == io::ErrorKind::WouldBlock, Ordering::SeqCst),
-                Ok(token) => {
-                    // Keep the failing counterexample itself free of leaked rows.
-                    let _ = self.admission.core.connection_keys.retire(token);
-                    let _ = self.admission.core.connection_keys.exit(token);
-                }
-            }
-        }
         drop(self.socket.take());
         self.facts.socket_destroyed.store(true, Ordering::SeqCst);
     }
@@ -114,7 +99,7 @@ impl AsyncWrite for ObservedSocket {
 }
 
 #[tokio::test]
-async fn full_live_lane_refusal_destroys_actual_io_before_returning_original_positions() {
+async fn overlapping_live_lane_destroys_actual_io_before_returning_original_positions() {
     let admission = RpcTransportAdmission::new().unwrap();
     let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
@@ -127,36 +112,25 @@ async fn full_live_lane_refusal_destroys_actual_io_before_returning_original_pos
     let first = admission.try_dial(TransportClass::Data, Some(key)).unwrap();
     let (socket, mut first_peer) = sockets(&listener).await;
     let first = first.established_io(Box::new(socket)).unwrap();
-    assert_eq!(
-        admission.available_handshakes(TransportClass::Data),
-        admission.handshake_positions(TransportClass::Data)
-    );
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
     let second = admission.try_dial(TransportClass::Data, Some(key)).unwrap();
     let (socket, mut second_peer) = sockets(&listener).await;
     let facts = Arc::new(ExitFacts::default());
-    let error = second
+    let second = second
         .established_io(Box::new(ObservedSocket {
             socket: Some(socket),
             admission: admission.clone(),
-            key: Some(key),
             facts: Arc::clone(&facts),
         }))
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        .unwrap();
+    drop(second);
     assert_eq!(facts.used_positions.load(Ordering::SeqCst), 2);
-    assert!(facts.connecting_still_held.load(Ordering::SeqCst));
     assert!(facts.socket_destroyed.load(Ordering::SeqCst));
     assert_eq!(bounded(second_peer.read(&mut [0])).await.unwrap(), 0);
-    assert_eq!(
-        admission.available_positions(TransportClass::Data),
-        admission.positions(TransportClass::Data) - 1
-    );
+    assert_eq!(admission.connections(TransportClass::Data), 1);
     drop(first);
     assert_eq!(bounded(first_peer.read(&mut [0])).await.unwrap(), 0);
-    assert_eq!(
-        admission.available_positions(TransportClass::Data),
-        admission.positions(TransportClass::Data)
-    );
+    assert_eq!(admission.connections(TransportClass::Data), 0);
 }
 
 struct PanicObserver {
@@ -164,7 +138,7 @@ struct PanicObserver {
     armed: AtomicBool,
 }
 impl RpcTransportObserver for PanicObserver {
-    fn positions(&self, _: TransportClass, kind: PositionKind, used: usize, _: usize) {
+    fn positions(&self, _: TransportClass, kind: PositionKind, used: usize) {
         if self.handshake
             && kind == PositionKind::Handshake
             && used == 0
@@ -199,7 +173,6 @@ async fn observer_unwind_destroys_actual_io_before_returning_original_positions(
             dial.established_io(Box::new(ObservedSocket {
                 socket: Some(socket),
                 admission: admission.clone(),
-                key: None,
                 facts: Arc::clone(&facts),
             }))
         }));
@@ -208,53 +181,33 @@ async fn observer_unwind_destroys_actual_io_before_returning_original_positions(
         assert_eq!(facts.used_positions.load(Ordering::SeqCst), 1);
         assert!(facts.socket_destroyed.load(Ordering::SeqCst));
         assert_eq!(bounded(peer.read(&mut [0])).await.unwrap(), 0);
-        assert_eq!(
-            admission.available_positions(TransportClass::Data),
-            admission.positions(TransportClass::Data)
-        );
-        assert_eq!(
-            admission.available_handshakes(TransportClass::Data),
-            admission.handshake_positions(TransportClass::Data)
-        );
+        assert_eq!(admission.connections(TransportClass::Data), 0);
+        assert_eq!(admission.handshakes(TransportClass::Data), 0);
     }
-}
-
-fn single_coordinator_dial_position() -> RpcTransportAdmission {
-    RpcTransportAdmission::with_parts(
-        TransportRole::Coordinator,
-        AdmissionDimensions {
-            data_positions: 1,
-            control_positions: 1,
-            data_handshakes: 1,
-            control_handshakes: 1,
-        },
-        None,
-    )
-    .unwrap()
 }
 
 #[test]
 fn reserved_coordinator_dial_drop_returns_the_original_pair() {
-    let admission = single_coordinator_dial_position();
+    let admission = RpcTransportAdmission::coordinator(None).unwrap();
     let held = admission
         .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
         .unwrap();
-    assert_eq!(admission.available_positions(TransportClass::Data), 0);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 0);
-    assert!(
-        admission
-            .try_reserve_coordinator_dial(CoordinatorRpcLane::ResultData)
-            .is_err()
-    );
+    assert_eq!(admission.connections(TransportClass::Data), 1);
+    assert_eq!(admission.handshakes(TransportClass::Data), 1);
+    let concurrent = admission
+        .try_reserve_coordinator_dial(CoordinatorRpcLane::ResultData)
+        .unwrap();
+    assert_eq!(admission.connections(TransportClass::Data), 2);
+    drop(concurrent);
     drop(held);
-    assert_eq!(admission.available_positions(TransportClass::Data), 1);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 0);
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
 }
 
 #[tokio::test]
 async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_original_author() {
     use tower::Service;
-    let admission = single_coordinator_dial_position();
+    let admission = RpcTransportAdmission::coordinator(None).unwrap();
     let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let held = admission
@@ -264,45 +217,32 @@ async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_origin
         endpoint,
     ));
     let uri: hyper::http::Uri = "http://original-cold-dial.test".parse().unwrap();
-    // The one original physical position is already held. A second acquire
-    // here would fail: real first IO success is the no-double-acquire witness.
     let (first, first_peer) =
         bounded(async { tokio::try_join!(connector.call(uri.clone()), listener.accept()) })
             .await
             .unwrap();
     let mut first_peer = first_peer.0;
-    assert_eq!(admission.available_positions(TransportClass::Data), 0);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
-    // A reconnect cannot reuse the first qualification while its IO lives.
+    assert_eq!(admission.connections(TransportClass::Data), 1);
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
     let reconnect = connector.call(uri);
-    tokio::pin!(reconnect);
-    std::future::poll_fn(|cx| {
-        assert!(reconnect.as_mut().poll(cx).is_pending());
-        Poll::Ready(())
-    })
-    .await;
-    assert_eq!(admission.available_positions(TransportClass::Data), 0);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
-    drop(first);
-    assert_eq!(bounded(first_peer.read(&mut [0])).await.unwrap(), 0);
-    assert_eq!(admission.available_positions(TransportClass::Data), 1);
-    // The same nonClone service now takes a fresh pair from the original
-    // author; no new pool/registry or fallback connector exists.
     let (second, second_peer) = bounded(async { tokio::try_join!(reconnect, listener.accept()) })
         .await
         .unwrap();
     let mut second_peer = second_peer.0;
-    assert_eq!(admission.available_positions(TransportClass::Data), 0);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 2);
+    drop(first);
+    assert_eq!(bounded(first_peer.read(&mut [0])).await.unwrap(), 0);
+    assert_eq!(admission.connections(TransportClass::Data), 1);
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
     drop(second);
     assert_eq!(bounded(second_peer.read(&mut [0])).await.unwrap(), 0);
-    assert_eq!(admission.available_positions(TransportClass::Data), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 0);
 }
 
 #[tokio::test]
 async fn reserved_connector_observes_close_before_starting_first_io() {
     use tower::Service;
-    let admission = single_coordinator_dial_position();
+    let admission = RpcTransportAdmission::coordinator(None).unwrap();
     let held = admission
         .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
         .unwrap();
@@ -319,8 +259,8 @@ async fn reserved_connector_observes_close_before_starting_first_io() {
         }
     };
     assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
-    assert_eq!(admission.available_positions(TransportClass::Data), 1);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 0);
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
     assert!(
         admission
             .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)

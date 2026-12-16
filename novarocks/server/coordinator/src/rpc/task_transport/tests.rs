@@ -23,148 +23,7 @@
 //! exercised rather than mocked.
 
 #[test]
-fn original_method_run_progress_quotes_the_full_supported_count_and_rejects_mixed_runs() {
-    use novarocks_workload_control::joint_admission::JointResource;
-    let budget = TransportBudget::DEFAULT;
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operations: Vec<_> = (0..budget.max_batch_items())
-        .map(|task| cancel_intent(task as u32 + 1, backend))
-        .collect();
-    let quote =
-        RpcTaskOperationSink::progress_for_original_method_run(&operations, budget).unwrap();
-    let foreground = quote.foreground().unwrap();
-    assert_eq!(foreground.get(JointResource::AsyncIo), 1);
-    assert_eq!(foreground.get(JointResource::PhysicalQueueRecords), 1);
-    assert_eq!(
-        foreground.get(JointResource::PhysicalQueueBytes),
-        joint_action::original_run_encoding(&operations, budget)
-            .unwrap()
-            .protobuf_bytes() as u64
-    );
-    assert_eq!(
-        quote.custody().get(JointResource::ReplyRecords),
-        operations.len() as u64
-    );
-    assert_eq!(quote.custody().get(JointResource::QueueRecords), 0);
-    assert_eq!(
-        quote.custody().get(JointResource::PayloadBytes),
-        (budget.message_limits().control_response_max_bytes
-            + novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
-                operations.len(),
-                budget.message_limits().control_response_max_bytes,
-            )
-            .unwrap()
-            .peak_bytes()) as u64
-    );
-    let mut over = operations.clone();
-    over.push(cancel_intent(99, backend));
-    assert!(RpcTaskOperationSink::progress_for_original_method_run(&over, budget).is_err());
-    assert!(RpcTaskOperationSink::progress_for_original_method_run(&[], budget).is_err());
-    let same_control_method = [
-        cancel_intent(1, backend),
-        abort_intent(participation(backend)),
-    ];
-    assert_eq!(
-        same_control_method[0].backend_run_key(),
-        same_control_method[1].backend_run_key()
-    );
-    assert!(
-        RpcTaskOperationSink::progress_for_original_method_run(&same_control_method, budget)
-            .is_ok()
-    );
-    let mixed = [cancel_intent(1, backend), update_intent(2, backend, 1)];
-    assert_ne!(mixed[0].backend_run_key(), mixed[1].backend_run_key());
-    assert!(RpcTaskOperationSink::progress_for_original_method_run(&mixed, budget).is_err());
-}
-
-#[test]
-fn original_small_method_runs_invoice_the_actual_codec_without_a_composition_envelope() {
-    use novarocks_workload_control::joint_admission::JointResource;
-    let budget = TransportBudget::DEFAULT;
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let runs = [
-        vec![
-            cancel_intent(1, backend),
-            abort_intent(participation(backend)),
-        ],
-        vec![renew_intent(backend)],
-        vec![update_intent(1, backend, 128)],
-        (1..=budget.max_batch_items())
-            .map(|id| cancel_intent(id as u32, backend))
-            .collect(),
-    ];
-    for operations in runs {
-        let plan = joint_action::original_run_encoding(&operations, budget).unwrap();
-        let encoded = operations
-            .iter()
-            .map(|item| (is_small_control(item), encode_operation(item).unwrap()))
-            .collect();
-        let batches = encode_method_batches(encoded, budget).unwrap();
-        assert_eq!(batches.len(), 1);
-        assert_eq!(plan.retained_bytes(), batches[0].encoded_len() + 5);
-        let actual =
-            RpcTaskOperationSink::progress_for_original_method_run(&operations, budget).unwrap();
-        let payload = actual
-            .foreground()
-            .unwrap()
-            .get(JointResource::PayloadBytes);
-        assert_eq!(
-            payload,
-            plan.retained_bytes() as u64
-                + joint_action::clone_input_backing(&operations).unwrap() as u64
-        );
-        assert!(
-            payload < 64 * 1024,
-            "small full runs must not reserve the maximum 96 MiB wire envelope"
-        );
-        assert_eq!(
-            actual.custody().get(JointResource::ReplyRecords),
-            operations.len() as u64
-        );
-        assert_eq!(
-            actual
-                .foreground()
-                .unwrap()
-                .get(JointResource::PhysicalQueueRecords),
-            1
-        );
-        assert_eq!(
-            actual
-                .foreground()
-                .unwrap()
-                .get(JointResource::PhysicalQueueBytes),
-            plan.protobuf_bytes() as u64
-        );
-        assert_eq!(plan.retained_bytes(), plan.protobuf_bytes() + 5);
-    }
-}
-
-#[test]
-fn original_dispatch_batch_drives_the_input_gate_before_dto_construction() {
-    use super::action_input::{RpcApplyInputPlan, known_input_layouts_for_composition};
-    use std::{alloc::Layout, num::NonZeroUsize};
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let batch = released_batch(
-        backend,
-        vec![cancel_intent(1, backend), cancel_intent(2, backend)],
-    );
-    let plan =
-        RpcApplyInputPlan::from_operations(batch.operations(), TransportBudget::DEFAULT).unwrap();
-    assert_eq!(plan.items(), batch.operations().len());
-    let layouts = known_input_layouts_for_composition(
-        NonZeroUsize::new(plan.items()).unwrap(),
-        TransportBudget::DEFAULT,
-    )
-    .unwrap();
-    fn frame<F: Future<Output = ()>>(
-        _: fn(ApplySend, Vec<EncodedMethodBatch>, tokio::time::Instant) -> F,
-    ) -> Layout {
-        Layout::new::<F>()
-    }
-    assert_eq!(layouts.original.future, frame(apply_operations));
-    let too_many = vec![cancel_intent(1, backend); TransportBudget::DEFAULT.max_batch_items() + 1];
-    assert!(RpcApplyInputPlan::from_operations(&too_many, TransportBudget::DEFAULT).is_err());
-    assert!(RpcApplyInputPlan::from_operations(&[], TransportBudget::DEFAULT).is_err());
+fn overwide_batch_is_rejected_by_the_codec() {
     let error = encode_method_batches(
         vec![
             (false, proto::TaskOperation::default());
@@ -405,7 +264,7 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
 }
 
 #[test]
-fn source_backs_the_rpc_clones_of_both_managed_catalog_assignments() {
+fn both_managed_catalog_assignments_survive_establish_encoding() {
     use catalog::participation_catalog_assignment::Mode;
     use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
 
@@ -415,20 +274,13 @@ fn source_backs_the_rpc_clones_of_both_managed_catalog_assignments() {
             version: vec![0x11; 32],
         }],
     };
-    let cases = [
-        (
-            Mode::StaticHandles(handles),
-            size_of::<catalog::CatalogHandle>() + "lake".len() + 32,
-        ),
-        (
-            Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
-                required_handles: Some(Default::default()),
-                definitions: Vec::new(),
-            }),
-            0,
-        ),
-    ];
-    for (mode, catalog_bytes) in cases {
+    for mode in [
+        Mode::StaticHandles(handles),
+        Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+            required_handles: Some(Default::default()),
+            definitions: Vec::new(),
+        }),
+    ] {
         let binding = Arc::new(WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
             catalog::ParticipationCatalogAssignment { mode: Some(mode) },
@@ -459,8 +311,14 @@ fn source_backs_the_rpc_clones_of_both_managed_catalog_assignments() {
             OperationIntent::EstablishParticipation(Arc::new(request.clone())),
             OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::Establish(request))),
         ] {
-            let cloned = joint_action::clone_input_backing(&[operation]).unwrap();
-            assert_eq!(cloned, 4 * 16 + catalog_bytes);
+            let encoded = encode_operation(&operation).unwrap();
+            assert_eq!(
+                operation.encoded_protobuf_bytes().unwrap(),
+                prost::Message::encoded_len(&proto::ApplyTaskOperationsRequest {
+                    operations: vec![encoded],
+                    ..Default::default()
+                })
+            );
         }
     }
 }
@@ -2510,20 +2368,6 @@ impl Loopback {
             .is_some_and(|script| script.abort_cause.is_some())
     }
 
-    pub(crate) fn bounded_root_descriptor(
-        &self,
-        process: WorkerProcessId,
-    ) -> WorkerProcessDescriptor {
-        self.descriptor(process)
-            .with_bounded_root_support(
-                novarocks_execution_types::result_support::BoundedRootSupport::new(
-                    self.control_endpoint.clone(),
-                    novarocks_result_types::RootProfileId::V1,
-                ),
-            )
-            .expect("advertise V1 only at this peer's actual independent control socket")
-    }
-
     pub(crate) fn descriptor(&self, process: WorkerProcessId) -> WorkerProcessDescriptor {
         test_descriptor(
             process,
@@ -2690,7 +2534,6 @@ fn test_descriptor(
         "task-wire-test",
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .expect("independent fixture endpoints")
@@ -2734,13 +2577,12 @@ fn sink_fixture_with_budget(
     let runtime =
         CoordinatorDataRuntime::new_with_task_budget(tokio::runtime::Handle::current(), budget);
     let acks = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let governed = governed_wire::GovernedWireRole::new(&loopback);
+    let governed = governed_wire::GovernedWireRole::new();
     let sink = RpcTaskOperationSink::new(
         &[loopback.descriptor(backend)],
         budget,
         acks.handle(),
         runtime.clone(),
-        governed.authority(),
     )
     .expect("one frozen backend target");
     SinkFixture {
@@ -2753,136 +2595,12 @@ fn sink_fixture_with_budget(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_one_input_capability_rejects_the_original_before_any_rpc() {
-    use crate::task_execution::intent::TaskOperationQueuePermit;
-    use novarocks_workload_control::WorkError;
-
-    #[derive(Debug)]
-    struct HiddenInput(Box<dyn TaskOperationQueuePermit>);
-    impl TaskOperationQueuePermit for HiddenInput {
-        fn mark_in_flight(&mut self) {
-            self.0.mark_in_flight()
-        }
-        // Deliberately no typed capability. The actual paid original
-        // remains owned by this wrapper through physical retirement.
-    }
-
+async fn one_control_batch_preserves_all_three_original_receipts() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let intents = (1..=3)
         .map(|id| cancel_intent(id, backend))
         .collect::<Vec<_>>();
-    assert!(intents.len() > governed_wire::FIXTURE_CHANGES_PER_REQUEST);
-    let permits = intents
-        .iter()
-        .enumerate()
-        .map(|(index, intent)| {
-            let original = fixture.governed.reserve(&fixture.sink, intent);
-            if index == 1 {
-                Box::new(HiddenInput(original)) as Box<dyn TaskOperationQueuePermit>
-            } else {
-                original
-            }
-        })
-        .collect();
-    let mut batch = released_batch(backend, intents);
-    batch.replace_fixture_permits(permits);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    tokio::time::timeout_at(deadline, async {
-        loop {
-            batch = match fixture.sink.try_submit(batch) {
-                TaskOperationSubmit::Accepted => break,
-                TaskOperationSubmit::Backpressured(original) => original,
-                other => panic!("original source refused before the actual gate: {other:?}"),
-            };
-            fixture.governed.drive();
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the same finite original source must reach its dispatch gate");
-
-    let received = tokio::time::timeout_at(deadline, async {
-        loop {
-            if fixture.acks.queued() == 3 {
-                break fixture.acks.drain();
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("all original operations retain their local typed refusal");
-    let clone = received[0].clone();
-    for ack in &received {
-        assert_eq!(
-            ack.dispatch_result(),
-            OperationDispatchResult::NonWorkerRejected
-        );
-        assert_eq!(ack.worker_outcome(), None);
-        assert_eq!(ack.governance_failure(), Some(&WorkError::Conflict));
-        assert_eq!(
-            crate::task_execution::error::dispatch_rejection(ack, ack.kind()),
-            crate::task_execution::error::TaskExecutionError::Workload(WorkError::Conflict)
-        );
-    }
-    assert!(std::ptr::eq(
-        received[0].governance_failure().unwrap(),
-        clone.governance_failure().unwrap()
-    ));
-    assert!(received[0].shares_original_canonical_with(&clone));
-    drop(received);
-    tokio::time::timeout_at(deadline, async {
-        loop {
-            if fixture
-                .sink
-                .data_runtime
-                .task_transport_supervisor()
-                .snapshot()
-                .retained_items
-                == 0
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the actual original F and physical input cleanup must exit");
-    assert_eq!(clone.governance_failure(), Some(&WorkError::Conflict));
-    assert!(fixture.loopback.peer.applied().is_empty());
-    assert_eq!(fixture.loopback.peer.control_requests(), 0);
-    drop(clone);
-
-    let SinkFixture {
-        mut loopback,
-        sink,
-        acks,
-        mut runtime,
-        governed,
-    } = fixture;
-    drop((sink, acks));
-    governed.drive();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    governed.drive();
-    let apply = runtime.drain_original_apply_until(deadline).await;
-    governed.drive();
-    let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;
-    let peer_exit = loopback.settle().await;
-    drop((runtime, loopback));
-    let shutdown = governed.finish();
-    if apply.is_err() || outgoing.is_err() || !peer_exit || shutdown.is_err() {
-        std::panic::panic_any((apply, outgoing, peer_exit, shutdown));
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn actual_dispatch_freezes_more_inputs_than_the_original_change_body() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
-    let intents = (1..=3)
-        .map(|id| cancel_intent(id, backend))
-        .collect::<Vec<_>>();
-    assert!(intents.len() > governed_wire::FIXTURE_CHANGES_PER_REQUEST);
     fixture
         .loopback
         .peer
@@ -2908,11 +2626,8 @@ async fn actual_dispatch_freezes_more_inputs_than_the_original_change_body() {
         governed,
     } = fixture;
     drop((sink, acks));
-    governed.drive();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    governed.drive();
     let apply = runtime.drain_original_apply_until(deadline).await;
-    governed.drive();
     let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;
     let peer_exit = loopback.settle().await;
     drop((runtime, loopback));
@@ -3061,7 +2776,6 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         runtime.native_trust().deployment_id().as_str(),
         "task-wire-test",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -3153,7 +2867,6 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
         runtime.native_trust().deployment_id().as_str(),
         "worker-test-build",
         local_version.clone(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("Worker-west_4").unwrap()),
     )
     .unwrap()
@@ -3271,14 +2984,6 @@ fn submit_batch(fixture: &SinkFixture, mut batch: DispatchBatch) {
         .map(|intent| fixture.governed.reserve(&fixture.sink, intent))
         .collect();
     batch.replace_fixture_permits(permits);
-    let batch = match fixture.sink.try_submit(batch) {
-        TaskOperationSubmit::Backpressured(batch) => batch,
-        result => {
-            assert!(matches!(result, TaskOperationSubmit::Accepted));
-            return;
-        }
-    };
-    fixture.governed.drive();
     assert!(matches!(
         fixture.sink.try_submit(batch),
         TaskOperationSubmit::Accepted
@@ -3549,7 +3254,6 @@ async fn submitting_after_original_role_drain_rejects_the_original_batch_without
         TransportBudget::DEFAULT,
         fixture.acks.handle(),
         original_role,
-        fixture.governed.authority(),
     )
     .expect("one frozen backend target after original role drain");
     // Keep the actual wire client on the live test runtime. Only the
@@ -3580,10 +3284,7 @@ async fn submitting_after_original_role_drain_rejects_the_original_batch_without
         supervisor.snapshot().retained_items,
         before.retained_items + 2
     );
-    assert!(
-        supervisor.snapshot().retained_queued_and_encoded_bytes
-            > before.retained_queued_and_encoded_bytes
-    );
+    assert!(supervisor.snapshot().retained_input_bytes > before.retained_input_bytes);
     assert!(fixture.acks.drain_events().is_empty());
 
     // A closed original role rejects BEFORE constructing F. The caller
@@ -3598,10 +3299,6 @@ async fn submitting_after_original_role_drain_rejects_the_original_batch_without
             let held = supervisor.snapshot().retained_items;
             drop(batch);
             (true, ids, reason, held)
-        }
-        TaskOperationSubmit::Backpressured(batch) => {
-            drop(batch);
-            (false, Vec::new(), String::new(), 0)
         }
         TaskOperationSubmit::Accepted => (false, Vec::new(), String::new(), 0),
         TaskOperationSubmit::AdmissionFailed { batch, error } => {
@@ -3729,15 +3426,11 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
                 .empty_queue_capacity(),
         )
         .expect("fill the ordinary queue window exactly");
-    let ordinary_encoding = supervisor
-        .try_reserve_encoding(&waiter, backend, RpcTransportLane::Ordinary)
-        .expect("ordinary head can always reserve its encoding window");
     ordinary_queue.mark_in_flight();
     assert_eq!(
         cancel.operations()[0].method(),
         novarocks_rpc_codec::rpc::RpcMethod::ApplyTaskControlOperations
     );
-    drop(ordinary_encoding);
     drop(ordinary_queue);
 }
 
@@ -4341,11 +4034,8 @@ async fn an_observation_read_is_refused_before_the_wire() {
         identity(1, backend),
         None,
     ));
-    let mut preparation = crate::task_execution::intent::TaskOperationQueuePreparation::new();
     assert!(matches!(
-        fixture
-            .sink
-            .try_reserve_queue(intent.queue_request(), &mut preparation),
+        fixture.sink.try_reserve_queue(intent.queue_request()),
         TaskOperationQueueAdmission::Rejected(novarocks_workload_control::WorkError::Conflict)
     ));
     assert_eq!(
@@ -4356,7 +4046,6 @@ async fn an_observation_read_is_refused_before_the_wire() {
     assert!(fixture.acks.drain_events().is_empty());
     assert!(fixture.loopback.peer.applied().is_empty());
     assert_eq!(fixture.loopback.peer.control_requests(), 0);
-    drop(preparation);
     message_limits::close(fixture).await;
 }
 
@@ -4647,14 +4336,11 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
         RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
         RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
     );
-    let source_loopback = Loopback::start().await;
-    let governed = governed_wire::GovernedWireRole::new(&source_loopback);
     let error = RpcTaskOperationSink::new(
         &[],
         TransportBudget::DEFAULT,
         acks.handle(),
         fixture.runtime.clone(),
-        governed.authority(),
     )
     .unwrap_err();
     assert_eq!(error, RpcTaskTransportCreationError::NoBackends);
@@ -4664,7 +4350,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
         TransportBudget::DEFAULT,
         acks.handle(),
         fixture.runtime.clone(),
-        governed.authority(),
     )
     .unwrap_err();
     assert_eq!(
@@ -4690,7 +4375,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
         other_budget,
         acks.handle(),
         fixture.runtime.clone(),
-        governed.authority(),
     )
     .unwrap_err();
     assert_eq!(error, RpcTaskTransportCreationError::BudgetMismatch);

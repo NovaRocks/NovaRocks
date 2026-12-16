@@ -126,18 +126,13 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     use novarocks_query::session_control::{
         GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
     };
-    use novarocks_workload_control::{
-        ResultCapacityConfig, ResultWindowAlias, WorkClass, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_workload_control::{ResultWindowAlias, WorkloadConfig, WorkloadControl};
 
     for create_rejected_without_custody in [false, true] {
         let mut f = Fixture::new();
         let (bank, _) = bank(&f);
         let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
-        workload
-            .owner
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         workload.owner.mark_ready().unwrap();
         let control = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
         let time = ClientQueryTime::now();
@@ -163,15 +158,15 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
                 claim,
             )
             .unwrap();
-        let mut statement = control
-            .begin_governed_statement(
+        let mut statement =
+            futures::FutureExt::now_or_never(control.begin_queued_governed_query_statement(
                 session.token(),
                 &workload.root_admission,
-                WorkClass::Management,
                 None,
                 None,
                 None,
-            )
+            ))
+            .expect("available statement slot")
             .unwrap();
         let writer = control
             .statement_execution_writer(statement.token())
@@ -188,7 +183,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
             backend,
         );
         let charge = root_window
-            .reserve_payload_bytes(
+            .track_payload_bytes(
                 StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap(),
             )
             .unwrap();

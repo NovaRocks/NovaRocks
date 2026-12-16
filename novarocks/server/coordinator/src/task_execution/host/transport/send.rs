@@ -18,8 +18,7 @@
 //! One Source-bound original job. Only the Source's credentialed carrier
 //! polls this factory and owns its one Join. This module never spawns F.
 use super::{
-    capacity::{EncodingCustody, QueueCustody},
-    prepare::PrepareSend,
+    capacity::QueueCustody,
     send_binding::ResolvedBatch,
     send_reports::SendReports,
     settlement::{AcceptedReceipts, PendingReceipt},
@@ -30,45 +29,29 @@ use crate::{
         apply_send_owner::ApplySendPort,
         task_transport::wire::{self, AckAddress, SentOperation},
         transport::Client,
-        transport_capacity::RpcTransportCapacity,
     },
     task_execution::{
         host::custody::TransportJoinRegistration, host::failure_lifecycle::LifecycleStarts,
         intent::OperationAcknowledgement,
     },
 };
-use novarocks_control_runtime::{
-    exit_work::{GatedOutcome, GatedWork, run_future},
-    transaction::{RuntimeLedger, ScopeHandle},
-};
+use novarocks_control_runtime::exit_work::{GatedOutcome, GatedWork};
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_execution_types::OperationOutcome;
-use novarocks_workload_control::joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote};
-use std::{any::Any, sync::Arc};
+use std::sync::Arc;
 
-/// Constructed only by the same admitted Source. Resolved operations borrow
-/// its canonical original allocations, and queue holds the same split quota.
-/// original_quote describes this actual factory/layout plus complete original
-/// request/reply backing; it is not inferred from encoded byte estimates.
+/// The actor owns the exact resolved batch and its physical queue reservation.
 pub(crate) struct BoundSend {
-    pub(crate) backend: novarocks_cluster_types::WorkerProcessId,
     pub(crate) scope_generation: Generation,
-    pub(crate) ledger: RuntimeLedger,
-    pub(crate) scope: ScopeHandle,
-    pub(crate) layout: RpcTransportCapacity,
     pub(crate) transport: novarocks_rpc_codec::TransportBudget,
     pub(crate) queue: QueueCustody,
     pub(crate) resolved: ResolvedBatch,
-    pub(crate) authority: RpcAsyncActionAuthority,
-    pub(crate) original_quote: RpcAsyncActionQuote,
-    pub(crate) encoding: novarocks_native_adapter::rpc_codec::UnaryEncodingPlan,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(super) reports: SendReports,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) lifecycle: Option<LifecycleStarts>,
-    pub(crate) original_captures: Box<dyn Any + Send>,
 }
 pub(crate) struct SendJob {
     pub(crate) leg: TransportLeg,
@@ -77,7 +60,7 @@ pub(crate) struct SendJob {
 }
 
 /// The active operation owns the request, response and actual transport exit.
-/// Only ordinary work has a queue window, encoding grant and Apply row.
+/// Only ordinary work holds a queue window.
 pub(crate) struct ControlSend {
     pub(super) operations: Vec<crate::task_execution::intent::OperationIntent>,
     pub(super) keys: Arc<[super::queue_input::SendKey]>,
@@ -154,7 +137,7 @@ impl ControlSend {
                 .map_err(ControlFailure::Channel)?;
             Ok((
                 request.request,
-                crate::rpc::task_transport::RpcCallSource::Warm { call, acquired },
+                crate::rpc::task_transport::RpcCallSource { call, acquired },
             ))
         }
         .await;
@@ -190,12 +173,12 @@ impl ControlSend {
                 return BodyOutcome::ReceiptsRecorded;
             }
             Err(ControlFailure::Channel(error)) => {
-                let mut receipts = AcceptedReceipts::control(pending, self.reports);
+                let mut receipts = AcceptedReceipts::new(pending, self.reports);
                 receipts.uniform(super::execute::classify_channel_error(&error));
                 return BodyOutcome::ReceiptsRecorded;
             }
         };
-        let mut receipts = AcceptedReceipts::control(pending, self.reports);
+        let mut receipts = AcceptedReceipts::new(pending, self.reports);
         if let Err(dispatch) = super::execute::send_operations_in(
             &self.client,
             request,
@@ -204,7 +187,6 @@ impl ControlSend {
             self.clock.as_ref(),
             self.lifecycle.as_ref(),
             &mut Some(call),
-            &mut None,
             None,
         )
         .await
@@ -224,8 +206,6 @@ struct Captures {
     clock: Arc<dyn MonotonicClock>,
     lifecycle: Option<LifecycleStarts>,
     deadline: Option<tokio::time::Instant>,
-    _original: Box<dyn Any + Send>,
-    panic: novarocks_control_runtime::exit_work::PanicSink,
 }
 fn sent(intent: &crate::task_execution::intent::OperationIntent) -> SentOperation {
     SentOperation {
@@ -251,18 +231,10 @@ fn local_refusal(reports: &SendReports, item: PendingReceipt, outcome: Operation
         ),
     );
 }
-/// The factory itself is used for layout quotation, without constructing a
-/// dummy F/request/capture. P10a adds its exact carrier input/return layouts.
-pub(crate) fn future_layout() -> std::alloc::Layout {
-    fn of<F: std::future::Future<Output = ()>>(_factory: fn(SendJob) -> F) -> std::alloc::Layout {
-        std::alloc::Layout::new::<F>()
-    }
-    of(run)
-}
 pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
     let SendJob {
-        leg,
         registration,
+        leg,
         bound,
     } = job;
     let TransportLeg {
@@ -272,23 +244,15 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         result,
     } = leg;
     let BoundSend {
-        backend,
         scope_generation,
-        ledger,
-        scope,
-        layout,
         transport,
         queue,
         resolved,
-        authority,
-        original_quote,
-        encoding,
         client,
         apply,
         reports,
         clock,
         lifecycle,
-        original_captures,
     } = *bound;
 
     let first = resolved
@@ -297,9 +261,7 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         .expect("Source binds a nonempty exact original batch");
     let method = first.method();
     let deadline = Some(tokio::time::Instant::now() + first.backend_run_key().1);
-    assert_eq!(resolved.operations.len(), resolved.queued_inputs.len());
     assert_eq!(resolved.operations.len(), resolved.keys.len());
-    let parent = queue.parent_reservation();
     assert!(queue.matches_send(&registration, &resolved.keys));
     let client_for_pre = client.clone();
     let pre = prepare_input(PreparationInput {
@@ -310,21 +272,9 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
             }
             _ => None,
         }),
-        authority,
-        original_quote,
-        ledger,
-        scope,
-        parent,
-        scope_generation,
-        layout,
-        backend,
-        encoding_bytes: encoding.protobuf_bytes(),
         method,
         client: client_for_pre,
         apply,
-        inputs: resolved.queued_inputs,
-        registration,
-        keys: resolved.keys.clone(),
         deadline,
     });
     let captures = Captures {
@@ -337,13 +287,9 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         clock: clock.clone(),
         lifecycle,
         deadline,
-        _original: original_captures,
-        panic: panic.clone(),
     };
-    let body: fn(
-        Captures,
-        Result<super::prepare::ReadyAction, super::prepare::PreparationFailure>,
-    ) -> _ = execute_prepared;
+    let body: fn(Captures, Result<ReadyAction, super::prepare::PreparationFailure>) -> _ =
+        execute_prepared;
     let running = GatedWork::new(exit, captures, handoff, panic).run(scope_generation, pre, body);
     async move {
         let outcome = match running.await {
@@ -357,11 +303,7 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
     }
 }
 
-async fn encode_and_send(
-    mut captures: Captures,
-    mut ready: super::prepare::ReadyAction,
-    mut encoding: EncodingCustody,
-) -> BodyOutcome {
+async fn encode_and_send(mut captures: Captures, mut ready: ReadyAction) -> BodyOutcome {
     let mut operations = Vec::with_capacity(captures.operations.len());
     let mut pending = Vec::with_capacity(captures.operations.len());
     for (intent, key) in captures.operations.iter().zip(captures.keys.iter()) {
@@ -424,16 +366,6 @@ async fn encode_and_send(
         }
         return BodyOutcome::LocalFailure(novarocks_workload_control::WorkError::Conflict);
     }
-    let actual = match &request.request {
-        wire::EncodedMethodRequest::Ordinary(value) => prost::Message::encoded_len(value),
-        wire::EncodedMethodRequest::Control(value) => prost::Message::encoded_len(value),
-    };
-    if let Err(error) = encoding.shrink_to(actual) {
-        for item in pending {
-            local_refusal(&captures.reports, item, OperationOutcome::ResourceExhausted);
-        }
-        return BodyOutcome::RawFailure(Box::new(error));
-    }
     if let Err(error) = captures.queue.mark_in_flight() {
         for item in pending {
             local_refusal(&captures.reports, item, OperationOutcome::ResourceExhausted);
@@ -444,21 +376,7 @@ async fn encode_and_send(
     let expires = captures
         .deadline
         .map_or(expires, |limit| expires.min(limit));
-    let publisher = ready
-        .publisher
-        .take()
-        .expect("same accepted original reply publisher");
-    let mut action_tail = Some(
-        publisher
-            .protocol_tail()
-            .expect("same accepted original action source"),
-    );
-    let mut receipts = AcceptedReceipts::new(pending, publisher, captures.reports.clone());
-    if receipts.dispatch_rejected() {
-        receipts
-            .uniform(crate::task_execution::operation::OperationDispatchResult::NonWorkerRejected);
-        return BodyOutcome::ReceiptsRecorded;
-    }
+    let mut receipts = AcceptedReceipts::new(pending, captures.reports.clone());
     let original_count = match &request.request {
         wire::EncodedMethodRequest::Ordinary(value) => value.operations.len(),
         wire::EncodedMethodRequest::Control(value) => value.operations.len(),
@@ -468,7 +386,7 @@ async fn encode_and_send(
             original_count,
             response_max,
         )
-        .expect("the same original reply layout was registered before admission");
+        .expect("response plan uses the checked method and item count");
     let result = super::execute::send_operations_in(
         &captures.client,
         request.request,
@@ -477,7 +395,6 @@ async fn encode_and_send(
         captures.clock.as_ref(),
         captures.lifecycle.as_ref(),
         &mut ready.call,
-        &mut action_tail,
         Some(reply_plan),
     )
     .await;
@@ -487,102 +404,59 @@ async fn encode_and_send(
     BodyOutcome::ReceiptsRecorded
 }
 
+struct ReadyAction {
+    call: Option<crate::rpc::task_transport::RpcCallSource>,
+    _active: crate::rpc::apply_send_owner::ActiveSend,
+}
 struct PreparationInput {
     #[cfg(novarocks_dev_controls)]
     create: Option<(
         novarocks_execution_types::TaskIdentity,
         novarocks_execution_types::TaskOperationId,
     )>,
-    authority: RpcAsyncActionAuthority,
-    original_quote: RpcAsyncActionQuote,
-    ledger: RuntimeLedger,
-    scope: ScopeHandle,
-    parent: novarocks_control_runtime_core::identity::ReservationId,
-    scope_generation: Generation,
-    layout: RpcTransportCapacity,
-    backend: novarocks_cluster_types::WorkerProcessId,
-    encoding_bytes: usize,
     method: novarocks_rpc_codec::rpc::RpcMethod,
     client: Client,
     apply: ApplySendPort,
-    inputs: Vec<super::queue_input::SendInputLoan>,
-    registration: TransportJoinRegistration,
-    keys: Arc<[super::queue_input::SendKey]>,
     deadline: Option<tokio::time::Instant>,
 }
 async fn prepare_input(
     input: PreparationInput,
-) -> Result<super::prepare::ReadyAction, super::prepare::PreparationFailure> {
-    assert!(
-        input
-            .inputs
-            .iter()
-            .zip(input.keys.iter())
-            .enumerate()
-            .all(|(index, (loan, key))| loan.matches_send(&input.registration, index, *key)),
-        "original send owns every exact loan"
-    );
+) -> Result<ReadyAction, super::prepare::PreparationFailure> {
+    let apply = input.apply;
     #[cfg(novarocks_dev_controls)]
-    if let Some((identity, operation)) = input.create
-        && let Some(control) = input.client.control_rpc()
-        && control.refuse_create(identity, operation)
-    {
-        return Err(super::prepare::PreparationFailure::WorkloadAdmission(
-            novarocks_workload_control::WorkError::RpcAdmissionConflict,
-        ));
-    }
-    let client = input.client.clone();
-    let mut ready = match PrepareSend::new(
-        &input.authority,
-        input.original_quote,
-        input.ledger,
-        input.scope,
-        input.parent,
-        input.scope_generation,
-        input.layout,
-        input.backend,
-        input.encoding_bytes,
-        input.method,
-        input.client,
-        input.apply,
-        input.inputs,
-        input.registration,
-    ) {
-        Ok(preparation) => match input.deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, preparation)
-                .await
-                .map_err(|_| {
-                    super::prepare::PreparationFailure::Governance(
-                        novarocks_workload_control::WorkError::CapacityWaitTimeout,
-                    )
-                })?,
-            None => preparation.await,
-        },
-        Err(error) => Err(error),
-    }?;
+    let apply = match input.create.zip(input.client.control_rpc()) {
+        Some(((identity, operation), control))
+            if control.close_create_gate(identity, operation) =>
+        {
+            // Close only this attempt's local send gate. The live role and
+            // the control path must remain available to all participants.
+            let (owner, closed) = crate::rpc::apply_send_owner::ApplySendOwner::new();
+            drop(owner);
+            closed
+        }
+        _ => apply,
+    };
+    let active = apply
+        .enter()
+        .map_err(super::prepare::PreparationFailure::WorkloadAdmission)?;
     let deadline = input
         .deadline
         .expect("deadline fixed before selecting a channel");
-    let channel = ready.call.take().expect("selected physical channel");
-    ready.call = Some(
-        super::execute::ready_source(&client, input.method, deadline, channel)
-            .await
-            .map_err(super::prepare::PreparationFailure::Channel)?,
-    );
-    // The dispatch author records any refusal on the same original backing.
-    let _ = ready
-        .publisher
-        .as_ref()
-        .expect("ordinary publisher")
-        .freeze_dispatch(deadline)
-        .await;
-    Ok(ready)
+    let (call, acquired) = input
+        .client
+        .ready_call(input.method, deadline)
+        .await
+        .map_err(super::prepare::PreparationFailure::Channel)?;
+    Ok(ReadyAction {
+        call: Some(crate::rpc::task_transport::RpcCallSource { call, acquired }),
+        _active: active,
+    })
 }
 async fn execute_prepared(
     captures: Captures,
-    prepared: Result<super::prepare::ReadyAction, super::prepare::PreparationFailure>,
+    prepared: Result<ReadyAction, super::prepare::PreparationFailure>,
 ) -> BodyOutcome {
-    let mut ready = match prepared {
+    let ready = match prepared {
         Ok(ready) => ready,
         Err(error) => {
             return captures.reports.preparation_failed(
@@ -592,46 +466,5 @@ async fn execute_prepared(
             );
         }
     };
-    let guard = match ready.row.take_encoding() {
-        Ok(guard) => guard,
-        Err(error) => return BodyOutcome::LocalFailure(error),
-    };
-    let encoding_job = match ready.bind_encoding(guard) {
-        Ok(job) => job,
-        Err(error) => return BodyOutcome::RawFailure(Box::new(error)),
-    };
-    let encoding = EncodingCustody::new(encoding_job.window, encoding_job.returned);
-    let panic = captures.panic.clone();
-    let child = encode_and_send(captures, ready, encoding);
-    match run_future(encoding_job.exit, child, panic).await {
-        Ok(outcome) => outcome,
-        Err(error) => BodyOutcome::RawFailure(Box::new(error)),
-    }
-}
-/// The same function-pointer B is forced in run(), so the generic RAII tuple
-/// and body layouts describe the production objects rather than another closure.
-pub(crate) fn backing_layouts() -> [std::alloc::Layout; 5] {
-    fn gated<P, F>(
-        _: fn(PreparationInput) -> P,
-        body: fn(Captures, P::Output) -> F,
-    ) -> [std::alloc::Layout; 4]
-    where
-        P: std::future::Future,
-        F: std::future::Future,
-    {
-        GatedWork::<Captures>::backing_layouts::<P, F>(body)
-    }
-    fn encoded<F: std::future::Future>(
-        _: fn(Captures, super::prepare::ReadyAction, EncodingCustody) -> F,
-    ) -> std::alloc::Layout {
-        std::alloc::Layout::new::<F>()
-    }
-    let layouts = gated(prepare_input, execute_prepared);
-    [
-        layouts[0],
-        layouts[1],
-        layouts[2],
-        layouts[3],
-        encoded(encode_and_send),
-    ]
+    encode_and_send(captures, ready).await
 }

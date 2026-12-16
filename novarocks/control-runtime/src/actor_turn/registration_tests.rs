@@ -211,6 +211,49 @@ fn live_members_extend_input_and_batch_capacity_until_their_permits_exit() {
 }
 
 #[test]
+fn owned_request_extends_only_its_original_input_and_batch_until_exit() {
+    let (fixture, ticket) = Fixture::independent();
+    let node = fixture.runtime.node(actor()).unwrap();
+    let sample = || {
+        let inbox = node.inbox.lock().unwrap();
+        (
+            inbox.available_input_credit(InputClass::Control),
+            inbox.max_batches,
+        )
+    };
+    let base = sample();
+    let mut regular = fixture
+        .runtime
+        .reserve_input(actor(), actor(), InputClass::Control)
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    let mut owned = fixture
+        .runtime
+        .reserve_owned_input_for(
+            &fixture.registration,
+            actor(),
+            InputClass::Control,
+            &fixture.work,
+        )
+        .unwrap()
+        .into_standing_input()
+        .unwrap();
+    assert_eq!(sample(), (0, base.1 + 1));
+    assert!(matches!(
+        fixture
+            .runtime
+            .reserve_input(actor(), actor(), InputClass::Control),
+        Err(ActorTurnError::InputCapacity)
+    ));
+    regular.close_after_exit().unwrap();
+    assert_eq!(sample(), (1, base.1 + 1));
+    owned.close_after_exit().unwrap();
+    assert_eq!(sample(), base);
+    fixture.finish(ticket);
+}
+
+#[test]
 fn process_request_keeps_base_credit_when_its_members_route_retires() {
     let (fixture, ticket) = Fixture::independent();
     let process = fixture
@@ -276,7 +319,7 @@ fn process_request_keeps_base_credit_when_its_members_route_retires() {
             standing.producer.as_ref().unwrap().work,
             request.reference()
         );
-        assert_eq!(standing.member, None);
+        assert_eq!(standing.credit, InputCredit::Window(None));
         assert_eq!(inbox.available_input_credit(InputClass::Lifecycle), 0);
     }
     request_position.close_after_exit().unwrap();

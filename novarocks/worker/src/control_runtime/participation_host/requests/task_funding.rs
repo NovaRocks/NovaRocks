@@ -31,7 +31,6 @@ use crate::task_completion_set::AdmittedCompletionTransfer;
 use novarocks_control_runtime_core::scope::WorkAdmission;
 
 const AUTHOR_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 0,
     batches: 0,
     effects: 0,

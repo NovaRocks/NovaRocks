@@ -50,7 +50,6 @@ use novarocks_worker_decisions::{
 };
 
 pub(crate) const PARTICIPATION_LIFECYCLE_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1,
     batches: 1,
     effects: ParticipationActor::MAX_STEP_ACTIONS,

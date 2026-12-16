@@ -880,7 +880,7 @@ fn seed_delay_source_files(
     Ok(())
 }
 
-// Three concurrent DMLs share the original internal result and transport budgets.
+// Three concurrent DMLs share the physical transport queues.
 
 const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
     ("novarocks.runtime.task-dispatch-create-permits", 16),
@@ -902,22 +902,6 @@ const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
     ),
     ("novarocks.runtime.task-worker-max-queued-operations", 16384),
     ("novarocks.runtime.task-worker-max-queued-bytes", 536870912),
-    (
-        "novarocks.runtime.coordinator-workload.concurrency-limit",
-        3,
-    ),
-    (
-        "novarocks.runtime.coordinator-workload.internal-result-positions",
-        3,
-    ),
-    (
-        "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes",
-        1073741824,
-    ),
-    (
-        "novarocks.runtime.coordinator-workload.scope-records-limit",
-        8192,
-    ),
 ];
 // Preserve the Root and process budgets that retain Arrow input and encoded
 // output until their actual exit.
@@ -983,6 +967,10 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         Ok(())
     };
     require_values(coordinator[0], CONCURRENT_FE_PROPERTIES)?;
+    require_values(
+        coordinator[0],
+        &[("query.max-concurrent-queries", CONCURRENT_WRITERS as u64)],
+    )?;
     let backends = roles
         .iter()
         .filter(|role| role["role"] == "worker")
@@ -1054,6 +1042,12 @@ impl Scenario for DistributedWriterConcurrentProgress {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_launch_config();
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "query.max-concurrent-queries",
+            CONCURRENT_WRITERS.to_string(),
+        );
         for (target, properties) in [
             (RoleTarget::Fe, CONCURRENT_FE_PROPERTIES),
             (RoleTarget::AllBe, CONCURRENT_BE_PROPERTIES),

@@ -159,7 +159,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let positions = epochs.keys().map(|&p| (p, 16)).collect();
     let transport = crate::config::FrozenTransportLimits {
         max_batch_items: 4,
         batch_target_encoded_bytes: 4096,
@@ -177,7 +176,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         crate::config::DispatchBudget::DEFAULT,
         transport,
         &epochs,
-        &positions,
         novarocks_coordination_types::MonotonicInstant::ORIGIN,
         crate::ids::OperationIds::new(crate::ids::IdSeed::new(100, 1)),
         crate::lease::RequestedLeaseDurations::DEFAULT,

@@ -15,26 +15,56 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual fixed frame reuse, output custody, and silent stale-waker retirement.
+//! Dynamic role registration, fair polling and actual output lifetimes.
 
 use super::*;
-use crate::{
-    WorkClass, WorkRequest, WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver},
-    scope::fixed_control_storage_tests::prototype_profile_with_roles,
-};
+use crate::{WorkClass, WorkRequest, WorkloadControl};
 use std::sync::Mutex;
 
 fn budget() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
 }
-fn drain(driver: &mut JointProgressDriver) {
-    for _ in 0..10000 {
-        if matches!(driver.step(), JointProgress::Idle(_)) {
-            return;
-        }
+fn controller() -> WorkloadControl {
+    WorkloadControl::try_new_counted(Default::default())
+        .unwrap()
+        .owner
+}
+
+struct MountRejected<I, C = ()> {
+    owner: WorkOwner,
+    input: I,
+    _context: C,
+    error: WorkError,
+}
+impl<I, F: Future, M: Fn(WorkOwner, I) -> F> RolePollBank<I, F, M> {
+    fn install(control: &mut WorkloadControl, role: usize, make: M) -> Result<Self, WorkError> {
+        Self::install_with_context(control, role, make)
     }
-    panic!("original fixed reaper did not reach idle");
+    fn mount_owned(&mut self, owner: WorkOwner, input: I) -> Result<(), MountRejected<I>> {
+        self.mount_owned_with_context(owner, input, ())
+    }
+}
+impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
+    fn mount_owned_with_context(
+        &mut self,
+        owner: WorkOwner,
+        input: I,
+        context: C,
+    ) -> Result<(), MountRejected<I, C>> {
+        let mut owner = Some(owner);
+        let mut input = Some(input);
+        let mut context = Some(context);
+        self.ingress()
+            .unwrap()
+            .try_mount_in(&mut owner, &mut input, &mut context)
+            .finish()
+            .map_err(|error| MountRejected {
+                owner: owner.unwrap(),
+                input: input.unwrap(),
+                _context: context.unwrap(),
+                error,
+            })
+    }
 }
 struct Input {
     ready: Arc<AtomicBool>,
@@ -66,128 +96,8 @@ fn new_root(control: &WorkloadControl) -> crate::scope::RootWork {
 }
 
 #[tokio::test]
-async fn original_frame_and_anchor_reuse_wait_for_output_and_silent_stale_waker_exit() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    assert_eq!(control.mark_ready(), Err(WorkError::NotReady));
-    let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    control.mark_ready().unwrap();
-    let root = new_root(&control);
-    let observer = root.owner.retirement_observer().unwrap();
-    let slot = control.inner.state.lock().unwrap().nodes[&root.owner.scope().id()].cancellation;
-    let anchor =
-        Arc::as_ptr(&control.inner.state.lock().unwrap().cancellations.slots[slot.0].polls[0].wake)
-            as usize;
-    let input = new_input(false);
-    let ready = Arc::clone(&input.ready);
-    let saved = Arc::clone(&input.wake);
-    root.business.release();
-    bank.mount_owned(root.owner, input)
-        .unwrap_or_else(|_| panic!("original mount must fit"));
-    assert!(
-        bank.progress_turn(budget())
-            .map(|turn| turn.into_parts().1)
-            .is_none()
-    );
-    let frame = std::ptr::from_ref(
-        bank.positions[slot.0]
-            .frame
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .get_ref(),
-    ) as usize;
-    let stale = saved.lock().unwrap().take().unwrap();
-    ready.store(true, Ordering::Release);
-    stale.wake_by_ref();
-    let completion = bank
-        .progress_turn(NonZeroUsize::new(2).unwrap())
-        .map(|turn| turn.into_parts().1)
-        .unwrap();
-    let PollCompletion::Ready(output) = completion else {
-        panic!("actual future must complete");
-    };
-    assert_eq!(*output.value(), 7);
-    assert_eq!(observer.is_reclaimed(), Ok(false));
-    assert!(
-        control
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .nodes
-            .values()
-            .any(|node| node.completed)
-    );
-    drop(output);
-    assert!(control.inner.state.lock().unwrap().nodes.is_empty());
-    drain(&mut driver);
-    let marker = control.progress_revision();
-    driver.recheck_retired_backing();
-    drain(&mut driver);
-    assert_eq!(
-        control.progress_revision(),
-        marker,
-        "negative uniqueness checks cannot fake progress"
-    );
-    drop(stale);
-    assert_eq!(
-        control.progress_revision(),
-        marker,
-        "std Arc Waker drop is silent"
-    );
-    driver.recheck_retired_backing();
-    drain(&mut driver);
-    assert_eq!(observer.is_reclaimed(), Ok(true));
-    assert_eq!(
-        std::ptr::from_ref(
-            bank.positions[slot.0]
-                .frame
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .get_ref(),
-        ) as usize,
-        frame
-    );
-    assert_eq!(
-        Arc::as_ptr(&control.inner.state.lock().unwrap().cancellations.slots[slot.0].polls[0].wake)
-            as usize,
-        anchor
-    );
-    let next = new_root(&control);
-    let next_slot =
-        control.inner.state.lock().unwrap().nodes[&next.owner.scope().id()].cancellation;
-    assert_eq!(next_slot, slot);
-    next.business.release();
-    bank.mount_owned(next.owner, new_input(true))
-        .unwrap_or_else(|_| panic!("same original frame must be reusable"));
-    drop(
-        bank.progress_turn(NonZeroUsize::new(2).unwrap())
-            .map(|turn| turn.into_parts().1)
-            .unwrap(),
-    );
-    assert_eq!(
-        std::ptr::from_ref(
-            bank.positions[slot.0]
-                .frame
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .get_ref(),
-        ) as usize,
-        frame,
-        "the next actual Work uses the same original frame allocation"
-    );
-    control.close_admission();
-    drain(&mut driver);
-    assert!(control.inner.state.lock().unwrap().is_drained());
-}
-
-#[tokio::test]
 async fn bounded_round_robin_polls_a_ready_peer_while_the_first_future_is_pending() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let first = new_root(&control);
@@ -223,7 +133,6 @@ async fn bounded_round_robin_polls_a_ready_peer_while_the_first_future_is_pendin
             .unwrap(),
     );
     control.close_admission();
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
@@ -237,8 +146,7 @@ impl Wake for PanicOnce {
 }
 #[tokio::test]
 async fn post_state_wake_unwind_keeps_the_actual_owner_and_input_in_the_bank() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let root = new_root(&control);
@@ -273,14 +181,12 @@ async fn post_state_wake_unwind_keeps_the_actual_owner_and_input_in_the_bank() {
     assert_eq!(*output.value(), 7);
     drop(output);
     control.close_admission();
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
 #[tokio::test]
 async fn foreign_owner_rejection_returns_the_same_unexecuted_owner_and_input() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let foreign = WorkloadControl::try_new_counted(crate::WorkloadConfig::default())
@@ -308,7 +214,6 @@ async fn foreign_owner_rejection_returns_the_same_unexecuted_owner_and_input() {
     );
     assert!(foreign.inner.state.lock().unwrap().nodes.is_empty());
     control.close_admission();
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
@@ -336,8 +241,7 @@ async fn run_failure(owner: WorkOwner, input: FailureInput) -> u8 {
 }
 #[tokio::test]
 async fn poll_panic_clears_the_real_frame_outside_state_and_preserves_peer_progress() {
-    let roles = [PollRoleGeometry::for_factory(&run_failure).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run_failure).unwrap();
     control.mark_ready().unwrap();
     let first = new_root(&control);
@@ -392,7 +296,6 @@ async fn poll_panic_clears_the_real_frame_outside_state_and_preserves_peer_progr
     assert!(peer_exit.load(Ordering::Acquire));
     drop((failed, healthy));
     control.close_admission();
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
@@ -404,15 +307,12 @@ async fn factory_panic_does_not_destroy_an_owner_already_received_by_its_stable_
         *receiver.lock().unwrap() = Some(owner);
         panic!("intentional role factory panic after original owner handoff");
     };
-    let roles = [PollRoleGeometry::for_factory(&make).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, make).unwrap();
     control.mark_ready().unwrap();
-    let mut original_frame = None;
     for _ in 0..2 {
         let root = new_root(&control);
         let work = root.owner.scope().id();
-        let slot = control.inner.state.lock().unwrap().nodes[&work].cancellation;
         root.business.release();
         bank.mount_owned(root.owner, ())
             .unwrap_or_else(|_| panic!("original mount"));
@@ -427,22 +327,6 @@ async fn factory_panic_does_not_destroy_an_owner_already_received_by_its_stable_
             failed.value().primary().downcast_ref::<&'static str>(),
             Some(&"intentional role factory panic after original owner handoff")
         );
-        let frame = bank.positions[slot.0]
-            .frame
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .get_ref();
-        assert!(frame.is_none());
-        let address = (slot, std::ptr::from_ref(frame) as usize);
-        if let Some(first) = original_frame {
-            assert_eq!(
-                address, first,
-                "factory failure keeps the original empty frame"
-            );
-        } else {
-            original_frame = Some(address);
-        }
         assert!(failed.value().cleanup().is_none());
         assert!(failed.value().output().is_none());
         assert_eq!(held.lock().unwrap().as_ref().unwrap().scope().id(), work);
@@ -463,125 +347,8 @@ async fn factory_panic_does_not_destroy_an_owner_already_received_by_its_stable_
             "original footer is still actual custody"
         );
         drop(failed);
-        drain(&mut driver);
     }
     control.close_admission();
-    drain(&mut driver);
-    assert!(control.inner.state.lock().unwrap().is_drained());
-}
-
-#[tokio::test]
-async fn original_driver_reclaims_output_after_bank_exit_including_silent_stale_waker() {
-    for retain_stale in [false, true] {
-        let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-        let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-        let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
-        let bank_observer = bank.retirement_observer();
-        control.mark_ready().unwrap();
-        let root = new_root(&control);
-        let observer = root.owner.retirement_observer().unwrap();
-        let input = new_input(false);
-        let ready = Arc::clone(&input.ready);
-        let saved = Arc::clone(&input.wake);
-        root.business.release();
-        bank.mount_owned(root.owner, input)
-            .unwrap_or_else(|_| panic!("original mount"));
-        assert!(
-            bank.progress_turn(NonZeroUsize::new(2).unwrap())
-                .map(|turn| turn.into_parts().1)
-                .is_none()
-        );
-        let stale = saved.lock().unwrap().take().unwrap();
-        ready.store(true, Ordering::Release);
-        stale.wake_by_ref();
-        let PollCompletion::Ready(output) = bank
-            .progress_turn(NonZeroUsize::new(2).unwrap())
-            .map(|turn| turn.into_parts().1)
-            .unwrap()
-        else {
-            panic!("original completion");
-        };
-        let stale = retain_stale.then_some(stale);
-        drop(bank);
-        assert_eq!(control.mark_ready(), Err(WorkError::Closed));
-        assert!(matches!(
-            control.try_begin_root(WorkRequest::new(WorkClass::Query)),
-            Err(WorkError::Closed)
-        ));
-        drain(&mut driver);
-        assert_eq!(
-            observer.is_reclaimed(),
-            Ok(false),
-            "the real output still holds its footer"
-        );
-        assert_eq!(bank_observer.is_reclaimed(), Ok(false));
-        assert_eq!(*output.value(), 7);
-        drop(output);
-        drain(&mut driver);
-        if retain_stale {
-            assert_eq!(observer.is_reclaimed(), Ok(false));
-            assert_eq!(bank_observer.is_reclaimed(), Ok(false));
-            let marker = control.progress_revision();
-            driver.recheck_retired_backing();
-            drain(&mut driver);
-            assert_eq!(
-                control.progress_revision(),
-                marker,
-                "negative timer pass is silent"
-            );
-            drop(stale);
-            assert_eq!(
-                control.progress_revision(),
-                marker,
-                "actual last Waker drop is silent"
-            );
-            driver.recheck_retired_backing();
-            drain(&mut driver);
-        }
-        assert_eq!(observer.is_reclaimed(), Ok(true));
-        assert_eq!(bank_observer.is_reclaimed(), Ok(true));
-        assert!(control.inner.state.lock().unwrap().is_drained());
-    }
-}
-
-#[tokio::test]
-async fn startup_bank_exit_revokes_registration_and_allows_only_serial_reinstallation() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let first = bank.retirement_observer();
-    assert_eq!(first.is_reclaimed(), Ok(false));
-    assert!(matches!(
-        RolePollBank::install(&mut control, 0, run),
-        Err(WorkError::Conflict)
-    ));
-    let old_notify = Arc::as_ptr(&bank.ready);
-    drop(bank);
-    assert_eq!(first.is_reclaimed(), Ok(true));
-    assert!(
-        control
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .cancellations
-            .slots
-            .iter()
-            .all(|slot| slot.polls[0].wake.changed.as_ptr() != old_notify),
-        "all original weak anchors leave before replacement allocation"
-    );
-    assert_eq!(control.mark_ready(), Err(WorkError::NotReady));
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let second = bank.retirement_observer();
-    assert!(second.generation > first.generation);
-    assert_eq!(first.is_reclaimed(), Ok(true));
-    assert_eq!(second.is_reclaimed(), Ok(false));
-    control.mark_ready().unwrap();
-    drop(bank);
-    assert_eq!(control.mark_ready(), Err(WorkError::Closed));
-    assert_eq!(first.is_reclaimed(), Ok(true));
-    assert_eq!(second.is_reclaimed(), Ok(true));
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
@@ -593,8 +360,7 @@ async fn dropping_a_mounted_bank_preserves_orphaned_work_until_the_original_owne
         actual_called.store(true, Ordering::Release);
         run(owner, input)
     };
-    let roles = [PollRoleGeometry::for_factory(&make).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, make).unwrap();
     let bank_observer = bank.retirement_observer();
     control.mark_ready().unwrap();
@@ -607,7 +373,7 @@ async fn dropping_a_mounted_bank_preserves_orphaned_work_until_the_original_owne
     // Leave the actual owner in the unpolled input cell, then destroy the bank.
     assert!(
         bank.positions
-            .iter()
+            .values()
             .all(|position| position.frame.is_none())
     );
     drop(bank);
@@ -615,129 +381,22 @@ async fn dropping_a_mounted_bank_preserves_orphaned_work_until_the_original_owne
         !called.load(Ordering::Acquire),
         "unpolled teardown never constructs F"
     );
-    drain(&mut driver);
     {
         let state = control.inner.state.lock().unwrap();
         assert_eq!(state.nodes[&work].owner, crate::OwnerState::Orphaned);
         assert!(!state.nodes[&work].completed);
-        assert_eq!(state.cancellations.retired_polls, 0);
     }
     assert_eq!(bank_observer.is_reclaimed(), Ok(true));
     assert_eq!(observer.is_reclaimed(), Ok(false));
     control.adopt(work).unwrap().complete();
-    drain(&mut driver);
-    assert_eq!(
-        observer.is_reclaimed(),
-        Ok(false),
-        "ordinary completion retains the original Cancel intent"
-    );
-    let cancel = control.next_control().unwrap();
-    assert_eq!(cancel.scope().id(), work);
-    assert!(cancel.intents().contains(crate::ControlIntent::Cancel));
-    cancel.acknowledge();
-    drain(&mut driver);
-    assert_eq!(observer.is_reclaimed(), Ok(true));
-    assert!(control.inner.state.lock().unwrap().is_drained());
-}
-
-#[tokio::test]
-async fn startup_teardown_refuses_readiness_while_actual_factory_destructor_is_paused() {
-    struct PausedDrop {
-        entered: Arc<std::sync::Barrier>,
-        resume: Arc<std::sync::Barrier>,
-    }
-    impl Drop for PausedDrop {
-        fn drop(&mut self) {
-            self.entered.wait();
-            self.resume.wait();
-        }
-    }
-    let entered = Arc::new(std::sync::Barrier::new(2));
-    let resume = Arc::new(std::sync::Barrier::new(2));
-    let held = PausedDrop {
-        entered: Arc::clone(&entered),
-        resume: Arc::clone(&resume),
-    };
-    let make = move |owner: WorkOwner, input: Input| {
-        let _actual_factory_custody = &held;
-        run(owner, input)
-    };
-    let roles = [PollRoleGeometry::for_factory(&make).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let bank = RolePollBank::install(&mut control, 0, make).unwrap();
-    let observer = bank.retirement_observer();
-    std::thread::scope(|threads| {
-        let dropping = threads.spawn(move || drop(bank));
-        entered.wait();
-        assert_eq!(observer.is_reclaimed(), Ok(false));
-        assert_eq!(control.mark_ready(), Err(WorkError::NotReady));
-        {
-            let state = control.inner.state.lock().unwrap();
-            assert!(!state.ready);
-            assert!(
-                !state.closed,
-                "startup teardown does not fake a ready-service loss"
-            );
-            assert!(
-                state
-                    .cancellations
-                    .slots
-                    .iter()
-                    .all(|slot| slot.polls[0].registration == RegistrationPhase::Stopping)
-            );
-        }
-        resume.wait();
-        dropping.join().unwrap();
-    });
-    assert_eq!(control.mark_ready(), Err(WorkError::NotReady));
-    assert!(
-        control
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .cancellations
-            .slots
-            .iter()
-            .all(|slot| slot.polls[0].registration == RegistrationPhase::Absent)
-    );
     assert_eq!(observer.is_reclaimed(), Ok(true));
     control.close_admission();
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().is_drained());
-}
-
-#[tokio::test]
-async fn one_high_slot_wake_is_ready_without_scanning_the_empty_prefix() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(512, 1, 1, 1, &roles);
-    let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    control.mark_ready().unwrap();
-    let mut roots: Vec<_> = (0..501).map(|_| new_root(&control)).collect();
-    let root = roots.pop().unwrap();
-    let slot = control.inner.state.lock().unwrap().nodes[&root.owner.scope().id()].cancellation;
-    assert_eq!(slot.0, 500);
-    root.business.release();
-    bank.mount_owned(root.owner, new_input(true))
-        .unwrap_or_else(|_| panic!("original mount"));
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(bank.poll_ready(&mut cx).is_ready());
-    let output = bank
-        .progress_turn(NonZeroUsize::new(7).unwrap())
-        .map(|turn| turn.into_parts().1)
-        .expect("one real hint reaches slot 500");
-    drop(output);
-    for root in roots {
-        root.business.release();
-        root.owner.complete();
-    }
-    drain(&mut driver);
 }
 
 #[tokio::test]
 async fn coalesced_burst_remains_ready_after_the_notification_is_consumed() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(4, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let mut cx = Context::from_waker(Waker::noop());
@@ -763,7 +422,6 @@ async fn coalesced_burst_remains_ready_after_the_notification_is_consumed() {
         );
     }
     assert!(bank.ready.is_empty());
-    drain(&mut driver);
 }
 
 struct SelfWakeInput {
@@ -801,8 +459,7 @@ impl Future for SelfWakeRole {
 
 #[tokio::test]
 async fn self_wake_requeues_at_the_tail_before_pending_and_preserves_peer_turns() {
-    let roles = [PollRoleGeometry::for_factory(&make_self_wake).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, make_self_wake).unwrap();
     control.mark_ready().unwrap();
     let order = Arc::new(Mutex::new(Vec::new()));
@@ -859,58 +516,11 @@ async fn self_wake_requeues_at_the_tail_before_pending_and_preserves_peer_turns(
             .unwrap(),
     );
     assert_eq!(*order.lock().unwrap(), [hot_id, peer_id, hot_id, hot_id]);
-    drain(&mut driver);
-}
-
-#[tokio::test]
-async fn queued_completion_wake_keeps_the_original_anchor_retired_until_consumed() {
-    let roles = [PollRoleGeometry::for_factory(&make_self_wake).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let mut bank = RolePollBank::install(&mut control, 0, make_self_wake).unwrap();
-    control.mark_ready().unwrap();
-    let root = new_root(&control);
-    let observer = root.owner.retirement_observer().unwrap();
-    let slot = control.inner.state.lock().unwrap().nodes[&root.owner.scope().id()].cancellation;
-    root.business.release();
-    bank.mount_owned(
-        root.owner,
-        SelfWakeInput {
-            pending_polls: 0,
-            wake_on_ready: true,
-            order: Arc::new(Mutex::new(Vec::new())),
-        },
-    )
-    .unwrap_or_else(|_| panic!("original mount"));
-    drop(
-        bank.progress_turn(budget())
-            .map(|turn| turn.into_parts().1)
-            .unwrap(),
-    );
-    drain(&mut driver);
-    assert_eq!(observer.is_reclaimed(), Ok(false));
-    assert_eq!(
-        control.inner.state.lock().unwrap().cancellations.slots[slot.0].polls[0].phase,
-        PollPhase::Retired
-    );
-    assert!(
-        bank.poll_ready(&mut Context::from_waker(Waker::noop()))
-            .is_ready()
-    );
-    assert!(
-        bank.progress_turn(budget())
-            .map(|turn| turn.into_parts().1)
-            .is_none(),
-        "stale item does not repoll the completed future"
-    );
-    driver.recheck_retired_backing();
-    drain(&mut driver);
-    assert_eq!(observer.is_reclaimed(), Ok(true));
 }
 
 #[tokio::test]
 async fn root_drain_keeps_the_admitted_owner_mountable_until_its_actual_exit() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let root = new_root(&control);
@@ -928,17 +538,15 @@ async fn root_drain_keeps_the_admitted_owner_mountable_until_its_actual_exit() {
         .expect("original admitted role ran");
     assert_eq!(control.snapshot().root_responsibilities, 1);
     drop(output);
-    drain(&mut driver);
     assert_eq!(control.snapshot().root_responsibilities, 0);
     drop(bank);
-    drain(&mut driver);
+    control.close_admission();
     assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
 #[tokio::test]
 async fn closed_bank_mount_returns_the_original_owner_and_input_without_queueing() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let root = new_root(&control);
@@ -955,13 +563,11 @@ async fn closed_bank_mount_returns_the_original_owner_and_input_without_queueing
     assert!(bank.ready.is_empty());
     rejected.owner.complete();
     root.business.release();
-    drain(&mut driver);
 }
 
 #[tokio::test]
 async fn closed_mount_refusal_never_calls_unrelated_waiter_wakes() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     control.mark_ready().unwrap();
     let root = new_root(&control);
@@ -989,8 +595,11 @@ async fn closed_mount_refusal_never_calls_unrelated_waiter_wakes() {
             rejected.owner
         }
         Err(_) => {
-            bank.shared.inputs.lock().unwrap()[slot.0]
-                .take()
+            bank.shared
+                .inputs
+                .lock()
+                .unwrap()
+                .remove(&slot)
                 .expect("stranded original owner")
                 .owner
         }
@@ -998,7 +607,6 @@ async fn closed_mount_refusal_never_calls_unrelated_waiter_wakes() {
     };
     owner.complete();
     root.business.release();
-    drain(&mut driver);
     assert!(
         !panicked,
         "an unpublished refusal must return before any notification callback"
@@ -1084,8 +692,7 @@ impl Drop for TrackedFailureRole {
 async fn original_poll_and_cleanup_causes_and_ready_output_keep_the_same_footer() {
     use std::sync::atomic::AtomicUsize;
     for poll_panics in [true, false] {
-        let roles = [PollRoleGeometry::for_factory(&make_tracked_failure).unwrap()];
-        let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+        let mut control = controller();
         let mut bank = RolePollBank::install(&mut control, 0, make_tracked_failure).unwrap();
         control.mark_ready().unwrap();
         let failed = new_root(&control);
@@ -1148,7 +755,6 @@ async fn original_poll_and_cleanup_causes_and_ready_output_keep_the_same_footer(
         };
         drop(peer);
         assert_eq!(output_drops.load(Ordering::Acquire), 1);
-        drain(&mut driver);
         assert_eq!(
             observer.is_reclaimed(),
             Ok(false),
@@ -1162,193 +768,9 @@ async fn original_poll_and_cleanup_causes_and_ready_output_keep_the_same_footer(
             if poll_panics { 1 } else { 2 }
         );
         control.close_admission();
-        drain(&mut driver);
         assert_eq!(observer.is_reclaimed(), Ok(true));
         assert!(control.inner.state.lock().unwrap().is_drained());
     }
-}
-
-#[tokio::test]
-async fn registration_generation_max_refuses_replacement_without_wrapping() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    {
-        let mut state = control.inner.state.lock().unwrap();
-        for slot in &mut state.cancellations.slots {
-            slot.polls[0].registration_generation = u64::MAX - 1;
-        }
-    }
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let observer = bank.retirement_observer();
-    assert_eq!(observer.generation, u64::MAX);
-    assert_eq!(observer.is_reclaimed(), Ok(false));
-    drop(bank);
-    assert_eq!(observer.is_reclaimed(), Ok(true));
-    let revision = control.progress_revision();
-    assert!(matches!(
-        RolePollBank::install(&mut control, 0, run),
-        Err(WorkError::ArithmeticOverflow)
-    ));
-    assert_eq!(control.progress_revision(), revision);
-    assert!(
-        control
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .cancellations
-            .slots
-            .iter()
-            .all(|slot| {
-                let role = &slot.polls[0];
-                role.registration_generation == u64::MAX
-                    && role.registration == RegistrationPhase::Absent
-                    && role.phase == PollPhase::Free
-            })
-    );
-    control.close_admission();
-    drain(&mut driver);
-}
-
-#[tokio::test]
-async fn vanished_original_authority_is_not_a_role_backing_exit_proof() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let observer = bank.retirement_observer();
-    drop(bank);
-    assert_eq!(observer.is_reclaimed(), Ok(true));
-    control.close_admission();
-    drain(&mut driver);
-    drop(driver);
-    drop(control);
-    assert_eq!(observer.is_reclaimed(), Err(WorkError::Released));
-}
-
-#[tokio::test]
-async fn backing_exit_does_not_claim_the_registration_notification_tail_has_joined() {
-    struct PausedWake {
-        entered: std::sync::Barrier,
-        resume: std::sync::Barrier,
-    }
-    impl Wake for PausedWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.entered.wait();
-            self.resume.wait();
-        }
-    }
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let observer = bank.retirement_observer();
-    let paused = Arc::new(PausedWake {
-        entered: std::sync::Barrier::new(2),
-        resume: std::sync::Barrier::new(2),
-    });
-    let waker = Waker::from(Arc::clone(&paused));
-    let mut progress = Box::pin(control.wait_progress(control.progress_revision()));
-    assert!(
-        progress
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
-    std::thread::scope(|threads| {
-        let original = threads.spawn(move || drop(bank));
-        paused.entered.wait();
-        let reclaimed = observer.is_reclaimed();
-        let actually_exited = original.is_finished();
-        // Always let the real notification finish before asserting the join
-        // boundary, so a failing assertion cannot strand the scoped thread.
-        paused.resume.wait();
-        original.join().unwrap();
-        assert_eq!(reclaimed, Ok(true));
-        assert!(
-            !actually_exited,
-            "backing retirement alone is not actual root join"
-        );
-    });
-    drop(progress);
-    control.close_admission();
-    drain(&mut driver);
-}
-
-#[tokio::test]
-async fn prepaid_frame_materializes_only_at_first_real_use_and_stays_for_reuse() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(8, 1, 1, 1, &roles);
-    let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    assert!(
-        bank.positions
-            .iter()
-            .all(|position| position.frame.is_none())
-    );
-    control.mark_ready().unwrap();
-    let root = new_root(&control);
-    let slot = control.inner.state.lock().unwrap().nodes[&root.owner.scope().id()].cancellation;
-    root.business.release();
-    bank.mount_owned(root.owner, new_input(true))
-        .unwrap_or_else(|_| panic!("original mount"));
-    assert!(
-        bank.positions
-            .iter()
-            .all(|position| position.frame.is_none())
-    );
-    let PollCompletion::Ready(output) = bank
-        .progress_turn(budget())
-        .map(|turn| turn.into_parts().1)
-        .unwrap()
-    else {
-        panic!("actual ready role");
-    };
-    assert_eq!(*output.value(), 7);
-    for (index, position) in bank.positions.iter().enumerate() {
-        assert_eq!(position.frame.is_some(), index == slot.0);
-    }
-    let frame = std::ptr::from_ref(
-        bank.positions[slot.0]
-            .frame
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .get_ref(),
-    );
-    drop(output);
-    drain(&mut driver);
-    let next = new_root(&control);
-    assert_eq!(
-        control.inner.state.lock().unwrap().nodes[&next.owner.scope().id()].cancellation,
-        slot
-    );
-    next.business.release();
-    bank.mount_owned(next.owner, new_input(true))
-        .unwrap_or_else(|_| panic!("same original frame"));
-    let PollCompletion::Ready(output) = bank
-        .progress_turn(budget())
-        .map(|turn| turn.into_parts().1)
-        .unwrap()
-    else {
-        panic!("actual reused role");
-    };
-    assert_eq!(*output.value(), 7);
-    assert_eq!(
-        std::ptr::from_ref(
-            bank.positions[slot.0]
-                .frame
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .get_ref(),
-        ),
-        frame
-    );
-    drop(output);
-    control.close_admission();
-    drain(&mut driver);
-    assert!(control.inner.state.lock().unwrap().is_drained());
 }
 
 struct IngressSources {
@@ -1380,8 +802,7 @@ impl Wake for IngressCallbackWake {
 #[tokio::test]
 async fn synchronous_ingress_moves_original_sources_before_unlocked_notifications() {
     use std::future::Future;
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     let port = bank.ingress().unwrap();
     let producer = port.clone();
@@ -1422,7 +843,7 @@ async fn synchronous_ingress_moves_original_sources_before_unlocked_notification
     let slot = control.inner.state.lock().unwrap().nodes[&work].cancellation;
     {
         let inputs = bank.shared.inputs.lock().unwrap();
-        let mounted = inputs[slot.0].as_ref().unwrap();
+        let mounted = inputs.get(&slot).unwrap();
         assert_eq!(mounted.owner.scope().id(), work);
         assert!(Arc::ptr_eq(&mounted.input.ready, &original));
     }
@@ -1432,7 +853,7 @@ async fn synchronous_ingress_moves_original_sources_before_unlocked_notification
     drop(progress);
     assert!(
         bank.positions
-            .iter()
+            .values()
             .all(|position| position.frame.is_none())
     );
     let PollCompletion::Ready(output) = bank
@@ -1444,7 +865,6 @@ async fn synchronous_ingress_moves_original_sources_before_unlocked_notification
     };
     assert_eq!(*output.value(), 7);
     drop(output);
-    drain(&mut driver);
     assert!(
         !control
             .inner
@@ -1460,8 +880,7 @@ async fn synchronous_ingress_moves_original_sources_before_unlocked_notification
 async fn dropping_a_successful_sender_wakes_the_waiting_root_and_preserves_input_on_panic() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     for panic_callback in [false, true] {
-        let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-        let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+        let mut control = controller();
         let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
         let port = bank.ingress().unwrap();
         control.mark_ready().unwrap();
@@ -1504,7 +923,7 @@ async fn dropping_a_successful_sender_wakes_the_waiting_root_and_preserves_input
         let slot = control.inner.state.lock().unwrap().nodes[&work].cancellation;
         {
             let inputs = bank.shared.inputs.lock().unwrap();
-            let mounted = inputs[slot.0].as_ref().unwrap();
+            let mounted = inputs.get(&slot).unwrap();
             assert_eq!(mounted.owner.scope().id(), work);
             assert!(Arc::ptr_eq(&mounted.input.ready, &original));
         }
@@ -1518,7 +937,6 @@ async fn dropping_a_successful_sender_wakes_the_waiting_root_and_preserves_input
         };
         assert_eq!(*output.value(), 7);
         drop(output);
-        drain(&mut driver);
         assert!(control.inner.state.lock().unwrap().nodes.is_empty());
     }
 }
@@ -1529,8 +947,7 @@ async fn refused_sender_tail_exits_after_external_source_unlock_even_if_it_panic
         future::Future,
         panic::{AssertUnwindSafe, catch_unwind},
     };
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let bank = RolePollBank::install(&mut control, 0, run).unwrap();
     let port = bank.ingress().unwrap();
     let observer = bank.retirement_observer();
@@ -1585,7 +1002,6 @@ async fn refused_sender_tail_exits_after_external_source_unlock_even_if_it_panic
     ));
     sources.owner.take().unwrap().complete();
     drop(sources);
-    drain(&mut driver);
     assert_eq!(observer.is_reclaimed(), Ok(true));
 }
 
@@ -1597,8 +1013,7 @@ async fn accepted_unpolled_input_survives_root_exit_until_original_sender_exits(
         seen.store(true, Ordering::Release);
         run(owner, input)
     };
-    let roles = [PollRoleGeometry::for_factory(&make).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let bank = RolePollBank::install(&mut control, 0, make).unwrap();
     let port = bank.ingress().unwrap();
     let observer = bank.retirement_observer();
@@ -1618,7 +1033,6 @@ async fn accepted_unpolled_input_survives_root_exit_until_original_sender_exits(
         crate::OwnerState::Active
     );
     attempt.finish().unwrap();
-    drain(&mut driver);
     assert!(!called.load(Ordering::Acquire));
     assert_eq!(observer.is_reclaimed(), Ok(true));
     assert_eq!(
@@ -1629,13 +1043,11 @@ async fn accepted_unpolled_input_survives_root_exit_until_original_sender_exits(
         .adopt(work)
         .unwrap()
         .complete_after_terminal_cancel_settled();
-    drain(&mut driver);
 }
 
 #[tokio::test]
 async fn stopping_is_idempotent_and_drains_only_previously_accepted_inputs() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     let port = bank.ingress().unwrap();
     control.mark_ready().unwrap();
@@ -1659,44 +1071,13 @@ async fn stopping_is_idempotent_and_drains_only_previously_accepted_inputs() {
     };
     assert_eq!(*output.value(), 7);
     drop(output);
-    drain(&mut driver);
     assert!(control.inner.state.lock().unwrap().nodes.is_empty());
     drop(bank);
 }
 
 #[tokio::test]
-async fn exporting_a_weak_ingress_permanently_refuses_same_authority_reinstallation() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
-    let bank = RolePollBank::install(&mut control, 0, run).unwrap();
-    let port = bank.ingress().unwrap();
-    let observer = bank.retirement_observer();
-    drop(bank);
-    drain(&mut driver);
-    assert_eq!(
-        observer.is_reclaimed(),
-        Ok(true),
-        "this observer covers value backing, not exported weak headers"
-    );
-    assert!(matches!(
-        RolePollBank::install(&mut control, 0, run),
-        Err(WorkError::Conflict)
-    ));
-    drop(port);
-    assert!(matches!(
-        RolePollBank::install(&mut control, 0, run),
-        Err(WorkError::Conflict)
-    ));
-    assert_eq!(
-        control.inner.state.lock().unwrap().cancellations.slots[0].polls[0].registration_generation,
-        1
-    );
-}
-
-#[tokio::test]
 async fn stopped_bank_observes_its_sources_without_waiting_for_delivered_footer() {
-    let roles = [PollRoleGeometry::for_factory(&run).unwrap()];
-    let (mut control, _, mut driver) = prototype_profile_with_roles(2, 1, 1, 1, &roles);
+    let mut control = controller();
     let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
     let retired = bank.retirement_observer();
     let ingress = bank.ingress().unwrap();
@@ -1749,16 +1130,43 @@ async fn stopped_bank_observes_its_sources_without_waiting_for_delivered_footer(
         "external output owns its original footer, not a bank-owned source"
     );
     drop(bank);
-    drain(&mut driver);
     assert_eq!(
         retired.is_reclaimed(),
         Ok(false),
         "output is still held by receiver"
     );
     drop(output);
-    driver.recheck_retired_backing();
-    drain(&mut driver);
     assert_eq!(retired.is_reclaimed(), Ok(true));
 }
 
+#[tokio::test]
+async fn a_delayed_waker_cannot_poll_another_work_or_hold_the_original_owner() {
+    let mut control = controller();
+    let mut bank = RolePollBank::install(&mut control, 0, run).unwrap();
+    control.mark_ready().unwrap();
+    let root = new_root(&control);
+    root.business.release();
+    let retired = root.owner.retirement_observer().unwrap();
+    let input = new_input(false);
+    let wake = input.wake.clone();
+    let ready = input.ready.clone();
+    bank.mount_owned(root.owner, input)
+        .unwrap_or_else(|_| panic!("original mount"));
+    assert!(bank.progress_turn(budget()).is_none());
+    let saved = wake.lock().unwrap().take().unwrap();
+    ready.store(true, Ordering::Release);
+    saved.wake_by_ref();
+    let output = bank.progress_turn(budget()).unwrap();
+    assert!(!retired.is_reclaimed().unwrap());
+    drop(output);
+    assert!(retired.is_reclaimed().unwrap());
+    saved.wake();
+    let next = new_root(&control);
+    next.business.release();
+    bank.mount_owned(next.owner, new_input(true))
+        .unwrap_or_else(|_| panic!("next mount"));
+    assert!(bank.progress_turn(budget()).is_none());
+    assert!(bank.progress_turn(budget()).is_some());
+    assert!(bank.positions.is_empty());
+}
 mod context;

@@ -172,7 +172,7 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
         }
     }
     assert!(retired);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     assert_eq!(ready.registered(), 0);
     drop(ingress);
     finish_accepted_task_fixture(f, task, preparation);

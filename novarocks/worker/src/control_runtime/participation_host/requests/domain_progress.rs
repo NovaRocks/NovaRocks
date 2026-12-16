@@ -329,7 +329,7 @@ impl ParticipationHostRecord {
         // each actual original and the outer payment in the Participation inventory.
         for index in 0..2 {
             let original = &mut originals[index];
-            match self.control_runtime.reserve_admitted_input(
+            match self.control_runtime.reserve_owned_input(
                 self.actor,
                 self.actor,
                 InputClass::Lifecycle,
@@ -396,6 +396,15 @@ impl ParticipationHostRecord {
         payload: PayloadId,
     ) -> Result<(), (ParticipationRequestError, UpdateTask)> {
         let task_id = original.identity();
+        let Some(request) = self.resources.requests.get(&work) else {
+            return Err((ParticipationRequestError::UnknownRequest, original));
+        };
+        if request.class != task_route::task_update_class(original.domains())
+            || request.expected_task != Some(task_id)
+            || request.endpoint.metadata().operation != original.envelope().operation_id()
+        {
+            return Err((ParticipationRequestError::WrongRequest, original));
+        }
         let Some(task) = self.task(task_id) else {
             return Err((ParticipationRequestError::UnknownTask, original));
         };
@@ -921,7 +930,16 @@ impl ParticipationHostRecord {
             }
         }
         if let Some(job) = domain.pending.take() {
-            let Some(executor) = ports.lifecycle.as_ref() else {
+            // Projection, apply, feedback and failed disposal keep the
+            // original lane even after the caller abandons its reply. Their
+            // internal completion still uses the same ordered lifecycle cut.
+            let class = self
+                .resources
+                .requests
+                .get(&work)
+                .expect("outstanding domain request")
+                .class;
+            let Some(executor) = ports.request_executor(class) else {
                 domain.pending = Some(job);
                 return Err(ParticipationRequestError::MissingNotificationPort);
             };
@@ -1768,7 +1786,7 @@ impl ParticipationRequestCustody {
             .input_custody(self.actor, request.token)
             .map_err(ParticipationRequestError::ActorTurn)?
             .ok_or(ParticipationRequestError::MissingCoreReceipt)?;
-        if actual.class != InputClass::Ordinary
+        if actual.class != self.class
             || actual.standing_input_id.is_some()
             || actual.runtime_metadata
             || !matches!(

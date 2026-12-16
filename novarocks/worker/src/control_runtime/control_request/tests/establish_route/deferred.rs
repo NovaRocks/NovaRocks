@@ -93,7 +93,7 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
     assert!(f.f.runtime.input_custody(actor(), input).unwrap().is_none());
     assert!(f.f.root.resources().requests.contains_key(&input));
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(handle.try_take().is_none());
@@ -177,7 +177,7 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
             .unwrap()
     );
     finish_conflict_return(&mut f, input, handle, getters, drops);
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 1);
     f.finish_model_refusal();
 }
 
@@ -217,12 +217,12 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     f.f.runtime.retire_input(actor(), timer_input).unwrap();
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
     assert!(f.f.root.resources().requests.contains_key(&input));
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 2);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(f.f.runtime.snapshot(participation_actor()).is_err());
     assert!(thread::spawn(move || disposal.run()).join().unwrap());
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 1);
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
     assert!(!f.f.root.resources().requests.contains_key(&input));
@@ -355,7 +355,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 3);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 3);
 
     f.adopt_pending_participation();
     assert_eq!(advance_route_bindings(&mut f.f.root, 0).unwrap(), 0);
@@ -429,7 +429,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
         earlier_getters,
         earlier_drops,
     );
-    assert_eq!(f.f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(f.f.root.request_ready().registered() as u64, 1);
     f.finish_model_refusal();
 }
 
@@ -513,15 +513,13 @@ fn a_prepared_transfer_to_an_actually_removed_participation_parks_without_work_u
         f.f.runtime.snapshot(participation_actor()),
         Err(ActorTurnError::UnknownActor)
     );
-    let dimensions = [Dimension::Requests];
-    let fees_after_removal = dimensions.map(|dimension| f.f.ledger.used(dimension.id()));
+    let fees_after_removal = f.f.root.request_ready().registered();
     let owner_after_removal = f.f.root.resources().scope.snapshot().unwrap();
     let late = prepared.bind();
-    let no_new_payment =
-        dimensions.map(|dimension| f.f.ledger.used(dimension.id())) == fees_after_removal && {
-            let actual = f.f.root.resources().scope.snapshot().unwrap();
-            actual.work == owner_after_removal.work && actual.storage == owner_after_removal.storage
-        };
+    let no_new_payment = f.f.root.request_ready().registered() == fees_after_removal && {
+        let actual = f.f.root.resources().scope.snapshot().unwrap();
+        actual.work == owner_after_removal.work && actual.storage == owner_after_removal.storage
+    };
     let no_alias = address
         .lock()
         .unwrap()

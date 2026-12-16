@@ -58,7 +58,6 @@ pub(crate) struct ManifestAttemptInputs {
     pub(crate) writers: BTreeSet<TaskIdentity>,
     pub(crate) summary_sources: PerKind<BTreeSet<TaskIdentity>>,
     pub(crate) admission_epochs: BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
-    pub(crate) preparing_positions: BTreeMap<WorkerProcessId, usize>,
     pub(crate) members: Arc<[FrozenMember]>,
     pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
     pub(crate) statement_detail: Option<novarocks_query::query_control::StatementDetailPlan>,
@@ -87,13 +86,11 @@ impl ManifestAttemptInputs {
                 .insert(task);
         }
         let mut admission_epochs = BTreeMap::new();
-        let mut preparing_positions = BTreeMap::new();
         let mut members = Vec::with_capacity(manifest.participations().len());
         let mut backends = Vec::with_capacity(manifest.participations().len());
         for participation in manifest.participations() {
             let backend = participation.backend();
             let descriptor = backend.target().descriptor();
-            preparing_positions.insert(backend.process_id(), descriptor.preparing_positions());
             if admission_epochs
                 .insert(backend.process_id(), backend.admission_epoch_capability())
                 .is_some()
@@ -118,7 +115,6 @@ impl ManifestAttemptInputs {
             writers,
             summary_sources,
             admission_epochs,
-            preparing_positions,
             members: members.into(),
             backends: backends.into(),
             statement_detail: None,
@@ -210,7 +206,7 @@ impl PreparedManifestAttempt {
                     .map(|stage| (stage.tasks.len(), stage.upstream.len())),
             )?;
             let retention = retention
-                .reserve_payload_bytes(bytes)
+                .track_payload_bytes(bytes)
                 .map_err(|_| StatementExecutionError::RetentionCapacity)?;
             observation.writer.register_retained_attempt(
                 root,
@@ -351,7 +347,6 @@ impl AttemptManifestProjection {
             writers,
             summary_sources,
             admission_epochs,
-            preparing_positions,
             members,
             #[cfg(test)]
             backends,
@@ -372,19 +367,6 @@ impl AttemptManifestProjection {
         let deployment_window = NonZeroUsize::new(window).ok_or_else(|| {
             TaskExecutionError::Schedule("the attempt deployment window is empty".into())
         })?;
-        let preparation_positions = preparing_positions
-            .into_iter()
-            .map(|(backend, positions)| {
-                NonZeroUsize::new(positions)
-                    .filter(|positions| *positions >= deployment_window)
-                    .map(|positions| (backend, positions))
-                    .ok_or_else(|| {
-                        TaskExecutionError::Schedule(format!(
-                            "backend {backend} cannot cover the configured deployment window"
-                        ))
-                    })
-            })
-            .collect::<Result<_, _>>()?;
         let mut next = *next_payload;
         let (graph, creations) = graph.into_attempt_graph(&mut next)?;
         let (establish_material, establish) = establish.take_material(&mut next)?;
@@ -413,7 +395,6 @@ impl AttemptManifestProjection {
                 writers,
                 summary_sources,
                 admission_epochs,
-                preparation_positions,
                 deployment_window,
                 establish_material,
                 coordination: policy.coordination,

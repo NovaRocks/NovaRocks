@@ -22,7 +22,7 @@ use novarocks_execution_types::TaskExecutionCounters;
 fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_erasing_writer_facts()
 {
     use novarocks_execution_types::{TaskResourceFacts, TaskWriterFacts};
-    let mut core = core(2);
+    let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);

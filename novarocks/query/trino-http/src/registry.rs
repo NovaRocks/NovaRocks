@@ -24,7 +24,7 @@ use crate::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
     },
     json_bytes::BoundedJsonBytes,
-    paging::{DataPage, PublishedPages},
+    paging::DataPage,
     request::{ParsedStatementRequest, session_effect_headers},
     settlement::Disposition,
     update_type::update_type,
@@ -42,7 +42,7 @@ use novarocks_query::{
     session_control::QueryControlService,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultReplayBudget, ResultWindowAlias};
+use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     collections::HashMap,
     sync::{
@@ -94,6 +94,7 @@ impl TrinoQueryRegistry {
             .stats
             .apply_execution(&StatementExecutionSnapshot::no_work());
         Arc::new(Page {
+            wire: None,
             chunks: page_chunks(rejected, None, None, None, PageEnvelopeStorage::Control),
             headers: HeaderMap::new(),
             status: StatusCode::OK,
@@ -169,6 +170,7 @@ impl TrinoQueryRegistry {
             unclaimed: self.observation.unclaimed(),
         });
         let entry = Arc::new(QueryEntry {
+            runtime: self.runtime.clone(),
             id,
             uris,
             request: Mutex::new(request),
@@ -179,15 +181,7 @@ impl TrinoQueryRegistry {
                 next_token: 0,
                 retained: None,
             }),
-            production: Mutex::new(Production {
-                pipeline: None,
-                columns: None,
-                outcome: None,
-                retained: false,
-                admission: None,
-                selected_count: None,
-                update_count: None,
-            }),
+            production: Mutex::new(Production::default()),
             external_effect: Mutex::new(None),
             #[cfg(test)]
             delivery_panic: Mutex::new(None),
@@ -249,6 +243,7 @@ impl TrinoQueryRegistry {
                 if entry.touched.lock().expect("query clock").elapsed() < timeout {
                     continue;
                 }
+                reconcile(&registry.control, &entry, &mut state);
                 match state.phase {
                     Phase::Registered => {
                         registry.control.request_unstarted_client_cancel(
@@ -265,7 +260,10 @@ impl TrinoQueryRegistry {
                         registered_terminal(&registry.control, &entry, &mut state, error);
                         state.phase = Phase::Expired;
                     }
-                    Phase::Settled { .. } => state.phase = Phase::Expired,
+                    Phase::Settled { .. } => {
+                        state.retained.take();
+                        state.phase = Phase::Expired;
+                    }
                     Phase::Finishing { .. } => {
                         let completed = entry.progress.notified();
                         tokio::pin!(completed);
@@ -321,9 +319,15 @@ impl TrinoQueryRegistry {
             .touch_client_query(entry.registration(), ClientQueryTime::now());
     }
 
-    pub(crate) async fn heartbeat(&self, entry: &QueryEntry) -> bool {
+    pub(crate) async fn heartbeat(&self, entry: &QueryEntry, token: u64) -> bool {
         let state = entry.state.lock().await;
-        if matches!(state.phase, Phase::Expired) {
+        if matches!(state.phase, Phase::Expired)
+            || (token != state.next_token
+                && state
+                    .retained
+                    .as_ref()
+                    .is_none_or(|(last, _)| *last != token))
+        {
             return false;
         }
         self.client_activity(entry);
@@ -339,12 +343,23 @@ impl TrinoQueryRegistry {
         if matches!(state.phase, Phase::Expired) {
             return Err(StatusCode::NOT_FOUND);
         }
+        reconcile(&self.control, entry, &mut state);
+        if let Some((last, page)) = &state.retained {
+            if token == *last {
+                self.client_activity(entry);
+                return Ok(Arc::clone(page));
+            }
+            if token < *last {
+                return Err(StatusCode::GONE);
+            }
+        }
         if let Phase::Finishing {
             token: terminal_token,
         } = state.phase
         {
             validate_terminal_token(terminal_token, token)?;
             self.client_activity(entry);
+            state.retained.take();
             drop(state);
             return wait_for_terminal_page(entry).await;
         }
@@ -356,18 +371,11 @@ impl TrinoQueryRegistry {
         {
             if token == *terminal_token || *abandoned {
                 self.client_activity(entry);
-                return Ok(Arc::clone(page));
+                let page = Arc::clone(page);
+                state.retained.take();
+                return Ok(page);
             }
             return validate_terminal_token(*terminal_token, token).map(|()| Arc::clone(page));
-        }
-        if let Some((last, page)) = &state.retained {
-            if token == *last {
-                self.client_activity(entry);
-                return Ok(Arc::clone(page));
-            }
-            if token < *last {
-                return Err(StatusCode::GONE);
-            }
         }
         if token != state.next_token {
             return Err(StatusCode::NOT_FOUND);
@@ -418,6 +426,7 @@ impl TrinoQueryRegistry {
             *entry.started.lock().expect("query start clock") = Some(Instant::now());
             let task_entry = Arc::clone(entry);
             let sessions = Arc::clone(&self.sessions);
+            let control = self.control.clone();
             let join = self.runtime.spawn(async move {
                 let guard_entry = Arc::clone(&task_entry);
                 if std::panic::AssertUnwindSafe(crate::driver::run(
@@ -430,6 +439,10 @@ impl TrinoQueryRegistry {
                     tracing::error!(query_id = %guard_entry.id, "Trino query driver panicked");
                     crate::driver::publish_panic(&guard_entry);
                 }
+                // The producer has already published and notified the long poll
+                // before competing for its request lock. An interrupted GET
+                // therefore cannot suppress settlement or hold up a command.
+                reconcile_after_production(&control, &guard_entry).await;
             });
             *entry.driver.lock().expect("query driver") = Some(join);
         }
@@ -450,26 +463,22 @@ impl TrinoQueryRegistry {
                 break;
             }
         }
-        let (columns, outcome) = {
+        let published = {
             let mut production = entry.production.lock().expect("query pipeline");
-            let rows = production
-                .pipeline
-                .as_mut()
-                .and_then(|pipeline| pipeline.take_rows());
-            if rows.is_some() || production.outcome.is_none() {
+            if production.terminal_ready() {
+                None
+            } else {
+                let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
+                let rows = production
+                    .pipeline
+                    .as_mut()
+                    .and_then(|pipeline| pipeline.take_rows());
                 if rows.is_some()
                     && let Some(count) = production.selected_count.take()
                 {
                     production.update_count = Some(count);
                 }
-                let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
-                let window = production.pipeline.as_ref().map(|p| {
-                    (
-                        p.window.clone(),
-                        p.stage_tree_headroom(),
-                        Arc::clone(&p.published),
-                    )
-                });
+                let window = production.pipeline.as_ref().map(|p| p.window.clone());
                 let page = ordinary_page(
                     entry,
                     Some(next),
@@ -480,38 +489,16 @@ impl TrinoQueryRegistry {
                     production.admission.and_then(command_update_type),
                     production.update_count,
                 );
-                production.retained = true;
-                state.next_token = next;
-                state.retained = Some((token, Arc::clone(&page)));
-                return Ok(page);
+                state.publish_page(&mut production, next, Arc::clone(&page));
+                Some(page)
             }
-            let mut outcome = production
-                .outcome
-                .take()
-                .expect("terminal outcome was ready");
-            let columns = production.columns.take();
-            if let Some(pipeline) = production.pipeline.take() {
-                outcome.replay_budget = Some(pipeline.window.replay_budget());
-            }
-            (columns, outcome)
         };
-        let delivery = settle_outcome(&self.control, entry, columns, outcome);
-        let ready = if delivery.error.is_some() {
-            Some(execution_snapshot(entry))
-        } else {
-            entry
-                .registration()
-                .finished_execution_snapshot()
-                .now_or_never()
-                .flatten()
-        };
-        if let Some(snapshot) = ready {
-            let page = delivery.encode(entry, &snapshot);
-            install_terminal(entry, &mut state, token, Arc::clone(&page), false);
+        // The token and immutable page are now reachable together. Observe
+        // the remaining rows only after that publication, never at ACK.
+        reconcile(&self.control, entry, &mut state);
+        if let Some(page) = published {
             return Ok(page);
         }
-        state.phase = Phase::Finishing { token };
-        finish_success_page(&self.runtime, entry, token, delivery);
         drop(state);
         wait_for_terminal_page(entry).await
     }
@@ -521,6 +508,7 @@ impl TrinoQueryRegistry {
             return false;
         }
         self.client_activity(entry);
+        reconcile(&self.control, entry, &mut state);
         if matches!(state.phase, Phase::Registered | Phase::Executing) {
             cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel).await;
             tracing::debug!(query_id = %entry.id, "Trino query canceled by DELETE");
@@ -570,10 +558,12 @@ impl TrinoQueryRegistry {
         for entry in entries {
             let abort_finisher = {
                 let mut state = entry.state.lock().await;
+                reconcile(&self.control, &entry, &mut state);
                 if matches!(state.phase, Phase::Registered | Phase::Executing) {
                     cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon).await;
                 }
                 let abort = matches!(state.phase, Phase::Finishing { .. });
+                state.retained.take();
                 if abort {
                     state.phase = Phase::Expired;
                     entry.progress.notify_waiters();
@@ -600,6 +590,71 @@ impl TrinoQueryRegistry {
         }
     }
 }
+async fn reconcile_after_production(control: &QueryControlService, entry: &Arc<QueryEntry>) {
+    loop {
+        let progress = entry.progress.notified();
+        tokio::pin!(progress);
+        progress.as_mut().enable();
+        let stop = {
+            let mut state = entry.state.lock().await;
+            reconcile(control, entry, &mut state);
+            if !matches!(state.phase, Phase::Executing) {
+                return;
+            }
+            let production = entry.production.lock().expect("query pipeline");
+            production
+                .outcome
+                .as_ref()
+                .and_then(|outcome| outcome.settlement.as_ref())
+                .and_then(|settlement| settlement.owner.cancellation_view())
+        };
+        // End arrived before the last page. GET can publish and settle it,
+        // but a deadline or original cancellation must also make progress.
+        let Some(stop) = stop else {
+            return;
+        };
+        tokio::select! {
+            () = &mut progress => {}
+            _ = stop.cancelled() => {}
+        }
+    }
+}
+
+// Design: ADR-0335 (docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)
+fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut EntryState) {
+    if !matches!(state.phase, Phase::Executing) {
+        return;
+    }
+    let terminal = entry
+        .production
+        .lock()
+        .expect("query pipeline")
+        .take_terminal();
+    let Some((columns, mut outcome)) = terminal else {
+        return;
+    };
+    crate::driver::seal_outcome(entry, &mut outcome);
+    let delivery = settle_outcome(control, entry, columns, outcome);
+    let token = state.next_token;
+    let ready = if delivery.error.is_some() {
+        Some(execution_snapshot(entry))
+    } else {
+        entry
+            .registration()
+            .finished_execution_snapshot()
+            .now_or_never()
+            .flatten()
+    };
+    if let Some(snapshot) = ready {
+        let page = delivery.encode(entry, &snapshot);
+        install_terminal(entry, state, token, page, false);
+    } else {
+        state.phase = Phase::Finishing { token };
+        entry.progress.notify_waiters();
+        finish_success_page(&entry.runtime, entry, token, delivery);
+    }
+}
+
 fn settle_outcome(
     control: &QueryControlService,
     entry: &QueryEntry,
@@ -677,7 +732,7 @@ fn settle_outcome(
         headers,
         update,
         count,
-        replay_budget: outcome.replay_budget,
+        replay_usage: outcome.replay_usage,
         minimum: Some(entry.take_terminal_envelope()),
         settled_at: Instant::now(),
     }
@@ -701,7 +756,7 @@ async fn cancel_locked(
     let executing = matches!(state.phase, Phase::Executing);
     let mut effective = requested;
     let mut selected_error = None;
-    let mut replay_budget = None;
+    let mut replay_usage = None;
     if executing {
         entry.command.send_if_modified(|current| {
             if current.is_none() {
@@ -725,10 +780,10 @@ async fn cancel_locked(
             if let Some(mut outcome) = outcome {
                 let mut production = entry.production.lock().expect("query pipeline");
                 let pipeline = production.pipeline.take();
-                replay_budget = outcome.replay_budget.take().or_else(|| {
+                replay_usage = outcome.replay_usage.take().or_else(|| {
                     pipeline
                         .as_ref()
-                        .map(|pipeline| pipeline.window.replay_budget())
+                        .map(|pipeline| pipeline.window.replay_usage())
                 });
                 production.columns.take();
                 drop(production);
@@ -767,7 +822,7 @@ async fn cancel_locked(
     } else if failed == novarocks_query::query_control::ABANDONED_QUERY {
         effective = Disposition::Abandon;
     }
-    let page = terminal_error_page(entry, error, replay_budget);
+    let page = terminal_error_page(entry, error, replay_usage);
     if executing {
         entry.observation.settle(true, effective);
     }
@@ -844,7 +899,7 @@ fn settle_client_result(
         {
             original_error
         }
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt)) => {
+        Some(ClientQueryConclusion::ManagementCancellation(receipt)) => {
             Some(query_error_for_query_with_effect(
                 entry.id.as_str(),
                 TrinoErrorSource::ManagementCancellation(&receipt),
@@ -893,6 +948,20 @@ fn timed_envelope<'a>(
     update: Option<&'a str>,
     now: Instant,
 ) -> crate::envelope::Envelope<'a> {
+    let admission = entry.registration.as_ref().and_then(|r| r.admission());
+    // Keep the protocol clock from POST to first GET. The group queue
+    // duration is independent and available from the original query detail.
+    let start = *entry.started.lock().expect("query start clock");
+    let queued = start
+        .unwrap_or(now)
+        .saturating_duration_since(entry.created);
+    let state = if state == "RUNNING"
+        && admission.is_some_and(|a| a.queued_at().is_some() && a.dequeued_at().is_none())
+    {
+        "QUEUED"
+    } else {
+        state
+    };
     let mut value = envelope(
         entry.id.as_str(),
         &entry.uris.info,
@@ -905,11 +974,6 @@ fn timed_envelope<'a>(
         .duration_since(entry.created)
         .as_millis()
         .min(u64::MAX as u128) as u64;
-    let start = *entry.started.lock().expect("query start clock");
-    let queued = start.map_or_else(
-        || now.duration_since(entry.created),
-        |start| start.duration_since(entry.created),
-    );
     value.stats.queued_time_millis = queued.as_millis().min(u64::MAX as u128) as u64;
     value
 }
@@ -926,14 +990,14 @@ fn execution_snapshot(entry: &QueryEntry) -> StatementExecutionSnapshot {
 fn root_stage(
     entry: &QueryEntry,
     snapshot: &StatementExecutionSnapshot,
-    replay: Option<(&ResultReplayBudget, u64, Option<&Arc<PublishedPages>>)>,
+    replay: Option<&ResultReplayUsage>,
 ) -> Option<Bytes> {
     let graph = snapshot.output_stage.as_ref()?;
-    let Some((budget, headroom, published)) = replay else {
+    let Some(budget) = replay else {
         tracing::debug!(query_id = %entry.id, "Trino stage tree has no original result window");
         return None;
     };
-    match encode_root_stage(graph, budget, headroom, published) {
+    match encode_root_stage(graph, budget) {
         Ok(bytes) => Some(bytes),
         Err(reason) => {
             tracing::debug!(query_id = %entry.id, ?reason, "Trino stage tree omitted");
@@ -948,7 +1012,7 @@ fn ordinary_page(
     state: &str,
     columns: Option<&Bytes>,
     data: Option<DataPage>,
-    window: Option<(ResultWindowAlias, u64, Arc<PublishedPages>)>,
+    window: Option<ResultWindowAlias>,
     update: Option<&str>,
     count: Option<u64>,
 ) -> Arc<Page> {
@@ -956,16 +1020,8 @@ fn ordinary_page(
     let mut envelope = timed_envelope(entry, next, state, None, update, Instant::now());
     envelope.stats.apply_execution(&snapshot);
     envelope.update_count = count;
-    let replay = window
-        .as_ref()
-        .map(|(window, headroom, published)| (window.replay_budget(), *headroom, published));
-    let tree = root_stage(
-        entry,
-        &snapshot,
-        replay
-            .as_ref()
-            .map(|(budget, headroom, published)| (budget, *headroom, Some(*published))),
-    );
+    let replay = window.as_ref().map(ResultWindowAlias::replay_usage);
+    let tree = root_stage(entry, &snapshot, replay.as_ref());
     // Status-only frames have no live result row or envelope backing in
     // the original window. Their optional stage tree owns its replay bytes.
     let window = window.filter(|_| data.is_some());
@@ -973,18 +1029,20 @@ fn ordinary_page(
         Some(data) => (Some(data.rows), PageEnvelopeStorage::Data(data.envelope)),
         None => (None, PageEnvelopeStorage::Control),
     };
+    let chunks = page_chunks(envelope, columns, rows, tree, storage);
     Arc::new(Page {
-        chunks: page_chunks(envelope, columns, rows, tree, storage),
+        wire: replay.map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
+        chunks,
         headers: HeaderMap::new(),
         status: StatusCode::OK,
-        _window: window.map(|(window, _, _)| window),
+        _window: window,
     })
 }
 
 fn terminal_error_page(
     entry: &QueryEntry,
     error: TrinoQueryError,
-    replay_budget: Option<ResultReplayBudget>,
+    replay_usage: Option<ResultReplayUsage>,
 ) -> Arc<Page> {
     TerminalPage {
         columns: None,
@@ -992,7 +1050,7 @@ fn terminal_error_page(
         headers: HeaderMap::new(),
         update: None,
         count: None,
-        replay_budget,
+        replay_usage,
         minimum: entry
             .registration
             .as_ref()
@@ -1008,7 +1066,7 @@ struct TerminalPage {
     headers: HeaderMap,
     update: Option<&'static str>,
     count: Option<u64>,
-    replay_budget: Option<ResultReplayBudget>,
+    replay_usage: Option<ResultReplayUsage>,
     minimum: Option<BoundedJsonBytes>,
     settled_at: Instant,
 }
@@ -1030,24 +1088,16 @@ impl TerminalPage {
         );
         envelope.update_count = self.count;
         envelope.stats.apply_execution(snapshot);
-        // A preceding response may still be in flight. The terminal page
-        // itself carries only infoUri, even when reporting a failure.
-        let headroom = entry
-            .uris
-            .continuing_bytes
-            .saturating_add(entry.uris.terminal_bytes());
-        let tree = root_stage(
-            entry,
-            snapshot,
-            self.replay_budget
-                .as_ref()
-                .map(|budget| (budget, headroom, None)),
-        );
+        let tree = root_stage(entry, snapshot, self.replay_usage.as_ref());
         let storage = self
             .minimum
             .map_or(PageEnvelopeStorage::Control, PageEnvelopeStorage::Terminal);
+        let chunks = page_chunks(envelope, self.columns.as_ref(), None, tree, storage);
         Arc::new(Page {
-            chunks: page_chunks(envelope, self.columns.as_ref(), None, tree, storage),
+            wire: self
+                .replay_usage
+                .map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
+            chunks,
             headers: self.headers,
             status: StatusCode::OK,
             _window: None,

@@ -17,50 +17,25 @@
 
 //! Shared real workload and progress substrate for metadata source tests.
 use novarocks_workload_control::{
-    ControlStorageConfig, ResponsibilityConfig, ResultCapacityConfig, RootWork, WorkClass,
-    WorkRequest, WorkloadConfig, WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver},
+    RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
-use std::num::NonZeroUsize;
 
 // This creates the real original substrate and actual result configuration;
 // neither the dependency count nor profile geometry is a quota.
-pub(crate) fn original_governor() -> (WorkloadControl, JointProgressDriver, RootWork) {
+pub(crate) fn original_governor() -> (WorkloadControl, RootWork) {
     let count = 8;
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: count,
-        business_limit: count,
         query_concurrency_limit: count,
-        scope_records_limit: count,
         ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
-    let (_, driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(count, &[]))
-        .unwrap();
+
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    (control, driver, root)
-}
-
-pub(crate) fn drive_original(driver: &mut JointProgressDriver) {
-    for _ in 0..100000 {
-        if matches!(driver.step(), JointProgress::Idle(_)) {
-            return;
-        }
-    }
-    panic!("same finite metadata component driver failed to become idle");
+    (control, root)
 }
 
 /// Quote the real production source body through its owning module.

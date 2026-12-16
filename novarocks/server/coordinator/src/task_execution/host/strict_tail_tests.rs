@@ -589,15 +589,6 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
                 )
             })
             .collect();
-        start.plan.preparation_positions = participations
-            .iter()
-            .map(|participation| {
-                (
-                    participation.worker_process_id(),
-                    start.plan.deployment_window,
-                )
-            })
-            .collect();
 
         let now = start.initial_now;
         assert_eq!(now, MonotonicInstant::ORIGIN);

@@ -884,7 +884,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
                     ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_stats", "cli_ddl",
                      "jdbc_prepared", "order_items", "orderXitems", *JAVA_VARIANT_TABLES.values())) +
                     f"\nDROP NAMESPACE IF EXISTS ice_rest.{self.namespace};\n", "cleanup-independent-catalog", cleanup=True)
-                trino_view_roundtrip.cleanup_storage(self, self.scope, "cleanup-owned-prefix")
+                self.cleanup_owned_prefix()
             except BaseException as error:
                 errors.append(str(error))
         for record in reversed(self.containers):
@@ -926,6 +926,22 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
                     raise ProbeFailure("cleanup CID file does not contain an exact full ID")
                 record["id"] = identity
         return identity
+
+    def cleanup_owned_prefix(self):
+        if self.purpose != "jdbc" or runtime.required(self.values, "NOVA_ENV_OBJECT_STORE_KIND") != "aliyun-oss":
+            trino_view_roundtrip.cleanup_storage(self, self.scope, "cleanup-owned-prefix")
+            return
+        # Spark's S3 bulk delete can fail on OSS after the catalog drop.
+        # The fixture SDK checks the original directory and verifies removal.
+        if self.scope != scope_for(self.values, namespace_for("jdbc", self.token)):
+            raise ProbeFailure("JDBC cleanup scope differs from the original namespace")
+        warehouse = self.scope.rsplit("/", 1)[0]
+        self.command([
+            runtime.required(self.values, "NOVA_OSS_OPS_PYTHON"),
+            self.repository / "docker/iceberg-rest/oss_ops.py",
+            "--config", runtime.required(self.values, "NOVA_ENV_OBJECT_STORE_CONFIG"),
+            "cleanup-directories", "--uri", warehouse, "--directories", json.dumps([self.scope]),
+        ], "cleanup-owned-prefix", cleanup=True)
 
     def cleanup_jdbc_view(self):
         intent = self.root / "jdbc-view-intent.json"
@@ -1084,12 +1100,12 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
             schema_version = state.get("schema_version")
-            if schema_version != 6:
+            if schema_version != 7:
                 raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],
-                        governance["waiting_records"])
+                        governance["queued_queries"])
             if observed == expected and (stop is None or not stop.is_set()):
                 return state
             if stop is None:
@@ -1150,12 +1166,14 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 write_json(root / f"after-{mode}.json", self.wait_jdbc_workload((1, 1, 0)))
                 receipts.append({"explicit_prepare": mode == "true", "query_id": ids[0],
                                  "error_name": "EXCEEDED_TIME_LIMIT", "error_code": 131075})
-            return {"holder_query_id": holder_id, "terminals": receipts}
         finally:
             status, _, _ = self.request("nova", "DELETE", live, headers, limit=5, cleanup=True)
             write_json(root / "holder-delete.json", {"query_id": holder_id, "http_status": status})
             if status != 204:
                 raise ProbeFailure(f"JDBC admission holder cancellation returned HTTP {status}")
+
+        write_json(root / "released.json", self.wait_jdbc_workload((0, 0, 0)))
+        return {"holder_query_id": holder_id, "terminals": receipts}
 
     def jdbc(self):
         if not self.args.trino_jdbc_jar:

@@ -17,6 +17,8 @@
 
 use super::*;
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
+use novarocks_workload_control::WorkloadControl;
+use std::{num::NonZeroUsize, time::Duration};
 
 #[tokio::test]
 async fn one_worker_installs_original_cpu_factory_without_a_topology_formula() {
@@ -26,14 +28,9 @@ async fn one_worker_installs_original_cpu_factory_without_a_topology_formula() {
     );
     let workload = original_owner_test_workload();
     let profile = original_owner_test_profile(blocking_config);
-    let result = CoordinatorResultCapacityProfile::for_test();
     let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
     let mut cpu = InternalResultCpuOwner::try_new(blocking_config, &mut control.owner).unwrap();
-    let installed = profile
-        .capture_sources(&workload, result, &cpu.runtime())
-        .and_then(|sources| profile.install(&mut control.owner, &sources));
-    let installation_ok = installed.is_ok();
-    drop(installed);
+    let installation_ok = profile.capture_sources(&workload, &cpu.runtime()).is_ok();
     control.owner.close_admission();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let cpu_exit = cpu.shutdown_until(deadline).await;
@@ -41,36 +38,6 @@ async fn one_worker_installs_original_cpu_factory_without_a_topology_formula() {
     assert!(installation_ok);
     assert!(cpu_exit.is_ok());
     assert!(control_exit.is_ok());
-}
-
-#[tokio::test]
-async fn foreign_original_cpu_factory_is_refused_without_a_layout_quote() {
-    let config = CoordinatorCpuExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    );
-    let workload = original_owner_test_workload();
-    let profile = original_owner_test_profile(config);
-    let result = CoordinatorResultCapacityProfile::for_test();
-    let mut original = WorkloadControl::try_new_counted(workload.clone()).unwrap();
-    let mut foreign = WorkloadControl::try_new_counted(workload.clone()).unwrap();
-    let mut cpu = InternalResultCpuOwner::try_new(config, &mut original.owner).unwrap();
-    let sources = profile
-        .capture_sources(&workload, result, &cpu.runtime())
-        .unwrap();
-    let refused = profile.install(&mut foreign.owner, &sources);
-    let refusal = matches!(refused, Err(WorkError::ForeignAuthority));
-    drop(sources);
-    original.owner.close_admission();
-    foreign.owner.close_admission();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let cpu_exit = cpu.shutdown_until(deadline).await;
-    let original_exit = original.owner.shutdown();
-    let foreign_exit = foreign.owner.shutdown();
-    assert!(refusal);
-    assert!(cpu_exit.is_ok());
-    assert!(original_exit.is_ok());
-    assert!(foreign_exit.is_ok());
 }
 
 #[test]
@@ -81,7 +48,7 @@ fn changed_actual_workload_or_pool_configuration_is_refused() {
     );
     let profile = original_owner_test_profile(config);
     let mut changed = original_owner_test_workload();
-    changed.scope_records_limit += 1;
+    changed.query_concurrency_limit += 1;
     assert!(matches!(
         profile.validate_pool_declarations(&changed, config),
         Err(WorkError::Conflict)

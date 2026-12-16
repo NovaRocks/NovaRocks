@@ -30,8 +30,6 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-#[cfg(test)]
-use std::task::Poll;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -82,8 +80,6 @@ use crate::task_execution::intent::{
 use crate::wake::StatusIntakeWake;
 
 #[cfg(test)]
-use super::apply_send_owner::{ApplyReservations, OriginalDisposition};
-#[cfg(test)]
 use super::data_runtime::CoordinatorDataRuntime;
 #[cfg(test)]
 use super::transport::ChannelAcquisitionError;
@@ -94,15 +90,10 @@ use super::transport_supervisor::{
     RpcTransportBackpressure, RpcTransportLane, RpcTransportReadyWake, RpcTransportWaiter,
 };
 
-mod joint_action;
-#[cfg(test)]
-pub(crate) use joint_action::RpcBatchAdmission;
-pub(crate) use joint_action::RpcCallSource;
-pub(crate) use joint_action::{RpcPhysicalOffer, clone_input_backing, original_run_encoding};
-#[cfg(test)]
-mod queue_input;
-#[cfg(test)]
-pub(crate) use queue_input::{queued_creation_quote, queued_intent_quote};
+pub(crate) struct RpcCallSource {
+    pub(crate) acquired: super::data_runtime::CachedRpcChannel,
+    pub(crate) call: novarocks_native_adapter::rpc_lane::ReservedRpcCall,
+}
 
 #[cfg(test)]
 mod metrics;
@@ -134,11 +125,3 @@ fn is_small_control(intent: &OperationIntent) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-#[cfg(test)]
-#[path = "task_transport/action_input.rs"]
-mod action_input;
-#[cfg(test)]
-pub(crate) use action_input::{RpcApplyKnownInputLayouts, known_input_layouts_for_composition};
-#[cfg(test)]
-mod proposal_wait;

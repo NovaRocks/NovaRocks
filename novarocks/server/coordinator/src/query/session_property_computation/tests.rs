@@ -29,8 +29,7 @@ use novarocks_query::sql::session::registry::{
     SessionPropertyValue,
 };
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
+    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
 use std::collections::BTreeMap;
 
@@ -63,9 +62,7 @@ impl Fixture {
             },
         )
         .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         control.mark_ready().unwrap();
         let (root, grant) = control
             .root_admission()
@@ -148,9 +145,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
         },
     )
     .unwrap();
-    workload
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     workload.mark_ready().unwrap();
     let root = workload
         .root_admission()
@@ -170,13 +165,15 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
         ),
     );
-    let prepared = QuerySessionPropertyCpuInput {
+    let run = |phase, original, statement| {
+        QuerySessionPropertyCpuInput {
+        phase,
         source: Arc::from(source),
         parameters: None,
-        statement: super::super::query_session_action::QueryFamily::Read(Box::new(parsed.clone())),
-        original: live.clone(),
-        registry,
-        catalogs,
+        statement,
+        original,
+        registry: registry.clone(),
+        catalogs: catalogs.clone(),
         context: PropertyCpuContext {
             current_database: live.current_database().to_owned(),
             sql_semantics: live.sql_semantics().clone(),
@@ -195,7 +192,26 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
         },
     }
     .run()
-    .unwrap();
+    .unwrap()
+    };
+    let deadline = run(
+        super::PropertyPhase::Deadline,
+        live.clone(),
+        super::super::query_session_action::QueryFamily::Read(Box::new(parsed.clone())),
+    );
+    assert_eq!(
+        deadline.state.execution_settings().query_max_run_time(),
+        Some(std::time::Duration::from_secs(3))
+    );
+    assert_eq!(
+        deadline.state.execution_settings().explain_detail(),
+        live.execution_settings().explain_detail()
+    );
+    let prepared = run(
+        super::PropertyPhase::Admitted,
+        deadline.state,
+        deadline.statement,
+    );
     assert_eq!(prepared.statement.query(), &parsed);
     assert_eq!(
         prepared.state.execution_settings().query_max_run_time(),

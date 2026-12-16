@@ -246,7 +246,7 @@ impl Progress {
                 .err()
                 .context("the first Create must be refused")?;
             ensure!(
-                matches!(&failure,StatementFailure::Trino(error) if error.message.contains("RPC admission conflicts with a control binding adjustment")),
+                matches!(&failure,StatementFailure::Trino(error) if error.message.contains("Work admission is not ready")),
                 "expected original local RPC refusal, got {failure:?}"
             );
             let hits = read_fe(context, markers::CONTROL_RPC_CREATE_REFUSAL, &target)?;

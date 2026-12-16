@@ -63,11 +63,35 @@ impl<A: Actor> CausalInputObligation<A> {
         class: InputClass,
         author: &WorkObligation,
     ) -> Result<Self, ActorTurnError> {
+        Self::reserve_pair(class, |class| {
+            runtime.reserve_admitted_input_for(target, source, class, author)
+        })
+    }
+    /// A request and its feedback own each predecessor/event pair until the
+    /// original cut has been retired, even after a caller stops waiting.
+    pub fn reserve_owned(
+        runtime: &ActorRuntime<A>,
+        target: &ActorRegistration,
+        source: ActorId,
+        class: InputClass,
+        author: &WorkObligation,
+    ) -> Result<Self, ActorTurnError> {
+        Self::reserve_pair(class, |class| {
+            runtime.reserve_owned_input_for(target, source, class, author)
+        })
+    }
+
+    fn reserve_pair(
+        class: InputClass,
+        reserve: impl Fn(
+            InputClass,
+        )
+            -> Result<crate::actor_turn::ReservedInputObligation<A>, ActorTurnError>,
+    ) -> Result<Self, ActorTurnError> {
         assert!(
             class != InputClass::Timer,
             "causal roles cannot consume the actor timer"
         );
-        let reserve = |class| runtime.reserve_admitted_input_for(target, source, class, author);
         let predecessor = reserve(InputClass::Lifecycle)?;
         let event = match reserve(class) {
             Ok(event) => event,

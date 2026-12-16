@@ -76,10 +76,8 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         data_runtime: None,
         control: None,
         root: None,
-        driver: None,
         capacity: None,
         window: None,
-        cohort: None,
         source: None,
         jobs: [None, None],
     })));
@@ -115,9 +113,8 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         None,
     )]);
     peer.expect_covered_frames_then_hold(Vec::new());
-    let (control, driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     c.control = Some(control);
-    c.driver = Some(driver);
     c.capacity = Some(capacity);
     c.root = Some(
         c.control
@@ -127,7 +124,6 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
             .unwrap(),
     );
     let scope = c.root.as_ref().unwrap().owner.scope();
-    wc::bind(&scope, c.driver.as_mut().unwrap());
     c.window = Some(
         c.capacity
             .as_ref()
@@ -135,12 +131,10 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap(),
     );
-    c.cohort = Some(wc::cohort(&scope, 1, c.driver.as_mut().unwrap()));
     c.source = Some(
-        SubscriptionSource::from_cohort(
+        SubscriptionSource::from_parent(
             rig.participation,
             &scope,
-            c.cohort.as_ref().unwrap(),
             rig.ingress.as_ref().unwrap().clone(),
         )
         .unwrap(),
@@ -289,17 +283,11 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     );
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
-    wc::drive(c.driver.as_mut().unwrap());
     tokio::time::timeout(Duration::from_secs(2), source_scope.wait_released())
         .await
         .unwrap();
     drop((first_slot.take(), second_slot.take(), source_scope, scope));
-    drop((
-        c.source.take(),
-        c.cohort.take(),
-        c.window.take(),
-        c.capacity.take(),
-    ));
+    drop((c.source.take(), c.window.take(), c.capacity.take()));
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     c.data_runtime
         .as_mut()
@@ -319,16 +307,12 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     root.owner.complete_after_terminal_cancel_settled();
     root.business.release();
     c.control.as_ref().unwrap().close_admission();
-    while let Some(original) = c.control.as_ref().unwrap().next_control() {
-        original.acknowledge();
-    }
-    wc::drive(c.driver.as_mut().unwrap());
+
     if let Err(refused) = c.control.take().unwrap().shutdown() {
         let (error, original) = refused.into_parts();
         c.control = Some(original);
         panic!("same original terminal Source WC remains unproven: {error:?}");
     }
-    drop(c.driver.take());
     rig.finish();
     drop(retained.0.take());
 }

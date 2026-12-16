@@ -32,7 +32,7 @@ use crate::query_execution::{
     schedule::{SchedulingPlan, TaskPlacement},
 };
 use crate::query_execution::{
-    backend_execution_adapter::{AttemptSourceInputs, source_cohort::BackendSourceCohort},
+    backend_execution_adapter::AttemptSourceInputs,
     internal_consumer::attempt_handoff::{AttemptHandoffProducer, AttemptHandoffResources},
     logical_binding::LogicalAttemptBindingCell,
 };
@@ -73,7 +73,6 @@ use novarocks_query::{
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
 use novarocks_workload_control::{CancellationView, ResultWindowAlias, WorkScope};
 use std::sync::{
     Mutex,
@@ -82,9 +81,8 @@ use std::sync::{
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -802,8 +800,6 @@ pub(crate) struct RecipeDormant {
     pub(crate) descriptor: WorkerProcessDescriptor,
     pub(crate) eligible: [WorkerProcessId; 1],
     pub(crate) scope: WorkScope,
-    pub(crate) cohort: BackendSourceCohort,
-    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) window: ResultWindowAlias,
     pub(crate) logical: Arc<LogicalAttemptBindingCell>,
     pub(crate) handoff: Option<AttemptHandoffProducer>,
@@ -1089,7 +1085,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     backends: &backends,
                     data: &self.data,
                     scope: &self.scope,
-                    cohort: &self.cohort,
                     execution: actual.execution(),
                 },
             )
@@ -1206,7 +1201,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     prepared,
                     establish: &mut establish_preparation,
                     subscriptions: staged,
-                    authority: self.authority.clone(),
                     results: diagnostic_results,
                     profile,
                     dynamic: None,
@@ -1451,7 +1445,6 @@ pub(crate) struct PreparedOriginalRecipeProcess {
     pub(crate) fixture: CoordinatorFixture,
     pub(crate) process: Arc<CoordinatorAttemptRuntime>,
     pub(crate) clock: Arc<ManualClock>,
-    pub(crate) joint: novarocks_workload_control::joint_admission::JointProgressDriver,
     pub(crate) workload: novarocks_workload_control::WorkloadControl,
     pub(crate) supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     pub(crate) client: novarocks_query::api::QueryExecutionClient,
@@ -1463,14 +1456,12 @@ pub(crate) fn prepare_original_recipe_process(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
 ) -> PreparedOriginalRecipeProcess {
     prepare_original_recipe_process_inner(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(None),
@@ -1484,7 +1475,6 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     diagnostics: Duration,
     remote: Duration,
@@ -1493,7 +1483,6 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(Some((diagnostics, remote))),
@@ -1509,7 +1498,6 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     namespace: novarocks_execution_types::QueryProcessNamespace,
     observation: (Duration, Duration),
@@ -1518,7 +1506,6 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
         data,
         descriptor.clone(),
         history,
-        result,
         cpu,
         OriginalRecipeProcessPolicy {
             supervisor: original_recipe_supervisor_config(Some(observation)),
@@ -1561,29 +1548,22 @@ pub(crate) fn prepare_original_recipe_process_with_policy(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     policy: OriginalRecipeProcessPolicy,
 ) -> PreparedOriginalRecipeProcess {
-    prepare_original_recipe_process_inner(data, descriptor, history, result, cpu, policy)
+    prepare_original_recipe_process_inner(data, descriptor, history, cpu, policy)
 }
 
 fn prepare_original_recipe_process_inner(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     history: novarocks_control_runtime::history::HistoryCapture,
-    result: novarocks_workload_control::ResultCapacityConfig,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     policy: OriginalRecipeProcessPolicy,
 ) -> PreparedOriginalRecipeProcess {
     use crate::query_execution::backend_execution_adapter::CoordinatorLogicalExecutionBackendPort;
-    use crate::rpc::task_transport::RpcTaskOperationSink;
     use novarocks_query::coordination::LogicalExecutionSupervisor;
-    use novarocks_workload_control::{
-        ControlStorageConfig, PollRoleSourceBacking, WorkloadConfig, WorkloadControl,
-        joint_admission::ResponsibilityConfig,
-    };
-    use std::alloc::Layout;
+    use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
     let OriginalRecipeProcessPolicy {
         supervisor: config,
         namespace,
@@ -1604,30 +1584,13 @@ fn prepare_original_recipe_process_inner(
     ));
     let fixture =
         CoordinatorFixture::from_original_process(process.clone(), clock.clone(), history);
-    let roles = [LogicalExecutionSupervisor::logical_role_poll_geometry().unwrap()];
-    let send_geometry =
-        RpcTaskOperationSink::proposal_wait_source_geometry(TransportBudget::DEFAULT).unwrap();
-    let send_backing = Layout::array::<u8>(send_geometry.resident_bytes().unwrap()).unwrap();
-    let cohort_backing = crate::query_execution::backend_execution_adapter::source_cohort::process_source_backing_layouts().unwrap();
-    let storage = ControlStorageConfig::new(count, &roles).with_process_source_backing(
-        PollRoleSourceBacking::from_layouts(&cohort_backing, &[send_backing]).unwrap(),
-    );
     let mut workload = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: count,
-        business_limit: count,
         query_concurrency_limit: count,
-        scope_records_limit: count,
         ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
-    let (_, joint) = workload
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    workload.configure_control_storage(storage).unwrap();
-    let capacity = workload.configure_result_capacity(result).unwrap();
+    let capacity = workload.result_handles();
     let (supervisor, client) = LogicalExecutionSupervisor::try_with_clock(
         &mut workload,
         0,
@@ -1648,7 +1611,6 @@ fn prepare_original_recipe_process_inner(
         fixture,
         process,
         clock,
-        joint,
         workload,
         supervisor,
         client,
@@ -1661,15 +1623,14 @@ fn prepare_original_recipe_process_inner(
 // Statistics keeps its original SQL/compiler development-test eligibility.
 #[cfg(all(test, novarocks_dev_controls))]
 pub(crate) use crate::control_runtime::installed_subscription_tests::statistics_recipe::{
-    StatisticsRecipeCase, TypedStatisticsCustody, admit_statistics_originals, drive_typed,
-    original_program, original_statistics_body, run_actual_statistics_case,
+    StatisticsRecipeCase, TypedStatisticsCustody, admit_statistics_originals, original_program,
+    original_statistics_body, run_actual_statistics_case,
 };
 
-/// The caller supplies the SAME configured process/driver/client. No Root,
+/// The caller supplies the SAME configured process/client. No Root,
 /// CPU, P1 or result position is created; the SAME client issues the query identity.
 pub(crate) struct OriginalRecipeContext<'a> {
     pub(crate) fixture: &'a mut CoordinatorFixture,
-    pub(crate) joint: &'a mut novarocks_workload_control::joint_admission::JointProgressDriver,
     pub(crate) process: &'a Arc<CoordinatorAttemptRuntime>,
     pub(crate) data: &'a CoordinatorDataRuntime,
     pub(crate) clock: &'a Arc<ManualClock>,
@@ -1695,7 +1656,7 @@ pub(crate) struct OriginalRecipeOperands<O> {
 pub(crate) fn install_original_recipe<O>(
     context: OriginalRecipeContext<'_>,
     originals: OriginalRecipeOperands<O>,
-) -> (ActualLogicalCase, BackendSourceCohort, O) {
+) -> (ActualLogicalCase, O) {
     install_original_recipe_with_diagnostics(context, originals, None)
 }
 
@@ -1703,7 +1664,7 @@ pub(crate) fn install_original_recipe_with_diagnostics<O>(
     context: OriginalRecipeContext<'_>,
     originals: OriginalRecipeOperands<O>,
     diagnostics: Option<OriginalRecipeDiagnostics>,
-) -> (ActualLogicalCase, BackendSourceCohort, O) {
+) -> (ActualLogicalCase, O) {
     install_original_recipe_parts(context, originals, diagnostics, None, None, None)
 }
 
@@ -1715,7 +1676,7 @@ pub(crate) fn install_original_recipe_with_initial<O>(
     originals: OriginalRecipeOperands<O>,
     initial: crate::query_execution::logical_execution::InitialComputationReservation,
     storage: Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
-) -> (ActualLogicalCase, BackendSourceCohort, O) {
+) -> (ActualLogicalCase, O) {
     let original_credentials = initial.credentials();
     original_credentials.verify_storage(&storage).unwrap();
     let execution = original_credentials.execution();
@@ -1746,12 +1707,11 @@ fn install_original_recipe_parts<O>(
     fixture_observation_budget: Option<
         crate::task_execution::host::observations::ObservationBudget,
     >,
-) -> (ActualLogicalCase, BackendSourceCohort, O) {
+) -> (ActualLogicalCase, O) {
     assert_eq!(reserved.is_some(), original_credentials.is_some());
     let retain_diagnostics = diagnostics.is_some();
     let OriginalRecipeContext {
         fixture,
-        joint,
         process,
         data,
         clock,
@@ -1771,39 +1731,7 @@ fn install_original_recipe_parts<O>(
     } = originals;
     assert!(description.matches_plan_seal(plan));
     let scope = owner.scope();
-    let transport = novarocks_native_adapter::CoordinatorRpcTransport::plaintext();
-    let mut binding = scope.begin_control_binding().unwrap();
-    for endpoint in [descriptor.endpoint(), descriptor.control_endpoint()] {
-        binding
-            .push_selected_network(
-                transport
-                    .selected_network_origin(endpoint.rpc_endpoint())
-                    .unwrap(),
-            )
-            .unwrap();
-    }
-    binding.end_change().unwrap();
-    let mut admission = binding.submit().unwrap();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
-    let Poll::Ready(Ok(mut granted)) =
-        Pin::new(&mut admission).poll(&mut Context::from_waker(Waker::noop()))
-    else {
-        panic!("original control binding must grant");
-    };
-    granted
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_control_scope_in(&scope)
-        .unwrap()
-        .notify();
-    drop((granted, admission));
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
     let window = result_binding.window_alias();
-    let authority = result_binding.backend_action_authority().unwrap();
-    let cohort = crate::query_execution::backend_execution_adapter::source_cohort::tests::cohort(
-        &scope, 1, joint,
-    );
     let reserved = reserved.unwrap_or_else(|| client.reserve_identity().unwrap());
     let execution = reserved.execution();
     let mut handoff = None;
@@ -1826,8 +1754,6 @@ fn install_original_recipe_parts<O>(
         eligible: [descriptor.process_id()],
         descriptor,
         scope,
-        cohort: cohort.clone(),
-        authority,
         window,
         logical: cell.clone(),
         handoff,
@@ -1867,7 +1793,7 @@ fn install_original_recipe_parts<O>(
         },
         (),
     );
-    (logical, cohort, output)
+    (logical, output)
 }
 
 /// Stable request/receiving slots of the same common four-operation facade.
@@ -1922,23 +1848,17 @@ impl super::ObserveFixture for ActualLogicalCase {
         self.probe.installed.lock().unwrap().clone()
     }
 }
-impl
-    super::ActivateFixture<
-        &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-        bool,
-    > for ActualLogicalCase
-{
+impl super::ActivateFixture<(), bool> for ActualLogicalCase {
     type Attempt = Arc<InstalledAttemptHost>;
     async fn activate(
         &self,
         fixture: &mut CoordinatorFixture,
-        joint: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
+        _: (),
         unstarted: bool,
     ) -> Self::Attempt {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut held = None;
         loop {
-            crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
             if unstarted {
                 let original = &fixture.state().process.original;
                 original
@@ -2009,15 +1929,12 @@ pub(crate) struct OriginalFixture {
     pub(crate) logical: ActualLogicalCase,
     pub(crate) process: Arc<CoordinatorAttemptRuntime>,
     pub(crate) clock: Arc<ManualClock>,
-    pub(crate) joint: novarocks_workload_control::joint_admission::JointProgressDriver,
     pub(crate) workload: novarocks_workload_control::WorkloadControl,
     pub(crate) supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     pub(crate) scope: novarocks_workload_control::WorkScope,
     pub(crate) business: novarocks_workload_control::BusinessPermit,
     pub(crate) capacity: novarocks_workload_control::ResultCapacityHandle,
     pub(crate) window: novarocks_workload_control::ResultWindowGrant,
-    pub(crate) cohort:
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     pub(crate) requester: novarocks_workload_control::WorkCancellationRequester,
     pub(crate) output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
 }
@@ -2038,20 +1955,13 @@ pub(crate) fn install_original_fixture_shape(
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         supervisor,
         client,
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(
-        data,
-        descriptor,
-        history,
-        novarocks_workload_control::ResultCapacityConfig::V1,
-        None,
-    );
+    } = prepare_original_recipe_process(data, descriptor, history, None);
     let original = workload
         .try_begin_root(novarocks_workload_control::WorkRequest::new(
             novarocks_workload_control::WorkClass::Query,
@@ -2072,10 +1982,9 @@ pub(crate) fn install_original_fixture_shape(
             plan,
         )
         .unwrap();
-    let (logical, cohort, output) = install_original_recipe(
+    let (logical, output) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut joint,
             process: &process,
             data,
             clock: &clock,
@@ -2107,14 +2016,12 @@ pub(crate) fn install_original_fixture_shape(
         logical,
         process,
         clock,
-        joint,
         workload,
         supervisor,
         scope,
         business: original.business,
         capacity,
         window,
-        cohort,
         requester,
         output,
     }

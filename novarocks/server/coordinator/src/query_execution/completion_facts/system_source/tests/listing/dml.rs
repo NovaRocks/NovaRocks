@@ -117,7 +117,7 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
 async fn original_insert_and_ctas_completion_install_system_snapshots_before_writer_lowering() {
     for ctas in [false, true] {
         let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-        let mut fixture = Fixture::new(&provider, ResultWindowClass::Internal).await;
+        let fixture = Fixture::new(&provider, ResultWindowClass::Internal).await;
         let source = fixture.source();
         let catalog = CoordinatorCatalogFacts::new(source.owners.clone(), source.scope.clone());
         let control = source.scope.planning.as_ref().unwrap().control.clone();
@@ -189,11 +189,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         assert_eq!(completion.system_table_needs().len(), 1);
         let facts = tokio::time::timeout(
             Duration::from_secs(5),
-            driven(
-                &fixture.control,
-                &mut fixture.driver,
-                source.resolve_system_tables(completion.system_table_needs()),
-            ),
+            source.resolve_system_tables(completion.system_table_needs()),
         )
         .await
         .unwrap()

@@ -377,7 +377,16 @@ impl ExecutionExchangeRegistry {
         key: ExchangeKey,
         entry: ExchangeDemandEntry,
     ) -> Result<ExchangeStreamObservation, ExchangeFailure> {
-        let (_, owner) = self.receiver_for_unit(key)?;
+        let (_receiver, owner) = self.receiver_for_unit(key)?;
+        #[cfg(novarocks_dev_controls)]
+        let head = match &entry.operation {
+            ExchangeDemandOperation::Register(backlog) => Some((
+                backlog.next_sequence,
+                backlog.start_offset,
+                backlog.head_wire_bytes,
+            )),
+            _ => None,
+        };
         if !matches!(entry.operation, ExchangeDemandOperation::StopSender) {
             owner.check_ingress()?;
         }
@@ -395,6 +404,28 @@ impl ExecutionExchangeRegistry {
             }
             result => result?,
         };
+        #[cfg(novarocks_dev_controls)]
+        if let Some((sequence, start, bytes)) = head
+            && bytes > 0
+            && facts
+                .credit_end_offset
+                .checked_sub(start)
+                .is_some_and(|credit| credit >= bytes)
+            && !facts.sender_stopped
+            && facts.receiver_closed.is_none()
+        {
+            _receiver.observe_unit(
+                novarocks_observation_markers::EXCHANGE_DEMAND_GRANTED,
+                entry.stream,
+                sequence,
+                || {
+                    format!(
+                        " credit_end_offset={} wire_bytes={bytes}",
+                        facts.credit_end_offset
+                    )
+                },
+            );
+        }
         Ok(ExchangeStreamObservation {
             stream: entry.stream,
             facts,

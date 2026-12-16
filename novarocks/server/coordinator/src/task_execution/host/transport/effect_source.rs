@@ -1175,12 +1175,7 @@ impl EffectSource for AttemptTransportSource {
                                 super::PreparationFailure::WorkloadAdmission(_) => {
                                     "WorkloadAdmission"
                                 }
-                                super::PreparationFailure::Governance(_) => "Governance",
-                                super::PreparationFailure::Runtime(_) => "Runtime",
-                                super::PreparationFailure::Role(_) => "Role",
                                 super::PreparationFailure::Channel(_) => "Channel",
-                                super::PreparationFailure::LocalCall(_) => "LocalCall",
-                                super::PreparationFailure::Layout(_) => "Layout",
                             });
                             eprintln!(
                                 "original AP unresolved send result: actor={:?}, event_effect={effect:?}, original_effect={:?}, body={body_kind}, outcome={outcome}, withdrawal={:?}, predecessor_input={:?}, raw_type={:?}, preparation={preparation_kind:?}",
@@ -1209,17 +1204,10 @@ impl EffectSource for AttemptTransportSource {
                                 }
                                 _ => {}
                             }
-                            match preparation {
-                                Some(
-                                    super::PreparationFailure::WorkloadAdmission(original)
-                                    | super::PreparationFailure::Governance(original),
-                                ) => {
-                                    eprintln!("original AP send governance refusal: {original:?}")
-                                }
-                                Some(super::PreparationFailure::Runtime(original)) => {
-                                    eprintln!("original AP send runtime refusal: {original:?}")
-                                }
-                                _ => {}
+                            if let Some(super::PreparationFailure::WorkloadAdmission(original)) =
+                                preparation
+                            {
+                                eprintln!("original AP send governance refusal: {original:?}")
                             }
                         }
                         let row = self.send_live.remove(&effect).unwrap();

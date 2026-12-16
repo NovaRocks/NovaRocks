@@ -113,105 +113,14 @@ enum WorkerReportedState {
   WORKER_REPORTED_STATE_DRAINING = 2;
 }
 
-message ResultSupportGeometry {
-  reserved 4, 5, 6, 71;
-  reserved "frontend_closing_positions", "frontend_ordinary_connections",
-      "frontend_control_connections", "frontend_closing_all_objects_bytes";
-  uint64 coordinator_client_compute_positions = 1;
-  uint64 coordinator_short_tail_positions = 2;
-  uint64 coordinator_client_window_positions = 3;
-  uint64 coordinator_local_positions = 7;
-  uint64 coordinator_internal_positions = 8;
-  uint64 coordinator_supported_cancel_burst = 9;
-  uint64 coordinator_sustained_cancels_per_second = 10;
-  uint64 transport_authenticated_live_coordinators_per_worker = 11;
-  uint64 transport_worst_case_roots_per_coordinator_per_worker = 12;
-  uint64 transport_connections_per_coordinator_worker_result = 13;
-  uint64 transport_connections_per_coordinator_worker_observation = 14;
-  uint64 transport_connections_per_coordinator_worker_submission = 15;
-  uint64 transport_connections_per_coordinator_worker_lifecycle_control = 16;
-  uint64 transport_streams_per_connection = 17;
-  uint64 transport_tonic_pending_per_connection = 18;
-  uint64 transport_h2_frame_bytes = 19;
-  uint64 transport_h2_header_bytes = 20;
-  uint64 transport_h2_send_buffer_bytes = 21;
-  bool transport_h2_adaptive_window = 22;
-  uint64 transport_connect_deadline_ms = 23;
-  uint64 transport_fetch_deadline_ms = 24;
-  uint64 transport_short_tail_exit_deadline_ms = 25;
-  uint64 transport_handshake_deadline_ms = 26;
-  uint64 transport_maximum_live_workers = 27;
-  uint64 transport_h2_connection_receive_window_bytes = 28;
-  uint64 transport_h2_stream_receive_window_bytes = 29;
-  uint64 transport_h2_pending_resets = 30;
-  uint64 transport_connection_all_independent_backings_bytes = 31;
-  uint64 transport_stream_bookkeeping_bytes = 32;
-  uint64 transport_idle_decoder_bytes = 33;
-  uint64 transport_header_raw_and_expanded_bytes = 34;
-  uint64 transport_nonroot_producer_positions = 35;
-  uint64 transport_nonroot_encode_positions = 36;
-  uint64 transport_nonroot_decode_positions = 37;
-  uint64 transport_nonroot_producer_expanded_bytes = 38;
-  uint64 transport_nonroot_wire_actual_backing_bytes = 39;
-  uint64 transport_nonroot_decoded_expanded_bytes = 40;
-  uint64 transport_nonroot_wire_logical_bytes = 41;
-  bool transport_nonroot_compression = 42;
-  uint64 transport_coordinator_rpc_additional_bytes = 43;
-  uint64 transport_data_handshake_positions = 44;
-  uint64 transport_control_handshake_positions = 45;
-  uint64 transport_exchange_connections_per_peer = 46;
-  uint64 transport_runtime_filter_connections_per_peer = 47;
-  uint64 transport_exchange_inflight_per_peer = 48;
-  uint64 transport_exchange_short_tails_per_peer = 49;
-  uint64 transport_runtime_filter_inflight_per_peer = 50;
-  uint64 transport_runtime_filter_short_tails_per_peer = 51;
-  uint64 root_joint_retained_bytes_per_root = 52;
-  uint64 root_joint_retained_bytes_per_process = 53;
-  uint64 root_maximum_root_drivers = 54;
-  uint64 root_shared_input_positions = 55;
-  uint64 root_shared_encoding_cursors = 56;
-  uint64 root_original_input_backing_capacity_bytes = 57;
-  uint64 root_additional_hydrate_backing_capacity_bytes = 58;
-  uint64 root_scratch_capacity_bytes = 59;
-  uint64 root_small_row_staging_bytes = 60;
-  uint64 root_active_segment_positions = 61;
-  uint64 root_queued_segment_positions = 62;
-  uint64 root_terminal_positions = 63;
-  uint64 root_segment_backing_capacity_bytes = 64;
-  uint64 root_live_send_holders = 65;
-  reserved 66;
-  reserved "root_independent_payload_copies_per_send";
-  uint64 root_fixed_schema_cursor_driver_capacity_bytes = 67;
-  uint64 root_actual_exit_deadline_ms = 68;
-  uint64 root_retired_segment_tail_positions = 69;
-  uint64 coordinator_window_all_objects_bytes = 70;
-  uint64 coordinator_minimum_open_file_limit = 72;
-  uint64 worker_minimum_open_file_limit = 73;
-  uint64 transport_connecting_positions_per_lane = 74;
-  uint64 transport_closing_positions_per_lane = 75;
-  uint64 transport_exchange_connecting_positions_per_peer = 76;
-  uint64 transport_exchange_closing_positions_per_peer = 77;
-  uint64 transport_runtime_filter_connecting_positions_per_peer = 78;
-  uint64 transport_runtime_filter_closing_positions_per_peer = 79;
-}
-message BoundedRootSupport {
-  QueryControlEndpoint control_endpoint = 1;
-  uint32 profile_id = 2;
-  ResultSupportGeometry geometry = 3;
-}
 
 message WorkerProcessDescriptor {
   WorkerProcessId process_id = 1;
   QueryControlEndpoint endpoint = 2;
   string deployment_id = 3;
   string build_identity = 4;
-  reserved 5;
-  reserved "native_compatibility_id";
-  // Exact immutable per-Context preparation capacity; missing or zero is invalid.
-  uint64 preparing_positions = 6;
-  // Absence declares no bounded-root capability; it never implies a default.
-  BoundedRootSupport bounded_root_support = 7;
-  // Mandatory independent lifecycle/control endpoint, even without root support.
+  reserved 5, 6, 7;
+  reserved "native_compatibility_id", "preparing_positions", "bounded_root_support";
   QueryControlEndpoint control_endpoint = 8;
   // The coordinator requires and interprets this commitment for the same node version.
   novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
@@ -1297,7 +1206,8 @@ enum TaskOperationOutcome {
   // operation created no grant and may retry after bounded backoff.
   TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE = 18;
   TASK_OPERATION_OUTCOME_NOT_READY = 19;
-  TASK_OPERATION_OUTCOME_PREPARATION_BUSY = 20;
+  reserved 20;
+  reserved "TASK_OPERATION_OUTCOME_PREPARATION_BUSY";
   // The local protocol owner failed. This fails the attempt without proving
   // Task termination or physical resource convergence; prior receipts stand.
   TASK_OPERATION_OUTCOME_OWNER_FAILED = 21;

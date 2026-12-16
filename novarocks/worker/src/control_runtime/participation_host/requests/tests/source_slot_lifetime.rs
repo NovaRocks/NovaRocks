@@ -258,11 +258,10 @@ fn a_later_source_keeps_its_original_slot_fees_after_the_r_that_supplied_them_ha
         .unwrap()
         .advance_request(work)
         .unwrap()
-        && f.ledger.used(Dimension::Requests.id()) == 1;
+        && ready.registered() == 1;
     drop(delivered);
-    let original_r_retired = advance(&mut f, work)
-        && f.ledger.used(Dimension::Requests.id()) == 0
-        && ready.registered() == 0;
+    let original_r_retired =
+        advance(&mut f, work) && ready.registered() == 0 && ready.registered() == 0;
     let source_outlives_r = drops.load(Ordering::SeqCst) == 0
         && source_custody.phase() == ExitCustodyPhase::Started
         && !source_custody.actual_exit_ready().unwrap();
@@ -296,7 +295,7 @@ fn a_later_source_keeps_its_original_slot_fees_after_the_r_that_supplied_them_ha
         .unwrap();
     drop(second_handle);
     let r_reusable = advance(&mut f, second)
-        && f.ledger.used(Dimension::Requests.id()) == 0
+        && ready.registered() == 0
         && source_fees(&f) == fees_after_r
         && !source_custody.actual_exit_ready().unwrap();
 
@@ -541,7 +540,7 @@ fn an_original_prefix_source_blocks_its_own_r_until_real_alias_exit_and_source_r
         .unwrap()
         .advance_request(work)
         .unwrap()
-        && f.ledger.used(Dimension::Requests.id()) == 1
+        && ready.registered() == 1
         && drops.load(Ordering::SeqCst) == 0
         && !custody.actual_exit_ready().unwrap();
     drop(last_alias);
@@ -565,7 +564,7 @@ fn an_original_prefix_source_blocks_its_own_r_until_real_alias_exit_and_source_r
         .report()
         .consume(ConsumerId::new(2).unwrap())
         .unwrap();
-    let original_r_retired = advance(&mut f, work) && f.ledger.used(Dimension::Requests.id()) == 0;
+    let original_r_retired = advance(&mut f, work) && ready.registered() == 0;
     drop((custody, ingress));
     finish_accepted_task_fixture(f, task, preparation);
 

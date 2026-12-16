@@ -532,7 +532,7 @@ impl TrinoClient {
     }
     /// Exercise the trusted edge-to-FE hop. Validate the externally published
     /// URI before projecting its path onto the direct loopback connection.
-    pub(crate) fn with_trusted_edge(mut self) -> Result<Self> {
+    pub(crate) fn into_trusted_edge(mut self) -> Result<Self> {
         ensure!(self.base.starts_with("http://127.0.0.1:"));
         self.base = self.base.replacen("http://", "https://", 1);
         self.forwarded_tls = true;

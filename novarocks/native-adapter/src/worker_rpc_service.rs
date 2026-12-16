@@ -48,6 +48,7 @@ pub struct WorkerRpcService {
     heartbeat: WorkerHeartbeatResponder,
     catalog_manifest: Option<WorkerCatalogManifestAuthority>,
     exchange_data_plane: RpcExchangeDataPlane,
+    exchange_demand_runtime: Option<tokio::runtime::Handle>,
     observation: Option<novarocks_memory::LaneShards>,
     runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
     #[cfg(novarocks_dev_controls)]
@@ -89,6 +90,7 @@ impl WorkerRpcService {
             catalog_reachability,
             heartbeat,
             catalog_manifest: None,
+            exchange_demand_runtime: None,
             exchange_data_plane: RpcExchangeDataPlane::new_with_observation(
                 exchange_receiver_port,
                 task_inbound_capabilities,
@@ -101,6 +103,13 @@ impl WorkerRpcService {
             test_controls: None,
         }
     }
+    /// Data receives demand registrations over the same authenticated Exchange
+    /// connection as units. Only their blocking work runs on Control.
+    pub(crate) fn with_exchange_demand_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
+        self.exchange_demand_runtime = Some(runtime);
+        self
+    }
+
     /// Install the one manifest already bound to this process's descriptor,
     /// before cloning the service into its RPC listeners.
     pub fn with_catalog_manifest(
@@ -122,6 +131,7 @@ impl WorkerRpcService {
         mut self,
         controls: Arc<crate::test_controls::RpcTestControls>,
     ) -> Self {
+        self.exchange_data_plane.controls = Some(Arc::clone(&controls));
         self.test_controls = Some(controls);
         self
     }
@@ -171,11 +181,19 @@ impl<F> Drop for RpcBlockingDispatch<F> {
 // RPC blocking dispatch belongs to the listener service. Its captured ingress
 // ownership remains live until the handler actually returns; query operations
 // still enter their original Worker owner and its admission/exit gates.
+fn serve_blocking<T: Send + 'static>(
+    observation: Option<novarocks_memory::LaneShards>,
+    handler: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    serve_blocking_on(&tokio::runtime::Handle::current(), observation, handler)
+}
+
 #[expect(
     clippy::disallowed_methods,
-    reason = "Listener-owned blocking RPC service dispatch; see ADR-0218."
+    reason = "The owning RPC listener joins its blocking jobs during runtime shutdown; see ADR-0218."
 )]
-fn serve_blocking<T: Send + 'static>(
+fn serve_blocking_on<T: Send + 'static>(
+    runtime: &tokio::runtime::Handle,
     observation: Option<novarocks_memory::LaneShards>,
     handler: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
@@ -183,7 +201,7 @@ fn serve_blocking<T: Send + 'static>(
         observation,
         handler: Some(handler),
     };
-    tokio::task::spawn_blocking(move || dispatch.run())
+    runtime.spawn_blocking(move || dispatch.run())
 }
 
 #[tonic::async_trait]
@@ -257,7 +275,10 @@ impl NovaRocksGrpc for WorkerRpcService {
         let kernel = self.exchange_data_plane.clone();
         let raw = request.into_inner();
         let queued_at = Instant::now();
-        let response = serve_blocking(self.observation.clone(), move || {
+        let control = self.exchange_demand_runtime.as_ref().ok_or_else(|| {
+            tonic::Status::internal("Exchange demand dispatch has no control runtime")
+        })?;
+        let response = serve_blocking_on(control, self.observation.clone(), move || {
             crate::worker_metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
             let _ownership = ownership;
             kernel.register_unit_demands(raw, caller)
@@ -527,16 +548,4 @@ impl NovaRocksGrpc for WorkerRpcService {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::retired_fetch_result_status;
-
-    #[test]
-    fn legacy_fragment_result_fetch_is_rejected_before_buffer_lookup() {
-        let status = retired_fetch_result_status();
-        assert_eq!(status.code(), tonic::Code::Unimplemented);
-        assert_eq!(
-            status.message(),
-            "FetchResult is retired; use FetchRootResult"
-        );
-    }
-}
+mod tests;

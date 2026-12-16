@@ -55,7 +55,7 @@ use novarocks_control_runtime::{
     reported_work::ReportedWork,
 };
 use novarocks_control_runtime_core::identity::{ConsumerId, Generation};
-use std::{alloc::Layout, collections::VecDeque, future::Future, sync::Arc};
+use std::{alloc::Layout, future::Future, sync::Arc};
 use tokio::runtime::Handle;
 
 /// Holds only the authority to stage a body outcome in its original record.
@@ -140,12 +140,11 @@ impl ActorTransportWork {
                     && items != 0
                     && Some(bound.queue.parent_reservation().get())
                         == reservation.map(|token| token.0.get())
-                    && bound.backend == batch.backend
+                    && bound.client.worker_process_id() == batch.backend
                     && !batch.control_progress
                     && items == batch.queued_inputs.len()
                     && items == bound.resolved.keys.len()
                     && items == bound.resolved.operations.len()
-                    && items == bound.resolved.queued_inputs.len()
             }
             (
                 Self::Admit(bound),
@@ -173,27 +172,6 @@ impl ActorTransportWork {
             Self::Admit(_) | Self::Call(_) | Self::Subscription(_) | Self::Pump { .. } => None,
         }
     }
-}
-
-/// The Source quotes the actual allocations, including the selected boxed
-/// Backend binding and the distinct actor-result wrapper.
-pub(crate) fn actor_transport_layouts(
-    send: bool,
-) -> Result<[Layout; 6], novarocks_scalar_types::owned_resources::layout::LayoutResourceError> {
-    use novarocks_control_runtime::exit_work::HandoffCell;
-    use novarocks_scalar_types::owned_resources::layout::arc_layout;
-    Ok([
-        arc_layout(Layout::new::<AttemptEffectEnvelope>())?,
-        arc_layout(Layout::new::<HandoffCell>())?,
-        Layout::new::<BoundActorTransport>(),
-        Layout::new::<ActorResultObligation>(),
-        Layout::new::<TransportRetirement>(),
-        if send {
-            Layout::new::<BoundSend>()
-        } else {
-            Layout::new::<BoundQueue>()
-        },
-    ])
 }
 
 /// Backing that remains with one admitted subscription open through its
@@ -243,16 +221,15 @@ async fn run_subscription(
 
 /// Prepare the job and its matching host retirement row from the same
 /// already-admitted Work. The binder uses its actual Join registration to
-/// attach any original queue window and WC grants.
+/// attach the original queue window.
 pub(crate) fn prepare_actor_transport(
     effect: Arc<AttemptEffectEnvelope>,
     result: CausalInputObligation<crate::control_runtime::actor::CoordinatorActor>,
     original: ReportedWork,
-    cleanup: VecDeque<ReportedWork>,
     observer: ConsumerId,
     bind: impl FnOnce(TransportJoinRegistration) -> ActorTransportWork,
 ) -> Result<PreparedEffectJob, TransportPreparationRefusal> {
-    prepare_with_owner(effect, result, original, cleanup, observer, |owner| {
+    prepare_with_owner(effect, result, original, observer, |owner| {
         bind(owner.registration())
     })
 }
@@ -265,24 +242,18 @@ pub(crate) fn prepare_actor_pump(
     generation: Generation,
     bind: impl FnOnce(ExitCustody) -> BoundPumpWork,
 ) -> Result<PreparedEffectJob, TransportPreparationRefusal> {
-    prepare_with_owner(
-        effect,
-        result,
-        original,
-        VecDeque::new(),
-        observer,
-        |owner| ActorTransportWork::Pump {
+    prepare_with_owner(effect, result, original, observer, |owner| {
+        ActorTransportWork::Pump {
             work: Box::new(bind(owner.exit_custody())),
             generation,
-        },
-    )
+        }
+    })
 }
 
 fn prepare_with_owner(
     effect: Arc<AttemptEffectEnvelope>,
     result: CausalInputObligation<crate::control_runtime::actor::CoordinatorActor>,
     original: ReportedWork,
-    cleanup: VecDeque<ReportedWork>,
     observer: ConsumerId,
     bind: impl FnOnce(&OriginalTransportJoinObligation) -> ActorTransportWork,
 ) -> Result<PreparedEffectJob, TransportPreparationRefusal> {
@@ -292,11 +263,7 @@ fn prepare_with_owner(
         match OriginalTransportJoinObligation::prepare(original, observer, panic.clone()) {
             Ok(prepared) => prepared,
             Err(refused) => {
-                return Err(TransportPreparationRefusal {
-                    refused,
-                    result,
-                    cleanup,
-                });
+                return Err(TransportPreparationRefusal { refused, result });
             }
         };
     let work = bind(&owner);
@@ -311,7 +278,7 @@ fn prepare_with_owner(
             panic,
             result_author,
         }),
-        transport: Some(Box::new(TransportRetirement::new(owner, cleanup, observer))),
+        transport: Some(Box::new(TransportRetirement::new(owner))),
     })
 }
 
@@ -323,7 +290,6 @@ fn prepare_with_owner(
 pub(crate) struct TransportPreparationRefusal {
     pub(crate) refused: CustodyRefusal,
     pub(crate) result: CausalInputObligation<crate::control_runtime::actor::CoordinatorActor>,
-    pub(crate) cleanup: VecDeque<ReportedWork>,
 }
 
 pub(crate) struct ActorTransportExecutor(pub(crate) Handle);

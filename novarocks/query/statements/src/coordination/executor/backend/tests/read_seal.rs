@@ -25,8 +25,8 @@ use novarocks_execution_types::{
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_workload_control::{
-    ResourceConfig, ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, RootWork,
-    WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    ResourceConfig, ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest,
+    WorkloadConfig, WorkloadControl,
 };
 use std::sync::{Barrier, atomic::AtomicU8};
 
@@ -139,9 +139,7 @@ impl Fixture {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         let work = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))

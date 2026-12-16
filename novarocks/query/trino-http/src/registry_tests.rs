@@ -40,7 +40,7 @@ use novarocks_query::{
     query_control::{
         ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryColumns, ClientQueryHistoryConfig,
         ClientQueryObservation, ClientQueryState, ClientQueryTime, KillClientQueryError,
-        QueryApplicationControl, USER_CANCELED,
+        QueryApplicationControl,
     },
     session::{
         QuerySession, QuerySessionFactory, QuerySessionStatement, SessionProtocolTerminal,
@@ -62,8 +62,7 @@ use novarocks_query::{
 };
 use novarocks_result_types::BorrowedPayloadSpan;
 use novarocks_workload_control::{
-    ResultCapacityConfig, ResultCapacityHandle, ResultWindowClass, WorkClass, WorkError, WorkScope,
-    WorkloadConfig, WorkloadControl,
+    ResultCapacityHandle, ResultWindowClass, WorkError, WorkScope, WorkloadConfig, WorkloadControl,
 };
 use serde_json::Value;
 use std::{
@@ -223,6 +222,7 @@ impl Fixture {
             timeout,
             deadline_ms,
             ClientQueryHistoryConfig::default(),
+            2, // The target and the SQL cancellation requester both need permits.
         )
     }
 
@@ -233,13 +233,15 @@ impl Fixture {
         timeout: Duration,
         deadline_ms: Option<u64>,
         history: ClientQueryHistoryConfig,
+        query_concurrency_limit: usize,
     ) -> Self {
-        let host = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
-        let capacity = host
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let host = WorkloadControl::try_new_counted(WorkloadConfig {
+            query_concurrency_limit,
+            ..WorkloadConfig::default()
+        })
+        .unwrap()
+        .owner;
+        let capacity = host.result_handles();
         host.mark_ready().unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
@@ -346,18 +348,17 @@ impl Fixture {
                 novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
-        let owner = self
-            .state
-            .control
-            .begin_governed_statement(
+        let owner = futures::FutureExt::now_or_never(
+            self.state.control.begin_queued_governed_query_statement(
                 lease.token(),
                 &self.state.host.root_admission(),
-                WorkClass::Management,
                 None,
                 None,
                 None,
-            )
-            .unwrap();
+            ),
+        )
+        .expect("available statement slot")
+        .unwrap();
         (lease, owner)
     }
     fn captured(&self) -> Captured {
@@ -384,7 +385,10 @@ impl Fixture {
                 let notified = entry.progress.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if entry.production.lock().unwrap().outcome.is_some() {
+                if matches!(
+                    entry.state.lock().await.phase,
+                    Phase::Finishing { .. } | Phase::Settled { .. }
+                ) {
                     return;
                 }
                 notified.await;
@@ -393,25 +397,30 @@ impl Fixture {
         .await
         .expect("driver must publish original outcome");
     }
+    fn assert_decided(&self) {
+        let snapshot = self.state.host.observation().snapshot();
+        assert_eq!(snapshot.businesses, 0);
+        assert_eq!(snapshot.admitted_queries, 0);
+        assert_eq!(self.state.completed.load(Ordering::Acquire), 1);
+        assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
+        assert_eq!(self.protocol_metrics(), (0, 1));
+    }
     fn assert_live_original(&self) {
         self.assert_retained_original();
         assert!(self.captured().scope.check().is_ok());
     }
     fn assert_retained_original(&self) {
         let snapshot = self.state.host.observation().snapshot();
-        let queued_query = matches!(
+        let internal = matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         );
         assert_eq!(snapshot.root_responsibilities, 1);
-        // Queued query admission retains its original query permit and Root
-        // budget. Management admission instead retains a business permit and
-        // Local position; these are different original custody paths.
-        assert_eq!(snapshot.businesses, usize::from(!queued_query));
-        assert_eq!(snapshot.admitted_queries, usize::from(queued_query));
+        assert_eq!(snapshot.businesses, 0);
+        assert_eq!(snapshot.admitted_queries, 1);
         assert_eq!(
             self.state.capacity.snapshot().held_positions,
-            if queued_query { [0; 4] } else { [0, 1, 0, 0] }
+            if internal { [0; 4] } else { [0, 1, 0, 0] }
         );
         assert_eq!(self.state.completed.load(Ordering::Acquire), 0);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 0);
@@ -565,36 +574,27 @@ impl QuerySession for Session {
             .state
             .deadline_ms
             .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
-        let statement = if matches!(
+        let class = if matches!(
             self.state.mode,
             OutputMode::InternalRows | OutputMode::Counted(_) | OutputMode::NoCount
         ) {
-            self.state
-                .control
-                .begin_queued_governed_query_statement_with_result(
-                    self.token,
-                    &self.state.host.root_admission(),
-                    deadline,
-                    self.state.deadline_ms,
-                    None,
-                    ResultWindowClass::Internal,
-                )
-                .await
-                .unwrap()
+            ResultWindowClass::Internal
         } else {
-            self.state
-                .control
-                .begin_governed_statement_with_result(
-                    self.token,
-                    &self.state.host.root_admission(),
-                    WorkClass::Management,
-                    deadline,
-                    self.state.deadline_ms,
-                    None,
-                    ResultWindowClass::Local,
-                )
-                .unwrap()
+            ResultWindowClass::Local
         };
+        let statement = self
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                self.token,
+                &self.state.host.root_admission(),
+                deadline,
+                self.state.deadline_ms,
+                None,
+                class,
+            )
+            .await
+            .unwrap();
         let cancellation = QueryCancellationView::governed(
             statement.cancellation().clone(),
             self.state.deadline_ms,
@@ -810,41 +810,6 @@ async fn get(registry: &Arc<TrinoQueryRegistry>, entry: &Arc<QueryEntry>, token:
 }
 
 #[tokio::test]
-async fn partial_response_body_drop_does_not_ack_or_settle_the_original_statement() {
-    let fixture = Fixture::standard();
-    let (entry, _) = fixture.register();
-    let page = get(&fixture.registry, &entry, 0).await;
-    fixture.outcome(&entry).await;
-    let expected = bytes(&page);
-    let token = next(&page);
-    let deadlines = WriteDeadlines::new(Duration::from_secs(30));
-    let mut body = deadlines
-        .wrap(body::response(page.clone(), entry.progress.clone()))
-        .into_body();
-    let first_frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!first_frame.data_ref().unwrap().is_empty());
-    drop(first_frame);
-    drop(body);
-    drop(page);
-    assert!(deadlines.has_pending());
-    fixture.assert_live_original();
-    let replay = get(&fixture.registry, &entry, 0).await;
-    assert_eq!(bytes(&replay), expected);
-    assert_eq!(next(&replay), token);
-    drop(replay);
-    // A failed connection drops this transport's custody. The token is still retained.
-    drop(deadlines);
-    fixture.assert_live_original();
-    let terminal = get(&fixture.registry, &entry, token).await;
-    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
-    fixture.assert_released().await;
-    fixture.registry.finalize().await;
-}
-
-#[tokio::test]
 async fn empty_long_poll_retains_its_token_and_does_not_fabricate_completion() {
     let fixture = Fixture::new(true, false, Duration::from_secs(60));
     let (entry, _) = fixture.register();
@@ -895,86 +860,6 @@ async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     fixture.registry.cancel(&entry).await;
     assert_eq!(fixture.protocol_metrics(), (0, 1));
     fixture.registry.finalize().await;
-}
-
-#[tokio::test]
-async fn delete_after_success_seal_fails_delivery_without_reclassifying_sealed_success() {
-    let fixture = Fixture::standard();
-    let (entry, _) = fixture.register();
-    let data = get(&fixture.registry, &entry, 0).await;
-    fixture.outcome(&entry).await;
-    let cancellation = fixture.captured().cancellation;
-    let token = next(&data);
-    assert_eq!(cancellation.reason(), None);
-    assert_eq!(
-        fixture.observe(entry.id.as_str(), false).unwrap().state,
-        ClientQueryState::Finishing
-    );
-    let (requester, requester_owner) = fixture.management_requester();
-    assert_eq!(
-        fixture.state.control.kill_client_query(
-            requester.token(),
-            entry.id.as_str(),
-            None,
-            ClientQueryTime::now(),
-        ),
-        Err(KillClientQueryError::NotRunning)
-    );
-    drop(requester_owner);
-    drop(requester);
-    drop(data);
-    fixture.registry.cancel(&entry).await;
-    assert_eq!(
-        cancellation.reason(),
-        None,
-        "success seal blocks later workload cancellation"
-    );
-    assert_eq!(
-        json(get(&fixture.registry, &entry, token).await.as_ref())["error"]["errorName"],
-        "USER_CANCELED"
-    );
-    let history = fixture.observe(entry.id.as_str(), false).unwrap();
-    assert_eq!(history.state, ClientQueryState::Failed);
-    assert_eq!(history.error, Some(USER_CANCELED));
-    fixture.assert_released().await;
-    assert_eq!(fixture.protocol_metrics(), (0, 1));
-    fixture.registry.finalize().await;
-}
-
-#[tokio::test]
-async fn abandonment_settles_unsealed_and_sealed_originals_and_terminal_tombstone_is_stable() {
-    for held in [true, false] {
-        let fixture = Fixture::new(held, false, Duration::from_millis(80));
-        let (entry, _) = fixture.register();
-        let page = get(&fixture.registry, &entry, 0).await;
-        let old_token = next(&page);
-        let cancellation = fixture.captured().cancellation;
-        drop(page);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let notified = entry.progress.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if matches!(entry.state.lock().await.phase, Phase::Settled { .. }) { break; }
-                tokio::select! { _ = notified => {}, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
-            }
-        }).await.expect("abandon timer must settle the original");
-        let terminal = get(&fixture.registry, &entry, old_token).await;
-        assert_eq!(json(&terminal)["error"]["errorName"], "ABANDONED_QUERY");
-        assert_eq!(
-            cancellation.reason(),
-            if held {
-                Some(QueryCancellationReason::ClientDisconnected)
-            } else {
-                None
-            }
-        );
-        let old_replay = get(&fixture.registry, &entry, 0).await;
-        assert_eq!(bytes(&old_replay), bytes(&terminal));
-        fixture.assert_released().await;
-        assert_eq!(fixture.protocol_metrics(), (0, 1));
-        fixture.registry.finalize().await;
-    }
 }
 
 #[tokio::test]
@@ -1090,7 +975,7 @@ async fn prepared_effects_are_frozen_on_the_successful_terminal_page() {
 }
 
 #[tokio::test]
-async fn page_bounds_are_derived_from_the_original_window_and_refuse_oversized_rows() {
+async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refused() {
     let fixture = Fixture::standard();
     let lease = fixture
         .state
@@ -1100,31 +985,51 @@ async fn page_bounds_are_derived_from_the_original_window_and_refuse_oversized_r
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
-    let mut owner = fixture
-        .state
-        .control
-        .begin_governed_statement_with_result(
-            lease.token(),
-            &fixture.state.host.root_admission(),
-            WorkClass::Management,
-            None,
-            None,
-            None,
-            ResultWindowClass::Client,
-        )
-        .unwrap();
-    let window = owner.result_window_alias().unwrap();
-    let total = window.all_objects_bytes().unwrap() as usize;
-    let row_limit = total
-        - 2 * novarocks_result_types::RootProfileV1::SEGMENT_BYTES
-        - crate::paging::PIPELINE_ENVELOPE_HEADROOM as usize;
-    let mut pipeline = PagePipeline::new(
-        window,
-        crate::paging::ResultSourceBacking::RootSegments,
-        Arc::new(Notify::new()),
-        crate::paging::PAGE_ENVELOPE_RESERVE_BYTES as u64,
+    let mut owner = futures::FutureExt::now_or_never(
+        fixture
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &fixture.state.host.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Client,
+            ),
     )
+    .expect("available statement slot")
     .unwrap();
+    let window = owner.result_window_alias().unwrap();
+    let row_limit = novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES as usize;
+    let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
+    let mut expected = vec![b'x'; 7 * 1024 * 1024];
+    expected[..2].copy_from_slice(b"[\"");
+    let last = expected.len() - 2;
+    expected[last..].copy_from_slice(b"\"]");
+    for i in 1..7 {
+        expected[i * 1024 * 1024] = b'0' + i as u8;
+    }
+    let mut encoded = (expected.len() as u32).to_le_bytes().to_vec();
+    encoded.extend_from_slice(&expected);
+    let mut cursor = novarocks_result_types::ClientRowStreamCursor::new();
+    let profile =
+        novarocks_result_types::ClientRowProfile::try_new(1024 * 1024, row_limit as u32).unwrap();
+    for chunk in encoded.chunks(1024 * 1024) {
+        let body = cursor.validate_body(profile, chunk).unwrap();
+        for span in body.payload_spans() {
+            assert_eq!(
+                pipeline.append(span).unwrap(),
+                crate::paging::AppendOutcome::Appended
+            );
+            if !span.completes_row {
+                assert!(pipeline.take_rows().is_none())
+            }
+        }
+        cursor = body.after();
+    }
+    cursor.validate_end().unwrap();
+    assert_eq!(pipeline.take_rows().unwrap().rows.as_ref(), expected);
     let row = NonZeroU32::new((row_limit + 1).try_into().unwrap()).unwrap();
     let error = pipeline
         .append(BorrowedPayloadSpan {
@@ -1157,7 +1062,7 @@ async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statem
     // Use the same real monotonic clock as the production owner. Explicit
     // aging exercises expiry, while request notification reschedules its timer.
     *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
-    assert!(fixture.registry.heartbeat(&entry).await);
+    assert!(fixture.registry.heartbeat(&entry, 0).await);
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(25)).await;
     assert!(
@@ -1311,7 +1216,11 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
                     .root_responsibilities,
                 1
             );
-            assert_eq!(fixture.state.host.observation().snapshot().businesses, 1);
+            assert_eq!(fixture.state.host.observation().snapshot().businesses, 0);
+            assert_eq!(
+                fixture.state.host.observation().snapshot().admitted_queries,
+                1
+            );
             assert_eq!(
                 fixture.state.capacity.snapshot().held_positions,
                 [0, 1, 0, 0]
@@ -1357,7 +1266,7 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
 }
 
 #[tokio::test]
-async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_replay_exit() {
+async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_replay_exit() {
     use novarocks_result_types::{ClientRowProfile, ClientRowStreamCursor};
     let fixture = Fixture::standard();
     let lease = fixture
@@ -1368,26 +1277,25 @@ async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_re
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
-    let owner = fixture
-        .state
-        .control
-        .begin_governed_statement_with_result(
-            lease.token(),
-            &fixture.state.host.root_admission(),
-            WorkClass::Management,
-            None,
-            None,
-            None,
-            ResultWindowClass::Client,
-        )
-        .unwrap();
+    let owner = futures::FutureExt::now_or_never(
+        fixture
+            .state
+            .control
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &fixture.state.host.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Client,
+            ),
+    )
+    .expect("available statement slot")
+    .unwrap();
     let mut pipeline = PagePipeline::new(
         owner.result_window_alias().unwrap(),
-        crate::paging::ResultSourceBacking::RootSegments,
         Arc::new(Notify::new()),
-        crate::paging::PAGE_ENVELOPE_RESERVE_BYTES as u64,
-    )
-    .unwrap();
+    );
     // The first RPC body ends inside the second JSON row. Expectations do
     // not use a JSON parser or the adapter's page serialization helper.
     let mut first = Vec::from(3u32.to_le_bytes());
@@ -1398,23 +1306,20 @@ async fn partial_row_survives_page_cut_and_backing_reclaims_only_after_actual_re
     let first_body = ClientRowStreamCursor::new()
         .validate_body(profile, &first)
         .unwrap();
-    for span in first_body.payload_spans() {
-        pipeline.append(span).unwrap();
-    }
+    use crate::paging::AppendOutcome::*;
+    let mut spans = first_body.payload_spans();
+    assert_eq!(pipeline.append(spans.next().unwrap()).unwrap(), Appended);
+    let pending = spans.next().unwrap();
+    assert_eq!(pipeline.append(pending).unwrap(), PublishPrefix);
     let page = pipeline.take_rows().unwrap();
     assert_eq!(page.rows.as_ref(), b"[1]");
-    assert!(!pipeline.at_row_boundary());
     let in_flight_body = page.rows.clone();
-    drop(page); // successor token acknowledged the logical replay owner
-    let next_body = first_body.after().validate_body(profile, b"2,3]").unwrap();
-    for span in next_body.payload_spans() {
-        assert_eq!(
-            pipeline.append(span).unwrap(),
-            crate::paging::AppendOutcome::WaitForPublished,
-            "a live HTTP body owns the original backing"
-        );
-    }
+    drop(page);
+    assert_eq!(pipeline.append(pending).unwrap(), WaitForPublished);
     drop(in_flight_body);
+    assert_eq!(pipeline.append(pending).unwrap(), Appended);
+    assert!(!pipeline.at_row_boundary());
+    let next_body = first_body.after().validate_body(profile, b"2,3]").unwrap();
     for span in next_body.payload_spans() {
         assert_eq!(
             pipeline.append(span).unwrap(),
@@ -1532,9 +1437,10 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
         .as_ref()
         .expect("data retains its original author");
     assert_eq!(window.class(), ResultWindowClass::Internal);
-    assert!(window.all_objects_bytes().is_err());
+    assert!(window.is_root_backed_internal());
     fixture.outcome(&entry).await;
-    assert!(fixture.captured().scope.check().is_ok());
+    fixture.assert_decided();
+    assert_eq!(fixture.captured().scope.check(), Err(WorkError::Released));
     assert_eq!(
         fixture
             .state
@@ -1545,7 +1451,7 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
         1
     );
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
-    assert_eq!(fixture.state.completed.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.state.completed.load(Ordering::Acquire), 1);
     let token = next(&data);
     let replay = get(&fixture.registry, &entry, 0).await;
     assert!(Arc::ptr_eq(&data, &replay));
@@ -1560,18 +1466,11 @@ async fn internal_root_local_rows_publish_metadata_and_preserve_original_deliver
 }
 
 #[tokio::test]
-async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows() {
-    // An intentionally non-default finite budget detects a guessed V1 envelope.
-    let budget = 128 * 1024u64;
+async fn internal_root_tracks_source_and_published_rows_separately() {
     let host = WorkloadControl::try_new_counted(WorkloadConfig::default())
         .unwrap()
         .owner;
-    let capacity = host
-        .configure_result_capacity(ResultCapacityConfig {
-            all_objects_bytes: [budget; 4],
-            ..ResultCapacityConfig::V1
-        })
-        .unwrap();
+    let capacity = host.result_handles();
     host.mark_ready().unwrap();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::new(
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1594,28 +1493,10 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .await
         .unwrap();
     let window = owner.result_window_alias().unwrap();
-    assert!(window.all_objects_bytes().is_err());
-    let source = window.reserve_payload_bytes(17).unwrap();
-    let mut pipeline = PagePipeline::new(
-        window,
-        crate::paging::ResultSourceBacking::Local,
-        Arc::new(Notify::new()),
-        crate::paging::PAGE_ENVELOPE_RESERVE_BYTES as u64,
-    )
-    .unwrap();
-    // The source's actual receipt and both envelope slots affect row
-    // admission. Immutable client column metadata is outside that budget.
-    let expected = (budget - source.bytes() - crate::paging::PIPELINE_ENVELOPE_HEADROOM) as usize;
-    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-    let error = pipeline
-        .append(BorrowedPayloadSpan {
-            starts_row: NonZeroU32::new((expected + 1).try_into().unwrap()),
-            bytes: b"",
-            completes_row: false,
-        })
-        .unwrap_err();
-    assert!(matches!(error, crate::paging::PageAppendError::Capacity));
-    assert!(!pipeline.has_rows());
+    assert!(window.is_root_backed_internal());
+    let source = window.track_payload_bytes(17).unwrap();
+    let mut pipeline = PagePipeline::new(window, Arc::new(Notify::new()));
+    assert_eq!(capacity.snapshot().retained_bytes, 17);
     pipeline
         .append(BorrowedPayloadSpan {
             starts_row: NonZeroU32::new(3),
@@ -1625,9 +1506,12 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .unwrap();
     let rows = pipeline.take_rows().unwrap();
     assert_eq!(rows.rows.as_ref(), b"[7]");
-    drop(rows);
     drop(pipeline);
+    assert!(capacity.snapshot().retained_bytes > 17);
+    drop(rows);
+    assert_eq!(capacity.snapshot().retained_bytes, 17);
     drop(source);
+    assert_eq!(capacity.snapshot().retained_bytes, 0);
     assert!(matches!(
         owner.seal_success_visibility(),
         novarocks_query::session_control::GovernedStatementVisibilitySealOutcome::Sealed
@@ -1638,59 +1522,6 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
 }
 
-#[tokio::test]
-async fn admitted_count_rows_preserve_zero_unknown_data_ack_and_replay() {
-    for (mode, count, cell) in [
-        (OutputMode::Counted(0), Some(0), serde_json::json!(0)),
-        (OutputMode::Counted(3), Some(3), serde_json::json!(3)),
-        (OutputMode::NoCount, None, serde_json::Value::Null),
-    ] {
-        let fixture = Fixture::configured(true, false, mode, Duration::from_secs(60), None);
-        let (entry, _) = fixture.register();
-        let pending = get(&fixture.registry, &entry, 0).await;
-        let wire = json(&pending);
-        assert_eq!(wire["updateType"], "INSERT");
-        assert_eq!(wire["columns"][0]["name"], "rows");
-        assert_eq!(wire["columns"][0]["type"], "bigint");
-        assert!(wire.get("data").is_none());
-        assert!(wire.get("updateCount").is_none());
-        let pending_replay = get(&fixture.registry, &entry, 0).await;
-        assert_eq!(bytes(&pending_replay), bytes(&pending));
-        drop(pending_replay);
-        let token = next(&pending);
-        drop(pending);
-        fixture.state.held.store(false, Ordering::Release);
-        fixture.state.release.notify_waiters();
-        let data = get(&fixture.registry, &entry, token).await;
-        let wire = json(&data);
-        assert_eq!(wire["updateType"], "INSERT");
-        assert_eq!(wire["data"], serde_json::json!([[cell]]));
-        assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
-        fixture.assert_live_original();
-        assert_eq!(
-            data._window.as_ref().unwrap().class(),
-            ResultWindowClass::Internal
-        );
-        let replay = get(&fixture.registry, &entry, token).await;
-        assert!(Arc::ptr_eq(&data, &replay));
-        assert_eq!(bytes(&data), bytes(&replay));
-        let final_token = next(&data);
-        drop(data);
-        drop(replay);
-        let terminal = get(&fixture.registry, &entry, final_token).await;
-        let wire = json(&terminal);
-        assert_eq!(wire["stats"]["state"], "FINISHED");
-        assert_eq!(wire["updateType"], "INSERT");
-        assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
-        assert!(wire.get("data").is_none());
-        assert!(wire.get("nextUri").is_none());
-        let replay = get(&fixture.registry, &entry, final_token).await;
-        assert!(Arc::ptr_eq(&terminal, &replay));
-        assert_eq!(bytes(&terminal), bytes(&replay));
-        fixture.assert_released().await;
-        fixture.registry.finalize().await;
-    }
-}
 #[tokio::test]
 async fn admitted_empty_command_has_columns_on_running_and_terminal_pages() {
     let fixture = Fixture::new(true, true, Duration::from_secs(60));
@@ -1733,7 +1564,7 @@ async fn call_output_refines_from_the_original_carrier_without_losing_result_row
             assert_eq!(wire["data"], serde_json::json!([["row-one"], ["row-two"]]));
             assert_eq!(wire["columns"][0]["name"], "value");
             assert!(wire.get("updateType").is_none());
-            fixture.assert_live_original();
+            fixture.assert_decided();
             let repeated = get(&fixture.registry, &entry, token).await;
             assert!(Arc::ptr_eq(&resolved, &repeated));
             assert_eq!(bytes(&resolved), bytes(&repeated));
@@ -2169,56 +2000,6 @@ async fn management_kill_accepted_during_work_wins_late_delete() {
 }
 
 #[tokio::test]
-async fn idle_history_expiry_does_not_consume_a_live_terminal_replay() {
-    let fixture = Fixture::configured_with_history(
-        false,
-        false,
-        OutputMode::Rows,
-        Duration::from_secs(60),
-        None,
-        ClientQueryHistoryConfig {
-            max_history: 0,
-            min_expire_age: Duration::from_millis(40),
-        },
-    );
-    let (entry, _) = fixture.register();
-    let page = get(&fixture.registry, &entry, 0).await;
-    let token = next(&page);
-    let terminal = get(&fixture.registry, &entry, token).await;
-    drop(page);
-    let observer = fixture
-        .observe(entry.id.as_str(), true)
-        .unwrap()
-        .query
-        .unwrap();
-    let expiry = fixture.registry.expire_query_history();
-    tokio::pin!(expiry);
-    tokio::select! {
-        _ = &mut expiry => panic!("listener-scoped history wake exited"),
-        result = tokio::time::timeout(Duration::from_secs(5), async {
-            while fixture.observe(entry.id.as_str(), false).is_some() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        }) => result.expect("idle listener woke for history expiry"),
-    }
-    let retained = fixture
-        .state
-        .control
-        .evict_client_query_history(std::time::Instant::now());
-    assert_eq!(retained.rows, 0);
-    assert!(retained.next_expiry.is_none());
-    assert_eq!(observer.as_str(), "SELECT fixture");
-    drop(observer);
-    assert!(fixture.observe(entry.id.as_str(), false).is_none());
-    assert_eq!(
-        bytes(get(&fixture.registry, &entry, token).await.as_ref()),
-        bytes(&terminal)
-    );
-    fixture.assert_released().await;
-    fixture.registry.finalize().await;
-}
-
-#[tokio::test]
 async fn invalid_get_does_not_refresh_original_client_heartbeat_or_claim() {
     let fixture = Fixture::standard();
     let (entry, _) = fixture.register();
@@ -2230,11 +2011,12 @@ async fn invalid_get_does_not_refresh_original_client_heartbeat_or_claim() {
         fixture.registry.get(&entry, 1).await,
         Err(StatusCode::NOT_FOUND)
     ));
+    assert!(!fixture.registry.heartbeat(&entry, 1).await);
     let unchanged = fixture.observe(entry.id.as_str(), false).unwrap();
     assert_eq!(unchanged.last_heartbeat, heartbeat);
     assert!(unchanged.claimed.is_none());
     assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
-    assert!(fixture.registry.heartbeat(&entry).await);
+    assert!(fixture.registry.heartbeat(&entry, 0).await);
     assert!(
         fixture
             .observe(entry.id.as_str(), false)

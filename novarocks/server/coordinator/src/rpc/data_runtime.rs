@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_native_adapter::rpc_lane::{RpcLaneChannel, coordinator_lane_connections};
 use novarocks_native_adapter::rpc_transport_admission::RpcTransportAdmission;
 use novarocks_rpc_codec::TransportBudget;
@@ -14,7 +13,7 @@ use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use novarocks_rpc_trust::RpcTrust;
 use tokio::runtime::Handle;
 
-use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
+use super::apply_send_owner::{ApplySendOwner, ApplySendPort};
 use super::transport::ChannelAcquisitionError;
 use super::transport_capacity::RpcTransportCapacity;
 #[cfg(test)]
@@ -175,23 +174,12 @@ struct LanePool {
     rows: Vec<Option<RpcChannelCacheRow>>,
 }
 
-/// Bounded cache: at most `pool_limit()` lane pools, each with exactly the
-/// geometry's connection count.
+/// Pools are owned by the registered generation or the actual process and lane.
 #[derive(Default)]
 struct ChannelPools {
     closed: bool,
     pools: HashMap<RpcChannelKey, LanePool>,
     heartbeat_channels: HashMap<RpcEndpoint, HeartbeatChannelGeneration>,
-}
-
-/// Four manifest lanes plus the short-read pool, for each process and its
-/// replacement while the old one is still being invalidated.
-fn pool_limit() -> usize {
-    let backends = usize::try_from(ResultSupportGeometry::V1.transport_maximum_live_workers)
-        .expect("validated RPC geometry fits the target");
-    backends
-        .checked_mul(5 * 2)
-        .expect("validated RPC geometry fits the target")
 }
 
 impl ChannelPools {
@@ -253,9 +241,6 @@ impl ChannelPools {
             .and_then(|pool| pool.rows.get_mut(slot.index))
     }
 
-    /// Admit a pool for `key`. When full, only a pool with no dial in flight
-    /// may be evicted; eviction drops cache aliases only, while escaped
-    /// channels and their connections keep their own owners.
     fn pool(&mut self, key: &RpcChannelKey) -> Result<&mut LanePool, String> {
         if self.closed {
             return Err("Coordinator RPC channel cache is closed".to_owned());
@@ -264,19 +249,6 @@ impl ChannelPools {
             return Err("RPC control channel generation is no longer current".to_owned());
         }
         if !self.pools.contains_key(key) {
-            if self.pools.len() >= pool_limit() {
-                let cold = self
-                    .pools
-                    .iter()
-                    .find(|(_, pool)| {
-                        pool.rows
-                            .iter()
-                            .all(|row| !matches!(row, Some(RpcChannelCacheRow::Dialing(_))))
-                    })
-                    .map(|(cold, _)| cold.clone())
-                    .ok_or_else(|| "Coordinator RPC channel cache is full of dials".to_owned())?;
-                self.pools.remove(&cold);
-            }
             let mut rows = Vec::new();
             let slots = if key.short_read {
                 1
@@ -300,37 +272,9 @@ pub(super) struct RpcDialReservation {
     leader: bool,
 }
 
-// A test-only, non-owning observer of the original election. It cannot
-// publish, retire, acquire a lane, or mint another cache/Work identity.
-#[cfg(test)]
-pub(super) struct RpcDialObservationForTest {
-    pub(super) slot: RpcChannelSlot,
-    generation: std::sync::Weak<DialGeneration>,
-}
-
-#[cfg(test)]
-impl RpcDialObservationForTest {
-    pub(super) fn matches(&self, reservation: &RpcDialReservation) -> bool {
-        self.slot == reservation.slot
-            && std::sync::Weak::ptr_eq(&self.generation, &Arc::downgrade(&reservation.generation))
-    }
-}
-
 impl RpcDialReservation {
-    #[cfg(test)]
-    pub(super) fn observe_for_test(&self) -> RpcDialObservationForTest {
-        RpcDialObservationForTest {
-            slot: self.slot.clone(),
-            generation: Arc::downgrade(&self.generation),
-        }
-    }
-
     pub(super) fn data_runtime(&self) -> &CoordinatorDataRuntime {
         &self.runtime
-    }
-
-    pub(super) fn lane(&self) -> CoordinatorRpcLane {
-        self.slot.key.lane
     }
 
     pub(crate) fn is_retired(&self) -> bool {
@@ -510,10 +454,7 @@ impl CoordinatorDataRuntime {
     ) -> Result<crate::workload::ProcessCapacitySources, novarocks_workload_control::WorkError>
     {
         Ok(crate::workload::ProcessCapacitySources {
-            apply_records: self.apply_send_port.installed_records()?,
             transport: self.transport_capacity.capacity_sources(),
-            #[cfg(test)]
-            physical: self.transport_admission.dimensions(),
         })
     }
 
@@ -531,34 +472,15 @@ impl CoordinatorDataRuntime {
         rpc_transport: CoordinatorRpcTransport,
         task_transport_budget: TransportBudget,
     ) -> Result<Self, String> {
-        // An inconsistent frozen geometry is refused before any channel. The
-        // envelope's count part is logged; P00b freezes the coefficients.
-        let geometry =
-            novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry(
-                &ResultSupportGeometry::V1,
-            )
-            .map_err(|error| format!("validate RPC transport geometry: {error}"))?;
         let transport_admission = RpcTransportAdmission::coordinator(Some(
             crate::metrics::rpc_transport::coordinator_rpc_transport_observer(),
         ))
         .map_err(|error| format!("compose Coordinator RPC transport admission: {error}"))?;
-        tracing::debug!(
-            connections = geometry.coordinator.connections,
-            streams = geometry.coordinator.streams,
-            structural_bytes = geometry.coordinator.structural_bytes,
-            rpc_sockets = geometry.coordinator_socket_positions,
-            coefficients_frozen = geometry.coordinator.coefficients.is_some(),
-            "Coordinator RPC transport admission composed"
-        );
         let transport_capacity =
             Arc::new(RpcTransportCapacity::from_transport(task_transport_budget)?);
         let channels = Arc::new(Mutex::new(ChannelPools::default()));
         let connector_blocking_io = ConnectorBlockingIoSupervisor::new(handle.clone());
-        let (original_apply_owner, apply_send_port) =
-            ApplySendOwner::new(handle.clone(), task_transport_budget)
-                // The existing constructor is Result<Self, String>; this boundary
-                // cannot preserve the typed TryReserveError. No RPC F exists yet.
-                .map_err(|_| "allocate Apply original process-item storage failed".to_owned())?;
+        let (original_apply_owner, apply_send_port) = ApplySendOwner::new();
         Ok(Self {
             handle,
             native_trust,
@@ -611,11 +533,8 @@ impl CoordinatorDataRuntime {
                 .expect("the legacy fixture transport budget is valid"),
         );
         runtime
-            .start_original_apply_reaper()
-            .expect("the test role starts its original Apply owner once");
-        runtime
             .open_shared_apply_bank()
-            .expect("the test role opens its Shared Apply bank once");
+            .expect("the test role opens its Shared Apply gate once");
         runtime
     }
 
@@ -684,27 +603,11 @@ impl CoordinatorDataRuntime {
     pub(crate) fn open_shared_apply_bank(&mut self) -> Result<(), String> {
         self.original_apply_owner
             .as_mut()
-            .ok_or_else(|| "Apply bank open requested through a capability projection".to_owned())?
+            .ok_or_else(|| "Apply gate open requested through a capability projection".to_owned())?
             .get_mut()
             .unwrap_or_else(|error| error.into_inner())
-            .open_shared_bank()
-            .map_err(|failure| failure.to_string())
+            .open()
     }
-
-    #[cfg(test)]
-    fn start_original_apply_reaper(&mut self) -> Result<(), String> {
-        let Some(owner) = self.original_apply_owner.as_mut() else {
-            return Err(
-                "Apply original start requested through a capability projection".to_owned(),
-            );
-        };
-        owner
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner())
-            .start_reaper()
-            .map_err(|failure| failure.to_string())
-    }
-
     pub(crate) fn apply_send_port(&self) -> &ApplySendPort {
         &self.apply_send_port
     }
@@ -722,20 +625,14 @@ impl CoordinatorDataRuntime {
         // carrying a mutex guard across await. Capability projections stay Sync.
         let owner = owner.get_mut().unwrap_or_else(|error| error.into_inner());
         // Host calls only after the original Abort/Release/heartbeat callers exit.
-        owner.request_abort();
-        let observation = owner.drain_until(deadline).await;
-        match observation {
-            DrainObservation::Complete => Ok(()),
-            failure => Err(format!("{failure}; {:?}", owner.failure_snapshot())),
-        }
+        owner.drain_until(deadline).await
     }
-
     pub(crate) fn original_apply_joined(&self) -> bool {
         self.original_apply_owner.as_ref().is_some_and(|owner| {
             owner
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .is_joined()
+                .is_drained()
         })
     }
 
@@ -1031,20 +928,6 @@ impl CoordinatorDataRuntime {
         drop(retired);
         self.rpc_ready.notify_waiters();
     }
-    /// Observe the physical stock only. Election is already per cache slot,
-    /// and probing must not release a temporary holder into our own waiter.
-    pub(crate) fn rpc_physical_ready(&self, lane: CoordinatorRpcLane) -> Result<bool, String> {
-        let admission = &self.transport_admission;
-        if admission
-            .coordinator_outgoing_snapshot()
-            .map_err(|error| error.to_string())?
-            .closed
-        {
-            return Ok(true);
-        }
-        let class = novarocks_native_adapter::rpc_lane::RpcLane::coordinator(lane).class();
-        Ok(admission.available_positions(class) != 0 && admission.available_handshakes(class) != 0)
-    }
     /// Original cache generation events. A hint never grants a position.
     pub(crate) fn rpc_ready_notified(&self) -> tokio::sync::futures::OwnedNotified {
         Arc::clone(&self.rpc_ready).notified_owned()
@@ -1098,10 +981,8 @@ mod tests {
 
     #[tokio::test]
     async fn capacity_capture_uses_original_rpc_pools_without_legacy_transport_owners() {
-        use crate::query_execution::internal_result_cpu::{
-            CoordinatorResultCapacityProfile, InternalResultCpuOwner,
-        };
-        use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig};
+        use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
+        use crate::workload::CoordinatorCapacityInputs;
         use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
         use novarocks_workload_control::{WorkError, WorkloadConfig, WorkloadControl};
         use std::{
@@ -1111,45 +992,20 @@ mod tests {
         let data_runtime = data_runtime(tokio::runtime::Handle::current());
         let workload = WorkloadConfig::default();
         let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
-        let result = CoordinatorResultCapacityProfile::for_test();
         let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(2).unwrap());
         let mut internal = InternalResultCpuOwner::try_new(config, &mut control.owner).unwrap();
-        let policy = |slots| {
-            CoordinatorWorkloadCapacityConfig::try_new(
-                slots,
-                NonZeroUsize::new(7).unwrap(),
-                Duration::from_millis(25),
-            )
-            .unwrap()
-        };
-        let inputs =
-            CoordinatorCapacityInputs::try_new(policy(workload.scope_records_limit), config)
-                .unwrap()
-                .with_sources(&data_runtime)
-                .unwrap();
-        let captured = inputs
-            .capture_sources(&workload, result, &internal.runtime())
-            .unwrap();
-        let wrong_pool = CoordinatorCapacityInputs::try_new(
-            policy(workload.scope_records_limit),
-            CoordinatorCpuExecutorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            ),
-        )
-        .unwrap();
-        let pool_refused = matches!(
-            wrong_pool.capture_sources(&workload, result, &internal.runtime()),
-            Err(WorkError::InvalidConfig(
-                "coordinator actual source configuration"
-            ))
-        );
-        let wrong_inventory = CoordinatorCapacityInputs::try_new(policy(4), config)
-            .unwrap()
+        let inputs = CoordinatorCapacityInputs::new(config)
             .with_sources(&data_runtime)
             .unwrap();
-        let inventory_refused = matches!(
-            wrong_inventory.capture_sources(&workload, result, &internal.runtime()),
+        inputs
+            .capture_sources(&workload, &internal.runtime())
+            .unwrap();
+        let wrong_pool = CoordinatorCapacityInputs::new(CoordinatorCpuExecutorConfig::new(
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        ));
+        let pool_refused = matches!(
+            wrong_pool.capture_sources(&workload, &internal.runtime()),
             Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration"
             ))
@@ -1163,23 +1019,12 @@ mod tests {
                 failure.error()
             )
         });
-        assert_eq!(captured.cpu_capacity, config);
-        assert_eq!(captured.internal_cpu.configured_capacity(), config);
         assert!(data_runtime.task_transport_supervisor.is_none());
         assert_eq!(
-            captured.rpc.unwrap().transport,
+            inputs.rpc.unwrap().transport,
             data_runtime.transport_capacity().capacity_sources()
         );
-        assert_eq!(
-            captured.rpc.unwrap().physical,
-            data_runtime.transport_admission().dimensions()
-        );
-        assert_eq!(
-            captured.rpc.unwrap().apply_records,
-            data_runtime.apply_send_port.installed_records().unwrap(),
-        );
         assert!(pool_refused);
-        assert!(inventory_refused);
     }
 
     #[test]
@@ -1255,6 +1100,33 @@ mod tests {
         assert!(data_runtime.invalidate_channel_if_current(&replacement));
         assert!(data_runtime.cached_channel(&key).is_none());
     }
+    #[tokio::test]
+    async fn distinct_generations_keep_inflight_dials_and_hot_connections_across_320_pools() {
+        let runtime = data_runtime(tokio::runtime::Handle::current());
+        let mut dials = Vec::new();
+        for port in 19000..19321 {
+            let key = RpcChannelKey {
+                short_read: false,
+                endpoint: RpcEndpoint::from_host_port("be.example", port).unwrap(),
+                peer: novarocks_cluster_types::testkit::worker_process_id().into(),
+                lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
+            };
+            let target = slot(key);
+            dials.push((target.clone(), runtime.begin_dial(target).unwrap()));
+        }
+        let (first, dial) = dials.remove(0);
+        let (channel, _updates) = tonic::transport::Channel::balance_channel::<String>(1);
+        let original = dial.publish(lane_channel(channel)).unwrap();
+        assert!(runtime.cached_channel(&first).is_some());
+        assert_eq!(runtime.channels.lock().unwrap().pools.len(), 321);
+        runtime.invalidate_channel(&first.key.endpoint);
+        assert!(runtime.cached_channel(&first).is_none());
+        drop(original);
+        runtime.close_rpc_outgoing().unwrap();
+        assert!(runtime.channels.lock().unwrap().pools.is_empty());
+        assert!(dials.iter().all(|(_, dial)| dial.is_retired()));
+    }
+
     #[tokio::test]
     async fn outgoing_close_retires_ready_and_dialing_generations_and_refuses_late_publish() {
         let runtime = data_runtime(tokio::runtime::Handle::current());

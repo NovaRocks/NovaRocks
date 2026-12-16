@@ -23,7 +23,7 @@ use crate::{
         host::{CoordinatorLanePolicy, EffectSource, HostBinding, HostRegistry, PendingHandoff},
         metrics::CoordinatorHostObservations,
     },
-    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
     task_execution::host::{
         custody::{TransportRetirements, tests::WithdrawalInbox},
@@ -62,7 +62,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_workload_control::{CancellationReason, WorkClass, WorkError, WorkRequest};
+use novarocks_workload_control::{CancellationReason, WorkClass, WorkRequest};
 use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicBool, Ordering},
@@ -218,13 +218,11 @@ impl EffectSource for HostSource {
 
 #[tokio::test]
 async fn subscription_staging_retires_only_its_unpublished_children() {
-    let (wc_owner, mut wc_driver, capacity) = wc::fixture();
+    let (wc_owner, capacity) = wc::fixture();
     let wc_root = wc_owner
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = wc_root.owner.scope();
-    wc::bind(&scope, &mut wc_driver);
-    let cohort = wc::cohort(&scope, 1, &mut wc_driver);
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let execution = QueryExecutionId::new(QueryId::new(17, 2), AttemptId::new(1).unwrap()).unwrap();
@@ -244,27 +242,17 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
             observation: None,
         })
         .collect::<Vec<_>>();
-    assert!(matches!(
-        stage_subscription_endpoints(
-            &roster,
-            FrozenSubscriptionStageInputs {
-                backends: &backends,
-                data: &data,
-                scope: &scope,
-                cohort: &cohort,
-                execution,
-            }
-        ),
-        Err(SubscriptionEndpointError::Source {
-            participation,
-            original: SubscriptionSourceError::Work(WorkError::Capacity(_)),
-        }) if participation == roster[1].participation
-    ));
-    assert_eq!(cohort.remaining(), 0);
-    wc::drive(&mut wc_driver);
-    assert_eq!(wc_owner.snapshot().scopes.len(), 1);
-
-    let pending_cohort = wc::cohort(&scope, 2, &mut wc_driver);
+    let both = stage_subscription_endpoints(
+        &roster,
+        FrozenSubscriptionStageInputs {
+            backends: &backends,
+            data: &data,
+            scope: &scope,
+            execution,
+        },
+    )
+    .unwrap();
+    assert_eq!(wc_owner.snapshot().scopes.len(), 3);
     let one_backend = Arc::from([backends[0].clone()]);
     let pending = stage_subscription_endpoints(
         &roster[..1],
@@ -272,20 +260,18 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
             backends: &one_backend,
             data: &data,
             scope: &scope,
-            cohort: &pending_cohort,
             execution,
         },
     )
     .unwrap();
+    assert_eq!(wc_owner.snapshot().scopes.len(), 4);
+    drop(both);
     assert_eq!(wc_owner.snapshot().scopes.len(), 2);
-    assert_eq!(pending_cohort.remaining(), 1);
     wc_root.owner.cancel(CancellationReason::Requested);
     drop(pending);
-    wc::drive(&mut wc_driver);
     assert_eq!(wc_owner.snapshot().scopes.len(), 1);
-    assert_eq!(pending_cohort.remaining(), 1);
-    drop((pending_cohort, cohort, capacity, scope));
-    wc::finish(wc_owner, wc_root, wc_driver);
+    drop((capacity, scope));
+    wc::finish(wc_owner, wc_root);
     assert!(peer.settle().await);
 }
 
@@ -644,13 +630,11 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         backend,
     );
     let handle = tokio::runtime::Handle::current();
-    let (wc_owner, mut wc_driver, capacity) = wc::fixture();
+    let (wc_owner, capacity) = wc::fixture();
     let wc_root = wc_owner
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let wc_scope = wc_root.owner.scope();
-    wc::bind(&wc_scope, &mut wc_driver);
-    let cohort = wc::cohort(&wc_scope, 2, &mut wc_driver);
     let data = CoordinatorDataRuntime::new(handle.clone());
     let mut peer = Loopback::start().await;
     let backends: Arc<[WorkerProcessDescriptor]> = Arc::from([peer.descriptor(backend)]);
@@ -659,7 +643,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         backends: &backends,
         data: &data,
         scope: &wc_scope,
-        cohort: &cohort,
         execution,
     };
     let roster = [FrozenMember {
@@ -676,11 +659,9 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         stage_subscription_endpoints(&wrong_roster, frozen()),
         Err(SubscriptionEndpointError::Roster)
     ));
-    assert_eq!(cohort.remaining(), 2);
     let refused = stage_subscription_endpoints(&roster, frozen()).unwrap();
     let staged = stage_subscription_endpoints(&roster, frozen()).unwrap();
     let staged_id = staged.entries[0].owner.as_ref().unwrap().scope().id();
-    assert_eq!(cohort.remaining(), 0);
     assert_eq!(wc_owner.snapshot().scopes.len(), 3);
     assert!(peer.subscription_requests().is_empty());
 
@@ -817,10 +798,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         refused.bind(&wrong_roster, &ingress),
         Err(SubscriptionEndpointError::Roster)
     ));
-    wc::drive(&mut wc_driver);
     assert_eq!(wc_owner.snapshot().scopes.len(), 2);
     let endpoints = staged.bind(&roster, &ingress).unwrap();
-    assert_eq!(cohort.remaining(), 0);
     let original = endpoints[&participation].source.clone();
     assert_eq!(original.scope().unwrap().id(), staged_id);
     let observer = ConsumerId::new(1).unwrap();
@@ -1382,8 +1361,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     outer.close_external().unwrap();
     ledger.remove_scope(outer.id()).unwrap();
     assert!(ledger.is_empty());
-    drop((cohort, capacity, wc_scope));
-    wc::finish(wc_owner, wc_root, wc_driver);
+    drop((capacity, wc_scope));
+    wc::finish(wc_owner, wc_root);
     data.drain_rpc_outgoing_until(Instant::now() + wait)
         .await
         .unwrap();

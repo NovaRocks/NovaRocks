@@ -36,13 +36,9 @@ fn participation(sequence: i64) -> ParticipationRef {
         WorkerProcessId::try_from_bytes(backend).unwrap(),
     )
 }
-fn queue(positions: usize) -> ReadyRoutes {
-    ReadyRoutes::new(NonZeroUsize::new(positions).unwrap())
-}
-
 #[test]
 fn a_newly_ready_low_key_is_served_despite_continuous_fresh_higher_key_churn() {
-    let mut ready = queue(2);
+    let mut ready = ReadyRoutes::new();
     let low = participation(1);
     let previously_selected = participation(100);
     assert!(low < previously_selected);
@@ -85,7 +81,7 @@ fn duplicate_wakes_neither_move_an_old_marker_back_nor_move_a_newer_marker_forwa
     let a = participation(1);
     let b = participation(2);
     for duplicate in [a, b] {
-        let mut ready = queue(2);
+        let mut ready = ReadyRoutes::new();
         ready.mark(a);
         ready.mark(b);
         for _ in 0..128 {
@@ -101,7 +97,7 @@ fn duplicate_wakes_neither_move_an_old_marker_back_nor_move_a_newer_marker_forwa
 
 #[test]
 fn a_still_runnable_busy_owner_requeues_behind_every_already_ready_sibling() {
-    let mut ready = queue(3);
+    let mut ready = ReadyRoutes::new();
     let a = participation(10);
     let b = participation(20);
     let c = participation(30);
@@ -121,7 +117,7 @@ fn a_still_runnable_busy_owner_requeues_behind_every_already_ready_sibling() {
 
 #[test]
 fn canceling_the_last_request_forgets_the_marker_and_later_readiness_is_a_fresh_tail() {
-    let mut ready = queue(2);
+    let mut ready = ReadyRoutes::new();
     let a = participation(1);
     let b = participation(2);
     ready.mark(a);
@@ -149,8 +145,8 @@ fn canceling_the_last_request_forgets_the_marker_and_later_readiness_is_a_fresh_
 }
 
 #[test]
-fn fixed_two_position_inventory_is_reused_across_thousands_of_distinct_participations() {
-    let mut ready = queue(2);
+fn two_live_markers_are_reused_across_thousands_of_distinct_participations() {
+    let mut ready = ReadyRoutes::new();
     for round in 0..4_096 {
         let a = participation(3 * round + 1);
         let b = participation(3 * round + 2);

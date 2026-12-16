@@ -809,9 +809,9 @@ mod tests {
         Arc<AtomicUsize>,
         Arc<AtomicUsize>,
     ) {
-        let mut f = Fixture::with_policy_byte_limits(4096);
+        let mut f = Fixture::with_policy();
         let identity = task(f.identity, 1);
-        let mut host = f.adopt_task_host(identity, 4);
+        let mut host = f.adopt_task_host(identity);
         let descriptor = TaskDescriptor::try_new(
             identity,
             UniqueId::new(1, 1),
@@ -1076,9 +1076,9 @@ mod tests {
         );
         // A later report lookup failure cannot consume or swallow this
         // already-returned author's token. The same token remains usable.
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
-        let mut other_host = other_fixture.adopt_task_host(other_task, 4);
+        let mut other_host = other_fixture.adopt_task_host(other_task);
         assert_eq!(
             returned.events.observe_exit_report(other_host.causal()),
             Err(LoadingEventError::Causal(CausalError::WrongTask))
@@ -1399,9 +1399,9 @@ mod tests {
             .expect("the original canceled author returned")
             .binding()
             .cut();
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
-        let mut other_host = other_fixture.adopt_task_host(other_task, 4);
+        let mut other_host = other_fixture.adopt_task_host(other_task);
         let (error, returned) = returned
             .try_observe_with(|receipt| other_host.observe_loading_author_return(receipt))
             .expect_err(
@@ -1488,9 +1488,9 @@ mod tests {
             "a refused start grants no normal author return"
         );
         let origin = returned.origin.clone();
-        let mut other_fixture = Fixture::with_policy_byte_limits(4096);
+        let mut other_fixture = Fixture::with_policy();
         let other_task = task(other_fixture.identity, 1);
-        let mut other_host = other_fixture.adopt_task_host(other_task, 4);
+        let mut other_host = other_fixture.adopt_task_host(other_task);
         let (error, returned) = other_host
             .observe_loading_job_return(returned)
             .expect_err("even a fault without a token belongs to one actual Task owner");

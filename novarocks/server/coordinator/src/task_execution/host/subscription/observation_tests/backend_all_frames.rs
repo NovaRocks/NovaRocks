@@ -18,7 +18,7 @@
 //! Explicit original generations over real H2; Backend owns no retry policy.
 use super::*;
 use crate::{
-    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
@@ -380,18 +380,15 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
             .collect(),
     );
     peer.expect_covered_frames_then_hold(Vec::new());
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
-    let source =
-        SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
@@ -493,11 +490,6 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
     let same = source.reap_generation(first_request.generation).unwrap();
     assert!(Arc::ptr_eq(&same, &first_request));
     drop(same);
-    assert_eq!(
-        cohort.remaining(),
-        0,
-        "no second WC child is taken for the next original generation"
-    );
     source.close_generation(second_request.generation).unwrap();
     let ended = tokio::time::timeout(
         Duration::from_secs(3),
@@ -531,7 +523,6 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
         second_request,
         source,
         source_scope,
-        cohort,
         grant,
         capacity,
         scope,
@@ -546,7 +537,7 @@ async fn covered_stream_preserves_every_frame_without_advancing_unapplied_resume
         .await
         .unwrap();
     assert!(peer.settle().await);
-    wc::finish(control, root, driver);
+    wc::finish(control, root);
     f.finish();
     let history = history.drain(4096);
     assert!(

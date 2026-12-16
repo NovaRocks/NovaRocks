@@ -19,8 +19,8 @@ use crate::{
     error_mapping::TrinoQueryError,
     json_bytes::{BoundedJsonBytes, exact_json_bytes},
     paging::{
-        EnvelopeFunding, PAGE_ENVELOPE_RESERVE_BYTES, PublishedPages, StageTreeNode,
-        StageTreeUnavailable, retain_bytes, try_stage_tree,
+        EnvelopeFunding, PAGE_ENVELOPE_RESERVE_BYTES, StageTreeNode, StageTreeUnavailable,
+        retain_bytes, try_stage_tree,
     },
 };
 use bytes::Bytes;
@@ -29,11 +29,10 @@ use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
     StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
 };
-use novarocks_workload_control::ResultReplayBudget;
+use novarocks_workload_control::ResultReplayUsage;
 use rand::RngCore;
 use serde::Serialize;
 use sha2::Sha256;
-use std::sync::Arc;
 
 /// The public base is selected once at POST. Keep the encoded URI string
 /// tokens apart from the bounded diagnostic and stats fields. A long prefix
@@ -42,6 +41,7 @@ pub(crate) struct PageUris {
     slug_key: [u8; 16],
     pub(crate) info: Bytes,
     next_prefix: Bytes,
+    #[cfg(test)]
     pub(crate) continuing_bytes: u64,
 }
 
@@ -57,6 +57,7 @@ impl PageUris {
         let mut next_prefix = encoded_uri(format!("{base}/v1/statement/executing/{id}/"));
         // Append the fixed-width hexadecimal slug, separator and decimal token
         // just before the closing quote. The logical wire budget includes it.
+        #[cfg(test)]
         let continuing_bytes = (PAGE_ENVELOPE_RESERVE_BYTES as u64)
             .saturating_add(info.len() as u64)
             .saturating_add(next_prefix.len() as u64)
@@ -67,6 +68,7 @@ impl PageUris {
             slug_key,
             info,
             next_prefix,
+            #[cfg(test)]
             continuing_bytes,
         }
     }
@@ -95,6 +97,7 @@ impl PageUris {
             && self.signature(token).verify_truncated_left(&tag).is_ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn terminal_bytes(&self) -> u64 {
         (PAGE_ENVELOPE_RESERVE_BYTES as u64).saturating_add(self.info.len() as u64)
     }
@@ -249,16 +252,14 @@ impl<'a> StageTreeNode for ProjectedStage<'a> {
 
 pub(crate) fn encode_root_stage(
     graph: &StatementOutputStageGraph,
-    budget: &ResultReplayBudget,
-    protected_minimum: u64,
-    published: Option<&Arc<PublishedPages>>,
+    budget: &ResultReplayUsage,
 ) -> Result<Bytes, StageTreeUnavailable> {
     let nodes = graph
         .stages
         .iter()
         .map(ProjectedStage::from)
         .collect::<Vec<_>>();
-    try_stage_tree(graph.root, &nodes, budget, protected_minimum, published)
+    try_stage_tree(graph.root, &nodes, budget)
 }
 pub(crate) fn envelope<'a>(
     id: &'a str,
@@ -324,7 +325,7 @@ pub(crate) fn page_chunks(
                 .expect("terminal metadata excludes the separately encoded info URI");
             Bytes::from(finish_prefix(prepared.finish()).into_boxed_slice())
         }
-        PageEnvelopeStorage::Data(EnvelopeFunding::Local {
+        PageEnvelopeStorage::Data(EnvelopeFunding {
             mut storage,
             receipt,
         }) => {
@@ -332,9 +333,6 @@ pub(crate) fn page_chunks(
                 .begin_object(&envelope)
                 .expect("running metadata excludes the separately encoded URI tokens");
             retain_bytes(Bytes::from(finish_prefix(storage.finish())), receipt)
-        }
-        PageEnvelopeStorage::Data(EnvelopeFunding::Root(receipt)) => {
-            retain_bytes(exact_prefix(), receipt)
         }
         PageEnvelopeStorage::Control => exact_prefix(),
     };

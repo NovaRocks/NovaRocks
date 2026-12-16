@@ -182,7 +182,7 @@ impl<T: Send + 'static> Scenario<T> {
             self.clock.now(),
             self.runtime.snapshot(actor()),
             self.runtime.snapshot(participation_actor()),
-            self.ledger.used(Dimension::Requests.id()),
+            self.node.registered_requests_for_test() as u64,
             self.runtime
                 .snapshot(participation_actor())
                 .map(|snapshot| snapshot.standing_inputs),
@@ -193,14 +193,7 @@ impl<T: Send + 'static> Scenario<T> {
         eprintln!(
             "original execution observation={:?}; original charge observation={:?}",
             self.node.try_execution_quiescence_snapshot(),
-            self.ledger.try_capacity_usage(
-                [
-                    Dimension::PreparingTasks.id(),
-                    Dimension::PreparingBytes.id(),
-                    Dimension::Requests.id(),
-                ],
-                Dimension::PreparingTasks.id()
-            )
+            self.node.try_preparation_snapshot()
         );
         retain_failure(stage, (self, original));
     }
@@ -266,8 +259,6 @@ fn start_scenario<T: Send + 'static>(
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        control_running: 1,
-        control_waiting: 0,
         max_batch_items: 1,
         root_read_holders: 1,
     })
@@ -310,28 +301,13 @@ fn start_scenario<T: Send + 'static>(
     };
     // Fixture supplies only the original Root/bootstrap geometry. No Fixture
     // method polls, dispatches, publishes or tears down after this point.
-    // The production Node configures this actual usage index at bootstrap.
-    // A missing index is an unavailable observation, never a zero sample.
     let mut f = Fixture::with_control_storage_and_usage(
         positions,
         positions,
         storage.clone(),
         additional,
-        [Dimension::PreparingTasks.id()],
+        [],
     );
-    let configured = f
-        .ledger
-        .try_capacity_usage(
-            [
-                Dimension::PreparingTasks.id(),
-                Dimension::PreparingBytes.id(),
-                Dimension::Requests.id(),
-            ],
-            Dimension::PreparingTasks.id(),
-        )
-        .unwrap()
-        .expect("no physical producer or poller exists during this original ledger check");
-    assert!(configured.used.iter().all(|used| *used == 0));
     let (raw, getters, source_drops) = request(&f, None, None, false);
     let one = NonZeroUsize::new(1).unwrap();
     let sources = match f.root.start_establish_executors(one, one) {
@@ -361,7 +337,7 @@ fn start_scenario<T: Send + 'static>(
         ),
     };
     let Fixture {
-        positions,
+        positions: _,
         root,
         runtime,
         ledger,
@@ -386,10 +362,6 @@ fn start_scenario<T: Send + 'static>(
         make_factory(calls.clone()),
         NodeParticipationConfig {
             core: ParticipationConfig {
-                max_creation_waiters: positions,
-                max_pending_requests: positions,
-                max_preparing: 1,
-                max_task_bytes: 1024,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: Duration::from_millis(100),
@@ -468,7 +440,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     };
     eprintln!(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
-        task_geometry.quota.get(Dimension::PreparingTasks.id()) > 0,
+        !task_geometry.is_empty(),
     );
     let StartedScenario {
         mut scene,
@@ -549,7 +521,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     }) {
         scene.fail("actual Active route publication timeout", ());
     }
-    if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == 0) {
+    if !wait_until(|| scene.node.registered_requests_for_test() as u64 == 0) {
         scene.fail("original Root RPC retirement timeout", ());
     }
     let mut task_resources = scene
@@ -595,7 +567,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             }
             drop(delivery);
             drop(quiesce);
-            if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == held_requests) {
+            if !wait_until(|| scene.node.registered_requests_for_test() as u64 == held_requests) {
                 scene.fail("Quiesce external/physical retirement timeout", ());
             }
             // FE retries only the ordinary ReleaseNotReady verdict. Every attempt
@@ -661,7 +633,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 }
                 last_not_ready = true;
                 if !wait_until_deadline(release_expires, || {
-                    scene.ledger.used(Dimension::Requests.id()) == held_requests
+                    scene.node.registered_requests_for_test() as u64 == held_requests
                 }) {
                     eprintln!(
                         "actual Release retry retirement timeout: attempts={attempts}, last={:?}",
@@ -711,7 +683,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             }
             drop(delivery);
             drop(abort);
-            if !wait_until(|| scene.ledger.used(Dimension::Requests.id()) == held_requests) {
+            if !wait_until(|| scene.node.registered_requests_for_test() as u64 == held_requests) {
                 scene.fail("Abort original R retirement timeout", ());
             }
         }
@@ -778,7 +750,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         }
         assert_eq!(delivery.request().operation, request.operation);
         assert_eq!(delivery.request().deadline, request.deadline);
-        assert_eq!(scene.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(scene.node.registered_requests_for_test() as u64, 1);
         // Keep the actual successful nonblocking observation from this wait.
         // A later try-lock miss supplies no different lifecycle fact.
         let held_snapshot = held_snapshot.expect("the same retained R inventory is observable");
@@ -791,7 +763,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         );
         drop(delivery);
         if !wait_until(|| {
-            scene.ledger.used(Dimension::Requests.id()) == 0
+            scene.node.registered_requests_for_test() as u64 == 0
                 && scene
                     .node
                     .try_execution_quiescence_snapshot()
@@ -824,7 +796,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     scene.runtime.notify_pollers();
     if !wait_until(|| {
         scene.node.route(participation).is_none()
-            && scene.ledger.used(Dimension::Requests.id()) == 0
+            && scene.node.registered_requests_for_test() as u64 == 0
     }) {
         scene.fail("H/child/parent actual retirement timeout", ());
     }

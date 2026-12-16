@@ -994,13 +994,12 @@ impl CompiledProjectProcessor {
         use crate::exec::chunk::{
             RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
         };
-        use novarocks_execution_types::result_support::ResultSupportGeometry;
         use novarocks_result_types::RootProfileV1;
 
         // Use the original Root input geometry at the producer. The sink
         // subsequently admits the actual publication under its own grant.
         let limits = RootArrayStorageLimits {
-            bytes: ResultSupportGeometry::V1.root_original_input_backing_capacity_bytes as usize,
+            bytes: novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize,
             nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
             depth: RootProfileV1::MAX_DEPTH,
         };

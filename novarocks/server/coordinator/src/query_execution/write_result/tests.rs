@@ -314,16 +314,13 @@ fn production_write_decoder_without_author_is_refused_even_in_tests() {
     assert!(decoder.fragments.is_empty());
 }
 
-fn original_assembly_budget(
-    bytes: usize,
-) -> (
+fn original_assembly() -> (
     novarocks_workload_control::WorkloadControl,
     novarocks_workload_control::RootWork,
     novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) {
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
     let control = WorkloadControl::try_new(
         WorkloadConfig::default(),
@@ -334,9 +331,7 @@ fn original_assembly_budget(
         },
     )
     .unwrap();
-    let mut result = ResultCapacityConfig::V1;
-    result.all_objects_bytes[2] = bytes as u64;
-    control.configure_result_capacity(result).unwrap();
+
     control.mark_ready().unwrap();
     let (root, window) = control
         .root_admission()
@@ -354,30 +349,27 @@ fn original_assembly_budget(
 }
 
 #[test]
-fn original_result_budget_refuses_partial_header_before_backing_and_preserves_source() {
+fn partial_header_retains_input_until_the_record_is_complete() {
     let record = records(vec![fragment(0, 16)]).remove(0);
     let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
     assert!(record.len() > header);
-    let (_control, root, binding) = original_assembly_budget(header - 1);
+    let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
         RootWriteDecodeContract::for_test(targets(1), std::iter::empty()),
         &binding,
     )
     .unwrap();
-    let error = decoder.apply_relay_body(&record[..header - 1]).unwrap_err();
-    let original = error.source.unwrap();
-    assert_eq!(
-        original
-            .downcast_ref::<novarocks_connector_types::ConnectorError>()
-            .unwrap()
-            .kind(),
-        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
-    );
-    assert_eq!(decoder.relay_assembly.retained_bytes(), 0);
-    assert_eq!(window.retained_payload_bytes(), 0);
+    decoder.apply_relay_body(&record[..header - 1]).unwrap();
+    assert_eq!(decoder.relay_assembly.retained_bytes(), header);
     assert!(decoder.fragments.is_empty());
-    drop((decoder, binding, window));
+    decoder.apply_relay_body(&record[header - 1..]).unwrap();
+    assert_eq!(decoder.relay_assembly.retained_bytes(), 0);
+    assert_eq!(decoder.fragments.len(), 1);
+    assert_eq!(window.retained_payload_bytes(), 16);
+    drop(decoder);
+    assert_eq!(window.retained_payload_bytes(), 0);
+    drop((binding, window));
     root.owner.complete();
     root.business.release();
 }
@@ -386,7 +378,7 @@ fn original_result_budget_refuses_partial_header_before_backing_and_preserves_so
 fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
     let record = records(vec![fragment(0, 16)]).remove(0);
     let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
-    let (_control, root, binding) = original_assembly_budget(record.len());
+    let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
         RootWriteDecodeContract::for_test(targets(1), std::iter::empty()),
@@ -396,19 +388,13 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
     decoder.apply_relay_body(&record[..1]).unwrap();
     assert_eq!(decoder.relay_assembly.retained_bytes(), header);
     assert_eq!(window.retained_payload_bytes(), header as u64);
-    // New full record alone fits; old header plus new record does not.
-    let error = decoder.apply_relay_body(&record[1..header]).unwrap_err();
+    decoder.apply_relay_body(&record[1..header]).unwrap();
+    assert_eq!(decoder.relay_assembly.retained_bytes(), record.len());
+    assert_eq!(window.retained_payload_bytes(), record.len() as u64);
     assert_eq!(
-        error
-            .source
-            .unwrap()
-            .downcast_ref::<novarocks_connector_types::ConnectorError>()
-            .unwrap()
-            .kind(),
-        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
+        _control.result_handles().snapshot().peak_retained_bytes,
+        (header + record.len()) as u64
     );
-    assert_eq!(decoder.relay_assembly.retained_bytes(), header);
-    assert_eq!(window.retained_payload_bytes(), header as u64);
     assert!(decoder.fragments.is_empty());
     drop(decoder);
     assert_eq!(window.retained_payload_bytes(), 0);
@@ -421,14 +407,14 @@ fn partial_replacement_needs_old_and_new_bytes_and_last_partial_exit_refunds() {
 fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop() {
     let record = records(vec![fragment(0, 16)]).remove(0);
     let header = novarocks_native_adapter::root_write_commit_codec::WRITE_COMMIT_HEADER_BYTES;
-    let (_control, root, binding) = original_assembly_budget(header + record.len());
+    let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut assembly = RootRecordAssembly::new(RootRecordDomain::WriteCommit);
     let mut observations = Vec::new();
     let mut reserve = |bytes| {
         observations.push((bytes, window.retained_payload_bytes()));
         window
-            .reserve_payload_bytes(bytes as u64)
+            .track_payload_bytes(bytes as u64)
             .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
             .map_err(RootWriteDecodeFailure::source)
     };
@@ -450,7 +436,7 @@ fn replaced_partial_keeps_exact_receipt_through_original_sink_failure_and_drop()
             &record[header..],
             |bytes| {
                 window
-                    .reserve_payload_bytes(bytes as u64)
+                    .track_payload_bytes(bytes as u64)
                     .map(novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::new)
                     .map_err(RootWriteDecodeFailure::source)
             },
@@ -506,7 +492,7 @@ fn a_large_prepared_write_record_round_trips_across_root_segments() {
 #[test]
 fn complete_borrowed_record_charges_only_its_retained_fragment_and_hands_receipt_off() {
     let record = records(vec![fragment(0, 16)]).remove(0);
-    let (_control, root, binding) = original_assembly_budget(16);
+    let (_control, root, binding) = original_assembly();
     let window = binding.window_alias();
     let mut decoder = RootWriteResultDecoder::new_with_capacity(
         RootWriteDecodeContract::for_test(targets(1), std::iter::empty()),

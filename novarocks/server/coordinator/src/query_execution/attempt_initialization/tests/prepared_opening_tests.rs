@@ -17,7 +17,7 @@
 
 //! Actual Internal Source opening/retirement. Only Provider facts are a fixture.
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests as original_source;
+use crate::query_execution::backend_execution_adapter::child_tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use novarocks_connector_api::connector as spi;
 use read::adapter::*;
@@ -27,28 +27,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::SystemTime;
-
-// The same original authority-event driver used by governed View/MV owner
-// tests. A forwarder can enqueue joint admission AFTER its caller's last poll;
-// caller-result wakes alone cannot drive that request to its original grant.
-async fn with_original_driver<F: Future>(
-    control: &WorkloadControl,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    future: F,
-) -> F::Output {
-    use novarocks_workload_control::joint_admission::JointProgress;
-    tokio::pin!(future);
-    loop {
-        match driver.step() {
-            JointProgress::More => tokio::task::yield_now().await,
-            JointProgress::Idle(revision) => tokio::select! {
-                biased;
-                result = &mut future => return result,
-                _ = control.wait_progress(revision) => tokio::task::yield_now().await,
-            },
-        }
-    }
-}
 
 fn unused() -> novarocks_connector_types::ConnectorError {
     novarocks_connector_types::ConnectorError::new(
@@ -635,7 +613,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     use novarocks_workload_control::ResultWindowClass;
     use std::error::Error;
     use std::num::NonZeroUsize;
-    let (mut control, mut driver, capacity) = original_source::fixture_before_ready();
+    let (mut control, capacity) = original_source::fixture_before_ready();
     let mut creator = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
         novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
@@ -649,12 +627,10 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    original_source::bind(&scope, &mut driver);
     let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut positive = false;
     for _ in 0..256 {
-        original_source::drive(&mut driver);
         if io.poll_progress(&root.owner, &mut cx).unwrap() {
             positive = true;
             break;
@@ -667,7 +643,6 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     let window = io.root_capacity().unwrap().try_window_alias().unwrap();
     assert_eq!(window.class(), ResultWindowClass::Internal);
     assert!(window.is_root_backed_internal());
-    let cohort = original_source::cohort(&scope, 1, &mut driver);
     let (mut physical, supervisor) = supervisor();
     supervisor
         .install_provider_creator_cpu(creator.runtime())
@@ -717,12 +692,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     let lifecycle =
         AttemptInitializationLifecycle::governed(connector.deadline(), cancellation.clone());
     let recipe = ProductionSourceRecipe {
-        admission: ConnectorBlockingIoResponsibility::request_from_cohort(
-            &scope,
-            &window,
-            cohort.clone(),
-        )
-        .unwrap(),
+        admission: ConnectorBlockingIoResponsibility::request(&scope, &window).unwrap(),
         source,
         deferred_scope: None,
         #[cfg(novarocks_dev_controls)]
@@ -746,23 +716,19 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         let mut borrowed = Box::pin(initializing.initialize());
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| {
-                    io.poll_progress(&root.owner, cx).unwrap();
-                    let observed = borrowed.as_mut().poll(cx);
-                    assert!(
-                        observed.is_pending(),
-                        "original initializer finished before its held child: {observed:?}"
-                    );
-                    if probe.entered.load(Ordering::SeqCst) {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                io.poll_progress(&root.owner, cx).unwrap();
+                let observed = borrowed.as_mut().poll(cx);
+                assert!(
+                    observed.is_pending(),
+                    "original initializer finished before its held child: {observed:?}"
+                );
+                if probe.entered.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
         )
         .await
         .unwrap();
@@ -799,7 +765,6 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         .scope()
         .unwrap()
         .id();
-    assert_eq!(cohort.remaining(), 0);
     assert_eq!(probe.child_drops.load(Ordering::SeqCst), 0);
     assert!(
         io.poll_actual_quiescent_continuing(&mut cx).is_pending(),
@@ -830,14 +795,10 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         tokio::pin!(entered);
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| {
-                    assert!(close.as_mut().poll(cx).is_pending());
-                    entered.as_mut().poll(cx)
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                assert!(close.as_mut().poll(cx).is_pending());
+                entered.as_mut().poll(cx)
+            }),
         )
         .await
         .unwrap();
@@ -876,13 +837,10 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
             .any(|value| value.id == child_id)
     );
     probe.release_drop();
-    let health = tokio::time::timeout(
-        Duration::from_secs(5),
-        with_original_driver(&control, &mut driver, initializing.close()),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
+    let health = tokio::time::timeout(Duration::from_secs(5), initializing.close())
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(probe.source_drops.load(Ordering::SeqCst), 1);
     assert!(
         initializing
@@ -932,11 +890,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     );
     let exited = tokio::time::timeout(
         Duration::from_secs(5),
-        with_original_driver(
-            &control,
-            &mut driver,
-            std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
-        ),
+        std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
     )
     .await
     .unwrap()
@@ -955,21 +909,13 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         root_cancellation.reason(),
         Some(CancellationReason::ClientDisconnected)
     );
-    drop((
-        io,
-        window,
-        cohort,
-        capacity,
-        scope,
-        supervisor,
-        root_cancellation,
-    ));
+    drop((io, window, capacity, scope, supervisor, root_cancellation));
     creator
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
     physical.shutdown().await;
-    original_source::finish(control, root, driver);
+    original_source::finish(control, root);
 }
 
 mod required_scope_opening {
@@ -1153,7 +1099,7 @@ mod required_scope_opening {
     }
 
     async fn verify_opening(end: End, nodes: &[i32]) {
-        let (mut control, mut driver, capacity) = original_source::fixture_before_ready();
+        let (mut control, capacity) = original_source::fixture_before_ready();
         let mut creator =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
                 novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
@@ -1168,12 +1114,10 @@ mod required_scope_opening {
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let scope = root.owner.scope();
-        original_source::bind(&scope, &mut driver);
         let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut admitted = false;
         for _ in 0..256 {
-            original_source::drive(&mut driver);
             if io.poll_progress(&root.owner, &mut cx).unwrap() {
                 admitted = true;
                 break;
@@ -1181,7 +1125,6 @@ mod required_scope_opening {
         }
         assert!(admitted, "install the original positive metadata I/O root");
         let window = io.root_capacity().unwrap().try_window_alias().unwrap();
-        let cohort = original_source::cohort(&scope, nodes.len(), &mut driver);
         let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let supervisor = data_runtime.connector_blocking_io().clone();
         supervisor
@@ -1249,12 +1192,7 @@ mod required_scope_opening {
                     generation: source.generation().clone(),
                 },
                 recipe: ProductionSourceRecipe {
-                    admission: ConnectorBlockingIoResponsibility::request_from_cohort(
-                        &scope,
-                        &window,
-                        cohort.clone(),
-                    )
-                    .unwrap(),
+                    admission: ConnectorBlockingIoResponsibility::request(&scope, &window).unwrap(),
                     source,
                     deferred_scope: Some(binding),
                     #[cfg(novarocks_dev_controls)]
@@ -1285,13 +1223,10 @@ mod required_scope_opening {
                 feedback: feedback.clone(),
             },
         );
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            with_original_driver(&control, &mut driver, initializing.initialize()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), initializing.initialize())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(initializing.ready.is_some());
         let (ordinary, deferred) = initializing.state.sources.take_sources();
         assert!(ordinary.is_empty());
@@ -1421,19 +1356,15 @@ mod required_scope_opening {
             let second = &probes[&ScanNodeKey::new(1, nodes[1])];
             tokio::time::timeout(
                 Duration::from_secs(5),
-                with_original_driver(
-                    &control,
-                    &mut driver,
-                    std::future::poll_fn(|cx| {
-                        io.poll_progress(&root.owner, cx).unwrap();
-                        assert!(runner.as_mut().poll(cx).is_pending());
-                        if first.entered.load(Ordering::SeqCst) {
-                            Poll::Ready(())
-                        } else {
-                            Poll::Pending
-                        }
-                    }),
-                ),
+                std::future::poll_fn(|cx| {
+                    io.poll_progress(&root.owner, cx).unwrap();
+                    assert!(runner.as_mut().poll(cx).is_pending());
+                    if first.entered.load(Ordering::SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                }),
             )
             .await
             .unwrap();
@@ -1449,14 +1380,10 @@ mod required_scope_opening {
             tokio::pin!(dropping);
             tokio::time::timeout(
                 Duration::from_secs(5),
-                with_original_driver(
-                    &control,
-                    &mut driver,
-                    std::future::poll_fn(|cx| {
-                        assert!(runner.as_mut().poll(cx).is_pending());
-                        dropping.as_mut().poll(cx)
-                    }),
-                ),
+                std::future::poll_fn(|cx| {
+                    assert!(runner.as_mut().poll(cx).is_pending());
+                    dropping.as_mut().poll(cx)
+                }),
             )
             .await
             .unwrap();
@@ -1476,15 +1403,11 @@ mod required_scope_opening {
             tokio::pin!(last);
             tokio::time::timeout(
                 Duration::from_secs(5),
-                with_original_driver(
-                    &control,
-                    &mut driver,
-                    std::future::poll_fn(|cx| {
-                        io.poll_progress(&root.owner, cx).unwrap();
-                        assert!(runner.as_mut().poll(cx).is_pending());
-                        last.as_mut().poll(cx)
-                    }),
-                ),
+                std::future::poll_fn(|cx| {
+                    io.poll_progress(&root.owner, cx).unwrap();
+                    assert!(runner.as_mut().poll(cx).is_pending());
+                    last.as_mut().poll(cx)
+                }),
             )
             .await
             .unwrap();
@@ -1505,22 +1428,17 @@ mod required_scope_opening {
 
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| {
-                    if !end.cancels() {
-                        io.poll_progress(&root.owner, cx).unwrap();
-                    }
-                    runner.as_mut().poll(cx)
-                }),
-            ),
+            std::future::poll_fn(|cx| {
+                if !end.cancels() {
+                    io.poll_progress(&root.owner, cx).unwrap();
+                }
+                runner.as_mut().poll(cx)
+            }),
         )
         .await
         .unwrap()
         .unwrap();
         assert!(original.unresolved().is_none());
-        original_source::drive(&mut driver);
         assert!(
             control
                 .snapshot()
@@ -1577,26 +1495,14 @@ mod required_scope_opening {
         drop((runner, original, initializing, rescue, probes));
         tokio::time::timeout(
             Duration::from_secs(5),
-            with_original_driver(
-                &control,
-                &mut driver,
-                std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
-            ),
+            std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
         )
         .await
         .unwrap()
         .unwrap();
         // The actual children exited. The fixture must release its own
         // cancellation view before the fixed backing can be reclaimed.
-        drop((
-            io,
-            window,
-            cohort,
-            capacity,
-            scope,
-            supervisor,
-            cancellation,
-        ));
+        drop((io, window, capacity, scope, supervisor, cancellation));
         creator
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
@@ -1607,7 +1513,7 @@ mod required_scope_opening {
             )
             .await
             .unwrap();
-        original_source::finish(control, root, driver);
+        original_source::finish(control, root);
     }
 
     fn assert_no_provider_work(probe: &Probe) {

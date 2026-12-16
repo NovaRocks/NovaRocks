@@ -34,7 +34,6 @@ async fn fixture(provider: &CurrentCaptureFixture, class: ResultWindowClass) -> 
         provider.pin(),
         class,
         Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-        ResultCapacityConfig::V1,
         Duration::from_secs(5),
     )
     .await
@@ -83,17 +82,17 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
         let provider = CurrentCaptureFixture::new();
         let (tail, entered) = provider.hold_cpu_tail();
-        let mut fixture = fixture(&provider, class).await;
+        let fixture = fixture(&provider, class).await;
         let source = fixture.source();
         let occurrences = occurrence(&provider);
         let mut borrowed =
             Box::pin(source.current_sources(&occurrences, &source.scope.connector_context));
-        tokio::time::timeout(Duration::from_secs(5), driven(&fixture.control, &mut fixture.driver, async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
                 result = &mut borrowed => panic!("Current handed off before actual CPU tail: {}", result.is_ok()),
                 result = entered => result.unwrap(),
             }
-        })).await.unwrap();
+        }).await.unwrap();
         assert_eq!(tail.calls(), 1);
         assert_eq!(tail.source_drops(), 0);
         drop(borrowed);
@@ -120,13 +119,10 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
             1
         );
         tail.release();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            driven(&fixture.control, &mut fixture.driver, source.close()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), source.close())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(tail.calls(), 1);
         assert_eq!(tail.source_drops(), 1);
         assert!(source.io.lock().unwrap().pins.is_empty());

@@ -605,7 +605,7 @@ fn validate_state_store_configuration(config: &NovaRocksConfig) -> Result<()> {
 /// should be refused where it is written, not where it is first used.
 fn validate_application_configuration(config: &NovaRocksConfig) -> Result<()> {
     if config.cluster.role == ClusterRole::Coordinator {
-        crate::composition::validate_coordinator_joint_startup(&config.runtime)?;
+        crate::composition::validate_coordinator_workload(&config.runtime)?;
     }
     config.application.state_store_policy.resolve()?;
     Ok(())
@@ -763,25 +763,11 @@ impl Default for StandaloneServerConfig {
 pub struct CoordinatorWorkloadRuntimeConfig {
     #[serde(skip)]
     pub query_history: novarocks_query::query_control::ClientQueryHistoryConfig,
-    /// Warehouse-wide admitted compute queries. This is the Coordinator's only
-    /// query-load control: it covers planning through protocol terminality.
+    /// Only the public coordinator properties select the default group limits.
+    #[serde(skip)]
     pub concurrency_limit: usize,
-    /// Complete retained backing allowance per original Client holder.
-    pub client_result_all_objects_bytes: u64,
-    /// FE Internal computation windows and their matching fixed CPU positions.
-    pub internal_result_positions: usize,
-    /// Complete retained backing allowance per Internal window.
-    pub internal_result_all_objects_bytes: u64,
+    #[serde(skip)]
     pub waiting_limit: usize,
-    pub capacity_wait_timeout_ms: u64,
-    pub unknown_creates_limit: usize,
-    /// Original global limit for live Work records, independent of Work class.
-    pub scope_records_limit: usize,
-    pub joint_progress_turn_budget: usize,
-    pub retired_backing_recheck_ms: u64,
-    pub obligation_records_limit: usize,
-    pub control_inflight_limit: usize,
-    pub control_ready_limit: usize,
     pub logical_participation_admission_issue_capacity: usize,
     pub logical_participation_establish_capacity: usize,
     pub logical_rows_delivery_capacity: usize,
@@ -792,22 +778,9 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
     fn default() -> Self {
         Self {
             query_history: novarocks_query::query_control::ClientQueryHistoryConfig::default(),
-            concurrency_limit: 256,
-            client_result_all_objects_bytes: novarocks_workload_control::ResultCapacityConfig::V1
-                .all_objects_bytes[0],
-            internal_result_positions: novarocks_workload_control::ResultCapacityConfig::V1
-                .positions[2],
-            internal_result_all_objects_bytes: novarocks_workload_control::ResultCapacityConfig::V1
-                .all_objects_bytes[2],
-            waiting_limit: 1024,
-            capacity_wait_timeout_ms: 30_000,
-            unknown_creates_limit: 4096,
-            scope_records_limit: 8192,
-            joint_progress_turn_budget: 7,
-            retired_backing_recheck_ms: 25,
-            obligation_records_limit: 8192,
-            control_inflight_limit: 16,
-            control_ready_limit: 256,
+            concurrency_limit: novarocks_workload_control::WorkloadConfig::default()
+                .query_concurrency_limit,
+            waiting_limit: novarocks_workload_control::WorkloadConfig::default().waiting_limit,
             logical_participation_admission_issue_capacity: 16,
             logical_participation_establish_capacity: 16,
             logical_rows_delivery_capacity: 32,
@@ -881,12 +854,6 @@ pub struct RuntimeConfig {
     pub task_backend_max_queued_operations: usize,
     #[serde(default = "default_task_backend_max_queued_bytes")]
     pub task_backend_max_queued_bytes: usize,
-    #[serde(default = "default_task_preparation_max_tasks_per_participation")]
-    pub task_preparation_max_tasks_per_participation: usize,
-    #[serde(default = "default_task_preparation_max_tasks")]
-    pub task_preparation_max_tasks: usize,
-    #[serde(default = "default_task_preparation_max_bytes")]
-    pub task_preparation_max_bytes: usize,
     #[serde(default = "default_task_preparation_max_workers")]
     pub task_preparation_max_workers: usize,
     #[serde(default = "default_task_operation_queue_residence_ms")]
@@ -1008,20 +975,6 @@ pub struct RuntimeConfig {
     pub execution_services: ExecutionServicesConfig,
 }
 
-/// Validates a RPC transport geometry before any role runtime starts.
-///
-/// Connection, stream, queue and handshake counts and the per-item HTTP/2
-/// sizes must be consistent, multiply without overflow, carry the supported
-/// root peak on the result lane and fit the role descriptor baselines. The
-/// returned report carries the count part of `E_rpc_transport`; its
-/// per-object coefficients are `None` until P00b freezes them.
-pub fn validate_rpc_transport_geometry(
-    geometry: &novarocks_execution_types::result_support::ResultSupportGeometry,
-) -> Result<novarocks_native_adapter::rpc_transport_geometry::RpcTransportGeometryReport> {
-    novarocks_native_adapter::rpc_transport_geometry::validate_rpc_transport_geometry(geometry)
-        .map_err(|error| anyhow::anyhow!("{error}"))
-}
-
 /// `[runtime.native_ingress]` is shared by FE and BE role configuration.
 /// The FE listener consumes the runtime sizing; task admission applies only
 /// to the BE listener. Waiting slots are finite and may be zero.
@@ -1038,10 +991,6 @@ pub struct RpcIngressRuntimeConfig {
     pub ordinary_waiting: usize,
     #[serde(default = "default_control_worker_threads")]
     pub control_worker_threads: usize,
-    #[serde(default = "default_control_running")]
-    pub control_running: usize,
-    #[serde(default = "default_control_waiting")]
-    pub control_waiting: usize,
     #[serde(default = "default_ordinary_message_max_bytes")]
     pub ordinary_request_max_bytes: usize,
     #[serde(default = "default_ordinary_message_max_bytes")]
@@ -1050,16 +999,6 @@ pub struct RpcIngressRuntimeConfig {
     pub control_request_max_bytes: usize,
     #[serde(default = "default_ordinary_message_max_bytes")]
     pub control_response_max_bytes: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RpcIngressFrameEnvelope {
-    /// Configured holder count times request and response message caps. This
-    /// is a sizing input, not a hard process RSS limit or a measured peak.
-    pub ordinary_bytes: usize,
-    pub control_bytes: usize,
-    pub exchange_control_bytes: usize,
-    pub combined_bytes: usize,
 }
 
 impl RpcIngressRuntimeConfig {
@@ -1079,8 +1018,6 @@ impl RpcIngressRuntimeConfig {
             ordinary_running: self.ordinary_running,
             ordinary_waiting: self.ordinary_waiting,
             control_worker_threads: self.control_worker_threads,
-            control_running: self.control_running,
-            control_waiting: self.control_waiting,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -1088,61 +1025,12 @@ impl RpcIngressRuntimeConfig {
         }
     }
 
-    pub fn frame_envelope(&self) -> Result<RpcIngressFrameEnvelope> {
-        fn category(
-            name: &str,
-            running: usize,
-            waiting: usize,
-            request: usize,
-            response: usize,
-        ) -> Result<usize> {
-            let holders = running.checked_add(waiting).ok_or_else(|| {
-                anyhow::anyhow!("runtime.native_ingress.{name} holder count overflows")
-            })?;
-            let message_pair = request.checked_add(response).ok_or_else(|| {
-                anyhow::anyhow!("runtime.native_ingress.{name} message caps overflow")
-            })?;
-            holders.checked_mul(message_pair).ok_or_else(|| {
-                anyhow::anyhow!("runtime.native_ingress.{name} frame envelope overflows")
-            })
-        }
-        let ordinary_bytes = category(
-            "ordinary",
-            self.ordinary_running,
-            self.ordinary_waiting,
-            self.ordinary_request_max_bytes,
-            self.ordinary_response_max_bytes,
-        )?;
-        let control_bytes = category(
-            "control",
-            self.control_running,
-            self.control_waiting,
-            self.control_request_max_bytes,
-            self.control_response_max_bytes,
-        )?;
-        // Lifecycle and exchange control use independent admission on their listeners.
-        let exchange_control_bytes = control_bytes;
-        let combined_bytes = ordinary_bytes
-            .checked_add(control_bytes)
-            .and_then(|bytes| bytes.checked_add(exchange_control_bytes))
-            .ok_or_else(|| {
-                anyhow::anyhow!("runtime.native_ingress combined frame envelope overflows")
-            })?;
-        Ok(RpcIngressFrameEnvelope {
-            ordinary_bytes,
-            control_bytes,
-            exchange_control_bytes,
-            combined_bytes,
-        })
-    }
-
-    pub fn validate(&self) -> Result<RpcIngressFrameEnvelope> {
+    pub fn validate(&self) -> Result<()> {
         for (field, value) in [
             ("worker_threads", self.worker_threads),
             ("max_blocking_threads", self.max_blocking_threads),
             ("ordinary_running", self.ordinary_running),
             ("control_worker_threads", self.control_worker_threads),
-            ("control_running", self.control_running),
             (
                 "ordinary_request_max_bytes",
                 self.ordinary_request_max_bytes,
@@ -1164,9 +1052,6 @@ impl RpcIngressRuntimeConfig {
         if self.ordinary_running > self.max_blocking_threads {
             bail!("runtime.native_ingress.ordinary_running must not exceed max_blocking_threads");
         }
-        if self.control_running > self.control_worker_threads {
-            bail!("runtime.native_ingress.control_running must not exceed control_worker_threads");
-        }
         if self.control_request_max_bytes > self.ordinary_request_max_bytes {
             bail!(
                 "runtime.native_ingress.control_request_max_bytes must not exceed ordinary_request_max_bytes"
@@ -1182,7 +1067,12 @@ impl RpcIngressRuntimeConfig {
                 "runtime.native_ingress message lengths must be nonzero and fit the gRPC 4-byte length prefix"
             );
         }
-        self.frame_envelope()
+        if self.ordinary_running > tokio::sync::Semaphore::MAX_PERMITS
+            || self.ordinary_waiting > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            bail!("runtime.native_ingress ordinary gate exceeds semaphore capacity");
+        }
+        Ok(())
     }
 }
 
@@ -1194,8 +1084,6 @@ impl Default for RpcIngressRuntimeConfig {
             ordinary_running: default_ordinary_running(),
             ordinary_waiting: default_ordinary_waiting(),
             control_worker_threads: default_control_worker_threads(),
-            control_running: default_control_running(),
-            control_waiting: default_control_waiting(),
             ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
             ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
             control_request_max_bytes: default_control_request_max_bytes(),
@@ -1217,12 +1105,6 @@ fn default_ordinary_waiting() -> usize {
     8
 }
 fn default_control_worker_threads() -> usize {
-    4
-}
-fn default_control_running() -> usize {
-    4
-}
-fn default_control_waiting() -> usize {
     4
 }
 fn default_ordinary_message_max_bytes() -> usize {
@@ -1388,18 +1270,6 @@ fn default_task_backend_max_queued_bytes() -> usize {
     CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_bytes()
 }
 
-fn default_task_preparation_max_tasks_per_participation() -> usize {
-    novarocks_worker::TaskPreparationLimits::default().per_participation()
-}
-
-fn default_task_preparation_max_tasks() -> usize {
-    novarocks_worker::TaskPreparationLimits::default().tasks()
-}
-
-fn default_task_preparation_max_bytes() -> usize {
-    novarocks_worker::TaskPreparationLimits::default().bytes()
-}
-
 fn default_task_preparation_max_workers() -> usize {
     novarocks_worker::TaskPreparationLimits::default().workers()
 }
@@ -1489,18 +1359,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.task_backend_max_queued_bytes,
         ),
         (
-            "runtime.task_preparation_max_tasks_per_participation",
-            runtime.task_preparation_max_tasks_per_participation,
-        ),
-        (
-            "runtime.task_preparation_max_tasks",
-            runtime.task_preparation_max_tasks,
-        ),
-        (
-            "runtime.task_preparation_max_bytes",
-            runtime.task_preparation_max_bytes,
-        ),
-        (
             "runtime.task_preparation_max_workers",
             runtime.task_preparation_max_workers,
         ),
@@ -1546,13 +1404,8 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             bail!("{field} must be greater than 0");
         }
     }
-    novarocks_worker::TaskPreparationLimits::try_new(
-        runtime.task_preparation_max_tasks_per_participation,
-        runtime.task_preparation_max_tasks,
-        runtime.task_preparation_max_bytes,
-        runtime.task_preparation_max_workers,
-    )
-    .map_err(|error| anyhow::anyhow!("invalid preparation limits: {error}"))?;
+    novarocks_worker::TaskPreparationLimits::try_new(runtime.task_preparation_max_workers)
+        .map_err(|error| anyhow::anyhow!("invalid preparation limits: {error}"))?;
     if runtime.participation_lease_max_ms < runtime.participation_lease_min_ms {
         bail!(
             "runtime.participation_lease_max_ms must be at least runtime.participation_lease_min_ms"
@@ -1742,11 +1595,8 @@ fn default_result_retained_bytes_per_root() -> usize {
 }
 
 fn default_result_retained_bytes_per_process() -> usize {
-    usize::try_from(
-        novarocks_execution_types::result_support::ResultSupportGeometry::V1
-            .root_joint_retained_bytes_per_process,
-    )
-    .expect("the frozen Process capacity requires a 64-bit target")
+    usize::try_from(novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES)
+        .expect("the frozen Process capacity requires a 64-bit target")
 }
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
@@ -1924,10 +1774,6 @@ impl Default for RuntimeConfig {
             task_query_backend_max_queued_bytes: default_task_query_backend_max_queued_bytes(),
             task_backend_max_queued_operations: default_task_backend_max_queued_operations(),
             task_backend_max_queued_bytes: default_task_backend_max_queued_bytes(),
-            task_preparation_max_tasks_per_participation:
-                default_task_preparation_max_tasks_per_participation(),
-            task_preparation_max_tasks: default_task_preparation_max_tasks(),
-            task_preparation_max_bytes: default_task_preparation_max_bytes(),
             task_preparation_max_workers: default_task_preparation_max_workers(),
             task_operation_queue_residence_ms: default_task_operation_queue_residence_ms(),
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
@@ -2234,28 +2080,6 @@ mod tests {
         StandaloneServerConfig, validate_query_control_config, validate_result_retained_config,
         validate_root_producer_config, validate_task_execution_config,
     };
-
-    #[test]
-    fn internal_result_capacity_uses_explicit_runtime_values_and_original_defaults() {
-        let configured: RuntimeConfig = toml::from_str(
-            "[coordinator_workload]\ninternal_result_positions = 1\ninternal_result_all_objects_bytes = 2147483648\n"
-        ).unwrap();
-        assert_eq!(configured.coordinator_workload.internal_result_positions, 1);
-        assert_eq!(
-            configured
-                .coordinator_workload
-                .internal_result_all_objects_bytes,
-            2147483648
-        );
-        let defaults: RuntimeConfig = toml::from_str("").unwrap();
-        assert_eq!(defaults.coordinator_workload.internal_result_positions, 4);
-        assert_eq!(
-            defaults
-                .coordinator_workload
-                .internal_result_all_objects_bytes,
-            1073741824
-        );
-    }
 
     #[test]
     fn worker_memory_defaults_use_the_existing_process_bound() {
@@ -2876,7 +2700,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
         reason = "The table-driven validation fixture keeps each field mutator explicit."
     )]
     fn task_execution_config_rejects_zero_values() {
-        let cases: [(&str, fn(&mut RuntimeConfig)); 20] = [
+        let cases: [(&str, fn(&mut RuntimeConfig)); 17] = [
             ("task_dispatch_create_permits", |runtime| {
                 runtime.task_dispatch_create_permits = 0;
             }),
@@ -2906,15 +2730,6 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
             }),
             ("task_backend_max_queued_bytes", |runtime| {
                 runtime.task_backend_max_queued_bytes = 0;
-            }),
-            ("task_preparation_max_tasks_per_participation", |runtime| {
-                runtime.task_preparation_max_tasks_per_participation = 0;
-            }),
-            ("task_preparation_max_tasks", |runtime| {
-                runtime.task_preparation_max_tasks = 0;
-            }),
-            ("task_preparation_max_bytes", |runtime| {
-                runtime.task_preparation_max_bytes = 0;
             }),
             ("task_preparation_max_workers", |runtime| {
                 runtime.task_preparation_max_workers = 0;
@@ -3467,14 +3282,7 @@ prefetch_progress_bucket_ms = 100
             defaults.to_adapter_config(),
             novarocks_native_adapter::rpc_server::RpcIngressConfig::default()
         );
-        let envelope = defaults.validate().expect("default RPC ingress capacity");
-        assert_eq!(envelope.ordinary_bytes, 16 * 128 * 1024 * 1024);
-        assert_eq!(envelope.control_bytes, 8 * 65 * 1024 * 1024);
-        assert_eq!(envelope.exchange_control_bytes, envelope.control_bytes);
-        assert_eq!(
-            envelope.combined_bytes,
-            envelope.ordinary_bytes + envelope.control_bytes + envelope.exchange_control_bytes
-        );
+        defaults.validate().expect("default RPC ingress capacity");
 
         let cfg: NovaRocksConfig = toml::from_str(
             r#"
@@ -3484,8 +3292,6 @@ max_blocking_threads = 16
 ordinary_running = 12
 ordinary_waiting = 0
 control_worker_threads = 6
-control_running = 5
-control_waiting = 1
 control_request_max_bytes = 524288
 "#,
         )
@@ -3513,15 +3319,6 @@ control_request_max_bytes = 524288
                 .contains("ordinary_running")
         );
 
-        let mut cfg = RpcIngressRuntimeConfig::default();
-        cfg.control_running = cfg.control_worker_threads + 1;
-        assert!(
-            cfg.validate()
-                .unwrap_err()
-                .to_string()
-                .contains("control_running")
-        );
-
         let cfg = RpcIngressRuntimeConfig {
             worker_threads: 0,
             ..RpcIngressRuntimeConfig::default()
@@ -3541,9 +3338,8 @@ control_request_max_bytes = 524288
             cfg.validate()
                 .unwrap_err()
                 .to_string()
-                .contains("holder count overflows")
+                .contains("semaphore capacity")
         );
-
         let cfg = RpcIngressRuntimeConfig {
             control_response_max_bytes: usize::MAX,
             ordinary_response_max_bytes: usize::MAX,
@@ -3554,24 +3350,6 @@ control_request_max_bytes = 524288
                 .unwrap_err()
                 .to_string()
                 .contains("4-byte length prefix")
-        );
-
-        assert!(
-            cfg.frame_envelope()
-                .unwrap_err()
-                .to_string()
-                .contains("message caps overflow")
-        );
-
-        let cfg = RpcIngressRuntimeConfig {
-            ordinary_waiting: usize::MAX / (128 * 1024 * 1024),
-            ..RpcIngressRuntimeConfig::default()
-        };
-        assert!(
-            cfg.frame_envelope()
-                .unwrap_err()
-                .to_string()
-                .contains("frame envelope overflows")
         );
     }
 
@@ -3770,50 +3548,20 @@ role = "leader"
         assert!(cfg.execution_services.actual_sink_io_worker_threads() >= 1);
         assert!(cfg.execution_services.actual_sink_io_worker_threads() <= 4);
     }
-
-    #[test]
-    fn frozen_rpc_transport_geometry_is_accepted_with_its_count_envelope() {
-        let geometry = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        let report = super::validate_rpc_transport_geometry(&geometry).unwrap();
-        assert!(report.backend.structural_bytes > 0);
-        assert!(report.coordinator.structural_bytes > 0);
-        assert_eq!(report.backend.coefficients, None);
-        assert_eq!(report.coordinator.total_bytes().unwrap(), None);
-    }
-
-    #[test]
-    fn rpc_transport_geometry_overflow_and_inconsistency_are_refused_at_startup() {
-        let mut overflow = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        overflow.transport_maximum_live_workers = u64::MAX;
-        let mut windows = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        windows.transport_h2_stream_receive_window_bytes =
-            windows.transport_h2_connection_receive_window_bytes + 1;
-        let mut carrying = novarocks_execution_types::result_support::ResultSupportGeometry::V1;
-        carrying.transport_streams_per_connection = 64;
-        for geometry in [overflow, windows, carrying] {
-            let error = super::validate_rpc_transport_geometry(&geometry)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("inconsistent RPC transport geometry"),
-                "{error}"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
-mod joint_startup_load_tests {
+mod statement_startup_load_tests {
     use super::*;
 
     #[test]
-    fn fe_application_load_checks_unsupported_concurrency_before_composition() {
+    fn fe_application_load_accepts_257_and_rejects_zero_concurrency() {
         let mut config = NovaRocksConfig::default();
         config.cluster.role = ClusterRole::Coordinator;
         config.runtime.coordinator_workload.concurrency_limit = 257;
-        assert!(validate_application_configuration(&config).is_err());
-        config.runtime.coordinator_workload.concurrency_limit = 16;
         validate_application_configuration(&config).expect("supported FE policy");
+        config.runtime.coordinator_workload.concurrency_limit = 0;
+        assert!(validate_application_configuration(&config).is_err());
     }
 
     #[test]
@@ -3848,13 +3596,24 @@ mod frontend_constant_policy_tests {
 mod coordinator_workload_runtime_config_tests {
     use super::*;
     #[test]
-    fn actual_global_scope_and_queue_configuration_are_preserved() {
-        let configured: RuntimeConfig=toml::from_str("task_backend_max_queued_bytes = 268435456\n[coordinator_workload]\nscope_records_limit = 5000\n").unwrap();
+    fn backend_queue_configuration_is_independent_of_admission() {
+        let configured: RuntimeConfig =
+            toml::from_str("task_backend_max_queued_bytes = 268435456").unwrap();
         assert_eq!(configured.task_backend_max_queued_bytes, 256 * 1024 * 1024);
-        assert_eq!(configured.coordinator_workload.scope_records_limit, 5000);
-        let defaults = RuntimeConfig::default();
-        assert_eq!(defaults.coordinator_workload.scope_records_limit, 8192);
-        assert_eq!(defaults.task_backend_max_queued_bytes, 512 * 1024 * 1024);
+        assert_eq!(
+            RuntimeConfig::default().task_backend_max_queued_bytes,
+            512 * 1024 * 1024
+        );
+        for old in [
+            "concurrency_limit",
+            "waiting_limit",
+            "scope_records_limit",
+            "capacity_wait_timeout_ms",
+        ] {
+            assert!(
+                toml::from_str::<CoordinatorWorkloadRuntimeConfig>(&format!("{old}=1")).is_err()
+            );
+        }
     }
     #[test]
     fn query_history_uses_the_public_trino_defaults() {

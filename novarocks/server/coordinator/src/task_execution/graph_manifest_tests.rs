@@ -492,7 +492,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
             novarocks_execution_types::testkit::task_operation_id(),
             OperationKind::CreateTask,
         );
-        let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts, None);
+        let intent = super::creation::CreateTaskIntent::new(envelope, task.identity, parts);
         assert_eq!(task.creation.queued_bytes, intent.queued_bytes());
     }
     assert!(originals.is_empty());
@@ -1300,10 +1300,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         assert_eq!(
             plan.admission_epochs[&backend.process_id()],
             admission_epoch
-        );
-        assert_eq!(
-            plan.preparation_positions[&backend.process_id()].get(),
-            backend.preparing_positions()
         );
         assert!(
             !projected

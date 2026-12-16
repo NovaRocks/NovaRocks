@@ -26,7 +26,6 @@ use std::fmt;
 use novarocks_cluster_types::{InstallationNodeId, NodeVersion, WorkerProcessId};
 
 use crate::RuntimeEndpoint;
-use crate::result_support::BoundedRootSupport;
 
 mod catalog_manifest;
 
@@ -77,8 +76,6 @@ pub struct WorkerProcessDescriptor {
     deployment_id: String,
     build_identity: String,
     node_version: NodeVersion,
-    preparing_positions: usize,
-    bounded_root_support: Option<BoundedRootSupport>,
     catalog_manifest: Option<CatalogManifestCommitment>,
 }
 
@@ -90,14 +87,10 @@ impl WorkerProcessDescriptor {
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
         node_version: NodeVersion,
-        preparing_positions: usize,
         node_id: Option<InstallationNodeId>,
     ) -> Result<Self, WorkerProcessDescriptorError> {
         if endpoint == control_endpoint {
             return Err(WorkerProcessDescriptorError::IndependentEndpoints);
-        }
-        if preparing_positions == 0 {
-            return Err(WorkerProcessDescriptorError::PreparingPositions);
         }
         let deployment_id = deployment_id.into();
         validate_text(
@@ -119,40 +112,8 @@ impl WorkerProcessDescriptor {
             deployment_id,
             build_identity,
             node_version,
-            preparing_positions,
-            bounded_root_support: None,
             catalog_manifest: None,
         })
-    }
-
-    /// Optional root support must use this process's already-frozen control
-    /// endpoint. Configuring independent endpoints does not advertise support.
-    pub fn with_bounded_root_support(
-        mut self,
-        support: BoundedRootSupport,
-    ) -> Result<Self, WorkerProcessDescriptorError> {
-        if support.control_endpoint() != &self.control_endpoint {
-            return Err(WorkerProcessDescriptorError::ConflictingControlEndpoint);
-        }
-        if self
-            .bounded_root_support
-            .as_ref()
-            .is_some_and(|current| current != &support)
-        {
-            return Err(WorkerProcessDescriptorError::ConflictingRootSupport);
-        }
-        self.bounded_root_support = Some(support);
-        Ok(self)
-    }
-    pub fn bounded_root_support(&self) -> Option<&BoundedRootSupport> {
-        self.bounded_root_support.as_ref()
-    }
-    pub fn require_bounded_root_support(
-        &self,
-    ) -> Result<&BoundedRootSupport, WorkerProcessDescriptorError> {
-        self.bounded_root_support
-            .as_ref()
-            .ok_or(WorkerProcessDescriptorError::MissingRootSupport)
     }
 
     pub fn with_catalog_manifest(
@@ -199,11 +160,6 @@ impl WorkerProcessDescriptor {
         &self.build_identity
     }
 
-    /// Immutable per-Context preparation positions advertised by this process.
-    pub const fn preparing_positions(&self) -> usize {
-        self.preparing_positions
-    }
-
     pub fn node_version(&self) -> &NodeVersion {
         &self.node_version
     }
@@ -211,11 +167,7 @@ impl WorkerProcessDescriptor {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkerProcessDescriptorError {
-    PreparingPositions,
     IndependentEndpoints,
-    ConflictingControlEndpoint,
-    ConflictingRootSupport,
-    MissingRootSupport,
     ConflictingCatalogManifest,
     DeploymentId,
     BuildIdentity,
@@ -227,19 +179,8 @@ impl fmt::Display for WorkerProcessDescriptorError {
             Self::IndependentEndpoints => {
                 formatter.write_str("backend control and data endpoints must be distinct")
             }
-            Self::ConflictingControlEndpoint => formatter
-                .write_str("bounded root support must use the frozen backend control endpoint"),
-            Self::ConflictingRootSupport => {
-                formatter.write_str("backend root support is immutable")
-            }
-            Self::MissingRootSupport => {
-                formatter.write_str("backend does not advertise bounded root delivery")
-            }
             Self::ConflictingCatalogManifest => {
                 formatter.write_str("backend catalog manifest commitment is immutable")
-            }
-            Self::PreparingPositions => {
-                formatter.write_str("backend preparation positions must be positive")
             }
             Self::DeploymentId => {
                 formatter.write_str("deployment id must be non-empty and at most 256 bytes")
@@ -281,7 +222,6 @@ mod tests {
             "warehouse-a",
             "build",
             NodeVersion::try_new("novarocks-00000007").unwrap(),
-            4096,
             Some(InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
@@ -323,7 +263,6 @@ mod tests {
                 "",
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
-                4096,
                 Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::DeploymentId)
@@ -336,57 +275,9 @@ mod tests {
                 "deployment",
                 "b".repeat(257),
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
-                4096,
                 Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::BuildIdentity)
-        );
-    }
-
-    #[test]
-    fn root_support_is_explicit_and_immutable_for_one_process() {
-        use crate::result_support::BoundedRootSupport;
-        use novarocks_result_types::RootProfileId;
-        let base = WorkerProcessDescriptor::try_new(
-            novarocks_cluster_types::testkit::worker_process_id(),
-            RuntimeEndpoint::new("be", 9060).unwrap(),
-            RuntimeEndpoint::new("be", 9061).unwrap(),
-            "deployment",
-            "build",
-            NodeVersion::try_new("novarocks-00000007").unwrap(),
-            4096,
-            Some(InstallationNodeId::try_new("worker-test").unwrap()),
-        )
-        .unwrap();
-        assert_eq!(
-            base.require_bounded_root_support(),
-            Err(WorkerProcessDescriptorError::MissingRootSupport)
-        );
-        assert_eq!(
-            base.control_endpoint(),
-            &RuntimeEndpoint::new("be", 9061).unwrap()
-        );
-        assert!(
-            base.clone()
-                .with_bounded_root_support(BoundedRootSupport::new(
-                    base.endpoint().clone(),
-                    RootProfileId::V1,
-                ))
-                .is_err()
-        );
-        let support =
-            BoundedRootSupport::new(RuntimeEndpoint::new("be", 9061).unwrap(), RootProfileId::V1);
-        let enabled = base.with_bounded_root_support(support.clone()).unwrap();
-        assert_eq!(
-            enabled.clone().with_bounded_root_support(support).unwrap(),
-            enabled
-        );
-        assert_eq!(
-            enabled.with_bounded_root_support(BoundedRootSupport::new(
-                RuntimeEndpoint::new("be", 9062).unwrap(),
-                RootProfileId::V1,
-            )),
-            Err(WorkerProcessDescriptorError::ConflictingControlEndpoint)
         );
     }
 
@@ -402,7 +293,6 @@ mod tests {
                 "deployment",
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
-                4096,
                 Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::IndependentEndpoints),
@@ -415,7 +305,6 @@ mod tests {
                 "deployment",
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
-                4096,
                 Some(InstallationNodeId::try_new("worker-test").unwrap()),
             )
             .unwrap()
@@ -425,13 +314,5 @@ mod tests {
         assert_eq!(first.process_id(), replacement.process_id());
         assert_eq!(first.endpoint(), replacement.endpoint());
         assert_ne!(first, replacement);
-        assert!(first.bounded_root_support().is_none());
-        assert_eq!(
-            first.with_bounded_root_support(crate::result_support::BoundedRootSupport::new(
-                RuntimeEndpoint::new("be", 9062).unwrap(),
-                novarocks_result_types::RootProfileId::V1,
-            )),
-            Err(WorkerProcessDescriptorError::ConflictingControlEndpoint),
-        );
     }
 }

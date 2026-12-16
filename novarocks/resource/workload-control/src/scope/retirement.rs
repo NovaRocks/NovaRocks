@@ -15,73 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure observation of one original fixed control incarnation's reset.
-
+//! Observe the original work without keeping it alive.
 use super::*;
-use crate::control_storage::SlotPhase;
 
-/// Non-owning observation of the original fixed cancellation/proposal backing.
-///
-/// It retains neither the Work nor a strong or weak cancellation reference,
-/// and therefore cannot prevent the original exclusive reset. It grants no
-/// completion, cancellation, admission, or release authority. Composition must
-/// keep its finite observer values in the already funded receiving locations.
-/// Losing the authority is an error, never evidence of physical reclamation.
-#[must_use = "A retirement observer reports actual original backing reset"]
 pub struct WorkRetirementObserver {
     inner: Weak<Inner>,
-    slot: SlotId,
-    generation: u64,
+    cancellation: Weak<crate::cancellation::Cancellation>,
 }
-
 impl WorkOwner {
-    /// Observe this exact published Node's fixed control incarnation, including
-    /// after cancellation. Legacy on-demand control storage has no reset proof.
     pub fn retirement_observer(&self) -> Result<WorkRetirementObserver, WorkError> {
         let scope = self.scope.as_ref().ok_or(WorkError::Released)?;
         let state = scope.inner.state.lock().unwrap();
-        if !state.cancellations.fixed {
-            return Err(WorkError::NotReady);
-        }
         let node = state.nodes.get(&scope.id).ok_or(WorkError::Released)?;
-        let slot = state
-            .cancellations
-            .slots
-            .get(node.cancellation.0)
-            .ok_or(WorkError::Conflict)?;
-        if slot.phase != SlotPhase::Node(scope.id) {
-            return Err(WorkError::Conflict);
-        }
         Ok(WorkRetirementObserver {
             inner: Arc::downgrade(&scope.inner),
-            slot: node.cancellation,
-            generation: slot.generation,
+            cancellation: Arc::downgrade(state.cancellations.cell(node.cancellation)),
         })
     }
 }
-
 impl WorkRetirementObserver {
-    /// Read the original reset boundary without driving it or registering a
-    /// new waiter. Capture the owner's existing progress marker before this
-    /// read, then wait on that marker if false; progress itself is not proof.
     pub fn is_reclaimed(&self) -> Result<bool, WorkError> {
-        let inner = self.inner.upgrade().ok_or(WorkError::Released)?;
-        let state = inner.state.lock().unwrap();
-        if !state.cancellations.fixed {
-            return Err(WorkError::NotReady);
-        }
-        let slot = state
-            .cancellations
-            .slots
-            .get(self.slot.0)
-            .ok_or(WorkError::Conflict)?;
-        if slot.generation < self.generation {
-            return Err(WorkError::Conflict);
-        }
-        // From an actual Node, every later generation requires its old reset.
-        // MAX cannot advance, but finish_reaped still publishes actual Free;
-        // subsequent positive operations refuse rather than wrapping to an ABA.
-        Ok(slot.generation > self.generation || slot.phase == SlotPhase::Free)
+        let _authority = self.inner.upgrade().ok_or(WorkError::Released)?;
+        Ok(self.cancellation.strong_count() == 0)
     }
 }
 

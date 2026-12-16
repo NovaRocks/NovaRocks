@@ -82,6 +82,7 @@ impl RuntimeControlMetrics {
                 use novarocks_worker::WorkerRuntimeObservationError as Error;
                 let reason = match error {
                     Error::OwnerIndexNotConfigured(_) => "owner_index_missing",
+                    Error::LimitNotConfigured(_) => "limit_not_configured",
                     Error::UnknownDimension(_) => "unknown_dimension",
                     Error::Poisoned => "poisoned",
                     Error::InventoryOverflow => "inventory_overflow",

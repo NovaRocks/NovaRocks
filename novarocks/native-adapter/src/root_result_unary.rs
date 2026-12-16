@@ -34,8 +34,8 @@ use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, 
 use novarocks_proto::novarocks as wire;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::resource_preflight::{
-    ROOT_READ_PROTOBUF_MAX_BYTES, ROOT_REPLY_ENVELOPE_MAX_BYTES, ROOT_REPLY_PROTOBUF_MAX_BYTES,
-    check_root_result_read, check_root_result_reply_sizes,
+    ROOT_READ_PROTOBUF_MAX_BYTES, ROOT_REPLY_PROTOBUF_MAX_BYTES, check_root_result_read,
+    check_root_result_reply_sizes,
 };
 use novarocks_rpc_codec::root_result::transport::{decode_read, encode_reply, encode_response};
 use prost::Message;
@@ -48,8 +48,11 @@ use crate::root_result_reader::{RpcRootReadResponse, RpcRootResultReader, RpcRoo
 
 const GRPC_PREFIX: usize = 5;
 const ROOT_READ_FRAME_MAX_BYTES: usize = ROOT_READ_PROTOBUF_MAX_BYTES + GRPC_PREFIX;
-pub(crate) const ROOT_CONTROL_FRAME_MAX_BYTES: usize = ROOT_REPLY_ENVELOPE_MAX_BYTES + GRPC_PREFIX;
-pub(crate) const ROOT_DATA_FRAME_MAX_BYTES: usize = ROOT_REPLY_PROTOBUF_MAX_BYTES + GRPC_PREFIX;
+#[cfg(test)]
+const ROOT_CONTROL_FRAME_MAX_BYTES: usize =
+    novarocks_rpc_codec::resource_preflight::ROOT_REPLY_ENVELOPE_MAX_BYTES + GRPC_PREFIX;
+#[cfg(test)]
+const ROOT_DATA_FRAME_MAX_BYTES: usize = ROOT_REPLY_PROTOBUF_MAX_BYTES + GRPC_PREFIX;
 
 struct OwnedWireReply {
     // The DTO (including the original offered alias) exits before its owner.

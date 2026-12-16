@@ -59,7 +59,6 @@ pub(in crate::scenarios) const OVERSIZE: &str = "task-creation/oversize-fragment
 const BASELINE_SOURCE: &str = "2cc1ed48f62e6e825f8305e5d68b01363b5c441d";
 const MIB: usize = 1024 * 1024;
 const DEFAULT_QUERY_LENGTH: usize = 1_000_000;
-const DEFAULT_RESULT_BYTES: usize = 8 * MIB;
 const LARGE_QUERY_LENGTH: usize = 32 * MIB;
 const OVERSIZE_REQUEST_LIMIT: usize = 8 * MIB;
 const OVERSIZE_RESPONSE_LIMIT: u64 = 64 * MIB as u64;
@@ -761,15 +760,10 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
         Ok((value, explicit))
     };
     let (query_limit, query) = read(coordinator, "query.max-length")?;
-    let (result_limit, result) = read(
-        coordinator,
-        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
-    )?;
     let query_limit = usize::try_from(query_limit)?;
-    let result_limit = usize::try_from(result_limit)?;
     ensure!(
-        query_limit == group.query_limit() && result_limit == DEFAULT_RESULT_BYTES,
-        "unexpected effective query limit {query_limit} or Client window {result_limit}"
+        query_limit == group.query_limit(),
+        "unexpected effective query limit {query_limit}"
     );
     let request_limits = roles
         .iter()
@@ -799,7 +793,6 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
             "comparison": if baseline_build { "p00-baseline" } else { "target" },
             "effective_launch_config_sha256": config.artifact_sha256(),
             "trino_query_max_length": {"configured": query, "effective": query_limit},
-            "client_result_all_objects_bytes": {"configured": result, "effective": result_limit},
             "ordinary_request_max_bytes": request_limits
         }),
     )

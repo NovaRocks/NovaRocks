@@ -98,10 +98,7 @@ impl Scenario for PreparationCapacity {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = if self.bytes {
-            (1..=32)
-                .chain(std::iter::once(100))
-                .map(|task| (0, 0, Some(task)))
-                .collect::<Vec<_>>()
+            (1..=32).map(|task| (0, 0, Some(task))).collect::<Vec<_>>()
         } else {
             vec![
                 (0, 0, Some(1)),
@@ -126,39 +123,18 @@ impl Scenario for PreparationCapacity {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        let (per_participation, count, bytes) = if self.bytes {
-            (32, 32, 2048)
-        } else {
-            (2, 3, 64 * 1024 * 1024)
-        };
         launch.config_overlay.set(
             RoleTarget::Fe,
             RoleFile::Sidecar,
             "novarocks.runtime.task-dispatch-create-permits",
             "2",
         );
-        for (key, value) in [
-            (
-                "novarocks.runtime.task-preparation-max-tasks-per-participation",
-                per_participation.to_string(),
-            ),
-            (
-                "novarocks.runtime.task-preparation-max-tasks",
-                count.to_string(),
-            ),
-            (
-                "novarocks.runtime.task-preparation-max-bytes",
-                bytes.to_string(),
-            ),
-            (
-                "novarocks.runtime.task-preparation-max-workers",
-                "1".to_owned(),
-            ),
-        ] {
-            launch
-                .config_overlay
-                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-        }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-preparation-max-workers",
+            "1",
+        );
         Ok(launch)
     }
 
@@ -242,19 +218,12 @@ impl Scenario for PreparationInterleaving {
             "novarocks.runtime.task-dispatch-create-permits",
             "2",
         );
-        for (key, value) in [
-            (
-                "novarocks.runtime.task-preparation-max-tasks-per-participation",
-                "2",
-            ),
-            ("novarocks.runtime.task-preparation-max-tasks", "4"),
-            ("novarocks.runtime.task-preparation-max-bytes", "67108864"),
-            ("novarocks.runtime.task-preparation-max-workers", "2"),
-        ] {
-            launch
-                .config_overlay
-                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-        }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-preparation-max-workers",
+            "2",
+        );
         Ok(launch)
     }
 
@@ -503,55 +472,40 @@ fn fifo_capacity(
     ensure_accepted(&a, &a1)?;
     gate.await_entered(context, &a, &a1)?;
     ensure_accepted(&a, &a2)?;
-    ensure!(
-        outcome(&a.apply(receiver(&a, 3).operation(), "full Participation P")?)?
-            == proto::TaskOperationOutcome::PreparationBusy,
-        "full Participation preparation positions did not reject"
-    );
     ensure_accepted(&b, &b1)?;
-    ensure!(
-        outcome(&b.apply(receiver(&b, 2).operation(), "full global preparation count")?)?
-            == proto::TaskOperationOutcome::PreparationBusy,
-        "full global preparation count did not reject"
-    );
-    let full = await_snapshot(context, 3, 2, 1)?;
-    ensure!(
-        full.participation_positions == 2
-            && full.position_limit == 3
-            && full.participation_limit == 2
-            && full.worker_limit == 1
-            && full.bytes > 0,
-        "wrong configured owner view: {full:?}"
-    );
-    gate.release()?;
-    gate.await_entered(context, &a, &a2)?;
-    await_installed(context, &a, &a1)?;
-    let after_first = await_snapshot(context, 2, 1, 1)?;
-    ensure!(
-        after_first.bytes < full.bytes,
-        "Installed live receiver kept its temporary bytes"
-    );
-    gate.release()?;
-    gate.await_entered(context, &b, &b1)?;
-    await_installed(context, &a, &a2)?;
-    await_snapshot(context, 1, 0, 1)?;
-    gate.release()?;
-    await_installed(context, &b, &b1)?;
-    await_snapshot(context, 0, 0, 0)?;
-    // Each Installed receiver is still blocked on its real exchange source.
-    // Retry the earlier Busy identity while both predecessors remain live.
     let a3 = receiver(&a, 3);
+    let b2 = receiver(&b, 2);
     ensure_accepted(&a, &a3)?;
-    gate.await_entered(context, &a, &a3)?;
-    await_snapshot(context, 1, 0, 1)?;
-    await_installed(context, &a, &a1)?;
-    await_installed(context, &a, &a2)?;
-    gate.release()?;
-    await_installed(context, &a, &a3)?;
-    await_snapshot(context, 0, 0, 0)?;
+    ensure_accepted(&b, &b2)?;
+    let full = await_snapshot(context, 5, 4, 1)?;
+    ensure!(
+        full.worker_limit == 1 && full.bytes > 0 && full.waiting == 0,
+        "incorrect held and queued jobs: {full:?}"
+    );
+    let mut bytes = full.bytes;
+    for (remaining, (session, task, next)) in [
+        (4, (&a, &a1, Some((&a, &a2)))),
+        (3, (&a, &a2, Some((&b, &b1)))),
+        (2, (&b, &b1, Some((&a, &a3)))),
+        (1, (&a, &a3, Some((&b, &b2)))),
+        (0, (&b, &b2, None)),
+    ] {
+        gate.release()?;
+        if let Some((target, create)) = next {
+            gate.await_entered(context, target, create)?;
+        }
+        await_installed(context, session, task)?;
+        let workers = usize::from(remaining != 0);
+        let sample = await_snapshot(context, remaining, remaining - workers, workers)?;
+        ensure!(
+            sample.bytes < bytes,
+            "Installed Task retained preparation input"
+        );
+        bytes = sample.bytes;
+    }
     finish(context, &a, &[a1, a2, a3])?;
-    finish(context, &b, &[b1])?;
-    context.action("P=2/global=3/workers=1: full Participation and global positions rejected with PreparationBusy; exact rendezvous order A1,A2,B1 and owner gauges 3->2->1->0 proved FIFO and live Installed charge handoff; the previously Busy A3 was then Accepted while A1/A2 stayed live");
+    finish(context, &b, &[b1, b2])?;
+    context.action("One physical worker accepted five jobs across two Participations and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
 
     let canceled = establish_declared(context, intent, 2, 0)?;
     let first = receiver(&canceled, 1);
@@ -597,47 +551,21 @@ fn byte_capacity(
     ensure_accepted(&session, &first)?;
     gate.await_entered(context, &session, &first)?;
     let mut accepted = vec![first];
-    loop {
-        let next = receiver(&session, accepted.len() as u32 + 1);
-        match outcome(&session.apply(next.operation(), "fill temporary preparation bytes")?)? {
-            proto::TaskOperationOutcome::Accepted => accepted.push(next),
-            proto::TaskOperationOutcome::PreparationBusy => break,
-            verdict => bail!("byte capacity returned {verdict:?}"),
-        }
-        ensure!(
-            accepted.len() < 32,
-            "independent count could explain byte rejection"
-        );
+    for number in 2..=32 {
+        let next = receiver(&session, number);
+        ensure_accepted(&session, &next)?;
+        accepted.push(next);
     }
     let full = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
-        full.position_limit == 32
-            && full.participation_limit == 32
-            && full.byte_limit == 2048
-            && full.bytes > 0
-            && full.bytes <= 2048
-            && accepted.len() < 32,
-        "byte probe did not isolate byte cap: {full:?}"
-    );
-    let mut oversized = receiver(&session, 100);
-    oversized.initial_domains = vec![proto::TaskDomainUpdate {
-        domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-            proto::OpenExchangeEdgesDomain {
-                version: 1,
-                edge_ids: vec![u32::MAX; 256],
-            },
-        )),
-    }];
-    ensure!(
-        outcome(&session.apply(oversized.operation(), "single oversized preparation")?)?
-            == proto::TaskOperationOutcome::ResourceExhausted,
-        "single oversized preparation was reported as temporary Busy"
+        full.bytes > 2048 && full.waiting == 0,
+        "queued input must exceed the former byte ceiling: {full:?}"
     );
     let fence = quiesce_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
         fence.accepted_count == identities.len() as u64,
-        "byte gate admitted the rejected/oversized identity"
+        "Quiesce omitted accepted identities"
     );
     let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
@@ -649,7 +577,7 @@ fn byte_capacity(
     gate.ensure_no_pending()?;
     observe_all_canceled_and_stopped(context, &session, &fence, &identities)?;
     session.release_when_ready(context)?;
-    context.action(format!("temporary byte cap=2048 independently rejected with PreparationBusy at {} positions (<32), used={}<=2048; single oversized item ResourceExhausted; held cancellation preserved bytes until real exit, then exact covered stops and Release", accepted.len(), full.bytes));
+    context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation preserved input until exit and no queued job entered the host.", accepted.len(), full.bytes));
     Ok(())
 }
 
@@ -672,14 +600,11 @@ fn finish(
 #[derive(Debug)]
 pub(super) struct Snapshot {
     pub(super) positions: usize,
-    pub(super) position_limit: usize,
-    pub(super) participation_positions: usize,
-    pub(super) participation_limit: usize,
+    pub(super) waiting: usize,
     pub(super) queued: usize,
     pub(super) workers: usize,
     pub(super) worker_limit: usize,
     pub(super) bytes: usize,
-    pub(super) byte_limit: usize,
 }
 
 fn scrape(context: &mut ScenarioContext, index: usize) -> Result<Option<Snapshot>> {
@@ -730,14 +655,11 @@ fn parse_snapshot(body: &str) -> Result<Option<Snapshot>> {
     };
     Ok(Some(Snapshot {
         positions: sample("positions", "used")?,
-        position_limit: sample("positions", "limit")?,
-        participation_positions: sample("participation_positions", "used")?,
-        participation_limit: sample("participation_positions", "limit")?,
+        waiting: sample("waiting", "used")?,
         queued: sample("queued_positions", "used")?,
         workers: sample("workers", "used")?,
         worker_limit: sample("workers", "limit")?,
         bytes: sample("bytes", "used")?,
-        byte_limit: sample("bytes", "limit")?,
     }))
 }
 
@@ -759,19 +681,17 @@ pub(super) fn await_snapshot_at(
 ) -> Result<Snapshot> {
     loop {
         if let Some(snapshot) = scrape(context, index)?
+            && snapshot.waiting == 0
             && (snapshot.positions, snapshot.queued, snapshot.workers)
                 == (positions, queued, workers)
         {
             ensure!(
-                snapshot.bytes <= snapshot.byte_limit
-                    && snapshot.positions <= snapshot.position_limit
-                    && snapshot.participation_positions <= snapshot.participation_limit
-                    && snapshot.workers <= snapshot.worker_limit,
+                snapshot.workers <= snapshot.worker_limit,
                 "owner exceeded configured preparation charge limits: {snapshot:?}"
             );
             if positions == 0 {
                 ensure!(
-                    snapshot.bytes == 0 && snapshot.participation_positions == 0,
+                    snapshot.bytes == 0 && snapshot.waiting == 0,
                     "exited jobs leaked temporary byte/Participation charges: {snapshot:?}"
                 );
             }
@@ -907,24 +827,20 @@ mod snapshot_tests {
         let snapshot = parse_snapshot(concat!(
             "novarocks_task_preparation_snapshot_available 1\n",
             "novarocks_task_preparation{dimension=\"used\",resource=\"positions\"} 3\n",
-            "novarocks_task_preparation{dimension=\"limit\",resource=\"positions\"} 7\n",
-            "novarocks_task_preparation{dimension=\"used\",resource=\"participation_positions\"} 2\n",
-            "novarocks_task_preparation{dimension=\"limit\",resource=\"participation_positions\"} 5\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"waiting\"} 2\n",
             "novarocks_task_preparation{dimension=\"used\",resource=\"queued_positions\"} 2\n",
             "novarocks_task_preparation{dimension=\"used\",resource=\"workers\"} 1\n",
             "novarocks_task_preparation{dimension=\"limit\",resource=\"workers\"} 4\n",
             "novarocks_task_preparation{dimension=\"used\",resource=\"bytes\"} 1234\n",
-            "novarocks_task_preparation{dimension=\"limit\",resource=\"bytes\"} 8192\n"
-        )).unwrap().expect("available exact owner snapshot");
+        ))
+        .unwrap()
+        .expect("available exact owner snapshot");
         assert_eq!(snapshot.positions, 3);
-        assert_eq!(snapshot.position_limit, 7);
-        assert_eq!(snapshot.participation_positions, 2);
-        assert_eq!(snapshot.participation_limit, 5);
+        assert_eq!(snapshot.waiting, 2);
         assert_eq!(snapshot.queued, 2);
         assert_eq!(snapshot.workers, 1);
         assert_eq!(snapshot.worker_limit, 4);
         assert_eq!(snapshot.bytes, 1234);
-        assert_eq!(snapshot.byte_limit, 8192);
     }
 
     #[test]

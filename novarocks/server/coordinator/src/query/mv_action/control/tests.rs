@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
+use crate::query_execution::backend_execution_adapter::child_tests as cohort;
 use crate::state_store::executor::StateStoreExecutor;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
@@ -41,7 +41,6 @@ use std::{
 async fn drive<F: Future>(
     owner: &StateStoreOriginalOwner,
     io: &Arc<MetadataIoAdmission>,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
     future: F,
 ) -> F::Output {
     tokio::pin!(future);
@@ -53,12 +52,6 @@ async fn drive<F: Future>(
             let result = future.as_mut().poll(cx);
             owner.poll_progress(cx).unwrap();
             io.poll_continuing(cx).unwrap();
-            if matches!(
-                driver.step(),
-                novarocks_workload_control::joint_admission::JointProgress::More
-            ) {
-                cx.waker().wake_by_ref()
-            }
             result
         }),
     )
@@ -82,7 +75,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     .unwrap();
     let store = instance.state_store().unwrap();
     let mut workers = StateStoreExecutor::new();
-    let (control, mut driver, _) = cohort::fixture();
+    let (control, _) = cohort::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -98,7 +91,6 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
         {
             break;
         }
-        cohort::drive(&mut driver)
     }
     let mut original = StateStoreOriginalOwner::for_root(
         &workers.executor(),
@@ -128,19 +120,15 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     drive(
         &original,
         &io,
-        &mut driver,
         view.seed_projection(uuid::Uuid::now_v7(), facts),
     )
     .await
     .unwrap();
-    let MvDropReadiness::ReadyToDrop(guard) = drive(
-        &original,
-        &io,
-        &mut driver,
-        view.prepare_drop(&target, false),
-    )
-    .await
-    .unwrap() else {
+    let MvDropReadiness::ReadyToDrop(guard) =
+        drive(&original, &io, view.prepare_drop(&target, false))
+            .await
+            .unwrap()
+    else {
         panic!("real seeded projection must supply its unique guard")
     };
     assert!(guard.has_projection());
@@ -205,22 +193,16 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     let removed = drive(
         &original,
         &io,
-        &mut driver,
         view.delete_after_provider_drop(uuid::Uuid::now_v7(), guard),
     )
     .await
     .unwrap();
     assert!(matches!(removed, MvKeyedProjectionInstallOutcome::Removed));
     assert!(
-        drive(
-            &original,
-            &io,
-            &mut driver,
-            view.load_ready_settled(&target)
-        )
-        .await
-        .unwrap()
-        .is_none()
+        drive(&original, &io, view.load_ready_settled(&target))
+            .await
+            .unwrap()
+            .is_none()
     );
     assert_eq!(
         applied.drops.load(std::sync::atomic::Ordering::Acquire),
@@ -251,7 +233,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
     drop(instance);
     drop(context);
     drop(io);
-    cohort::finish(control, root, driver);
+    cohort::finish(control, root);
     workers
         .shutdown_until(Instant::now() + Duration::from_secs(10))
         .await

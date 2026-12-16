@@ -20,7 +20,6 @@
 use super::*;
 use crate::mv::domain::application::MvRefreshRequestMode;
 use crate::query_execution::{
-    backend_execution_adapter::source_cohort::tests::drive,
     completion::PreparedLogicalRead,
     internal_result_cpu::InternalResultCpuOwner,
     logical_execution::{
@@ -262,9 +261,8 @@ async fn run(case: Shortage) {
     let mut peer = Loopback::start().await;
     let mut process = crate::fixtures::recipe::prepare_original_recipe_process_with_budgets(
         &runtime.1,
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id()),
+        peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
         novarocks_control_runtime::history::HistoryCapture::new(65_536),
-        novarocks_workload_control::ResultCapacityConfig::V1,
         Some(&mut cpu),
         Duration::from_secs(1),
         Duration::from_secs(5),
@@ -302,7 +300,6 @@ async fn run(case: Shortage) {
             Instant::now() < watchdog,
             "original phase did not reach {case:?}"
         );
-        drive(&mut process.joint);
         if io.poll_progress(slot.as_ref().unwrap(), &mut cx).unwrap() {
             let mut owner =
                 GovernedActionContext::new(&scope, &mut slot, &cancellation, None, None);
@@ -375,7 +372,6 @@ async fn run(case: Shortage) {
         launcher.gate.release.notify_one();
         loop {
             assert!(Instant::now() < watchdog, "original phase did not exit");
-            drive(&mut process.joint);
             io.poll_actual_progress_continuing(&mut cx).unwrap();
             if let Poll::Ready(result) = phase.poll_closed(&mut cx) {
                 result.unwrap();
@@ -444,7 +440,6 @@ async fn run(case: Shortage) {
             Instant::now() < watchdog,
             "original metadata did not quiesce"
         );
-        drive(&mut process.joint);
         if let Poll::Ready(result) = io.poll_quiescent(slot.as_ref().unwrap(), &mut cx) {
             result.unwrap();
             break;
@@ -464,13 +459,11 @@ async fn run(case: Shortage) {
     drop(cancellation);
     slot.take().unwrap().complete();
     root.business.release();
-    drive(&mut process.joint);
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     drop(scope);
     process.workload.close_admission();
-    drive(&mut process.joint);
     let shutdown = shutdown_deadline();
     runtime
         .1

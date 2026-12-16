@@ -40,7 +40,17 @@ use novarocks_execution_types::ordered_retained_stream::{
     OfferOutcome, OrderedRetainedStream, RetainedItemKind, RetainedStreamItem,
     RetainedStreamSnapshot, RetainedStreamWindow, StreamError,
 };
-use novarocks_execution_types::result_support::ResultSupportGeometry;
+/// Existing Worker-local output storage. The channel retains the actual
+/// backing independently of transport completion or acknowledgement.
+pub const ROOT_PROCESS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const ROOT_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
+pub const ROOT_SCRATCH_BYTES: u64 = 2 * 1024 * 1024;
+pub const ROOT_FIXED_BYTES: u64 = 1024 * 1024;
+pub const ROOT_LIVE_SEND_HOLDERS: u64 = 2;
+pub const ROOT_SEGMENT_BACKING_BYTES: u64 =
+    (RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES) as u64;
+const ROOT_ACTIVE_SEGMENTS: u64 = 1;
+const ROOT_RETIRED_SEGMENTS: u64 = 2;
 use novarocks_execution_types::root_lifetime::{RootResultLifetime, RootRetentionClose};
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
@@ -722,9 +732,9 @@ impl PhysicalOwners {
         if self.closed.load(Ordering::Acquire) {
             return Err(RootChannelError::Closed);
         }
-        let geometry = ResultSupportGeometry::V1;
-        let positions =
-            (geometry.root_maximum_root_drivers + geometry.root_live_send_holders + 1) as usize;
+        let positions = (novarocks_execution_types::root_result::MAX_ROOT_DRIVERS
+            + crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS
+            + 1) as usize;
         let holders = self.fixed_metadata_holders.load(Ordering::Acquire);
         if new_holder && holders >= positions {
             return Err(RootChannelError::Capacity(RootCapacityRefusal::positions(
@@ -732,14 +742,14 @@ impl PhysicalOwners {
             )));
         }
         let send_holders = self.send_metadata_holders.load(Ordering::Acquire);
-        let send_positions = geometry.root_live_send_holders as usize;
+        let send_positions = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
         if send && send_holders >= send_positions {
             return Err(RootChannelError::Capacity(RootCapacityRefusal::positions(
                 send_positions,
                 send_holders,
             )));
         }
-        let limit = geometry.root_fixed_schema_cursor_driver_capacity_bytes as usize;
+        let limit = crate::root_result_channel::ROOT_FIXED_BYTES as usize;
         let committed = self.fixed_metadata_bytes.load(Ordering::Acquire);
         let next = committed
             .checked_add(bytes)
@@ -1108,11 +1118,10 @@ impl RootResultChannel {
     }
 
     fn credit_control_backing_bytes(task: novarocks_execution_types::TaskIdentity) -> usize {
-        let geometry = ResultSupportGeometry::V1;
         let positions = Self::retained_reservation_positions();
-        let segments = (geometry.root_active_segment_positions
-            + geometry.root_queued_segment_positions
-            + geometry.root_retired_segment_tail_positions) as usize;
+        let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
+            + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
+            + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
         // One budget closure for the fixed root grant, each segment and each
         // finite reservation. Reservation's second Box captures this exact
         // owner (the release closure calls its method without field splitting).
@@ -1136,11 +1145,10 @@ impl RootResultChannel {
         bytes
     }
     fn bytes_owner_metadata_bytes() -> usize {
-        let geometry = ResultSupportGeometry::V1;
-        let segments = (geometry.root_active_segment_positions
-            + geometry.root_queued_segment_positions
-            + geometry.root_retired_segment_tail_positions) as usize;
-        let sends = geometry.root_live_send_holders as usize;
+        let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
+            + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
+            + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
+        let sends = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
         segments * crate::guarded_bytes::owner_wrapper_bytes::<Vec<u8>, RootSegmentExit>()
             + sends
                 * (crate::guarded_bytes::owner_wrapper_bytes::<Bytes, RootDeliveryOwner>()
@@ -1158,8 +1166,7 @@ impl RootResultChannel {
         task: novarocks_execution_types::TaskIdentity,
     ) -> Result<RootCoreMetadataLayout, RootChannelError> {
         use std::alloc::Layout;
-        let fixed =
-            ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES as usize;
         let overflow =
             || RootChannelError::Capacity(RootCapacityRefusal::bytes(None, Some(fixed), None));
         let stream_positions = RootProfileV1::DATA_POSITIONS
@@ -1270,8 +1277,7 @@ impl RootResultChannel {
         let observation = binding
             .filter(|_| memory.is_some())
             .map(|binding| binding.observation().clone());
-        let fixed =
-            ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES as usize;
         // Admit the sealed owner/queue layouts before constructing any of the
         // root's retained metadata. The wire frame envelope is independent.
         let layout = Self::core_metadata_layout(spec.task)?;
@@ -1295,7 +1301,7 @@ impl RootResultChannel {
         // A runtime read may need these two original wrapper envelopes to
         // apply an ACK after a memory limit error. They are prepaid at open.
         let backing_bytes = send_metadata_bytes
-            .checked_mul(ResultSupportGeometry::V1.root_live_send_holders as usize)
+            .checked_mul(crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize)
             .and_then(|bytes| layout.owned_bytes.checked_add(bytes))
             .filter(|bytes| *bytes <= fixed)
             .ok_or(RootChannelError::SendGeometry)?;
@@ -1785,14 +1791,13 @@ impl RootResultChannel {
         {
             return Ok(None);
         }
-        let geometry = ResultSupportGeometry::V1;
-        let limit = (geometry.root_active_segment_positions
-            + geometry.root_queued_segment_positions
-            + geometry.root_retired_segment_tail_positions) as usize;
+        let limit = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
+            + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
+            + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
         if self.physical.segments.load(Ordering::Acquire) >= limit {
             return Ok(None);
         }
-        let capacity = geometry.root_segment_backing_capacity_bytes as usize;
+        let capacity = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES as usize;
         let credit = match self
             .budget
             .try_reserve_root_backing(
@@ -2133,7 +2138,7 @@ impl RootResultChannel {
         if !state.lifetime.allows_read() {
             return Err(RootChannelError::Closed);
         }
-        let limit = ResultSupportGeometry::V1.root_live_send_holders as usize;
+        let limit = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
         self.physical
             .deliveries
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -3029,11 +3034,10 @@ mod tests {
         assert!(channel.state.try_lock().is_ok());
         assert!(channel.pool_wait.try_lock().is_ok());
         assert!(channel.physical.notification.try_lock().is_ok());
-        let geometry = ResultSupportGeometry::V1;
         let reservations = RootResultChannel::retained_reservation_positions();
-        let segments = (geometry.root_active_segment_positions
-            + geometry.root_queued_segment_positions
-            + geometry.root_retired_segment_tail_positions) as usize;
+        let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
+            + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
+            + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
         let funded_controls = (1 + segments + reservations)
             * ResultRetainedBudget::stream_credit_control_backing_bytes(ResultBufferKey::Task(
                 channel.spec.task,
@@ -3081,11 +3085,7 @@ mod tests {
                 + state.payloads.capacity() * std::mem::size_of::<RootResultData>()
         };
         assert!(initial >= actual_channel_owner + actual_notification_owner + actual_queues);
-        assert!(
-            initial
-                <= ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes
-                    as usize
-        );
+        assert!(initial <= crate::root_result_channel::ROOT_FIXED_BYTES as usize);
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
         channel
@@ -3441,8 +3441,7 @@ mod tests {
         };
         let root = task();
         let core = RootResultChannel::core_metadata_layout(root).unwrap().bytes;
-        let fixed =
-            ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES as usize;
         let name_capacity = fixed.checked_sub(core).unwrap().checked_add(1).unwrap();
         let mut name = String::with_capacity(name_capacity);
         name.push('x');
@@ -3501,8 +3500,7 @@ mod tests {
     fn host_metadata_suballocations_are_bounded_and_hold_until_actual_drop() {
         let (channel, budget) = channel(facts());
         let minimum = std::mem::size_of::<RootMetadataReservation>();
-        let fixed =
-            ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES as usize;
         let initial = channel
             .try_ownership_snapshot()
             .unwrap()
@@ -3548,9 +3546,9 @@ mod tests {
     fn tiny_metadata_claims_cannot_create_unbounded_control_owners() {
         let (channel, _) = channel(facts());
         let minimum = std::mem::size_of::<RootMetadataReservation>();
-        let geometry = ResultSupportGeometry::V1;
-        let positions =
-            (geometry.root_maximum_root_drivers + geometry.root_live_send_holders + 1) as usize;
+        let positions = (novarocks_execution_types::root_result::MAX_ROOT_DRIVERS
+            + crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS
+            + 1) as usize;
         let mut claims = Vec::with_capacity(positions);
         for _ in 0..positions {
             claims.push(channel.try_reserve_metadata(minimum).unwrap());
@@ -3677,9 +3675,8 @@ mod tests {
     }
 
     fn channel_with_one_segment_budget() -> (Arc<RootResultChannel>, Arc<ResultRetainedBudget>) {
-        let geometry = ResultSupportGeometry::V1;
-        let bytes = (geometry.root_fixed_schema_cursor_driver_capacity_bytes
-            + geometry.root_segment_backing_capacity_bytes) as usize;
+        let bytes = (crate::root_result_channel::ROOT_FIXED_BYTES
+            + crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES) as usize;
         let limits = WorkerResultRetainedLimits::try_new(bytes, bytes).unwrap();
         let budget = ResultRetainedBudget::new(limits.per_process());
         let channel = RootResultChannel::try_open(
@@ -3762,10 +3759,10 @@ mod tests {
     async fn root_ack_uses_prepaid_send_metadata_after_its_attempt_reaches_the_limit() {
         use std::alloc::{GlobalAlloc, Layout, System};
 
-        let geometry = ResultSupportGeometry::V1;
         let send_bytes = 512;
-        let segment = geometry.root_segment_backing_capacity_bytes;
-        let core = governed_core_bytes() + geometry.root_live_send_holders * send_bytes as u64;
+        let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
+        let core = governed_core_bytes()
+            + crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS * send_bytes as u64;
         let (channel, _, binding) = governed_channel_with_send(4 << 20, core + segment, send_bytes);
         let scope = binding.memory_scope().unwrap();
         publish(&channel, b"a", false);
@@ -3799,9 +3796,8 @@ mod tests {
 
     #[tokio::test]
     async fn governed_root_blocked_and_late_ack_keep_the_same_segment_charge() {
-        let geometry = ResultSupportGeometry::V1;
-        let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
-        let segment = geometry.root_segment_backing_capacity_bytes;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
+        let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
         let envelope = fixed + segment;
         let core = governed_core_bytes();
         let committed = core + segment;
@@ -3858,11 +3854,11 @@ mod tests {
             scope.clone(),
         )
         .unwrap();
-        let geometry = ResultSupportGeometry::V1;
-        let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
-        let segment = geometry.root_segment_backing_capacity_bytes;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
+        let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
         let send_bytes = 512;
-        let core = governed_core_bytes() + geometry.root_live_send_holders * send_bytes as u64;
+        let core = governed_core_bytes()
+            + crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS * send_bytes as u64;
         let limits = WorkerResultRetainedLimits::try_new(
             (fixed + segment) as usize,
             (fixed + segment) as usize,
@@ -3914,9 +3910,8 @@ mod tests {
     fn governed_root_resource_refusal_leaves_the_original_credit_unpublished() {
         use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
 
-        let geometry = ResultSupportGeometry::V1;
-        let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
-        let segment = geometry.root_segment_backing_capacity_bytes;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
+        let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
         let core = governed_core_bytes();
         let (channel, budget, binding) = governed_channel(fixed + segment, core + segment - 1);
         let scope = binding.memory_scope().unwrap();
@@ -3939,7 +3934,7 @@ mod tests {
         use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
         use std::alloc::{GlobalAlloc, Layout, System};
 
-        let fixed = ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes;
+        let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
         let core = governed_core_bytes();
         let (channel, budget, binding) = governed_channel(2 << 20, core + 128);
         let scope = binding.memory_scope().unwrap();
@@ -4380,7 +4375,7 @@ mod tests {
         channel.close(RootRetentionClose::ParticipationReleased);
         drop(channel);
         let expected =
-            1024 * 1024 + ResultSupportGeometry::V1.root_segment_backing_capacity_bytes as usize;
+            1024 * 1024 + crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES as usize;
         assert_eq!(
             budget.retained_bytes_for_test(),
             expected,

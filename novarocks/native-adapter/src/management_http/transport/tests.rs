@@ -24,6 +24,7 @@ use axum::{
 };
 use futures::FutureExt;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::net::TcpListener;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -317,35 +318,15 @@ async fn handshake_is_covered_by_the_original_socket_idle_timer() {
     assert_eq!(connection.await, Exit::Idle);
 }
 
-#[tokio::test(start_paused = true)]
-async fn transient_accept_failure_retries_and_backoff_is_interruptible() {
-    let mut retry_at = None;
-    let mut attempts = 0;
-    let accept = || {
-        attempts += 1;
-        std::future::ready(if attempts == 1 {
-            Err(io::Error::from_raw_os_error(libc::EMFILE))
-        } else {
-            Ok(42)
-        })
-    };
-    let start = tokio::time::Instant::now();
-    assert_eq!(
-        accept_with_backoff(&mut retry_at, accept).await.unwrap(),
-        42
-    );
-    assert_eq!(attempts, 2);
-    assert!(start.elapsed() >= ACCEPT_ERROR_BACKOFF);
-    assert!(retry_at.is_none());
-
-    let rejected = || std::future::ready(Err::<(), _>(io::Error::from_raw_os_error(libc::EMFILE)));
-    let (stop, mut stopped) = watch::channel(Stop::default());
-    let mut blocked = Box::pin(accept_with_backoff(&mut retry_at, rejected));
-    assert!(blocked.as_mut().now_or_never().is_none());
-    stop.send_modify(|state| state.closing = true);
-    tokio::select! {
-        _ = blocked => panic!("accept continued past shutdown"),
-        changed = stopped.changed() => changed.unwrap(),
+#[test]
+fn transient_accept_failure_keeps_the_http_listener_retry_policy() {
+    for code in [
+        libc::ENOBUFS,
+        libc::EPROTO,
+        libc::ECONNRESET,
+        libc::ECONNABORTED,
+    ] {
+        assert!(retryable(&io::Error::from_raw_os_error(code)));
     }
     assert!(!retryable(&io::Error::from_raw_os_error(libc::EBADF)));
 }

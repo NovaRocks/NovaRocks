@@ -308,7 +308,6 @@ pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
         _owner: &Option<WorkOwner>,
         _context: &mut Option<crate::admitted_query_context::QueryExecutionContext>,
         _permit: &mut Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        _payload: &mut Option<novarocks_workload_control::joint_admission::RetainedPayloadGrant>,
         _action: &mut Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
         _destination: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
     ) -> Result<(), QueryExecutionError> {
@@ -403,18 +402,11 @@ impl QueryExecutionClient {
         owner: &Option<WorkOwner>,
         context: &mut Option<crate::admitted_query_context::QueryExecutionContext>,
         permit: &mut Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        payload: &mut Option<novarocks_workload_control::joint_admission::RetainedPayloadGrant>,
         action: &mut Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
         destination: &mut Option<crate::coordination::OriginalBackgroundActionInput>,
     ) -> Result<(), QueryExecutionError> {
-        self.driver.prepare_background_action_in(
-            owner,
-            context,
-            permit,
-            payload,
-            action,
-            destination,
-        )
+        self.driver
+            .prepare_background_action_in(owner, context, permit, action, destination)
     }
     /// Move the original Root into the same bank. Finish the returned tail only
     /// after every publisher lock exits and both receivers are stable.
@@ -657,6 +649,5 @@ mod tests {
             "query workload control refused the cancellation request"
         );
         assert_eq!(control.snapshot().root_responsibilities, 0);
-        assert!(control.next_control().is_none());
     }
 }

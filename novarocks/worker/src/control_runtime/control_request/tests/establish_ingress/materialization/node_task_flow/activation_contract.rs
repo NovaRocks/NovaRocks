@@ -102,7 +102,7 @@ impl InstalledBeforeBody {
                     self.after_roles.release();
                     let exited = wait_until(|| child.body_has_exited());
                     assert_eq!(resources.host.observed.activated.load(Ordering::SeqCst), 0);
-                    assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 1);
+                    assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
                     exited
                 },
             );
@@ -142,7 +142,7 @@ impl InstalledBeforeBody {
         // that fact. Neither observation proves whole preparation/P exit.
         assert!(held.body_exited && !held.child_body_exited && !held.host_borrowers_exited);
         assert_eq!(resources.host.observed.activated.load(Ordering::SeqCst), 0);
-        assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 1);
+        assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
         if held.activation.0
             && !wait_until(|| bundle.inventory(task).activation.3 > 0 && lifecycle_idle(resources))
         {

@@ -171,7 +171,7 @@ fn ready_routes_cannot_consume_the_original_request_retirement_allowance() {
             .is_none()
     );
     f.adopt_pending_participation();
-    let replies_before = f.f.ledger.used(Dimension::Requests.id());
+    let replies_before = f.f.root.request_ready().registered() as u64;
     let registration = f.f.root.registration().clone();
     let runtime = f.f.runtime.clone();
     let cell = Arc::new(ControlHostCell::new(f.f.root));
@@ -189,7 +189,7 @@ fn ready_routes_cannot_consume_the_original_request_retirement_allowance() {
         && second_turn.requests.visited == 1
         && first_turn.requests.retired + second_turn.requests.retired == 1;
     let retired_original = !f.f.root.resources().requests.contains_key(&withdrawn)
-        && f.f.ledger.used(Dimension::Requests.id()) + 1 == replies_before;
+        && f.f.root.request_ready().registered() as u64 + 1 == replies_before;
     {
         let original_address = f.f.root.service().participation(f.f.participation).unwrap();
         let mut original_participation = original_address.lock().unwrap();

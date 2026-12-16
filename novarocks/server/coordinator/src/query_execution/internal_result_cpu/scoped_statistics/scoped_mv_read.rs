@@ -22,7 +22,7 @@ impl InternalResultCpu {
         &self,
         original: Arc<crate::query::mv_read_action::MvReadOriginal>,
         window: ResultWindowAlias,
-        source: InternalCpuActionSource,
+        source: WorkScope,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,

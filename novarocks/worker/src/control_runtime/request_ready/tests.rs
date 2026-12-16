@@ -101,10 +101,6 @@ impl Fixture {
                 initial_establishment(),
                 ParticipationConfig {
                     request_horizon: crate::RequestHorizon::DEFAULT,
-                    max_creation_waiters: 2,
-                    max_pending_requests: 2,
-                    max_preparing: 1,
-                    max_task_bytes: 16,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),
@@ -159,8 +155,8 @@ impl Fixture {
             owners,
         }
     }
-    fn index(&self, limit: usize) -> ControlRequestReady {
-        ControlRequestReady::new(NonZeroUsize::new(limit).unwrap(), self.runtime.clone())
+    fn index(&self) -> ControlRequestReady {
+        ControlRequestReady::new(self.runtime.clone())
     }
     fn drain_host_marks(&self) {
         while let Some(turn) = self.runtime.claim_host_actor() {
@@ -202,10 +198,10 @@ impl Fixture {
 }
 
 #[test]
-fn both_namespaces_share_one_limit_without_issuing_work_or_accepting_duplicate_slots() {
+fn both_namespaces_grow_without_issuing_work_or_accepting_duplicate_slots() {
     let f = Fixture::new(1);
     let owner = &f.owners[0];
-    let ready = f.index(2);
+    let ready = f.index();
     let baseline = owner.scope.snapshot().unwrap();
     let paid = owner.scope.snapshot().unwrap().work;
     let control = ready
@@ -223,14 +219,11 @@ fn both_namespaces_share_one_limit_without_issuing_work_or_accepting_duplicate_s
         ready.register_participation(&owner.obligation_pairs[1].0, &owner.registration),
         Err(ControlRequestError::DuplicateReadySlot)
     );
-    let full_control = matches!(
-        ready.register_control(input(2), &owner.registration),
-        Err(ControlRequestError::ReadyFull)
-    );
-    let full_participation = matches!(
-        ready.register_participation(&owner.obligation_pairs[2].0, &owner.registration),
-        Err(ControlRequestError::ReadyFull)
-    );
+    let extra = ready
+        .register_participation(&owner.obligation_pairs[2].0, &owner.registration)
+        .unwrap();
+    assert_eq!(ready.registered(), 3);
+    ready.unregister(&extra).unwrap();
     ready.unregister(&participation).unwrap();
     let replacement = ready
         .register_control(input(2), &owner.registration)
@@ -238,7 +231,7 @@ fn both_namespaces_share_one_limit_without_issuing_work_or_accepting_duplicate_s
     let still_bounded = ready.registered() == 2;
     let unchanged_inventory =
         owner.scope.snapshot().unwrap() == baseline && owner.scope.snapshot().unwrap().work == paid;
-    let same_index = ready.same_owner(&ready.clone()) && ready.limit().get() == 2;
+    let same_index = ready.same_owner(&ready.clone());
     replacement.notify();
     control.notify();
     let control_first = ready.next_ready() == Some(input(2));
@@ -253,7 +246,7 @@ fn both_namespaces_share_one_limit_without_issuing_work_or_accepting_duplicate_s
     let emptied = ready.registered() == 0;
     f.finish();
     assert!(distinct_namespaces && duplicate_control && duplicate_participation);
-    assert!(full_control && full_participation && still_bounded && unchanged_inventory);
+    assert!(still_bounded && unchanged_inventory);
     assert!(same_index && emptied);
     assert!(control_first && control_requeue_fifo && queued_unregister_removed);
 }
@@ -263,7 +256,7 @@ fn each_participation_owner_keeps_ready_fifo_and_cannot_consume_another_owner() 
     let f = Fixture::new(2);
     let a = &f.owners[0];
     let b = &f.owners[1];
-    let ready = f.index(5);
+    let ready = f.index();
     let control = ready.register_control(input(7), &a.registration).unwrap();
     let a_slots = [
         ready
@@ -320,8 +313,8 @@ fn foreign_owners_and_old_slot_aliases_cannot_mutate_or_consume_the_original_que
     let foreign_fixture = Fixture::new(1);
     let a = &f.owners[0];
     let foreign_owner = &foreign_fixture.owners[0];
-    let ready = f.index(2);
-    let foreign = foreign_fixture.index(2);
+    let ready = f.index();
+    let foreign = foreign_fixture.index();
     let original = ready.register_control(input(1), &a.registration).unwrap();
     let other = foreign
         .register_control(input(1), &foreign_owner.registration)
@@ -405,7 +398,7 @@ fn original_slot_notification_wakes_its_host_and_survives_a_racing_release() {
     let f = Fixture::new(2);
     let a = &f.owners[0];
     let b = &f.owners[1];
-    let ready = f.index(2);
+    let ready = f.index();
     let first = ready
         .register_participation(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
@@ -451,7 +444,7 @@ fn original_slot_notification_wakes_its_host_and_survives_a_racing_release() {
 fn a_retained_weak_slot_cannot_keep_the_index_alive_or_wake_its_former_owner() {
     let f = Fixture::new(1);
     let a = &f.owners[0];
-    let ready = f.index(1);
+    let ready = f.index();
     let slot = ready
         .register_participation(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
@@ -476,7 +469,7 @@ fn a_retained_weak_slot_cannot_keep_the_index_alive_or_wake_its_former_owner() {
 fn external_end_publishes_its_phase_before_the_original_host_notice_and_is_idempotent() {
     let f = Fixture::new(1);
     let a = &f.owners[0];
-    let ready = f.index(1);
+    let ready = f.index();
     let slot = ready
         .register_participation(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();

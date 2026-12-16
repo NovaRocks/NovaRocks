@@ -15,60 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Read-only verification of the frozen RPC operational descriptor baseline.
-//!
-//! The descriptor envelope is derived from the same admission positions the
-//! listeners and dialers enforce. A Backend counts every physical connection
-//! position of both classes (handshakes are a subset of those), its two
-//! listeners, one accepted-then-refused socket per listener, and one resolver
-//! descriptor per DNS position. A Coordinator counts its outgoing lane and DNS
-//! positions. Remaining baseline headroom is arithmetic,
-//! not a reservation for connectors, files, scheduler activity, or unrelated
-//! process users. This module neither changes a process limit nor acquires a
-//! descriptor.
-
-use novarocks_cluster_types::ClusterRole;
-use novarocks_execution_types::result_support::ResultSupportGeometry;
+//! Observe the process limits as configured by the deployment.
 use std::io;
 
-use crate::rpc_transport_admission::AdmissionDimensions;
-
-/// The process limits observed before a RPC listener is bound.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RpcFileDescriptorCapacityReport {
-    /// The finite soft limit, or `u64::MAX` when `soft_unlimited` is true.
-    pub soft_limit: u64,
-    /// The finite hard limit, or `u64::MAX` when `hard_unlimited` is true.
-    pub hard_limit: u64,
-    pub soft_unlimited: bool,
-    pub hard_unlimited: bool,
-    /// The frozen role baseline: 1024 for BE and 2048 for FE.
-    pub required_soft_limit: u64,
-    pub backend_data_socket_positions: u64,
-    pub backend_control_socket_positions: u64,
-    pub backend_listener_positions: u64,
-    pub backend_refusal_positions: u64,
-    /// Resolver descriptors: one per process DNS position.
-    pub dns_resolution_positions: u64,
-    pub backend_rpc_socket_positions: u64,
-    /// The BE baseline minus the complete RPC socket envelope, not free FDs.
-    pub backend_baseline_headroom: u64,
-    pub coordinator_outgoing_socket_positions: u64,
-    pub coordinator_rpc_socket_positions: u64,
-    /// The FE baseline minus the complete RPC socket envelope.
-    pub coordinator_baseline_headroom: u64,
-}
-
-/// Query `RLIMIT_NOFILE` without changing it, then check the frozen role baseline.
-///
-/// Only the supported 64-bit Linux/macOS operational targets are accepted.
-/// Failure occurs before listener construction; success does not advertise V1
-/// support or reserve descriptors against other users in this process.
-pub fn verify_rpc_file_descriptor_capacity_for_role(
-    role: ClusterRole,
-) -> io::Result<RpcFileDescriptorCapacityReport> {
-    let (soft, hard) = query_limits()?;
-    validate_limits(role, soft, hard, ResultSupportGeometry::V1)
+pub fn log_process_limits() {
+    match query_limits() {
+        Ok((soft, hard)) => tracing::info!(
+            soft = soft.value(),
+            hard = hard.value(),
+            soft_unlimited = soft == Limit::Unlimited,
+            hard_unlimited = hard == Limit::Unlimited,
+            "Process file descriptor limits"
+        ),
+        Err(error) => tracing::warn!(%error, "Process file descriptor limits unavailable"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,153 +95,9 @@ fn unsupported_target<T>() -> io::Result<T> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-fn add(a: u64, b: u64) -> io::Result<u64> {
-    a.checked_add(b)
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
-}
-
-const BACKEND_LISTENERS: u64 = 2;
-/// One accepted socket per listener may be open while it is being refused.
-const BACKEND_REFUSALS: u64 = 2;
-
-fn dns_positions() -> io::Result<u64> {
-    u64::try_from(novarocks_rpc_trust::RPC_DNS_RESOLUTION_POSITIONS)
-        .map_err(|_| io::ErrorKind::InvalidInput.into())
-}
-
-fn counts(dimensions: AdmissionDimensions) -> io::Result<(u64, u64)> {
-    let convert = |value: usize| -> io::Result<u64> {
-        u64::try_from(value).map_err(|_| io::ErrorKind::InvalidInput.into())
-    };
-    Ok((
-        convert(dimensions.data_positions)?,
-        convert(dimensions.control_positions)?,
-    ))
-}
-
-/// Every RPC descriptor a Backend can hold: its Data and Control physical
-/// positions, listeners, refusal transients and resolver descriptors.
-pub fn backend_socket_positions(g: &ResultSupportGeometry) -> io::Result<u64> {
-    let (data, control) = counts(AdmissionDimensions::backend(g)?)?;
-    add(
-        add(data, control)?,
-        add(add(BACKEND_LISTENERS, BACKEND_REFUSALS)?, dns_positions()?)?,
-    )
-}
-
-/// A Coordinator's outbound RPC lanes and resolver descriptors.
-pub fn coordinator_socket_positions(g: &ResultSupportGeometry) -> io::Result<u64> {
-    let (data, control) = counts(AdmissionDimensions::coordinator(g)?)?;
-    add(add(data, control)?, dns_positions()?)
-}
-
-fn validate_limits(
-    role: ClusterRole,
-    soft: Limit,
-    hard: Limit,
-    g: ResultSupportGeometry,
-) -> io::Result<RpcFileDescriptorCapacityReport> {
-    if matches!((soft, hard), (Limit::Unlimited, Limit::Finite(_))) || soft.value() > hard.value() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let required_soft_limit = match role {
-        ClusterRole::Worker => g.worker_minimum_open_file_limit,
-        ClusterRole::Coordinator => g.coordinator_minimum_open_file_limit,
-    };
-    if required_soft_limit == 0 || soft.value() < required_soft_limit {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-
-    // The same admission positions the listeners and dialers enforce.
-    let (backend_data_socket_positions, backend_control_socket_positions) =
-        counts(AdmissionDimensions::backend(&g)?)?;
-    let backend_rpc_socket_positions = backend_socket_positions(&g)?;
-    let backend_baseline_headroom = g
-        .worker_minimum_open_file_limit
-        .checked_sub(backend_rpc_socket_positions)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let (coordinator_data, coordinator_control) = counts(AdmissionDimensions::coordinator(&g)?)?;
-    let coordinator_rpc_socket_positions = coordinator_socket_positions(&g)?;
-    let coordinator_baseline_headroom = g
-        .coordinator_minimum_open_file_limit
-        .checked_sub(coordinator_rpc_socket_positions)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-
-    Ok(RpcFileDescriptorCapacityReport {
-        soft_limit: soft.value(),
-        hard_limit: hard.value(),
-        soft_unlimited: soft == Limit::Unlimited,
-        hard_unlimited: hard == Limit::Unlimited,
-        required_soft_limit,
-        backend_data_socket_positions,
-        backend_control_socket_positions,
-        backend_listener_positions: BACKEND_LISTENERS,
-        backend_refusal_positions: BACKEND_REFUSALS,
-        dns_resolution_positions: dns_positions()?,
-        backend_rpc_socket_positions,
-        backend_baseline_headroom,
-        coordinator_outgoing_socket_positions: add(coordinator_data, coordinator_control)?,
-        coordinator_rpc_socket_positions,
-        coordinator_baseline_headroom,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn check(
-        role: ClusterRole,
-        soft: u64,
-        g: ResultSupportGeometry,
-    ) -> io::Result<RpcFileDescriptorCapacityReport> {
-        validate_limits(role, Limit::Finite(soft), Limit::Unlimited, g)
-    }
-
-    #[test]
-    fn frozen_backend_envelope_preserves_control_and_operational_headroom() {
-        {
-            let report = check(ClusterRole::Worker, 1024, ResultSupportGeometry::V1).unwrap();
-            assert_eq!(report.required_soft_limit, 1024);
-            assert_eq!(report.backend_data_socket_positions, 520);
-            assert_eq!(report.backend_control_socket_positions, 20);
-            assert_eq!(report.backend_listener_positions, 2);
-            assert_eq!(report.backend_refusal_positions, 2);
-            assert_eq!(report.dns_resolution_positions, 4);
-            assert_eq!(report.backend_rpc_socket_positions, 548);
-            assert_eq!(report.backend_baseline_headroom, 476);
-            // 32 BEs * (11 data + 3 lanes * 2 tails) + 32 * (1 control + 2 tails).
-            assert_eq!(report.coordinator_outgoing_socket_positions, 544 + 96);
-            assert_eq!(report.coordinator_rpc_socket_positions, 640 + 4);
-            assert_eq!(report.coordinator_baseline_headroom, 2048 - 644);
-            assert_eq!(report.soft_limit, 1024);
-            assert!(!report.soft_unlimited);
-            assert_eq!(report.hard_limit, u64::MAX);
-            assert!(report.hard_unlimited);
-        }
-    }
-
-    #[test]
-    fn role_baselines_refuse_low_limits_and_accept_the_exact_boundary() {
-        for (role, minimum) in [
-            (ClusterRole::Worker, 1024),
-            (ClusterRole::Coordinator, 2048),
-        ] {
-            assert_eq!(
-                check(role, minimum - 1, ResultSupportGeometry::V1)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidInput
-            );
-            assert_eq!(
-                check(role, minimum, ResultSupportGeometry::V1)
-                    .unwrap()
-                    .required_soft_limit,
-                minimum
-            );
-        }
-    }
-
     #[test]
     fn infinity_is_explicit_and_finite_conversion_cannot_truncate() {
         assert_eq!(convert_limit(7_u32, u32::MAX).unwrap(), Limit::Finite(7));
@@ -296,74 +112,11 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
-        let report = validate_limits(
-            ClusterRole::Coordinator,
-            Limit::Unlimited,
-            Limit::Unlimited,
-            ResultSupportGeometry::V1,
-        )
-        .unwrap();
-        assert!(report.soft_unlimited && report.hard_unlimited);
-        assert_eq!(report.soft_limit, u64::MAX);
     }
-
-    #[test]
-    fn impossible_soft_and_hard_pairs_are_not_accepted() {
-        for (soft, hard) in [
-            (Limit::Finite(1024), Limit::Finite(1023)),
-            (Limit::Unlimited, Limit::Finite(u64::MAX)),
-        ] {
-            assert_eq!(
-                validate_limits(ClusterRole::Worker, soft, hard, ResultSupportGeometry::V1,)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidData
-            );
-        }
-    }
-
-    #[test]
-    fn peer_and_control_geometry_remain_distinct() {
-        let mut control = ResultSupportGeometry::V1;
-        control.transport_control_handshake_positions = 9;
-        let report = check(ClusterRole::Worker, 1024, control).unwrap();
-        assert_eq!(report.backend_data_socket_positions, 520);
-        assert_eq!(report.backend_control_socket_positions, 21);
-        assert_eq!(report.backend_baseline_headroom, 475);
-
-        let mut peer = ResultSupportGeometry::V1;
-        peer.transport_maximum_live_workers = 33;
-        let report = check(ClusterRole::Worker, 1024, peer).unwrap();
-        assert_eq!(report.backend_data_socket_positions, 534);
-        assert_eq!(report.backend_control_socket_positions, 20);
-        assert_eq!(report.backend_rpc_socket_positions, 562);
-        assert_eq!(report.backend_baseline_headroom, 462);
-    }
-
-    #[test]
-    fn overflowing_or_underfunded_geometry_is_rejected() {
-        let mut multiply = ResultSupportGeometry::V1;
-        multiply.transport_maximum_live_workers = u64::MAX;
-        let mut addition = ResultSupportGeometry::V1;
-        addition.transport_connections_per_coordinator_worker_result = u64::MAX;
-        let mut headroom = ResultSupportGeometry::V1;
-        headroom.worker_minimum_open_file_limit = 547;
-        let mut coordinator_headroom = ResultSupportGeometry::V1;
-        coordinator_headroom.coordinator_minimum_open_file_limit = 643;
-        for g in [multiply, addition, headroom, coordinator_headroom] {
-            assert_eq!(
-                check(ClusterRole::Worker, u64::MAX, g).unwrap_err().kind(),
-                io::ErrorKind::InvalidInput
-            );
-        }
-    }
-
     #[test]
     fn unsupported_operational_target_has_an_explicit_error() {
         assert_eq!(
-            unsupported_target::<RpcFileDescriptorCapacityReport>()
-                .unwrap_err()
-                .kind(),
+            unsupported_target::<()>().unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
     }

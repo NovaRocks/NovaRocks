@@ -36,7 +36,6 @@ fn original_process_callback_is_unique_and_withdraws_without_inventing_execution
     let baseline = child.snapshot().unwrap();
     let before = fixture.runtime.snapshot(participation_actor()).unwrap();
     let root_before = fixture.runtime.snapshot(control_actor()).unwrap();
-    let quota = actual_admission_usage(&fixture);
     host.admit_lifecycle().unwrap();
     let admitted = fixture.runtime.snapshot(participation_actor()).unwrap();
     assert_eq!(admitted.standing_inputs, before.standing_inputs + 1);
@@ -67,7 +66,6 @@ fn original_process_callback_is_unique_and_withdraws_without_inventing_execution
         child.gates().is_ok(),
         "withdrawing an unused callback is not Scope removal"
     );
-    assert_eq!(actual_admission_usage(&fixture), quota);
     assert!(host.resources.lifecycle.is_some());
     drop(host);
     let (host, retirement) = fixture.actual_model_refusal_retirement();

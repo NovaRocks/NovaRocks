@@ -91,11 +91,6 @@ fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRe
     QueryExecutionRequest::bind(description, attempts)
 }
 
-fn acknowledge_all_control(control: &WorkloadControl) {
-    while let Some(permit) = control.next_control() {
-        permit.acknowledge();
-    }
-}
 
 async fn wait_preparation_exit_fact(flag: &AtomicBool) -> Result<(), &'static str> {
     tokio::time::timeout(Duration::from_secs(1), async {

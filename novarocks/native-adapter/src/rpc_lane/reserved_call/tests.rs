@@ -148,7 +148,7 @@ async fn ready_isolated_call_cannot_submit_after_close() {
 }
 
 #[tokio::test]
-async fn worker_keeps_unary_response_custody_when_local_stream_positions_are_full() {
+async fn worker_keeps_unary_response_custody_alongside_open_subscriptions() {
     let worker = RpcTransportAdmission::new().unwrap();
     for method in [
         SHORT,
@@ -156,26 +156,17 @@ async fn worker_keeps_unary_response_custody_when_local_stream_positions_are_ful
         RpcMethod::ApplyTaskControlOperations,
     ] {
         let lane = RpcLane::of(method.contract().traffic).unwrap();
-        let gate = worker.incoming_streams(lane);
-        let held = gate
-            .semaphore
-            .clone()
-            .acquire_many_owned(u32::try_from(gate.limit()).unwrap())
-            .await
-            .unwrap();
-        if lane == RpcLane::Observation {
-            assert!(
+        let held: Vec<_> = (0..256)
+            .map(|_| {
                 worker
-                    .try_incoming_stream(RpcMethod::SubscribeTaskStatus)
-                    .is_none()
-            );
-        }
-        let response = worker.try_incoming_stream(method).unwrap().unwrap();
+                    .incoming_stream(RpcMethod::SubscribeTaskStatus)
+                    .unwrap()
+            })
+            .collect();
+        let response = worker.incoming_stream(method).unwrap();
+        assert_eq!(response.lane, lane);
         assert!(response.permit.is_none());
-        assert_eq!(gate.available(), 0);
         drop(held);
-        assert_eq!(gate.available(), gate.limit());
         drop(response);
-        assert_eq!(gate.available(), gate.limit());
     }
 }

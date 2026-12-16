@@ -58,7 +58,6 @@ pub(super) const fn outcome_name(outcome: OperationOutcome) -> &'static str {
         OperationOutcome::Gone => "gone",
         OperationOutcome::ResourceExhausted => "resource_exhausted",
         OperationOutcome::NotReady => "not_ready",
-        OperationOutcome::PreparationBusy => "preparation_busy",
         OperationOutcome::AdmissionTicketStillActive => "admission_ticket_still_active",
         OperationOutcome::ReplyCapacityExceeded => "reply_capacity_exceeded",
     }

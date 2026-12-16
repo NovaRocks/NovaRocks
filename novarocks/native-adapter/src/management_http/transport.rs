@@ -36,7 +36,6 @@ use novarocks_http_security::transport::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpListener,
     sync::{Notify, watch},
     task::JoinSet,
 };
@@ -67,10 +66,10 @@ fn retryable(error: &io::Error) -> bool {
     )
 }
 
-async fn accept_with_backoff<T, F: Future<Output = io::Result<T>>>(
+async fn accept_with_backoff(
     retry_at: &mut Option<tokio::time::Instant>,
-    mut accept: impl FnMut() -> F,
-) -> io::Result<T> {
+    listener: &mut novarocks_transport_io::accept::TcpAcceptor,
+) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
     loop {
         // The listener may reap a completed connection while this sleep is
         // pending. Keep its original deadline across select! cancellation.
@@ -78,7 +77,7 @@ async fn accept_with_backoff<T, F: Future<Output = io::Result<T>>>(
             tokio::time::sleep_until(at).await;
         }
         *retry_at = None;
-        match accept().await {
+        match listener.accept("Primary HTTP").await {
             Err(error) if retryable(&error) => {
                 tracing::warn!(%error, "Transient HTTP accept error; retrying");
                 *retry_at = Some(tokio::time::Instant::now() + ACCEPT_ERROR_BACKOFF);
@@ -96,11 +95,12 @@ async fn accept_with_backoff<T, F: Future<Output = io::Result<T>>>(
     )
 )]
 pub(super) async fn serve(
-    listener: TcpListener,
+    listener: impl Into<novarocks_transport_io::accept::TcpAcceptor>,
     router: Router,
     mut stop: watch::Receiver<Stop>,
     options: ListenerOptions,
 ) -> io::Result<()> {
+    let mut listener = listener.into();
     let mut connections = JoinSet::new();
     let mut result = Ok(());
     let mut retry_at = None;
@@ -116,7 +116,7 @@ pub(super) async fn serve(
                     break;
                 }
             }
-            accepted = accept_with_backoff(&mut retry_at, || listener.accept()) => match accepted {
+            accepted = accept_with_backoff(&mut retry_at, &mut listener) => match accepted {
                 Ok((socket, peer)) => {
                     let socket = AcceptedSocket::new(socket);
                     let accepted_after_deadline = stop.borrow().write_deadline

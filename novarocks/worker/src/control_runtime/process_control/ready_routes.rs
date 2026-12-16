@@ -20,25 +20,21 @@
 
 use novarocks_control_runtime_core::fair_queue::{FairQueueError, FairWorkQueue};
 use novarocks_execution_types::ParticipationRef;
-use std::num::NonZeroUsize;
 
 pub(super) struct ReadyRoutes {
     queue: FairWorkQueue<ParticipationRef, ()>,
 }
 impl ReadyRoutes {
-    pub(super) fn new(request_positions: NonZeroUsize) -> Self {
-        // Every runnable Participation retains at least one original pending R.
-        // This is the existing admitted-R bound, not a separate quota.
-        let positions = request_positions.get();
+    pub(super) fn new() -> Self {
         Self {
-            queue: FairWorkQueue::new(positions, 1),
+            queue: FairWorkQueue::with_per_group_limit(1),
         }
     }
     pub(super) fn mark(&mut self, participation: ParticipationRef) {
         match self.queue.enqueue(participation, ()) {
             Ok(()) | Err(FairQueueError::DuplicateWork) => {}
             Err(error) => {
-                panic!("Root route readiness exceeded its original R inventory: {error:?}")
+                panic!("invalid Root route marker: {error:?}")
             }
         }
     }

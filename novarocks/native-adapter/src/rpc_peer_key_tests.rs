@@ -164,6 +164,7 @@ async fn unit_methods_reuse_one_exact_peer_connection_without_changing_the_rpc_p
         RpcMethod::RegisterExchangeDemand,
         RpcMethod::SubscribeExchangeGrants,
     ];
+    let mut active = Vec::new();
     let mut first_key = None;
     for method in methods {
         let key = RpcChannelKey::new(Some(peer), server.endpoint.clone(), method).unwrap();
@@ -173,12 +174,17 @@ async fn unit_methods_reuse_one_exact_peer_connection_without_changing_the_rpc_p
             first_key = Some(key.clone());
         }
         let channel = get_or_create_channel(&runtime, key).await.unwrap();
+        active.push(channel.clone());
         assert_eq!(connection_id(channel, method).await, 1);
     }
     assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
-    runtime
-        .channels()
-        .remove(first_key.unwrap().inline_identity().unwrap());
+    drop(active);
+    assert!(
+        runtime
+            .channels()
+            .remove(first_key.unwrap().inline_identity().unwrap())
+            .is_none()
+    );
     server.shutdown().await;
 }
 
@@ -277,10 +283,7 @@ impl FundedRuntime {
         Self { runtime, admission }
     }
     fn held(&self) {
-        assert!(
-            self.admission.available_positions(TransportClass::Data)
-                < self.admission.positions(TransportClass::Data)
-        );
+        assert!(self.admission.connections(TransportClass::Data) > 0);
     }
     async fn finish_with_alias(self, escaped: Option<Channel>) {
         let Self { runtime, admission } = self;
@@ -291,9 +294,7 @@ impl FundedRuntime {
         // Observe the connection's public exit: its IO wrapper is dropped when
         // the last Channel alias and its background tasks are gone.
         tokio::time::timeout(WATCHDOG, async {
-            while admission.available_positions(TransportClass::Data)
-                != admission.positions(TransportClass::Data)
-            {
+            while admission.connections(TransportClass::Data) != 0 {
                 tokio::task::yield_now().await;
             }
         })
@@ -376,4 +377,43 @@ async fn funded_singleflight_nine_real_callers_share_one_dial_and_exact_peer_key
     first.shutdown().await;
     other.shutdown().await;
     funded.finish_with_alias(Some(escaped)).await;
+}
+
+#[tokio::test]
+async fn thirty_three_active_peers_and_replacement_keep_their_own_live_connections() {
+    let funded = FundedRuntime::new();
+    let server = Server::start(1).await;
+    let method = RpcMethod::DeliverExchangeUnit;
+    let mut active = Vec::new();
+    for expected in 1..=34 {
+        let key = RpcChannelKey::new(
+            Some(novarocks_cluster_types::testkit::worker_process_id()),
+            server.endpoint.clone(),
+            method,
+        )
+        .unwrap();
+        let channel = get_or_create_channel(&funded.runtime, key.clone())
+            .await
+            .unwrap();
+        assert_eq!(connection_id(channel.clone(), method).await, expected);
+        active.push((key, channel));
+        assert_eq!(funded.admission.connections(TransportClass::Data), expected);
+    }
+    for (id, (key, channel)) in active.iter().enumerate() {
+        let hit = get_or_create_channel(&funded.runtime, key.clone())
+            .await
+            .unwrap();
+        assert_eq!(connection_id(hit, method).await, id + 1);
+        assert_eq!(connection_id(channel.clone(), method).await, id + 1);
+    }
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 34);
+    drop(active);
+    tokio::time::timeout(WATCHDOG, async {
+        while funded.admission.connections(TransportClass::Data) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    server.shutdown().await;
 }
