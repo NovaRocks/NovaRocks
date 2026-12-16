@@ -50,6 +50,8 @@ code-anchors:
 5. **在能暴露错误的最小范围验证。** 先给出违反承诺的具体后果和独立预期。逐项证明新增自检能抓住目标错误。对交错回归和修正假绿的用例，临时引入错误，记录目标断言失败，撤回错误后核对同一场景通过。跨端测试先证明顺序可达和单侧对照的缺口，再用两端真实核心与实际编解码核对边界收发。改动共享并发原语的线性化点时，同步说明竞争结果并用 Loom 验证。
 6. **故障命中与后续行为分别验证。** 真实进程的生命周期故障在 `native-adapter` 的协议边界注入。按 [ADR-0324](ADR-0324-separate-observation-markers-from-development-controls.md) 分开核对授权与事件交付。SQL 对本次指定的动作和目标逐项核验命中。System 预先声明必经目标、允许未命中的候选或命中次数，读取全部选择后逐项核验。仅有授权、正常日志或正确结果都不能证明故障发生。
 
+如何分别观察命令交付、命令生效和真实进程上的故障命中，见[任务协议测试怎样选层](../guides/development/test-governance.md#任务协议测试怎样选层)。
+
 现行分工沿用 [ADR-0161](ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md) 的安装与生命周期、[ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯决定与宿主职责。按 [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) 在语句级准入，普通发送等待实际队列时响应取消与原期限，保留[控制进展和观察连接隔离](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)。本地入口不可用与排队等待分别验证。
 
 ## 接受的妥协（诚实记录）
