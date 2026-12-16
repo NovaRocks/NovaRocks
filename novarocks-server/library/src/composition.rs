@@ -693,6 +693,7 @@ pub(crate) fn compose_coordinator_role_config(
                 .with_forced_time_zone(trino_settings.forced_time_zone),
         ),
     )
+    .with_low_memory_killer_policy(config.low_memory_killer_policy)
     .with_default_statement_time_zone(default_time_zone)
     .with_catalog_desired_state_source(catalog_source)
     .try_with_catalog_prune_config(

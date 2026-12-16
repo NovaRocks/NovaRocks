@@ -26,6 +26,13 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub(crate) struct Sample {
+    #[cfg_attr(
+        not(any(test, novarocks_dev_controls)),
+        allow(
+            dead_code,
+            reason = "Timestamp retained for subscribers of the last successful sample"
+        )
+    )]
     pub(crate) at: Instant,
     pub(crate) reading: Arc<MemoryInfo>,
 }

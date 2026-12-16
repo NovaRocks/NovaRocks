@@ -85,6 +85,7 @@ pub(super) enum Decision<T> {
     Pressure(QueryId, T),
 }
 
+// Design: ADR-0336 (docs/adr/ADR-0336-arbitrate-cluster-memory-on-the-original-query.md)
 pub(super) fn arbitrate<O: Originals>(
     scores: &Scores,
     policy: Policy,

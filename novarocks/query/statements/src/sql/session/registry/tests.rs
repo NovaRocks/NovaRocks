@@ -261,8 +261,6 @@ fn cluster_memory_overrides_are_independent_and_reset_to_the_original_deployment
     use crate::session_effects::SessionEffects;
     use SessionPropertyDefaultVisibility::{Private, Public};
 
-    // Compose just the private limit declarations to check their visibility
-    // and baseline projection without unrelated SQL or catalog settings.
     let deployment = ClusterMemoryLimits {
         user_bytes: 10 << 30,
         total_bytes: 18 << 30,
@@ -277,8 +275,7 @@ fn cluster_memory_overrides_are_independent_and_reset_to_the_original_deployment
         total.default_value(),
         Some(&SessionPropertyValue::Varchar("19327352832B".into()))
     );
-    let mut registry = SessionPropertyRegistry::compose(vec![user, total], Vec::new()).unwrap();
-    registry.baseline = Some(Arc::new(baseline));
+    let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
     let mut state = registry.new_session_sql_state();
     let limits = |state: &SessionSqlState| state.execution_settings().cluster_memory_limits();
     assert_eq!(limits(&state), deployment);

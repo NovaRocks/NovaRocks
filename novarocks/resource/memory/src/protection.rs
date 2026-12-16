@@ -46,7 +46,7 @@ pub enum MeteredMemory {
 pub enum ProtectionEnforcement {
     /// Headroom is excluded from governed capacity for the process lifetime.
     ReserveOutsideGovernedCapacity,
-    /// Stop a query that exceeds its accounted memory limit on this worker.
+    /// Stop a query that exceeds its accounted memory limit within the scope.
     QueryGrowthCap,
 }
 
@@ -76,15 +76,26 @@ const WHOLE_QUERY_TOTAL: UnavailableProtection = UnavailableProtection {
     recovery: "Enforce one query's combined user and revocable memory limit across execution processes",
 };
 const WHOLE_QUERY_GAPS: &[UnavailableProtection] = &[WHOLE_QUERY_WORK, WHOLE_QUERY_TOTAL];
-const COORDINATION_GAPS: &[UnavailableProtection] = &[
-    UnavailableProtection {
-        scope: ProtectionScope::QueryOnProcess,
-        metered: MeteredMemory::QueryUserMemory,
-        recovery: "Enforce a per-node query memory limit on the coordinator",
-    },
-    WHOLE_QUERY_WORK,
-    WHOLE_QUERY_TOTAL,
-];
+const COORDINATION_GAPS: &[UnavailableProtection] = &[UnavailableProtection {
+    scope: ProtectionScope::QueryOnProcess,
+    metered: MeteredMemory::QueryUserMemory,
+    recovery: "Enforce a per-node query memory limit on the coordinator",
+}];
+
+/// The coordinator compares both limits with the sampled user balance
+/// while the worker memory model has no revocable reservations.
+pub fn cluster_protections(user: u64, total: u64) -> [EnforcedProtection; 2] {
+    [
+        (MeteredMemory::QueryUserMemory, user),
+        (MeteredMemory::QueryTotalMemory, total),
+    ]
+    .map(|(metered, bytes)| EnforcedProtection {
+        scope: ProtectionScope::QueryAcrossProcesses,
+        metered,
+        enforcement: ProtectionEnforcement::QueryGrowthCap,
+        bytes,
+    })
+}
 
 /// Enumerate the protection classes the selected execution host cannot offer.
 pub fn unavailable_protections(host: ExecutionHost) -> &'static [UnavailableProtection] {

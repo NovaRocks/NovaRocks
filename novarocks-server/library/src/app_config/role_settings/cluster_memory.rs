@@ -19,24 +19,17 @@ use novarocks_config_value::parse_airlift_data_size;
 use novarocks_query::sql::session::ClusterMemoryLimits;
 use novarocks_query::sql::session::registry::SessionPropertyDefaultVisibility as Visibility;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum LowMemoryKillerPolicy {
-    TotalReservation,
-    #[default]
-    TotalReservationOnBlockedNodes,
-}
+use novarocks_coordinator::LowMemoryKillerPolicy;
 
-impl LowMemoryKillerPolicy {
-    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
-        if text.eq_ignore_ascii_case("total-reservation-on-blocked-nodes") {
-            Ok(Self::TotalReservationOnBlockedNodes)
-        } else if text.eq_ignore_ascii_case("total-reservation") {
-            Ok(Self::TotalReservation)
-        } else if text.eq_ignore_ascii_case("none") {
-            Err("Disabling the low-memory killer is unsupported")
-        } else {
-            Err("Expected total-reservation-on-blocked-nodes or total-reservation")
-        }
+pub(super) fn parse_policy(text: &str) -> Result<LowMemoryKillerPolicy, &'static str> {
+    if text.eq_ignore_ascii_case("total-reservation-on-blocked-nodes") {
+        Ok(LowMemoryKillerPolicy::TotalReservationOnBlockedNodes)
+    } else if text.eq_ignore_ascii_case("total-reservation") {
+        Ok(LowMemoryKillerPolicy::TotalReservation)
+    } else if text.eq_ignore_ascii_case("none") {
+        Err("Disabling the low-memory killer is unsupported")
+    } else {
+        Err("Expected total-reservation-on-blocked-nodes or total-reservation")
     }
 }
 

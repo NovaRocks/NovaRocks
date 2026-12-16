@@ -636,7 +636,7 @@ discovery.uri=https://coordinator-gateway.example/analytics
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
 P 的 70%。两项支持固定字节数，headroom 与查询上限之和须在 P 以内。
-coordinator 只提供进程内存观测，并以条数和最小寿命约束查询历史。
+coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。
 
 在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
 `novarocks.runtime.memory.control-bytes`。旧版本的四分之一治理容量默认值改为 P 的 30%。
@@ -645,6 +645,22 @@ coordinator 只提供进程内存观测，并以条数和最小寿命约束查�
 同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
+
+### 集群查询内存
+
+只在 coordinator 的 `config.properties` 配置以下属性。Worker 保留原有节点上限和头部预留。
+
+| 属性 | 默认值 | 行为 |
+| --- | --- | --- |
+| `query.max-memory` | `20GB` | 整个逻辑查询的用户内存上限 |
+| `query.max-total-memory` | 用户上限的两倍，默认 `40GB` | 部署值不能低于用户上限，目前没有可撤销内存 |
+| `query.low-memory-killer.policy` | `total-reservation-on-blocked-nodes` | 默认按满池节点合计，`total-reservation` 按所有可用节点合计。忽略大小写，拒绝 `none` |
+
+两项上限使用绝对 DataSize。隐藏会话属性 `query_max_memory` 与 `query_max_total_memory` 可以独立降低限制。每项按语句取部署值与会话值中的较小者，RESET 恢复部署基线。越限返回 `EXCEEDED_GLOBAL_MEMORY_LIMIT`（131073），先检查用户上限。新越限请求获准的这一轮跳过压力选择。新报告的满池有可终止的正占用时，协调者才按策略选一个查询，压力失败为 `CLUSTER_OUT_OF_MEMORY`（131076）。
+
+协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。后续可选的节点兜底诊断放不下时可整组省略。
+
+持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0336](../../adr/ADR-0336-arbitrate-cluster-memory-on-the-original-query.md)。
 
 ### Root 保留与大快照
 

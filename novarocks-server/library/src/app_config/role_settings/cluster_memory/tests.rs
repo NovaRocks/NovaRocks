@@ -91,22 +91,19 @@ fn cluster_memory_policy_requires_a_supported_killer() {
         TotalReservationOnBlockedNodes
     );
     for text in ["total-reservation", "ToTal-RESERVATION"] {
-        assert_eq!(LowMemoryKillerPolicy::parse(text), Ok(TotalReservation));
+        assert_eq!(parse_policy(text), Ok(TotalReservation));
     }
     for text in [
         "total-reservation-on-blocked-nodes",
         "TOTAL-Reservation-On-Blocked-Nodes",
     ] {
-        assert_eq!(
-            LowMemoryKillerPolicy::parse(text),
-            Ok(TotalReservationOnBlockedNodes)
-        );
+        assert_eq!(parse_policy(text), Ok(TotalReservationOnBlockedNodes));
     }
     for text in ["none", "NoNe"] {
         assert_eq!(
-            LowMemoryKillerPolicy::parse(text),
+            parse_policy(text),
             Err("Disabling the low-memory killer is unsupported")
         );
     }
-    assert!(LowMemoryKillerPolicy::parse("unknown").is_err());
+    assert!(parse_policy("unknown").is_err());
 }

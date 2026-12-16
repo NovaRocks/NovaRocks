@@ -544,6 +544,7 @@ pub(super) fn system_declarations(
             .map_err(SessionPropertyError::SettingProjection)
     });
     values.extend([run_time, memory]);
+    values.extend(cluster_memory_properties(baseline)?);
     super::trino_484::append_system_properties(&mut values);
     Ok(values)
 }

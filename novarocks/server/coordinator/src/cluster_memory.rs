@@ -63,6 +63,7 @@ struct Arbitration {
 }
 
 struct Round<'a> {
+    stopped: &'a tokio::sync::watch::Receiver<bool>,
     registry: &'a OriginalRegistry,
     limits: ClusterMemoryLimits,
     topology: &'a ClusterWorkerService,
@@ -82,7 +83,7 @@ impl Originals for Round<'_> {
         balance: Balance,
     ) -> Option<MemoryEndObservation> {
         let outcome = self.registry.request_memory_failure(candidate, reason, || {
-            self.topology.memory_members_current(self.members)
+            !*self.stopped.borrow() && self.topology.memory_members_current(self.members)
         });
         self.telemetry
             .submission(candidate, reason, balance, &outcome);
@@ -120,6 +121,7 @@ impl Arbitration {
         view: &ClusterMemoryView,
         fresh: &BTreeSet<WorkerProcessId>,
         now: Instant,
+        stopped: &tokio::sync::watch::Receiver<bool>,
     ) {
         self.telemetry.begin(view, fresh, now, self.policy);
         if let Some((query, observation)) = &self.target {
@@ -132,6 +134,7 @@ impl Arbitration {
         }
         let scores = view.scores(fresh);
         let mut round = Round {
+            stopped,
             registry: &self.registry,
             limits: self.limits,
             topology,

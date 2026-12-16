@@ -403,6 +403,13 @@ pub(crate) fn apply_runtime_and_state(
     project_memory(input, runtime, process_bound, private_memory)?;
 
     if input.role() == ClusterRole::Coordinator {
+        let baseline = config
+            .prepared_session_defaults
+            .take()
+            .context("Coordinator query settings must precede memory projection")?;
+        let (baseline, policy) = project_cluster_memory(input, baseline)?;
+        config.prepared_session_defaults = Some(baseline);
+        config.low_memory_killer_policy = policy;
         let workload = &mut runtime.coordinator_workload;
         for (key, limit) in [
             (
@@ -528,6 +535,107 @@ pub(crate) fn apply_runtime_and_state(
     Ok(())
 }
 
+fn project_cluster_memory(
+    input: &mut RoleDirectory,
+    baseline: novarocks_query::sql::session::registry::SessionPropertyBaseline,
+) -> Result<(
+    novarocks_query::sql::session::registry::SessionPropertyBaseline,
+    novarocks_coordinator::LowMemoryKillerPolicy,
+)> {
+    use cluster_memory::LimitError;
+    use novarocks_coordinator::LowMemoryKillerPolicy;
+    use novarocks_query::sql::session::registry::SessionPropertyDefaultVisibility::Private;
+    let user_key = public_declaration("query.max-memory");
+    let total_key = public_declaration("query.max-total-memory");
+    let user = input.take_public(user_key)?;
+    let total = input.take_public(total_key)?;
+    let limits = cluster_memory::limits(
+        user.as_ref().map(RoleValue::as_str),
+        total.as_ref().map(RoleValue::as_str),
+    )
+    .map_err(|error| match error {
+        LimitError::User(reason) => invalid(
+            input,
+            user.as_ref().expect("an invalid user limit has a source"),
+            reason,
+        ),
+        LimitError::Total(reason) => invalid(
+            input,
+            total.as_ref().expect("an invalid total limit has a source"),
+            reason,
+        ),
+    })?;
+    let (user_visibility, total_visibility) = cluster_memory::visibility(
+        user.as_ref().is_some_and(RoleValue::is_sensitive),
+        total.as_ref().map(RoleValue::is_sensitive),
+    );
+    let offers =
+        protection::cluster_protections(limits.user_bytes, limits.total_bytes).map(|offer| {
+            ProtectionOffer {
+                constraint: protection_request(offer.scope, offer.metered, offer.enforcement),
+                bytes: offer.bytes,
+            }
+        });
+    for (declaration, key, raw, bytes, visibility) in [
+        (
+            user_key,
+            ProtectionKey::QueryUserMemory,
+            user.as_ref(),
+            limits.user_bytes,
+            user_visibility,
+        ),
+        (
+            total_key,
+            ProtectionKey::QueryTotalMemory,
+            total.as_ref(),
+            limits.total_bytes,
+            total_visibility,
+        ),
+    ] {
+        record_enforced_protection(
+            input,
+            &offers,
+            EnforcedProperty {
+                declaration,
+                key,
+                raw,
+                requested_bytes: raw.map(|_| bytes),
+                basis: CapacityBasis {
+                    bytes,
+                    source: "Current worker memory pools",
+                },
+                percentage: None,
+                private: visibility == Private,
+            },
+        )?;
+    }
+    let key = public_declaration("query.low-memory-killer.policy");
+    let policy = if let Some(value) = input.take_public(key)? {
+        let policy = cluster_memory::parse_policy(value.as_str())
+            .map_err(|reason| invalid(input, &value, reason))?;
+        let effective = match policy {
+            LowMemoryKillerPolicy::TotalReservation => "total-reservation",
+            LowMemoryKillerPolicy::TotalReservationOnBlockedNodes => {
+                "total-reservation-on-blocked-nodes"
+            }
+        };
+        public_record(input, key.key, &value, effective, key.description);
+        policy
+    } else {
+        public_default(
+            input,
+            key.key,
+            "total-reservation-on-blocked-nodes",
+            key.description,
+        );
+        LowMemoryKillerPolicy::default()
+    };
+    Ok((
+        baseline.with_cluster_memory(limits, user_visibility, total_visibility),
+        policy,
+    ))
+}
+
 fn project_memory(
     input: &mut RoleDirectory,
     runtime: &mut super::RuntimeConfig,
@@ -635,7 +743,7 @@ fn project_memory(
             ProtectionKey::QueryTotalMemory,
         ),
     ] {
-        if key == ProtectionKey::NodeQueryMemory && backend {
+        if (key == ProtectionKey::NodeQueryMemory) == backend {
             continue;
         }
         let request = protection_property_request(declaration);

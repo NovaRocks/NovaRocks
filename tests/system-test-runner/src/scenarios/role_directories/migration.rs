@@ -198,14 +198,19 @@ fn prepare<'a>(
         let changes = report["roles"][0]["required_changes"]
             .as_array()
             .with_context(|| format!("{instance} migration report has no required changes"))?;
-        for key in ["plugin.dir", "query.max-memory"] {
-            ensure!(
-                changes
-                    .iter()
-                    .any(|change| change["key"] == key && change["action"] == "delete-key"),
-                "{instance} {label} did not report the required deletion of {key}"
-            );
-        }
+        let deletion = |key: &str| {
+            changes
+                .iter()
+                .any(|change| change["key"] == key && change["action"] == "delete-key")
+        };
+        ensure!(
+            deletion("plugin.dir"),
+            "{instance} {label} did not report the plugin deletion"
+        );
+        ensure!(
+            deletion("query.max-memory") == (role == "worker"),
+            "{instance} {label} did not preserve role-specific query memory enforcement"
+        );
         if !handwritten {
             for catalog in ["tpch", "tpcds"] {
                 ensure!(
@@ -288,15 +293,30 @@ impl PreparedMigration {
                             && row["value"]["state"] == "accepted-no-effect"),
                     "accepted logger setting is absent from role {index} report"
                 );
+                let gaps = effective["missing_default_protections"]
+                    .as_array()
+                    .context("role protection gaps")?;
                 ensure!(
-                    effective["missing_default_protections"]
-                        .as_array()
-                        .context("role protection gaps")?
-                        .iter()
-                        .any(|gap| gap["key"] == "query.max-memory"
-                            && gap["owner"] == "novarocks-memory"),
-                    "unavailable whole-query protection is absent from role {index} report"
+                    gaps.iter().any(|gap| gap["key"] == "query.max-memory"
+                        && gap["owner"] == "novarocks-memory")
+                        == (index != 0),
+                    "whole-query memory protection differs from role {index}"
                 );
+                if index == 0 {
+                    let memory = effective["properties"]
+                        .as_array()
+                        .context("prepared role properties")?
+                        .iter()
+                        .find(|row| row["key"] == "query.max-memory")
+                        .context("missing coordinator query memory protection")?;
+                    ensure!(
+                        memory["protection"]["status"] == "satisfied"
+                            && memory["line"].is_number()
+                            && memory["file"] == "config.properties"
+                            && memory["protection"]["actual"]["bytes"].is_u64(),
+                        "configured coordinator memory protection was lost in migration"
+                    );
+                }
                 let source = &self.roles[usize::from(index != 0)];
                 let allowed = with_environment_edits(source.allowed.clone(), index == 0);
                 check_snapshot(&source.original, path, &allowed)?;

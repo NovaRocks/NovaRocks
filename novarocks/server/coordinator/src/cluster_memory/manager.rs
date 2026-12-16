@@ -46,11 +46,19 @@ const PERIOD: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
+#[allow(
+    dead_code,
+    reason = "Read-only view for resource group memory accounting"
+)]
 pub(crate) struct Subscription {
     topology: Arc<ClusterWorkerService>,
     published: watch::Receiver<Arc<ClusterMemoryView>>,
     membership: watch::Receiver<()>,
 }
+#[allow(
+    dead_code,
+    reason = "Read-only view for resource group memory accounting"
+)]
 impl Subscription {
     pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         tokio::select! {
@@ -101,7 +109,7 @@ impl Manager {
             published,
             membership: changes.clone(),
         };
-        let worker=runtime.clone().spawn(async move {
+        let worker = runtime.clone().spawn(async move {
             let mut sampler = Sampler::default();
             let mut arbitration = Arbitration::new(registry, limits, policy, telemetry);
             let mut timer = tokio::time::interval(PERIOD);
@@ -111,20 +119,20 @@ impl Manager {
                     biased;
                     _ = stopped.changed() => break,
                     _ = timer.tick() => {
-                        let members=topology.memory_members();
+                        let members = topology.memory_members();
                         sampler.reconcile(&members);
                         sampler.collect_ready();
-                        let now=Clock::now().into_std();
-                        let completed=sampler.publish(now,&publish);
-                        arbitration.run(&topology,&members,&sampler.view,&completed,now);
+                        let now = Clock::now().into_std();
+                        let completed = sampler.publish(now, &publish);
+                        arbitration.run(&topology, &members, &sampler.view, &completed, now, &stopped);
                         // Release expired calls before replacing their slots. A peer completing
                         // after the fold contributes to the next round.
                         sampler.collect_ready();
-                        if *stopped.borrow() {break;}
-                        sampler.dispatch(&runtime);
+                        if *stopped.borrow() { break; }
+                        sampler.dispatch(&runtime, &stopped);
                     }
                     change = changes.changed() => {
-                        if change.is_err() {break;}
+                        if change.is_err() { break; }
                         sampler.reconcile(&topology.memory_members());
                         sampler.collect_ready();
                     }
@@ -150,8 +158,16 @@ impl Manager {
             .is_some_and(|worker| !worker.is_finished())
     }
 
-    pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+    pub(crate) fn stop(&self) {
         self.stop.send_replace(true);
+    }
+
+    pub(crate) fn join_pending(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+        self.stop();
         let Some(worker) = self.worker.as_mut() else {
             return self.exit.clone();
         };
@@ -274,8 +290,11 @@ impl Sampler {
         std::mem::take(&mut self.completed)
     }
 
-    fn dispatch(&mut self, runtime: &CoordinatorDataRuntime) {
+    fn dispatch(&mut self, runtime: &CoordinatorDataRuntime, stopped: &watch::Receiver<bool>) {
         for (&id, node) in &self.view.nodes {
+            if *stopped.borrow() {
+                break;
+            }
             if self.pending.contains_key(&id) {
                 continue;
             }

@@ -327,6 +327,8 @@ pub struct NovaRocksConfig {
     #[cfg_attr(test, serde(skip))]
     pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,
     #[cfg_attr(test, serde(skip))]
+    pub(crate) low_memory_killer_policy: novarocks_coordinator::LowMemoryKillerPolicy,
+    #[cfg_attr(test, serde(skip))]
     pub(crate) prepared_session_defaults:
         Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>,
 
@@ -572,6 +574,7 @@ impl Default for NovaRocksConfig {
             server: ServerConfig::default(),
             catalog: CatalogDeploymentConfig::default(),
             prepared_catalogs: None,
+            low_memory_killer_policy: Default::default(),
             prepared_session_defaults: None,
             runtime: RuntimeConfig::default(),
             state_store: None,

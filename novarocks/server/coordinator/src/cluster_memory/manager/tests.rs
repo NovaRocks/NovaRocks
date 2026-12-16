@@ -191,3 +191,97 @@ fn cluster_memory_failed_read_retains_only_d2_evidence_not_trigger() {
     assert_eq!(s.view.scores(&failed).full, 0);
     assert!(s.view.scores(&failed).queries.is_empty());
 }
+
+#[tokio::test]
+async fn cluster_memory_stop_releases_inflight_dial_and_joins_the_original_runner() {
+    use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
+    use novarocks_execution_types::WorkerProcessDescriptor;
+    use novarocks_query::coordination::LogicalExecutionRuntimeRegistry;
+    let topology = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let mut registry = LogicalExecutionRuntimeRegistry::new();
+    let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let metrics = crate::cluster_memory::Metrics::new(registry.handle()).unwrap();
+    let telemetry = Telemetry::new(
+        metrics.clone(),
+        #[cfg(novarocks_dev_controls)]
+        None,
+    );
+    let mut manager = Manager::start(
+        topology.clone(),
+        runtime.clone(),
+        registry.handle(),
+        Default::default(),
+        Default::default(),
+        telemetry,
+    );
+    let mut reader = manager.subscribe();
+    let id = worker_process_id();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let data = RuntimeEndpoint::from_socket_addr(([127, 0, 0, 1], address.port() ^ 1).into());
+    let descriptor = WorkerProcessDescriptor::try_new(
+        id,
+        data,
+        RuntimeEndpoint::from_socket_addr(address),
+        "topology-test",
+        "test-build",
+        NodeVersion::try_new("novarocks-00000071").unwrap(),
+        Some(InstallationNodeId::try_new("worker-memory-test").unwrap()),
+    )
+    .unwrap();
+    topology.observe_backend_for_test(&descriptor);
+    let bound = Duration::from_secs(5);
+    tokio::time::timeout(bound, reader.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reader.current().nodes.contains_key(&id));
+    let (peer, _) = tokio::time::timeout(bound, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(manager.running());
+    assert!(reader.current().nodes[&id].last_result.is_none());
+    manager.stop();
+    let deadline = Instant::now() + bound;
+    manager.shutdown_until(deadline).await.unwrap();
+    assert!(!manager.join_pending());
+    assert!(!manager.running());
+    assert_eq!(
+        registry.handle().memory_failure_totals(),
+        Default::default()
+    );
+    drop(peer);
+    runtime.drain_rpc_outgoing_until(deadline).await.unwrap();
+    registry.shutdown_until(deadline).await.unwrap();
+}
+
+#[tokio::test]
+async fn cluster_memory_pending_shutdown_retains_the_same_join() {
+    let (stop, mut closing) = watch::channel(false);
+    let (release, done) = tokio::sync::oneshot::channel();
+    let worker = tokio::spawn(async move {
+        closing.changed().await.unwrap();
+        done.await.unwrap();
+    });
+    let original = worker.id();
+    let topology = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let mut manager = Manager {
+        worker: Some(worker),
+        exit: Ok(()),
+        stop,
+        subscription: Subscription {
+            membership: topology.subscribe_memory_changes(),
+            topology,
+            published: watch::channel(Arc::default()).1,
+        },
+    };
+    assert!(manager.shutdown_until(Instant::now()).await.is_err());
+    assert_eq!(manager.worker.as_ref().unwrap().id(), original);
+    release.send(()).unwrap();
+    manager
+        .shutdown_until(Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!manager.join_pending());
+}

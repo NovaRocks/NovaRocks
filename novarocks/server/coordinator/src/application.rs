@@ -732,6 +732,9 @@ struct CoordinatorStartupInput {
 }
 
 pub struct CoordinatorApplicationHost {
+    memory_manager: Option<crate::cluster_memory::Manager>,
+    memory_metrics: crate::cluster_memory::Metrics,
+    memory_policy: crate::LowMemoryKillerPolicy,
     #[cfg(novarocks_dev_controls)]
     pub(crate) test_session: Option<crate::test_session::CoordinatorTestSession>,
     catalog_role_runtime: Option<CoordinatorCatalogRoleRuntime>,
@@ -926,6 +929,7 @@ mod statement_clock_tests {
 
 #[derive(Clone)]
 pub struct CoordinatorExecutionConfig {
+    memory_policy: crate::LowMemoryKillerPolicy,
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
@@ -973,6 +977,11 @@ pub struct CoordinatorExecutionConfig {
 }
 
 impl CoordinatorExecutionConfig {
+    pub fn with_low_memory_killer_policy(mut self, policy: crate::LowMemoryKillerPolicy) -> Self {
+        self.memory_policy = policy;
+        self
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_session(
         mut self,
@@ -1000,6 +1009,7 @@ impl CoordinatorExecutionConfig {
             static_plan_carrier,
             required_constant_interpreter,
             session_properties,
+            memory_policy: Default::default(),
             optimizer_query_mem_limit_bytes: DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES,
             statement_clock: StatementClock::default(),
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
@@ -1371,6 +1381,12 @@ impl CoordinatorApplicationHost {
             crate::catalog_application::CatalogRuntimeProjection::new();
         let execution_role = backend.role();
         let host = Self {
+            memory_manager: None,
+            memory_policy: execution.memory_policy,
+            memory_metrics: crate::cluster_memory::Metrics::new(
+                execution_runtime_owner.supervisor.memory_registry(),
+            )
+            .expect("static cluster memory metric declarations"),
             #[cfg(novarocks_dev_controls)]
             test_session,
             catalog_role_runtime: None,
@@ -1729,6 +1745,9 @@ impl CoordinatorApplicationHost {
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
         self.execution_runtime_owner.close_root_admission();
+        if let Some(manager) = &self.memory_manager {
+            manager.stop();
+        }
         self.serving_lifecycle.mark_stopping();
     }
 
@@ -1742,9 +1761,13 @@ impl CoordinatorApplicationHost {
 
     /// Pure level observation; original joins and causes stay with their owners.
     pub(crate) fn workload_progress_has_failed(&self) -> bool {
-        self.control_runtime
+        self.memory_manager
             .as_ref()
-            .is_some_and(CoordinatorControlRuntime::membership_has_exited)
+            .is_some_and(|manager| !manager.running())
+            || self
+                .control_runtime
+                .as_ref()
+                .is_some_and(CoordinatorControlRuntime::membership_has_exited)
             || self
                 .execution_runtime_owner
                 .deadline_supervisor
@@ -1775,6 +1798,33 @@ impl CoordinatorApplicationHost {
             .map_err(|error| {
                 CoordinatorApplicationError::server(format!("install statement control: {error:?}"))
             })?;
+        let topology = self
+            .topology
+            .as_ref()
+            .filter(|_| self.control_runtime.is_some())
+            .ok_or_else(|| {
+                CoordinatorApplicationError::server(
+                    "cluster memory requires an open topology and control runtime",
+                )
+            })?;
+        let limits = self
+            .session_properties
+            .new_session_sql_state()
+            .execution_settings()
+            .cluster_memory_limits();
+        let telemetry = crate::cluster_memory::Telemetry::new(
+            self.memory_metrics.clone(),
+            #[cfg(novarocks_dev_controls)]
+            self.test_session.as_ref().and_then(|s| s.statement.clone()),
+        );
+        self.memory_manager = Some(crate::cluster_memory::Manager::start(
+            topology.clone(),
+            self.data_runtime.clone(),
+            self.execution_runtime_owner.supervisor.memory_registry(),
+            limits,
+            self.memory_policy,
+            telemetry,
+        ));
         self.execution_runtime_owner.statement_control_installed = true;
         Ok(())
     }
@@ -1795,6 +1845,16 @@ impl CoordinatorApplicationHost {
             self.execution_runtime_owner.close_admission();
             return Err(CoordinatorApplicationError::server(
                 "original statement control was not installed",
+            ));
+        }
+        if !self
+            .memory_manager
+            .as_ref()
+            .is_some_and(crate::cluster_memory::Manager::running)
+        {
+            self.execution_runtime_owner.close_admission();
+            return Err(CoordinatorApplicationError::server(
+                "cluster memory manager exited before readiness",
             ));
         }
         if self
@@ -1963,6 +2023,20 @@ impl CoordinatorApplicationHost {
     /// provider contracts are not asynchronous yet.
     pub(crate) fn dispatch_executor(&self) -> DispatchExecutor {
         self.execution_runtime_owner.dispatch_executor()
+    }
+
+    pub(crate) fn cluster_memory_metrics(&self) -> crate::cluster_memory::Metrics {
+        self.memory_metrics.clone()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Read-only view for resource group memory accounting"
+    )]
+    pub(crate) fn subscribe_cluster_memory(&self) -> Option<crate::cluster_memory::Subscription> {
+        self.memory_manager
+            .as_ref()
+            .map(crate::cluster_memory::Manager::subscribe)
     }
 
     pub(crate) fn install_executor_observations(
@@ -2221,11 +2295,20 @@ impl CoordinatorApplicationHost {
 
     async fn release_resources_until(&mut self, deadline: Instant) -> Result<(), String> {
         self.execution_runtime_owner.close_admission();
-        self.serving_lifecycle.mark_stopping();
+        self.mark_serving_stopping();
+        let mut primary_error: Option<String> = None;
+        if let Some(manager) = &mut self.memory_manager {
+            if let Err(error) = manager.shutdown_until(deadline).await {
+                if manager.join_pending() {
+                    return Err(error);
+                }
+                primary_error = Some(error);
+            }
+            self.memory_manager = None;
+        }
         if let Some(runtime) = &self.control_runtime {
             runtime.close_registration();
         }
-        let mut primary_error: Option<String> = None;
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);
         let execution_result = shutdown.await;
