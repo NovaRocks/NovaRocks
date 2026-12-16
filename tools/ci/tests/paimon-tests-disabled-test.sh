@@ -65,7 +65,8 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
   NOVAROCKS_SQL_TEST_CONFIG=retained-sql
   NOVA_ENV_REST_ENV_FILE=retained-env
   NOVA_ENV_RUNTIME_DIR=retained-runtime
-  NOVA_ENV_TRINO_PORT=1
+  NOVA_ENV_FE_HTTP_PORT=1
+  NOVA_ENV_TRINO_PORT="$NOVA_ENV_FE_HTTP_PORT"
   NOVAROCKS_ICEBERG_REST_URI=retained-rest
   NOVAROCKS_ICEBERG_REST_MV_URI=retained-mv
   prepare_runtime
@@ -74,6 +75,7 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
 ) >"$test_root/runtime.log" 2>&1
 test ! -e "$test_root/paimon-called"
 grep -F 'PAIMON_TESTS=DISABLED' "$test_root/runtime/env.log" >/dev/null
+grep -F 'NOVA_ENV_FE_HTTP_PORT=1' "$test_root/runtime/env.log" >/dev/null
 grep -F 'NOVA_ENV_TRINO_PORT=1' "$test_root/runtime/env.log" >/dev/null
 
 # Summary reports the actual client endpoint used by SQL, rather than MySQL.
