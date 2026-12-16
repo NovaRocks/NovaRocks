@@ -59,4 +59,4 @@ FROM (VALUES (MAP(ARRAY[2,1],ARRAY['b',NULL]))) AS t(m);
 -- query 8
 SELECT cardinality(m) AS n, map_entries(m) AS entries
 FROM (VALUES (CAST(map() AS MAP(INTEGER,VARCHAR))), (CAST(NULL AS MAP(INTEGER,VARCHAR)))) AS t(m)
-ORDER BY n;
+ORDER BY n NULLS LAST;

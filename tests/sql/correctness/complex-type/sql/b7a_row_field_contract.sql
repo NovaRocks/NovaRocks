@@ -54,7 +54,7 @@ FROM (SELECT ROW(id, payload) AS r FROM ${case_db}.b7a_row_input) AS positional_
 -- query 6
 SELECT r.a AS x, r.b AS y, r[2] AS p
 FROM (VALUES ROW(CAST(ROW(17,23) AS ROW(a INTEGER,b INTEGER))), ROW(CAST(NULL AS ROW(a INTEGER,b INTEGER)))) AS t(r)
-ORDER BY x;
+ORDER BY x NULLS LAST;
 
 -- query 7
 SELECT r.a AS x, r.b AS y
