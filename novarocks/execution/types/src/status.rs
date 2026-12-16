@@ -1023,7 +1023,7 @@ impl OperatorCounter {
 
 /// Largest number of named counters one operator entry may carry.
 ///
-/// The three projected row and time counters are separate fields and do not
+/// The projected row, time and memory observations are separate fields and do not
 /// count against this. The bound exists because a profile subtree's counter
 /// set is open: an operator that grows a new counter must not be able to grow
 /// this channel without a decision.
@@ -1037,6 +1037,7 @@ pub struct OperatorStatistics {
     input_rows: Option<u64>,
     output_rows: Option<u64>,
     wall_time: Option<Duration>,
+    peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own profile subtree carried, up to
     /// `OPERATOR_COUNTER_BUDGET`.
     ///
@@ -1062,6 +1063,7 @@ impl OperatorStatistics {
             input_rows: None,
             output_rows: None,
             wall_time: None,
+            peak_memory_bytes: None,
             counters: Vec::new(),
             counters_truncated: false,
         }
@@ -1126,6 +1128,17 @@ impl OperatorStatistics {
 
     pub const fn wall_time(&self) -> Option<Duration> {
         self.wall_time
+    }
+
+    /// Largest reported instance peak for this operator within the Task.
+    /// A measured zero is distinct from a missing sample.
+    pub const fn peak_memory_bytes(&self) -> Option<u64> {
+        self.peak_memory_bytes
+    }
+
+    pub const fn with_peak_memory_bytes(mut self, value: u64) -> Self {
+        self.peak_memory_bytes = Some(value);
+        self
     }
 
     /// Marks the counter set as cut by the producer's own budget.
@@ -1383,7 +1396,9 @@ mod tests {
             assert!(counters.capacity() > OPERATOR_COUNTER_BUDGET);
 
             let statistics = OperatorStatistics::new(7, SafeDetail::new("scan").unwrap())
+                .with_peak_memory_bytes(u64::MAX)
                 .with_counters(counters);
+            assert_eq!(statistics.peak_memory_bytes(), Some(u64::MAX));
 
             assert_eq!(
                 statistics.counters().len(),

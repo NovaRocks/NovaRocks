@@ -17,10 +17,7 @@
 //! Resources of one admitted backend Participation. There is no process table,
 //! expiry thread, task-key routing, or count-driven context removal here.
 
-use super::{
-    mem_tracker::MemTracker,
-    query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
-};
+use super::query_memory::{QueryMemoryBinding, QueryMemoryBindingError};
 use novarocks_execution_types::QueryExecutionId;
 use std::sync::{
     Arc,
@@ -29,14 +26,14 @@ use std::sync::{
 
 pub struct ParticipationResources {
     execution: QueryExecutionId,
-    tracker: Arc<MemTracker>,
+
     memory: QueryMemoryBinding,
     active_tasks: Arc<AtomicUsize>,
 }
 impl ParticipationResources {
     pub fn try_new(
         execution: QueryExecutionId,
-        tracker: Arc<MemTracker>,
+
         memory: QueryMemoryBinding,
     ) -> Result<Self, QueryMemoryBindingError> {
         if memory.execution() != execution {
@@ -44,7 +41,7 @@ impl ParticipationResources {
         }
         Ok(Self {
             execution,
-            tracker,
+
             memory,
             active_tasks: Arc::new(AtomicUsize::new(0)),
         })
@@ -52,9 +49,7 @@ impl ParticipationResources {
     pub const fn execution(&self) -> QueryExecutionId {
         self.execution
     }
-    pub fn tracker(&self) -> Arc<MemTracker> {
-        self.tracker.clone()
-    }
+
     pub fn memory_binding(&self) -> &QueryMemoryBinding {
         &self.memory
     }
@@ -71,10 +66,7 @@ impl ParticipationResources {
     ) -> Result<(QueryMemoryBinding, ParticipationTaskGuard), novarocks_memory::lane::CoverageError>
     {
         let binding = self.memory.clone().for_task(stage)?;
-        let owner = match binding.memory_scope() {
-            Some(scope) => ParticipationTaskMemory::Task(scope.clone()),
-            None => ParticipationTaskMemory::Participation(self.clone()),
-        };
+        let owner = ParticipationTaskMemory::Task(binding.memory_scope().clone());
         Ok((binding, self.guard(owner)))
     }
 
@@ -107,7 +99,7 @@ impl ParticipationTaskGuard {
         match self.memory.as_ref().expect("live query Task guard") {
             ParticipationTaskMemory::Task(scope) => Some(scope),
             ParticipationTaskMemory::Participation(context) => {
-                context.memory_binding().memory_scope()
+                Some(context.memory_binding().memory_scope())
             }
         }
     }
@@ -144,14 +136,7 @@ mod tests {
             )
             .unwrap();
         let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, original).unwrap();
-        Arc::new(
-            ParticipationResources::try_new(
-                execution,
-                MemTracker::new_root("original Participation query resources"),
-                binding,
-            )
-            .unwrap(),
-        )
+        Arc::new(ParticipationResources::try_new(execution, binding).unwrap())
     }
 
     #[test]
@@ -159,8 +144,8 @@ mod tests {
         let context = context();
         let (first_binding, first) = context.prepare_task_memory(1).unwrap();
         let (second_binding, second) = context.prepare_task_memory(1).unwrap();
-        let first_scope = first_binding.memory_scope().unwrap();
-        let second_scope = second_binding.memory_scope().unwrap();
+        let first_scope = first_binding.memory_scope();
+        let second_scope = second_binding.memory_scope();
         assert_ne!(first_scope.record_ref(), second_scope.record_ref());
         assert!(std::ptr::eq(
             first_scope.query().pool(),
@@ -174,7 +159,7 @@ mod tests {
         drop(second_binding);
         drop(second);
         assert_eq!(context.active_tasks(), 0);
-        let original = context.memory_binding().memory_scope().unwrap();
+        let original = context.memory_binding().memory_scope();
         original
             .run(|| ())
             .expect("the original Participation memory remains open");
@@ -208,11 +193,7 @@ mod tests {
             QueryExecutionId::new(context.execution().query_id(), AttemptId::new(2).unwrap())
                 .unwrap();
         assert!(matches!(
-            ParticipationResources::try_new(
-                other,
-                context.tracker(),
-                context.memory_binding().clone()
-            ),
+            ParticipationResources::try_new(other, context.memory_binding().clone()),
             Err(QueryMemoryBindingError::OwnerAttemptMismatch)
         ));
         assert_ne!(context.execution(), other);

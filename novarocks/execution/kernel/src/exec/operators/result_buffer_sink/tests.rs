@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, Weak};
@@ -223,21 +225,13 @@ fn values_chunk(values: Vec<i32>) -> Chunk {
 }
 
 fn runtime_state() -> RuntimeState {
-    RuntimeState::for_local_execution(
-        Some(QueryOptions::default()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
+    RuntimeState::for_local_execution(Some(QueryOptions::default()), None, None, None, None, None)
 }
 
 fn prepare_test_sink(operator: &mut dyn Operator) {
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("result sink fixture"),
+        crate::runtime::layout_probe::LayoutProbe::new("result sink fixture"),
         runtime_state().error_state(),
     ).unwrap();
     operator.set_construction_factory(factory);
@@ -275,16 +269,16 @@ fn byte_credit_blocks_and_consumer_release_wakes_without_overshoot() {
     let original = second.columns()[0].clone();
     let bytes = first.logical_bytes();
     assert!(bytes > 0);
-    let edge = MemTracker::new_root("result edge");
-    let receiver = MemTracker::new_root("result receiver");
+    let edge = LayoutProbe::new("result edge");
+
     let mut second = second;
-    second.transfer_to(&edge);
+    second.attach_test_source(&edge);
     let edge_charge = edge.current();
     let session = CreditSession::new(bytes);
     let factory = ResultBufferSinkFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     prepare_test_sink(operator.as_mut());
-    operator.set_mem_tracker(receiver.clone());
+
     accepted(push(operator.as_mut(), RawInput::for_test(first)));
     drive(operator.as_mut()).unwrap();
     assert_eq!(session.retained(), bytes);
@@ -317,7 +311,7 @@ fn byte_credit_blocks_and_consumer_release_wakes_without_overshoot() {
     assert_eq!(session.retained(), 0);
     assert!(wait.is_ready());
     accepted(push(operator.as_mut(), raw));
-    assert_eq!(edge.current(), 0);
+    assert_eq!(edge.current(), edge_charge);
     drive(operator.as_mut()).unwrap();
     with_context(|ctx| operator.as_mut().finish(ctx)).unwrap();
     assert!(matches!(
@@ -332,7 +326,7 @@ fn byte_credit_blocks_and_consumer_release_wakes_without_overshoot() {
     assert_eq!(session.high_water(), bytes);
     session.consume_one();
     assert_eq!(session.retained(), 0);
-    assert_eq!(receiver.current(), 0);
+    assert_eq!(edge.current(), 0);
 }
 #[test]
 fn credit_rejection_does_not_block_a_smaller_reservation_without_a_release() {
@@ -371,8 +365,10 @@ fn accepted_result_input_and_credit_survive_eos_until_ordered_cancel() {
     let factory = ResultBufferSinkFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     prepare_test_sink(operator.as_mut());
-    let tracker = MemTracker::new_root("result pending input");
-    operator.set_mem_tracker(tracker.clone());
+    let tracker = LayoutProbe::new("result pending input");
+    let mut chunk = chunk;
+    chunk.attach_test_source(&tracker);
+
     accepted(push(operator.as_mut(), RawInput::for_test(chunk)));
     assert_eq!(session.retained(), bytes);
     assert!(tracker.current() > 0);

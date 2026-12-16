@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 
 use crate::exec::pipeline::operator::input_construction::ReceiverInputConstructionStopOwner;
@@ -918,12 +920,12 @@ mod receiver_construction_tests {
     };
     use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
     use crate::runtime::execution_runtime::test_execution_runtime;
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort;
     use crate::runtime::task::{
         ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind, LocalTaskOutcome,
         LocalTaskTerminalFact, TaskCancelDetail,
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use novarocks_execution_types::QueryId;
 
     fn typed_schema(factory: &dyn InputConstructionFactory) -> ChunkSchemaRef {
@@ -957,8 +959,8 @@ mod receiver_construction_tests {
             let runtime = test_execution_runtime();
             let port: Arc<dyn ExchangeReceiverPort> =
                 Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-            let existing_tracker = MemTracker::new_root("existing receiver declarations");
-            existing_tracker.install_limit_once(1024 * 1024).unwrap();
+            let existing_tracker = LayoutProbe::new("existing receiver declarations");
+            existing_tracker.reject_above(1024 * 1024);
             let existing_factory = try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
                 existing_tracker.clone(),
@@ -986,8 +988,8 @@ mod receiver_construction_tests {
             let before_conflict = port.snapshot(conflict).unwrap();
             let before_sibling = port.snapshot(sibling).unwrap();
 
-            let tracker = MemTracker::new_root("candidate receiver declarations");
-            tracker.install_limit_once(1024 * 1024).unwrap();
+            let tracker = LayoutProbe::new("candidate receiver declarations");
+            tracker.reject_above(1024 * 1024);
             let (factory, stop) = try_receiver_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
                 tracker.clone(),
@@ -1092,8 +1094,8 @@ mod receiver_construction_tests {
             let runtime = test_execution_runtime();
             let port: Arc<dyn ExchangeReceiverPort> =
                 Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-            let tracker = MemTracker::new_root("receiver terminal control");
-            tracker.install_limit_once(1024 * 1024).unwrap();
+            let tracker = LayoutProbe::new("receiver terminal control");
+            tracker.reject_above(1024 * 1024);
             let (factory, stop) = try_receiver_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
                 tracker.clone(),
@@ -1212,8 +1214,8 @@ mod receiver_construction_tests {
         let runtime = test_execution_runtime();
         let port: Arc<dyn ExchangeReceiverPort> =
             Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-        let tracker = MemTracker::new_root("receiver detached source");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("receiver detached source");
+        tracker.reject_above(1024 * 1024);
         let (factory, stop) = try_receiver_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1287,8 +1289,8 @@ mod receiver_construction_tests {
         let runtime = test_execution_runtime();
         let port: Arc<dyn ExchangeReceiverPort> =
             Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-        let tracker = MemTracker::new_root("successful receiver detached source");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("successful receiver detached source");
+        tracker.reject_above(1024 * 1024);
         let (factory, stop) = try_receiver_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1441,9 +1443,9 @@ mod cleanup_notification_tests {
         );
         let state = RuntimeErrorState::for_task(control.clone());
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("returned cleanup source holder");
+            crate::runtime::layout_probe::LayoutProbe::new("returned cleanup source holder");
         let mut cell = ResourceCell::new(
-            crate::runtime::mem_tracker::TrackedBytes::try_new(128, tracker.clone()).unwrap(),
+            crate::runtime::layout_probe::LayoutReceipt::try_new(128, tracker.clone()).unwrap(),
         );
         let source_drops = Arc::new(AtomicUsize::new(0));
         let error = ExecutionFailure::from_domain(OriginalCleanupSource(source_drops.clone()));

@@ -263,7 +263,11 @@ impl Scenario for JsonMembership {
                         "original capacity failure fact={fact:?} site={:?}",
                         snapshot.failure_site
                     ));
-                    super::execution_failure::assert_node_query_memory_fact(fact, CAPACITY_BYTES)?;
+                    super::execution_failure::assert_node_query_memory_fact(
+                        fact,
+                        snapshot.failure_detail.as_deref(),
+                        CAPACITY_BYTES,
+                    )?;
                     let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                         identity,
                         ..

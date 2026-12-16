@@ -23,7 +23,7 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host,
+    layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host,
 };
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array, ListArray, StructArray},
@@ -328,8 +328,8 @@ fn input(program: &LocalProgram, flags: Vec<Option<bool>>, root_null: bool) -> R
     )
     .unwrap()
 }
-fn tracked_instance(program: &Arc<LocalProgram>) -> (CompiledExpressionInstance, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("actual-array-invocation-probe");
+fn tracked_instance(program: &Arc<LocalProgram>) -> (CompiledExpressionInstance, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("actual-array-invocation-probe");
     let host = expression_allocation_host(tracker.clone());
     (
         CompiledExpressionInstance::try_new_with_allocator(
@@ -422,8 +422,8 @@ fn original_domain_mixed_and_selected_root_copies_keep_finite_source_until_last_
         let schema =
             ChunkSchema::from_compiled_layout(program.graph().nodes()[1].output_layout()).unwrap();
         let mut chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
-        let source = MemTracker::new_root("actual-mixed-source-custody");
-        chunk.try_transfer_to(&source).unwrap();
+        let source = LayoutProbe::new("actual-mixed-source-custody");
+        chunk.attach_test_source(&source);
         let bytes = source.current();
         let (mut frame, _) = tracked_instance(&program);
         let selected_rows = [0];

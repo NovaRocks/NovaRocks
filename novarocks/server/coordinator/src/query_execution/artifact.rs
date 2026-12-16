@@ -1700,7 +1700,7 @@ mod tests {
         let control = Arc::new(RuntimeErrorState::default());
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().map_err(|e|e.to_string())?,
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("root consumer fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("root consumer fixture"),
             control.clone(),
         ).map_err(|e|e.to_string())?;
         registry

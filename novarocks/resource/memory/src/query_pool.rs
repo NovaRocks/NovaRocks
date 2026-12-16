@@ -25,7 +25,9 @@ use crate::{
     sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
 };
 
+mod growth;
 mod limit;
+pub use growth::{Growth, GrowthError};
 use limit::QueryBytes;
 pub use limit::{AttemptMemoryLimit, ExceededMemoryLimit, MemoryLimitStatus};
 
@@ -193,6 +195,7 @@ impl WorkerMemory {
 pub struct MemoryPool {
     capacity: u64,
     accounted: AtomicI64,
+    outstanding: AtomicU64,
     residual: AtomicI64,
     decrease_version: AtomicU64,
     waiters: Arc<AtomicU64>,
@@ -215,6 +218,7 @@ impl MemoryPool {
         Ok(Self {
             capacity,
             accounted: AtomicI64::new(0),
+            outstanding: AtomicU64::new(0),
             residual: AtomicI64::new(0),
             decrease_version: AtomicU64::new(0),
             waiters: Arc::new(AtomicU64::new(0)),
@@ -230,6 +234,11 @@ impl MemoryPool {
 
     pub fn accounted_bytes(&self) -> i64 {
         self.accounted.load(Ordering::Acquire)
+    }
+
+    /// Growth balances already included in the pool, pending physical use.
+    pub fn outstanding_growth_bytes(&self) -> u64 {
+        self.outstanding.load(Ordering::Acquire)
     }
 
     pub fn residual_bytes(&self) -> i64 {
@@ -322,6 +331,7 @@ struct QueryMemory {
     registry: Weak<QueryRegistry>,
     pool: Arc<MemoryPool>,
     bytes: QueryBytes,
+    outstanding: AtomicU64,
     consumers: scope::Consumers,
 }
 
@@ -351,6 +361,7 @@ impl QueryRegistry {
             registry: Arc::downgrade(registry),
             pool: pool.clone(),
             bytes: QueryBytes::new(limit),
+            outstanding: AtomicU64::new(0),
             consumers: scope::Consumers::default(),
         });
         entries.insert(
@@ -404,6 +415,21 @@ impl QueryContext {
         self.0.bytes.peak()
     }
 
+    /// Includes consumption below the current thread publication threshold.
+    pub fn outstanding_growth_bytes(&self) -> u64 {
+        self.0.outstanding.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn consume_growth(&self, bytes: u64) {
+        self.0.outstanding.fetch_sub(bytes, Ordering::AcqRel);
+        self.0.pool.outstanding.fetch_sub(bytes, Ordering::AcqRel);
+    }
+
+    #[cfg(not(loom))]
+    pub(crate) fn identity(&self) -> *const () {
+        Arc::as_ptr(&self.0).cast()
+    }
+
     pub fn same_query(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -423,7 +449,6 @@ mod scope;
 pub(crate) use scope::RecordRoute;
 pub use scope::{
     ActiveMemoryScope, MemoryConsumer, MemoryConsumerBytes, MemoryScope, MemoryScopeObservation,
-    PrepaidMemory, PrepaidMemoryError, WorkBackingCredit,
 };
 
 #[cfg(all(test, loom))]
@@ -457,3 +482,6 @@ fn query_pool_open_racing_last_close_keeps_one_live_generation() {
         assert_eq!(manager.live_queries(), 0);
     });
 }
+
+#[cfg(test)]
+mod tests;

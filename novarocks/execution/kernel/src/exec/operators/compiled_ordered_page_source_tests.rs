@@ -20,9 +20,9 @@
 //! admission before ordered filtering, rather than prepaying the input fixture.
 use super::*;
 use crate::connector::SourcePageConverter;
-use crate::exec::pipeline::operator::ConstructionFailure;
 use arrow::array::ArrayRef;
 use novarocks_connector_api::connector::read_stack::SourcePage;
+use novarocks_failure_types::FailureProjection;
 
 fn converted_plain_page(consumer: &Consumer) -> Chunk {
     // These are independent page allocations. Only the frozen declaration is
@@ -126,7 +126,7 @@ fn compiled_ordered_page_source_plain_page_is_admitted_before_filter_and_limit()
 }
 
 #[test]
-fn compiled_ordered_page_source_first_whole_charge_refusal_precedes_live_queries() {
+fn compiled_ordered_page_source_original_task_limit_precedes_live_queries() {
     let consumer = Consumer::new(Bind::Live);
     let query = LiteralQuery::new();
     consumer.script([rf::LivePollOutcome::Updated {
@@ -135,27 +135,19 @@ fn compiled_ordered_page_source_first_whole_charge_refusal_precedes_live_queries
     }]);
     let page = converted_plain_page(&consumer);
     let original = Arc::downgrade(&page.columns()[1]);
-    let bytes = i64::try_from(page.logical_bytes()).unwrap();
-    assert!(bytes > 1);
     let mut source = SourceCase::new(consumer, None);
-    // Binding creates the original source child tracker and live cursor before
-    // imposing the positive limit on the first actual page buffer admission.
-    source
-        .operator
-        .bind_runtime_state(&source.consumer.state)
-        .unwrap();
-    let current = source.consumer.tracker.current();
-    assert!(current > 0);
-    let limit = current.checked_add(bytes).unwrap().checked_sub(1).unwrap();
-    source.consumer.tracker.install_limit_once(limit).unwrap();
+    let binding = crate::runtime::query_memory::limited_test_binding();
+    source.consumer.state = source
+        .consumer
+        .state
+        .clone()
+        .with_query_memory(Some(binding.clone()));
+    source.bind();
+    let first = crate::runtime::query_memory::exceed_test_limit(&binding);
     source.source.pages.push(page);
     let ticket = source.source.pages.exit.hold();
     let error = source.pull().unwrap_err();
-    let ExecutionFailureCause::Construction(ConstructionFailure::Memory(cause)) = error.cause()
-    else {
-        panic!("expected original typed whole-page memory refusal: {error:?}");
-    };
-    assert!(!cause.detail().is_empty());
+    assert_eq!(error.failure_fact(), first.failure_fact());
     assert_eq!(query.calls.load(Ordering::SeqCst), 0);
     assert!(source.consumer.effects.0.lock().unwrap().is_empty());
     assert!(

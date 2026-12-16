@@ -16,7 +16,8 @@
 // under the License.
 
 //! The same permanent probes consume both real production tracker adapters.
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::{AggregateStateAllocator, KernelFailure};
@@ -42,8 +43,8 @@ pub(super) fn assert_tracker_refusal(failure: &KernelFailure, limit: i64, reques
     assert_eq!(resource.request_scope, None);
     assert_eq!(resource.constraint_scope, None);
 }
-fn host() -> (Arc<MemTracker>, Arc<dyn AggregateStateAllocator>) {
-    let tracker = MemTracker::new_root("opaque-real-tracker-test");
+fn host() -> (Arc<LayoutProbe>, Arc<dyn AggregateStateAllocator>) {
+    let tracker = LayoutProbe::new("opaque-real-tracker-test");
     let host: Arc<dyn AggregateStateAllocator> =
         Arc::new(TrackedStateAllocator::new(Arc::clone(&tracker)));
     (tracker, host)
@@ -70,7 +71,7 @@ fn opaque_host_actual_reservation_retained_transfer_and_last_drop() {
 #[test]
 fn opaque_host_actual_refusal_restores_charge_without_dummy_allocation() {
     let (tracker, host) = host();
-    tracker.install_limit_once(32).unwrap();
+    tracker.reject_above(32);
     let charge = OpaqueRetainedCharge::try_new(host).unwrap();
     let error = charge
         .reserve_operation(33)
@@ -83,19 +84,19 @@ fn opaque_host_actual_refusal_restores_charge_without_dummy_allocation() {
 }
 
 #[test]
-fn typed_and_opaque_host_refusals_roll_back_all_ancestors_but_keep_peak() {
-    let root = MemTracker::new_root("host root".repeat(4096));
-    root.install_limit_once(31).unwrap();
-    let middle = MemTracker::new_child("middle", &root);
-    let leaf = MemTracker::new_child("leaf", &middle);
+fn typed_and_opaque_host_refusals_roll_back_failed_layouts_but_keep_peak() {
+    let root = LayoutProbe::new("host root".repeat(4096));
+    root.reject_above(31);
+
     let host: Arc<dyn AggregateStateAllocator> =
-        Arc::new(TrackedStateAllocator::new(Arc::clone(&leaf)));
+        Arc::new(TrackedStateAllocator::new(Arc::clone(&root)));
     let layout = Layout::from_size_align(32, 8).unwrap();
     assert_tracker_refusal(&host.allocate(layout).unwrap_err(), 31, Some(32));
     let charge = OpaqueRetainedCharge::try_new(host).unwrap();
     let refusal = charge.reserve_operation(32).err().unwrap();
     assert_tracker_refusal(&refusal, 31, Some(32));
-    for tracker in [&leaf, &middle, &root] {
+    {
+        let tracker = &root;
         assert_eq!(tracker.current(), 0);
         assert_eq!(tracker.allocated(), 64);
         assert_eq!(tracker.deallocated(), 64);

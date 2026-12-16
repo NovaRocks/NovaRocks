@@ -17,6 +17,8 @@
 
 use super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{
     Array, ArrayRef, BinaryArray, DictionaryArray, Int32Array, LargeStringArray, StringArray,
 };
@@ -47,7 +49,7 @@ fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
     let control = runtime.error_state();
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("Variant instance partition fixture"),
+        LayoutProbe::new("Variant instance partition fixture"),
         control.clone(),
     ).unwrap();
     let mut budget = DriverTurn::new(std::num::NonZeroU64::MIN);
@@ -136,9 +138,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         profile_initialized: false,
         profile_identity: None,
         profiles: None,
-        pending_chunks_mem_tracker: None,
-        pending_payload_mem_tracker: None,
-        retained_payload_mem_tracker: None,
+
         memory_scope: None,
         send_buffer: fixture
             .state()
@@ -217,7 +217,7 @@ fn prepare_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOperator) {
         .clone();
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("prepared exchange sink fixture"),
+        crate::runtime::layout_probe::LayoutProbe::new("prepared exchange sink fixture"),
         error,
     ).expect("actual sink creator");
     let mut control = RuntimeKernelControl::new(op.error_state.as_ref().unwrap().clone());
@@ -990,7 +990,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     let state = state.with_query_memory(Some(binding));
     let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("independent exchange outputs"),
+        LayoutProbe::new("independent exchange outputs"),
         state.error_state(),
     ).unwrap();
     let layout = frozen_test_output(typed_int64_chunk(0).chunk_schema());
@@ -1193,22 +1193,16 @@ fn multicast_routes_keep_whole_input_backing_and_release_source_after_sparse_cop
     prepare_test_operator(&fixture, &mut broadcast);
     prepare_test_operator(&fixture, &mut random);
 
-    let memory = MemTracker::new_root("multicast fixture");
-    let source = MemTracker::new_child("multicast input", &memory);
-    let broadcast_memory = MemTracker::new_child("broadcast branch", &memory);
-    let random_memory = MemTracker::new_child("random branch", &memory);
-    broadcast.set_mem_tracker(broadcast_memory.clone());
-    random.set_mem_tracker(random_memory.clone());
-
+    let source = LayoutProbe::new("multicast input");
     let mut chunk = typed_int64_chunk(8);
-    chunk.transfer_to(&source);
+    chunk.attach_test_source(&source);
     let source_bytes = source.current();
     assert!(source_bytes > 0);
-    chunk.retain_shared_accounting();
+
     push_batch(&mut random, &fixture, chunk.clone());
     push_batch(&mut broadcast, &fixture, chunk);
     assert_eq!(source.current(), source_bytes);
-    assert_eq!(broadcast_memory.current(), 0);
+
     assert_eq!(random.held.len(), 2);
     open_edges(&broadcast, &[edge_id(1)]);
     finish_without_wait(&mut broadcast, &fixture);
@@ -1225,12 +1219,14 @@ fn multicast_routes_keep_whole_input_backing_and_release_source_after_sparse_cop
         "the sparse batches no longer borrow the input"
     );
     assert_eq!(random.held.len(), 2);
-    assert!(
-        broadcast_memory.current() > 0,
-        "recorded calls still retain the wire bytes"
-    );
+    assert!(frames.iter().any(|frame| {
+        frame
+            .receiver
+            .units
+            .iter()
+            .any(|unit| !unit.payload.is_empty())
+    }));
     drop(frames);
-    assert_eq!(memory.current(), 0);
     open_edges(&random, &[edge_id(1), edge_id(2)]);
     finish_without_wait(&mut random, &fixture);
     let frames = fixture.transport().take_frames();
@@ -1242,7 +1238,7 @@ fn multicast_routes_keep_whole_input_backing_and_release_source_after_sparse_cop
     rows.sort_unstable();
     assert_eq!(rows, (0..8).collect::<Vec<_>>());
     drop(frames);
-    assert_eq!(memory.current(), 0);
+    assert_eq!(source.current(), 0);
 }
 
 #[test]
@@ -1870,9 +1866,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
         last_claim.send_buffer = holding.send_buffer.clone();
         prepare_test_operator(&fixture, &mut holding);
         prepare_test_operator(&fixture, &mut last_claim);
-        let memory = MemTracker::new_root("shared limit stream");
-        holding.set_mem_tracker(memory.clone());
-        last_claim.set_mem_tracker(memory.clone());
+        let memory = LayoutProbe::new("shared limit stream");
 
         let limit = LimitProcessorFactory::new(1, Some(3), 0);
         let mut first = limit.create(2, 0);
@@ -1884,11 +1878,9 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
         let mut first = TestDriver::new(first.as_mut(), &runtime);
         let mut second = TestDriver::new(second.as_mut(), &runtime);
 
-        let output = first
-            .input_and_collect(typed_int64_chunk(2))
-            .unwrap()
-            .pop()
-            .unwrap();
+        let mut input = typed_int64_chunk(2);
+        input.attach_test_source(&memory);
+        let output = first.input_and_collect(input).unwrap().pop().unwrap();
         assert_eq!(output.len(), 2);
         assert!(matches!(first.next(), NextStep::NeedInput));
         assert_eq!(
@@ -2497,7 +2489,6 @@ mod typed_sender_header_tests {
     use crate::exec::pipeline::operator::{
         ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionFailureCause;
     use arrow::array::{LargeBinaryArray, ListArray};
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
@@ -2506,7 +2497,7 @@ mod typed_sender_header_tests {
         ValueTypeStorageLifetime,
     };
 
-    fn actual_factory(tracker: Arc<MemTracker>) -> Arc<dyn InputConstructionFactory> {
+    fn actual_factory(tracker: Arc<LayoutProbe>) -> Arc<dyn InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker,
@@ -2608,7 +2599,7 @@ mod typed_sender_header_tests {
     #[test]
     fn oversized_typed_plain_keeps_original_values_and_last_header_hold() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender typed plain slice");
+        let tracker = LayoutProbe::new("sender typed plain slice");
         let factory = actual_factory(tracker.clone());
         let source = plain(factory.as_ref());
         let sink = install_and_prepare(&fixture, factory.clone());
@@ -2646,7 +2637,7 @@ mod typed_sender_header_tests {
     #[test]
     fn oversized_typed_nested_dictionary_keeps_nullable_utf8_and_encoding_contract() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender typed nested dictionary slice");
+        let tracker = LayoutProbe::new("sender typed nested dictionary slice");
         let factory = actual_factory(tracker.clone());
         let source = nested_dictionary(factory.as_ref());
         let sink = install_and_prepare(&fixture, factory.clone());
@@ -2713,7 +2704,7 @@ mod typed_sender_header_tests {
     #[test]
     fn oversized_typed_nested_json_preserves_sql_null_and_original_bytes() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender typed JSON value slice");
+        let tracker = LayoutProbe::new("sender typed JSON value slice");
         let factory = actual_factory(tracker.clone());
         let pure = ValueTypeStorageLifetime::pure();
         let item = ValueTypeRef::try_new(
@@ -2768,14 +2759,14 @@ mod typed_sender_header_tests {
     // installed tracker factory; it supplies no grant or replacement model.
     struct FirstHeaderRefusalFactory {
         inner: Arc<dyn InputConstructionFactory>,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         requests: Arc<AtomicUsize>,
         armed: Arc<AtomicBool>,
         later: Arc<AtomicUsize>,
     }
     struct FirstHeaderRefusalOwner {
         inner: Box<dyn InputConstructionOwner>,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         requests: Arc<AtomicUsize>,
         armed: Arc<AtomicBool>,
         later: Arc<AtomicUsize>,
@@ -2788,9 +2779,7 @@ mod typed_sender_header_tests {
             if self.armed.load(Ordering::SeqCst)
                 && self.requests.fetch_add(1, Ordering::SeqCst) == 0
             {
-                self.tracker
-                    .install_limit_once(self.tracker.current() + 1)
-                    .unwrap();
+                self.tracker.reject_above(self.tracker.current() + 1);
             }
             self.inner.request(layout)
         }
@@ -2835,7 +2824,7 @@ mod typed_sender_header_tests {
     #[test]
     fn oversized_typed_first_header_refusal_is_original_memory_and_no_tail() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender first split header refusal");
+        let tracker = LayoutProbe::new("sender first split header refusal");
         let factory = actual_factory(tracker.clone());
         let source = plain(factory.as_ref());
         let requests = Arc::new(AtomicUsize::new(0));
@@ -2890,7 +2879,7 @@ mod typed_sender_header_tests {
     #[test]
     fn sender_missing_actual_factory_refuses_before_input_consumption() {
         let fixture = Fixture::new();
-        let tracker = MemTracker::new_root("sender missing factory source");
+        let tracker = LayoutProbe::new("sender missing factory source");
         let factory = actual_factory(tracker.clone());
         let source = plain(factory.as_ref());
         let mut sink = make_test_operator(&fixture);
@@ -3211,7 +3200,7 @@ mod conditional_compiled_selection {
         let state = fixture.state().with_test_query_memory();
         let control = sink.compiled_control.as_mut().unwrap();
         control.bind_runtime_memory(&state);
-        control.bind_mem_tracker(MemTracker::new_root("compiled partition key fixture"));
+        control.observe_allocations(LayoutProbe::new("compiled partition key fixture"));
         sink
     }
 

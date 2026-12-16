@@ -114,7 +114,7 @@ fn edge_partition(
     }
 }
 
-fn finish(
+pub(super) fn finish(
     mut builder: FragmentBuilder,
     root: NodeId,
     sink: FragmentSink,
@@ -239,8 +239,7 @@ fn finish(
 
 impl Body {
     pub(crate) fn values(dop: u32) -> Self {
-        let mut body =
-            Self::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]);
+        let mut body = Self::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]);
         body.set_dop(dop);
         body
     }
@@ -606,14 +605,12 @@ impl Body {
         finish(
             builder,
             root,
-            FragmentSink::RootResult(Box::new(
-                novarocks_result_types::RootOutputContract::new(
-                    novarocks_result_types::RootProfileId::V1,
-                    novarocks_result_types::FrozenRootOutput::InternalFacts(
-                        novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-                    ),
+            FragmentSink::RootResult(Box::new(novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::InternalFacts(
+                    novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
                 ),
-            )),
+            ))),
             1,
             constants,
             FragmentCuts::default(),

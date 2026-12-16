@@ -43,13 +43,25 @@ pub fn participant_for_test(
         &contribution,
     )
     .expect("a channel-less contribution decodes");
+    let manager = crate::worker_test_support::test_local_memory();
+    let query = manager
+        .open_query(novarocks_memory::ExternalRef::new(0x51, 0x53), None)
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+            novarocks_memory::MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
     WorkerRuntimeFilterParticipantFactory::new(
         crate::worker_test_support::test_worker_data_runtime(),
     )
     .install(
         participant_execution_id(),
         decoded,
-        owner.runtime_filter_sender(),
+        owner
+            .runtime_filter_sender()
+            .with_memory_scope(Some(&scope)),
     )
     .expect("a channel-less participant installs")
 }

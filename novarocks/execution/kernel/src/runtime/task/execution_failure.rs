@@ -41,7 +41,7 @@ pub trait ExecutionFailureReporter: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionFailureCause {
     Domain(super::SharedDomainFailure),
-    MemoryAccounting(crate::runtime::mem_tracker::MemoryAccountingFailure),
+    MemoryAccounting(MemoryAccountingFailure),
     Connector(super::connector_failure::ConnectorCallFailure),
     Writer(crate::exec::pipeline::writer_failure::WriterOwnerFailure),
     Construction(ConstructionFailure),
@@ -107,14 +107,14 @@ struct TaskMemoryLimitFailure {
 #[derive(Debug)]
 enum TaskMemoryLimitSource {
     Reported(novarocks_memory_failure::ExceededMemoryLimitFailure),
-    Prepaid(novarocks_memory_failure::PooledFundingFailure),
+    Growth(novarocks_memory_failure::GrowthFailure),
 }
 
 impl fmt::Display for TaskMemoryLimitFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.source {
             TaskMemoryLimitSource::Reported(source) => source.fmt(f),
-            TaskMemoryLimitSource::Prepaid(source) => source.fmt(f),
+            TaskMemoryLimitSource::Growth(source) => source.fmt(f),
         }
     }
 }
@@ -128,7 +128,7 @@ impl novarocks_failure_types::FailureProjection for TaskMemoryLimitFailure {
             TaskMemoryLimitSource::Reported(source) => {
                 novarocks_failure_types::FailureProjection::failure_fact(source)
             }
-            TaskMemoryLimitSource::Prepaid(source) => {
+            TaskMemoryLimitSource::Growth(source) => {
                 novarocks_failure_types::FailureProjection::failure_fact(source)
             }
         }
@@ -171,40 +171,42 @@ impl ExecutionFailure {
         ))
     }
 
-    pub fn pooled_memory_refusal(
+    fn growth_limit(
         scope: &novarocks_memory::MemoryScope,
-        cause: novarocks_memory::PooledFundingError,
-    ) -> Self {
-        let source = novarocks_memory_failure::PooledFundingFailure(cause);
-        if let novarocks_memory::PooledFundingError::Credit(
-            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-        ) = cause
-        {
-            return Self::from_domain(Self::memory_limit(
-                scope,
-                allocated,
-                TaskMemoryLimitSource::Prepaid(source),
-            ));
-        }
-        Self::from_domain(source)
+        cause: novarocks_memory::GrowthError,
+    ) -> Result<TaskMemoryLimitFailure, novarocks_memory_failure::GrowthFailure> {
+        use novarocks_memory::GrowthError;
+        let source = novarocks_memory_failure::GrowthFailure(cause);
+        let allocated = match cause {
+            GrowthError::Exceeded(report) => report.allocated_bytes,
+            GrowthError::QueryLimit { allocated, .. } => allocated,
+            GrowthError::Unrepresentable => return Err(source),
+        };
+        Ok(Self::memory_limit(
+            scope,
+            allocated,
+            TaskMemoryLimitSource::Growth(source),
+        ))
     }
 
-    pub(crate) fn pooled_kernel_refusal(
+    pub fn growth_refusal(
         scope: &novarocks_memory::MemoryScope,
-        cause: novarocks_memory::PooledFundingError,
-    ) -> KernelFailure {
-        let source = novarocks_memory_failure::PooledFundingFailure(cause);
-        if let novarocks_memory::PooledFundingError::Credit(
-            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-        ) = cause
-        {
-            return KernelFailure::from_domain(Self::memory_limit(
-                scope,
-                allocated,
-                TaskMemoryLimitSource::Prepaid(source),
-            ));
+        cause: novarocks_memory::GrowthError,
+    ) -> Self {
+        match Self::growth_limit(scope, cause) {
+            Ok(cause) => Self::from_domain(cause),
+            Err(cause) => Self::from_domain(cause),
         }
-        KernelFailure::from_domain(source)
+    }
+
+    pub fn growth_kernel_refusal(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::GrowthError,
+    ) -> KernelFailure {
+        match Self::growth_limit(scope, cause) {
+            Ok(cause) => KernelFailure::from_domain(cause),
+            Err(cause) => KernelFailure::from_domain(cause),
+        }
     }
 
     fn memory_limit(
@@ -282,9 +284,10 @@ impl ExecutionFailure {
                 source.retain_source_lifetime(custody);
                 return;
             }
+            #[cfg(any(test, novarocks_dev_controls))]
+            ExecutionFailureCause::Construction(ConstructionFailure::Memory(_)) => Err(custody),
             ExecutionFailureCause::Construction(
                 ConstructionFailure::MissingOwner
-                | ConstructionFailure::Memory(_)
                 | ConstructionFailure::InvalidSource(_)
                 | ConstructionFailure::Resource(_),
             )
@@ -420,15 +423,6 @@ impl ExecutionFailure {
             if let Some(memory) = source.downcast_ref::<ExecutionFailure>() {
                 return memory.safe_detail_for_fact(fact);
             }
-            if let Some(novarocks_memory_failure::PooledFundingFailure(
-                novarocks_memory::PooledFundingError::Credit(
-                    novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
-                ),
-            )) = source.downcast_ref::<novarocks_memory_failure::PooledFundingFailure>()
-            {
-                return novarocks_execution_types::local_memory::LocalMemoryConsumers::encode_with_allocated(&[], *allocated)
-                    .expect("empty consumer list fits the Task failure carrier");
-            }
         }
         struct Summary<'a>(&'a ExecutionFailure, novarocks_failure_types::FailureFact);
         impl fmt::Display for Summary<'_> {
@@ -535,8 +529,8 @@ impl From<crate::exec::pipeline::writer_failure::WriterFailure> for ExecutionFai
     }
 }
 
-impl From<crate::runtime::mem_tracker::MemoryAccountingFailure> for ExecutionFailure {
-    fn from(error: crate::runtime::mem_tracker::MemoryAccountingFailure) -> Self {
+impl From<MemoryAccountingFailure> for ExecutionFailure {
+    fn from(error: MemoryAccountingFailure) -> Self {
         Self {
             cause: FailureOccurrence::new(ExecutionFailureCause::MemoryAccounting(error)),
             context: None,
@@ -1084,11 +1078,6 @@ impl From<novarocks_local_program::StaticSinkError> for ExecutionFailure {
     }
 }
 
-impl From<crate::runtime::mem_tracker::MemTrackerLimitExceeded> for ExecutionFailure {
-    fn from(source: crate::runtime::mem_tracker::MemTrackerLimitExceeded) -> Self {
-        Self::from_domain(source)
-    }
-}
 impl From<novarocks_functions::AggregateInputBatchError> for ExecutionFailure {
     fn from(source: novarocks_functions::AggregateInputBatchError) -> Self {
         Self::from_domain(source)
@@ -1463,5 +1452,61 @@ mod source_retention_tests {
             unwound.load(Ordering::SeqCst),
             "the host must observe unknown source exit rather than fabricate success"
         );
+    }
+}
+
+#[cfg(test)]
+mod growth_tests;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemoryAccountingFailure {
+    BytesOutOfRange { requested: usize },
+}
+impl MemoryAccountingFailure {
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::BytesOutOfRange { .. } => "retained memory charge exceeds the i64 counter range",
+        }
+    }
+}
+impl std::fmt::Display for MemoryAccountingFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BytesOutOfRange { requested } => write!(
+                f,
+                "retained memory charge of {requested} bytes exceeds the i64 counter range"
+            ),
+        }
+    }
+}
+impl std::error::Error for MemoryAccountingFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BytesOutOfRange { .. } => None,
+        }
+    }
+}
+impl novarocks_failure_types::FailureProjection for MemoryAccountingFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{
+            FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
+            ResourceScope, domain,
+        };
+        match self {
+            Self::BytesOutOfRange { requested } => FailureFact::new(
+                FailureClass::Resource,
+                FailureReason::new(domain::MEMORY, std::num::NonZeroU16::new(9).unwrap()),
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Request),
+                dimension: ResourceDimension::Bytes,
+                requested: u64::try_from(*requested).ok(),
+                required_growth: None,
+                limit: Some(i64::MAX as u64),
+                live: None,
+                committed: None,
+            }),
+        }
     }
 }

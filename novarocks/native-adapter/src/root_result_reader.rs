@@ -53,7 +53,20 @@ struct RpcRootSendResources {
     // Physical wire backings live in the caller's wrapper, before this owner.
     // Delivery exits before the fixed wrapper metadata reservation.
     _delivery: RootDeliveryOwner,
-    _metadata: RootMetadataReservation,
+    metadata: RootMetadataReservation,
+}
+
+impl RpcRootSendOwnership {
+    pub(crate) fn run_owned<T>(
+        &self,
+        create: impl FnOnce() -> T,
+    ) -> Result<T, novarocks_memory::lane::CoverageError> {
+        let resources = self.resources.as_ref().expect("live root send owner");
+        match resources.metadata.memory_scope() {
+            Some(scope) => scope.run(create),
+            None => Ok(create()),
+        }
+    }
 }
 
 impl Clone for RpcRootSendOwnership {
@@ -117,7 +130,7 @@ pub fn rpc_root_send_metadata_bytes() -> usize {
         .expect("fixed root reply layout fits usize")
 }
 
-pub(crate) fn precredited_root_send_metadata_bytes() -> usize {
+pub fn root_send_metadata_layout_bytes() -> usize {
     rpc_root_send_metadata_bytes()
         .checked_add(crate::root_result_unary::rpc_root_unary_metadata_bytes())
         .expect("original Root read and unary metadata fit usize")
@@ -448,15 +461,33 @@ impl RpcRootResultReader {
             }
             reply
         };
-        RpcRootReadResponse::Owned(RpcRootResultReply {
-            reply,
-            ownership: RpcRootSendOwnership {
-                resources: Some(Arc::new(RpcRootSendResources {
-                    _delivery: guard,
-                    _metadata: metadata,
-                })),
-            },
-        })
+        // Construct the Root-owned response under its original scope. The
+        // transport's encoding buffers retain their own attribution.
+        let scope = metadata.memory_scope().cloned();
+        let create = || {
+            RpcRootReadResponse::Owned(RpcRootResultReply {
+                reply,
+                ownership: RpcRootSendOwnership {
+                    resources: Some(Arc::new(RpcRootSendResources {
+                        _delivery: guard,
+                        metadata,
+                    })),
+                },
+            })
+        };
+        match scope {
+            Some(scope) => scope.run(create).unwrap_or_else(|cause| {
+                refusal(
+                    request,
+                    RootChannelError::Execution(
+                        novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                            novarocks_memory_failure::CoverageFailure(cause),
+                        ),
+                    ),
+                )
+            }),
+            None => create(),
+        }
     }
 }
 

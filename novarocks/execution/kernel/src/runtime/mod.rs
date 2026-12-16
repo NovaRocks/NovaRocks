@@ -9,10 +9,12 @@ pub mod exec_env;
 pub mod execution_health;
 pub mod execution_runtime;
 pub mod execution_services;
-pub mod kernel_memory;
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod layout_probe;
 #[cfg(test)]
 pub(crate) mod local_completion;
-pub mod mem_tracker;
+
 pub mod node_memory;
 pub mod observable;
 pub mod operator_statistics;

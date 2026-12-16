@@ -858,9 +858,6 @@ fn state(session: Arc<LoopbackSession>) -> Arc<RuntimeState> {
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled runtime filter compile tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_runtime_filter_session(Some(session as execution::RuntimeFilterSessionRef)),

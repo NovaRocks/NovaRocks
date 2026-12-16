@@ -21,7 +21,7 @@ use crate::{
         operators::compiled_window::CompiledWindowProcessorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
-    runtime::{mem_tracker::MemTracker, query_memory::QueryMemoryBinding},
+    runtime::layout_probe::LayoutProbe,
 };
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
@@ -29,7 +29,6 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_memory::{AccountKind, ExternalRef};
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -86,13 +85,10 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let execution =
             QueryExecutionId::new(QueryId::new(37, 303), AttemptId::new(1).unwrap()).unwrap();
-        let account = runtime
-            .memory_authority()
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let binding =
-            QueryMemoryBinding::try_new(execution, runtime.memory_authority().clone(), account)
-                .unwrap();
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
+            execution,
+            runtime.memory_manager().clone(),
+        );
         let task = novarocks_execution_types::TaskIdentity::new(
             execution,
             novarocks_execution_types::StageId::new(1).unwrap(),
@@ -105,7 +101,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
                 query_id: Some(execution.query_id()),
                 task_key: None,
                 instance_ordinal: None,
-                mem_tracker: None,
+
                 runtime_filter_session: None,
                 execution_runtime: Some(runtime),
                 query_memory: funded.then_some(binding),
@@ -122,8 +118,8 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             CompiledWindowProcessorFactory::try_new(program.clone(), node, state.error_state())
                 .unwrap();
         let mut operator = factory.create(1, 0);
-        let tracker = MemTracker::new_root("window scalar funding fixture");
-        operator.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("window scalar funding fixture");
+
         // Typed construction is a separate capability from scalar query funding.
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),

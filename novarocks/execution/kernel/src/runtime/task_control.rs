@@ -1321,7 +1321,6 @@ pub(crate) mod test_support {
             None,
             None,
             None,
-            None,
             Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(TaskFailurePhase::Execution),
             ))),
@@ -1412,7 +1411,7 @@ pub(crate) mod test_support {
             query_id: None,
             task_key: None,
             instance_ordinal: None,
-            mem_tracker: None,
+
             runtime_filter_session: None,
             execution_runtime: None,
             query_memory: None,

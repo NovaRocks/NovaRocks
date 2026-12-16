@@ -616,7 +616,6 @@ mod router_runtime_tests {
             None,
             None,
             None,
-            baseline.mem_tracker(),
             Some(fixture.runtime.clone()),
             baseline.error_state().clone(),
         ));

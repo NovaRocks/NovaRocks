@@ -18,6 +18,8 @@
 //! Task-local logical contributions and receiver-authored summary provenance.
 //! A contributor finishes on input exhaustion, independently of writer exit.
 mod verification_root;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 pub(crate) use verification_root::VerificationSummarySourceFactory;
 
 use crate::{
@@ -37,7 +39,6 @@ use crate::{
         exchange::{
             ExchangeHandoffObligation, ExchangeInputUnit, ExchangeReceiverPin, ExchangeUnitPoll,
         },
-        mem_tracker::{MemTracker, TrackedBytes},
         observable::Observable,
         task::{ExecutionFailure, ExecutionReason, ExecutionResult},
     },
@@ -301,19 +302,8 @@ pub(crate) struct SummaryAuthorObligation<'a> {
     slot: &'a mut Option<TaskSummaryState>,
 }
 impl SummaryAuthorObligation<'_> {
-    pub(crate) fn declare_units(
-        self,
-        units: usize,
-        tracker: Arc<MemTracker>,
-    ) -> ExecutionResult<TaskSummaryState> {
-        let tracker = MemTracker::new_child(
-            match self.kind {
-                SummaryKind::WriteCounts => "WriteCountsSummary",
-                SummaryKind::DeleteVerification => "DeleteVerificationSummary",
-            },
-            &tracker,
-        );
-        let state = TaskSummaryState::new(self.kind, units, tracker)?;
+    pub(crate) fn declare_units(self, units: usize) -> ExecutionResult<TaskSummaryState> {
+        let state = TaskSummaryState::new(self.kind, units)?;
         *self.slot = Some(state.clone());
         Ok(state)
     }
@@ -331,24 +321,18 @@ pub(crate) struct TaskSummaryState {
     kind: SummaryKind,
     inner: Arc<Mutex<Reduction>>,
     observable: Arc<Observable>,
-    _accounting: Arc<TrackedBytes>,
 }
 impl TaskSummaryState {
-    pub(crate) fn new(
-        kind: SummaryKind,
-        contributors: usize,
-        tracker: Arc<MemTracker>,
-    ) -> ExecutionResult<Self> {
+    pub(crate) fn new(kind: SummaryKind, contributors: usize) -> ExecutionResult<Self> {
         if contributors == 0 {
             return Err(summary_failure(SummaryFailure::Contributors(kind)));
         }
-        let bytes = contributors
+        let _bytes = contributors
             .checked_add(std::mem::size_of::<Reduction>())
             .ok_or(ConstructionFailure::Resource(
                 novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
             ))?;
-        let accounting =
-            TrackedBytes::try_new(bytes, tracker).map_err(ExecutionFailure::from_domain)?;
+
         Ok(Self {
             kind,
             inner: Arc::new(Mutex::new(Reduction {
@@ -359,7 +343,6 @@ impl TaskSummaryState {
                 output_claimed: false,
             })),
             observable: Arc::new(Observable::new()),
-            _accounting: Arc::new(accounting),
         })
     }
     pub(crate) const fn kind(&self) -> SummaryKind {
@@ -734,22 +717,20 @@ pub(crate) enum SummaryRead {
 pub(crate) struct SummarySourceIndex {
     kind: SummaryKind,
     sorted: Vec<ExchangeSource>,
-    _accounting: TrackedBytes,
 }
 impl SummarySourceIndex {
     fn new(
         kind: SummaryKind,
         expected: &[ExchangeSource],
-        tracker: Arc<MemTracker>,
+
         factory: &dyn InputConstructionFactory,
     ) -> ExecutionResult<Arc<Self>> {
         if expected.is_empty() {
             return Err(summary_failure(SummaryFailure::Source(kind)));
         }
-        let bytes = Layout::array::<ExchangeSource>(expected.len()).map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?.size()
+        let _bytes = Layout::array::<ExchangeSource>(expected.len()).map_err(|_| ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?.size()
             .checked_add(std::mem::size_of::<Self>()).ok_or(ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?;
-        let accounting =
-            TrackedBytes::try_new(bytes, tracker).map_err(ExecutionFailure::from_domain)?;
+
         let mut sorted = Vec::with_capacity(expected.len());
         for (ordinal, source) in expected.iter().enumerate() {
             if ordinal % 256 == 0 {
@@ -778,11 +759,7 @@ impl SummarySourceIndex {
                 ));
             }
         }
-        Ok(Arc::new(Self {
-            kind,
-            sorted,
-            _accounting: accounting,
-        }))
+        Ok(Arc::new(Self { kind, sorted }))
     }
     fn ordinal(&self, source: &ExchangeSource) -> Option<usize> {
         self.sorted.binary_search(source).ok()
@@ -825,15 +802,9 @@ impl SourceBoundSummaryInput {
     pub(crate) fn prepare(
         &mut self,
         factory: &dyn InputConstructionFactory,
-        tracker: Arc<MemTracker>,
     ) -> ExecutionResult<()> {
         self.schema = Some(factory.create_compiled_chunk_schema(&self.layout)?);
-        self.index = Some(SummarySourceIndex::new(
-            self.kind,
-            &self.expected,
-            tracker,
-            factory,
-        )?);
+        self.index = Some(SummarySourceIndex::new(self.kind, &self.expected, factory)?);
         Ok(())
     }
     pub(crate) const fn kind(&self) -> SummaryKind {
@@ -1036,21 +1007,14 @@ pub(crate) struct SummaryCoverage {
     remaining: usize,
     seen: Vec<bool>,
     value: SummaryValue,
-    _accounting: TrackedBytes,
 }
 impl SummaryCoverage {
-    pub(crate) fn new(
-        expected: Arc<SummarySourceIndex>,
-        tracker: Arc<MemTracker>,
-    ) -> ExecutionResult<Self> {
-        let accounting = TrackedBytes::try_new(expected.sorted.len(), tracker)
-            .map_err(ExecutionFailure::from_domain)?;
+    pub(crate) fn new(expected: Arc<SummarySourceIndex>) -> ExecutionResult<Self> {
         Ok(Self {
             seen: vec![false; expected.sorted.len()],
             remaining: expected.sorted.len(),
             value: SummaryValue::zero(expected.kind),
             expected,
-            _accounting: accounting,
         })
     }
     pub(crate) fn accept(&mut self, summary: SourceBoundSummary) -> ExecutionResult<()> {
@@ -1152,7 +1116,7 @@ pub(crate) mod tests {
     pub(crate) fn creator(state: &RuntimeState) -> Arc<dyn InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("logical result construction"),
+            LayoutProbe::new("logical result construction"),
             state.error_state(),
         )
         .unwrap()
@@ -1187,7 +1151,6 @@ pub(crate) mod tests {
                 None,
                 Some(UniqueId::new(946801, 946802)),
                 state.instance_ordinal(),
-                state.mem_tracker(),
                 Some(runtime),
                 control,
             ))
@@ -1387,7 +1350,7 @@ pub(crate) mod tests {
         let state = assembly
             .claim(kind, author)
             .unwrap()
-            .declare_units(1, MemTracker::new_root("node summary units"))
+            .declare_units(1)
             .unwrap();
         assert!(assembly.claim(kind, author).is_err());
         let states = assembly.seal().unwrap();
@@ -1428,7 +1391,7 @@ pub(crate) mod tests {
             let state = assembly
                 .claim(kind, StaticSummaryAuthor::RouterSink)
                 .unwrap()
-                .declare_units(2, MemTracker::new_root("exact summary handoff"))
+                .declare_units(2)
                 .unwrap();
             assembly.seal().unwrap();
             let _one = state.contributor(0).unwrap();
@@ -1445,8 +1408,7 @@ pub(crate) mod tests {
     #[test]
     fn verification_zero_input_emits_one_exact_raw_fingerprint_row_and_missing_unit_refuses() {
         let kind = SummaryKind::DeleteVerification;
-        let state =
-            TaskSummaryState::new(kind, 1, MemTracker::new_root("verification zero")).unwrap();
+        let state = TaskSummaryState::new(kind, 1).unwrap();
         state.contributor(0).unwrap().finish().unwrap();
         let runtime = RuntimeState::default();
         let mut source = SummarySourceFactory::new(state, summary_layout_for(kind))
@@ -1475,8 +1437,7 @@ pub(crate) mod tests {
             &[0; 16]
         );
         assert!(source.drive_for_test(&runtime).unwrap().output.is_none());
-        let missing =
-            TaskSummaryState::new(kind, 1, MemTracker::new_root("verification missing")).unwrap();
+        let missing = TaskSummaryState::new(kind, 1).unwrap();
         drop(missing.contributor(0).unwrap());
         let error = missing.result().unwrap_err();
         assert!(error.to_string().contains("delete-verification"));
@@ -1490,15 +1451,9 @@ pub(crate) mod tests {
                 .iter()
                 .map(|stream| stream.source())
                 .collect::<Vec<_>>();
-            let expected = SummarySourceIndex::new(
-                kind,
-                &sources,
-                MemTracker::new_root("typed coverage index"),
-                fixture.factory.as_ref(),
-            )
-            .unwrap();
-            let mut coverage =
-                SummaryCoverage::new(expected, MemTracker::new_root("typed coverage")).unwrap();
+            let expected =
+                SummarySourceIndex::new(kind, &sources, fixture.factory.as_ref()).unwrap();
+            let mut coverage = SummaryCoverage::new(expected).unwrap();
             coverage
                 .accept(SourceBoundSummary {
                     source: sources[0],
@@ -1563,12 +1518,7 @@ pub(crate) mod tests {
             large[ordinal] = i64::MAX as u64;
             let mut delta = [0; 3];
             delta[ordinal] = 1;
-            let state = TaskSummaryState::new(
-                SummaryKind::DeleteVerification,
-                2,
-                MemTracker::new_root("verification checked fields"),
-            )
-            .unwrap();
+            let state = TaskSummaryState::new(SummaryKind::DeleteVerification, 2).unwrap();
             let mut first = state.contributor(0).unwrap();
             let mut second = state.contributor(1).unwrap();
             first
@@ -1600,17 +1550,8 @@ pub(crate) mod tests {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
             let ingress = IngressFixture::new_kind(2, &runtime, SummaryKind::DeleteVerification);
             let mut input = ingress.input();
-            input
-                .prepare(
-                    ingress.factory.as_ref(),
-                    MemTracker::new_root("verification input"),
-                )
-                .unwrap();
-            let mut coverage = SummaryCoverage::new(
-                input.sources().unwrap(),
-                MemTracker::new_root("verification coverage"),
-            )
-            .unwrap();
+            input.prepare(ingress.factory.as_ref()).unwrap();
+            let mut coverage = SummaryCoverage::new(input.sources().unwrap()).unwrap();
             for source_ordinal in 0..2 {
                 let kind = SummaryKind::DeleteVerification;
                 let author = StaticSummaryAuthor::Node(ProgramNodeId::new(0));
@@ -1622,7 +1563,7 @@ pub(crate) mod tests {
                 let state = assembly
                     .claim(kind, author)
                     .unwrap()
-                    .declare_units(units, MemTracker::new_root("original author Task"))
+                    .declare_units(units)
                     .unwrap();
                 assembly.seal().unwrap();
                 let mut contributors = (0..units)
@@ -1697,10 +1638,7 @@ pub(crate) mod tests {
             let state = assembly
                 .claim(kind, author)
                 .unwrap()
-                .declare_units(
-                    units,
-                    MemTracker::new_root("canceling original author Task"),
-                )
+                .declare_units(units)
                 .unwrap();
             assembly.seal().unwrap();
             let mut contributors = (0..units)
@@ -1728,10 +1666,8 @@ pub(crate) mod tests {
     }
     #[test]
     fn logical_change_summary_reduces_actual_contributors_once_and_zero_is_a_real_row() {
-        let tracker = MemTracker::new_root("summary state");
         for empty in [true, false] {
-            let state =
-                TaskSummaryState::new(SummaryKind::WriteCounts, 3, tracker.clone()).unwrap();
+            let state = TaskSummaryState::new(SummaryKind::WriteCounts, 3).unwrap();
             let mut contributors = (0..3)
                 .map(|i| state.contributor(i).unwrap())
                 .collect::<Vec<_>>();
@@ -1778,11 +1714,10 @@ pub(crate) mod tests {
     }
     #[test]
     fn logical_change_summary_missing_contributor_and_cross_driver_overflow_refuse_output() {
-        let tracker = MemTracker::new_root("summary failures");
-        let state = TaskSummaryState::new(SummaryKind::WriteCounts, 1, tracker.clone()).unwrap();
+        let state = TaskSummaryState::new(SummaryKind::WriteCounts, 1).unwrap();
         drop(state.contributor(0).unwrap());
         assert!(state.result().is_err());
-        let state = TaskSummaryState::new(SummaryKind::WriteCounts, 2, tracker).unwrap();
+        let state = TaskSummaryState::new(SummaryKind::WriteCounts, 2).unwrap();
         let mut first = state.contributor(0).unwrap();
         let mut second = state.contributor(1).unwrap();
         first
@@ -1807,17 +1742,8 @@ pub(crate) mod tests {
         let runtime = owner.state(UniqueId::new(946801, 946802));
         let fixture = IngressFixture::new(1, &runtime);
         let mut input = fixture.input();
-        input
-            .prepare(
-                fixture.factory.as_ref(),
-                MemTracker::new_root("long-wait summary source index"),
-            )
-            .unwrap();
-        let mut coverage = SummaryCoverage::new(
-            input.sources().unwrap(),
-            MemTracker::new_root("long-wait summary coverage"),
-        )
-        .unwrap();
+        input.prepare(fixture.factory.as_ref()).unwrap();
+        let mut coverage = SummaryCoverage::new(input.sources().unwrap()).unwrap();
         let errors = runtime.error_state();
         let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -1897,12 +1823,7 @@ pub(crate) mod tests {
         let runtime = IngressFixture::task_state(&RuntimeState::default());
         let fixture = IngressFixture::new(1, &runtime);
         let mut input = fixture.input();
-        input
-            .prepare(
-                fixture.factory.as_ref(),
-                MemTracker::new_root("failed-task summary input"),
-            )
-            .unwrap();
+        input.prepare(fixture.factory.as_ref()).unwrap();
         let errors = runtime.error_state();
         let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -1930,17 +1851,8 @@ pub(crate) mod tests {
         let runtime = IngressFixture::task_state(&RuntimeState::default());
         let fixture = IngressFixture::new(2, &runtime);
         let mut input = fixture.input();
-        input
-            .prepare(
-                fixture.factory.as_ref(),
-                MemTracker::new_root("summary source index"),
-            )
-            .unwrap();
-        let mut coverage = SummaryCoverage::new(
-            input.sources().unwrap(),
-            MemTracker::new_root("finish coverage"),
-        )
-        .unwrap();
+        input.prepare(fixture.factory.as_ref()).unwrap();
+        let mut coverage = SummaryCoverage::new(input.sources().unwrap()).unwrap();
         let errors = runtime.error_state();
         let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -2003,11 +1915,9 @@ pub(crate) mod tests {
             SummarySourceIndex::new(
                 SummaryKind::WriteCounts,
                 &expected,
-                MemTracker::new_root("coverage index"),
                 fixture.factory.as_ref(),
             )
             .unwrap(),
-            MemTracker::new_root("coverage failures"),
         )
         .unwrap();
         coverage
@@ -2045,8 +1955,8 @@ pub(crate) mod tests {
         assert!(coverage.finish().is_err());
     }
     #[test]
-    fn logical_change_summary_source_index_accepts_unordered_identity_sets_and_keeps_query_governance()
-     {
+    fn logical_change_summary_source_index_accepts_unordered_identity_sets_and_rejects_duplicates()
+    {
         let runtime = IngressFixture::task_state(&RuntimeState::default());
         let fixture = IngressFixture::new(64, &runtime);
         let mut sources = fixture
@@ -2055,20 +1965,14 @@ pub(crate) mod tests {
             .map(|s| s.source())
             .collect::<Vec<_>>();
         sources.reverse();
-        let tracker = MemTracker::new_root("source index ownership");
-        let index = SummarySourceIndex::new(
-            SummaryKind::WriteCounts,
-            &sources,
-            tracker.clone(),
-            fixture.factory.as_ref(),
-        )
-        .unwrap();
-        assert!(tracker.current() > 0);
+
+        let index =
+            SummarySourceIndex::new(SummaryKind::WriteCounts, &sources, fixture.factory.as_ref())
+                .unwrap();
         for source in &sources {
             assert!(index.ordinal(source).is_some());
         }
-        let mut coverage =
-            SummaryCoverage::new(index.clone(), MemTracker::new_root("source coverage")).unwrap();
+        let mut coverage = SummaryCoverage::new(index.clone()).unwrap();
         for source in &sources {
             coverage
                 .accept(SourceBoundSummary {
@@ -2086,29 +1990,11 @@ pub(crate) mod tests {
         );
         sources.push(sources[0]);
         assert!(
-            SummarySourceIndex::new(
-                SummaryKind::WriteCounts,
-                &sources,
-                tracker.clone(),
-                fixture.factory.as_ref()
-            )
-            .is_err()
+            SummarySourceIndex::new(SummaryKind::WriteCounts, &sources, fixture.factory.as_ref())
+                .is_err()
         );
         drop(coverage);
         drop(index);
-        assert_eq!(tracker.current(), 0);
-        let limited = MemTracker::new_root("source index original query limit");
-        limited.install_limit_once(1).unwrap();
-        assert!(
-            SummarySourceIndex::new(
-                SummaryKind::WriteCounts,
-                &sources,
-                limited.clone(),
-                fixture.factory.as_ref()
-            )
-            .is_err()
-        );
-        assert_eq!(limited.current(), 0);
     }
 }
 
@@ -2134,14 +2020,8 @@ mod source_failure_tests {
     }
     fn coverage(fixture: &IngressFixture, sources: &[ExchangeSource]) -> SummaryCoverage {
         SummaryCoverage::new(
-            SummarySourceIndex::new(
-                fixture.input().kind(),
-                sources,
-                MemTracker::new_root("source failure index"),
-                fixture.factory.as_ref(),
-            )
-            .unwrap(),
-            MemTracker::new_root("source failure coverage"),
+            SummarySourceIndex::new(fixture.input().kind(), sources, fixture.factory.as_ref())
+                .unwrap(),
         )
         .unwrap()
     }
@@ -2196,12 +2076,7 @@ mod source_failure_tests {
                 fixture.layout.clone(),
             )
             .unwrap();
-            input
-                .prepare(
-                    fixture.factory.as_ref(),
-                    MemTracker::new_root("received sources"),
-                )
-                .unwrap();
+            input.prepare(fixture.factory.as_ref()).unwrap();
             let zero = summary_chunk(
                 SummaryValue::zero(kind),
                 &fixture.schema,
@@ -2377,17 +2252,8 @@ mod source_failure_tests {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
             let fixture = IngressFixture::new_kind(1, &runtime, kind);
             let mut input = fixture.input();
-            input
-                .prepare(
-                    fixture.factory.as_ref(),
-                    MemTracker::new_root("summary handoff input"),
-                )
-                .unwrap();
-            let mut coverage = SummaryCoverage::new(
-                input.sources().unwrap(),
-                MemTracker::new_root("summary handoff coverage"),
-            )
-            .unwrap();
+            input.prepare(fixture.factory.as_ref()).unwrap();
+            let mut coverage = SummaryCoverage::new(input.sources().unwrap()).unwrap();
             let errors = runtime.error_state();
             let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -2424,12 +2290,7 @@ mod source_failure_tests {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
             let fixture = IngressFixture::new_kind(2, &runtime, kind);
             let mut input = fixture.input();
-            input
-                .prepare(
-                    fixture.factory.as_ref(),
-                    MemTracker::new_root("normal End input"),
-                )
-                .unwrap();
+            input.prepare(fixture.factory.as_ref()).unwrap();
             let sources: Vec<_> = fixture
                 .streams
                 .iter()
@@ -2472,31 +2333,21 @@ mod source_failure_tests {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
             let fixture = IngressFixture::new_kind(1, &runtime, kind);
             let source = fixture.streams[0].source();
-            let duplicate = SummarySourceIndex::new(
-                kind,
-                &[source, source],
-                MemTracker::new_root("duplicate declaration"),
-                fixture.factory.as_ref(),
-            )
-            .err()
-            .expect("duplicate declaration refusal");
+            let duplicate =
+                SummarySourceIndex::new(kind, &[source, source], fixture.factory.as_ref())
+                    .err()
+                    .expect("duplicate declaration refusal");
             assert_eq!(
                 context(&duplicate).provenance,
                 SummaryInputProvenance::DuplicateDeclaration(source)
             );
-            let empty = SummarySourceIndex::new(
-                kind,
-                &[],
-                MemTracker::new_root("empty declaration"),
-                fixture.factory.as_ref(),
-            )
-            .err()
-            .expect("empty declaration refusal");
+            let empty = SummarySourceIndex::new(kind, &[], fixture.factory.as_ref())
+                .err()
+                .expect("empty declaration refusal");
             assert!(
                 matches!(empty.cause(), ExecutionFailureCause::Domain(cause) if cause.downcast_ref::<SummaryFailure>().is_some())
             );
-            let state =
-                TaskSummaryState::new(kind, 1, MemTracker::new_root("local units")).unwrap();
+            let state = TaskSummaryState::new(kind, 1).unwrap();
             let ordinal = state
                 .contributor(usize::MAX)
                 .err()

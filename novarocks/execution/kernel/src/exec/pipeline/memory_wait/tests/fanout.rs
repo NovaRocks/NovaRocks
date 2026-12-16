@@ -142,7 +142,7 @@ impl StepOperator for WaitingBranch {
             };
         }
         assert!(self.accepted.is_none());
-        self.accepted = Some(input.accept(None));
+        self.accepted = Some(input.accept());
         let next = if ready {
             NextStep::Runnable
         } else {

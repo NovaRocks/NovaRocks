@@ -113,7 +113,7 @@ impl OperatorFactory for LogicalTableFinishFactory {
             sweep: None,
             waiting: None,
             construction: None,
-            tracker: None,
+
             failure,
             #[cfg(novarocks_dev_controls)]
             diagnostics: None,
@@ -175,7 +175,7 @@ struct LogicalFinish {
     sweep: Option<FinishSweep>,
     waiting: Option<WaitFact>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
-    tracker: Option<Arc<MemTracker>>,
+
     failure: Option<ExecutionFailure>,
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
@@ -491,16 +491,7 @@ impl OperatorLifecycle for LogicalFinish {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .install_tracker(tracker.clone());
-        self.core
-            .set_mem_tracker(MemTracker::new_child("FinishCore", &tracker));
-        self.writer
-            .set_mem_tracker(MemTracker::new_child("WriterResultsInput", &tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
         self.core.set_profiles(profiles.clone());
         self.writer.set_profiles(OperatorProfiles::new(
@@ -541,16 +532,8 @@ impl OperatorLifecycle for LogicalFinish {
                 self.construction
                     .as_deref()
                     .ok_or(ConstructionFailure::MissingOwner)?,
-                self.tracker
-                    .clone()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
             )?;
-            input.coverage = Some(SummaryCoverage::new(
-                input.input.sources()?,
-                self.tracker
-                    .clone()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
-            )?);
+            input.coverage = Some(SummaryCoverage::new(input.input.sources()?)?);
             let target = Arc::downgrade(&self.observable);
             self.subscriptions
                 .push(input.input.observable().subscribe(Arc::new(move || {

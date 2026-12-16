@@ -43,7 +43,7 @@ use novarocks_connector_types::{
     StaticScanDynamicFilter, TupleDomain,
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -598,7 +598,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
             plan_node_id: SCAN_NODE
         }
     );
-    // The provider opens only once admission installed the fragment tracker.
+    // The provider opens only once admission installed the Task memory scope.
     let early = source
         .bind(BoundScanRanges::None)
         .err()
@@ -609,9 +609,28 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
             &novarocks_worker::ConnectorResourceBindingError::BeforeAdmission
         )
     );
+    let manager = novarocks_memory::LocalMemoryManager::for_worker(8192, 0, 4096).unwrap();
+    let execution = runtime.execution_id();
+    let id = execution.query_id();
+    let query = manager
+        .open_query(
+            novarocks_memory::ExternalRef::new(id.high() as u64, id.low() as u64),
+            None,
+        )
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+            novarocks_memory::MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = novarocks_execution::runtime::query_memory::QueryMemoryBinding::for_worker_scope(
+        execution, &manager, scope,
+    )
+    .unwrap();
     runtime
-        .install_connector_resource_binding(MemTracker::new_root("admitted-fragment"))
-        .expect("admission installs the fragment tracker");
+        .install_connector_resource_binding(&binding)
+        .expect("admission installs the Task memory scope");
     source
         .bind(BoundScanRanges::None)
         .expect("a split-driven scan binds its empty range binding");

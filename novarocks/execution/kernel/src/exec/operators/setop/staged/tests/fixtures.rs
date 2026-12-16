@@ -20,6 +20,8 @@ use super::super::{
     finalize::FinalizeWorker,
     frame::{SetOpFrame, capture_work},
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::typed_fixture,
@@ -38,10 +40,7 @@ use crate::{
         },
         shared_stage::stage_completion::StageParticipants,
     },
-    runtime::{
-        mem_tracker::MemTracker, runtime_state::RuntimeState,
-        tracked_state_allocator::expression_allocation_host,
-    },
+    runtime::{runtime_state::RuntimeState, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::ArrayRef,
@@ -72,7 +71,7 @@ impl KernelEvaluationControl for Control {
 pub(super) struct Fixture {
     pub(super) frame: Arc<SetOpFrame>,
     pub(super) handoff: Arc<LocalExchanger>,
-    pub(super) tracker: Arc<MemTracker>,
+    pub(super) tracker: Arc<LayoutProbe>,
     owner: Box<dyn InputConstructionOwner>,
     construction: Arc<dyn InputConstructionFactory>,
     declaration: Arc<SetOpDeclaration>,
@@ -81,7 +80,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(kind: SetOpKind, ty: &FunctionValueType, lanes: usize) -> Self {
-        let tracker = MemTracker::new_root("set operation original creator");
+        let tracker = LayoutProbe::new("set operation original creator");
         let runtime = RuntimeState::default();
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -128,7 +127,10 @@ impl Fixture {
         }
     }
 
-    fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<MemTracker>) -> BulkWork<'a> {
+    fn ports<'a>(
+        owner: &'a dyn InputConstructionOwner,
+        tracker: &Arc<LayoutProbe>,
+    ) -> BulkWork<'a> {
         BulkWork {
             owner,
             allocator: AggregateAllocator::new(tracker.clone()),
@@ -204,7 +206,6 @@ impl Fixture {
     }
 
     fn prepare_input_operator(&self, mut operator: Box<dyn Operator>) -> Box<dyn Operator> {
-        operator.set_mem_tracker(self.tracker.clone());
         operator.set_construction_factory(self.construction.clone());
         operator.prepare().unwrap();
         operator.bind_runtime_state(&self.runtime).unwrap();

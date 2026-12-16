@@ -553,7 +553,7 @@ fn prepare_compiled_task_in(
             query_id: Some(query_id),
             task_key: Some(instance_task_key),
             instance_ordinal: Some(instance.instance_ordinal().get()),
-            mem_tracker: context.mem_tracker.clone(),
+
             runtime_filter_session: context.runtime_filter.clone(),
             execution_runtime: context.execution_runtime.clone(),
             query_memory: context.query_memory.clone(),
@@ -741,7 +741,7 @@ fn prepare_compiled_task_in(
                 query_id,
                 task_key: instance_task_key,
                 profiler: context.profiler.clone(),
-                mem_tracker: context.mem_tracker.clone(),
+
                 start_failure: context.start_failure(),
                 settlement,
                 publisher_work,

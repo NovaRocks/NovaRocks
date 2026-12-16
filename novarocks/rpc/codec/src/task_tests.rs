@@ -1114,6 +1114,44 @@ fn final_task_info_checks_the_requested_task_and_stop_version() {
     );
 }
 
+#[test]
+fn final_task_info_peak_memory_is_independent_of_counters_and_truncation() {
+    use super::status::{decode_final_task_info, encode_final_task_info};
+    use novarocks_execution_types::{
+        FinalTaskInfo, FinalTaskInfoKey, OperatorCounter, OperatorStatistics,
+        SAFE_DETAIL_MAX_BYTES, TaskConvergenceVersion,
+    };
+
+    let key = FinalTaskInfoKey::new(identity(2, 5, backend()), TaskConvergenceVersion::FIRST);
+    let label = SafeDetail::new("x".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap();
+    let info = FinalTaskInfo::try_new(
+        key,
+        vec![
+            OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(1),
+            OperatorStatistics::new(2, SafeDetail::truncating("filter")).with_peak_memory_bytes(0),
+            OperatorStatistics::new(i32::MIN, label.clone())
+                .with_rows(u64::MAX, u64::MAX)
+                .with_wall_time(Duration::from_millis(u64::MAX))
+                .with_peak_memory_bytes(u64::MAX)
+                .with_counters(vec![OperatorCounter::new(label, i64::MIN)])
+                .with_counters_truncated(),
+        ],
+        true,
+    )
+    .unwrap();
+    let bytes = encode_final_task_info(&info).encode_to_vec();
+    let wire = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
+    assert_eq!(
+        wire.operator_statistics
+            .iter()
+            .map(|row| row.peak_memory_bytes)
+            .collect::<Vec<_>>(),
+        [None, Some(0), Some(u64::MAX)]
+    );
+    let decoded = decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap();
+    assert_eq!(decoded, info);
+}
+
 /// Catches a decoder that requires both row counts before reporting
 /// either. The producing profile carries the two counters independently,
 /// so demanding the pair would turn a counter that was measured into one

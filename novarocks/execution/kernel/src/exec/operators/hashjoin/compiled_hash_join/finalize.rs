@@ -74,7 +74,7 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
             construction: None,
             schema: None,
-            tracker: None,
+
             worker: Some(FinalizeWorker::new()),
             prepare_failure: invalid,
             exit_wait: false,
@@ -98,7 +98,7 @@ struct JoinFinalizeSource {
     control: RuntimeKernelControl,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     schema: Option<ChunkSchemaRef>,
-    tracker: Option<Arc<MemTracker>>,
+
     worker: Option<FinalizeWorker>,
     prepare_failure: Option<ExecutionFailure>,
     exit_wait: bool,
@@ -239,10 +239,7 @@ impl OperatorLifecycle for JoinFinalizeSource {
         self.control.bind_construction_factory(Arc::clone(&factory));
         self.construction = Some(factory);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn prepare(&mut self) -> ExecutionResult<()> {
         if let Some(cause) = &self.prepare_failure {
             return Err(cause.clone());
@@ -257,13 +254,10 @@ impl OperatorLifecycle for JoinFinalizeSource {
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let schema = factory.create_compiled_chunk_schema(self.declaration.build_layout())?;
             let owner = self.control.construction_owner(&schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
@@ -313,13 +307,10 @@ impl OperatorLifecycle for JoinFinalizeSource {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
@@ -407,13 +398,10 @@ impl SourceKernel for JoinFinalizeSource {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()

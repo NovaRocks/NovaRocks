@@ -105,8 +105,8 @@ fn with_fixture_resources<T>(
         }
     }
     let tracker =
-        novarocks_execution::runtime::mem_tracker::MemTracker::new_root("runtime-filter fixture");
-    let creation = TypeConstruction::try_with_control(tracker, &Control)?;
+        novarocks_execution::runtime::layout_probe::LayoutProbe::new("runtime-filter fixture");
+    let creation = TypeConstruction::try_observed(tracker, &Control)?;
     let mut resources = TypeDecodeResources::try_new(&creation)?;
     let result = operation(&mut resources)?;
     resources.finish()?;
@@ -2438,7 +2438,7 @@ mod typed_domain_creation_tests {
 
     use super::*;
     use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_execution::runtime::mem_tracker::MemTracker;
+    use novarocks_execution::runtime::layout_probe::LayoutProbe;
     use novarocks_functions::FunctionValueType;
     use novarocks_plan_codec::execution_type_table::{
         ExecutionTypeRoot, ExecutionTypeTableBuilder, ExecutionTypeTableLimits,
@@ -2481,10 +2481,10 @@ mod typed_domain_creation_tests {
         }
     }
     fn creator(
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         control: &crate::worker_test_support::PureConnectorCompileControl,
     ) -> TypeConstruction<'_> {
-        TypeConstruction::try_with_control(tracker, control).unwrap()
+        TypeConstruction::try_observed(tracker, control).unwrap()
     }
     #[test]
     fn independently_decoded_runtime_filter_domain_retains_actual_creator_until_last_binding_reference()
@@ -2496,8 +2496,8 @@ mod typed_domain_creation_tests {
         )
         .unwrap();
         let wire = domain(&source);
-        let tracker = MemTracker::new_root("RF complete domain fixture");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("RF complete domain fixture");
+        tracker.reject_above(1024 * 1024);
         let stop = ConnectorStopOwner::new();
         let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
@@ -2546,8 +2546,8 @@ mod typed_domain_creation_tests {
             },
         ] {
             let wire = domain(&source);
-            let tracker = MemTracker::new_root("RF namespace fixture");
-            tracker.install_limit_once(1024 * 1024).unwrap();
+            let tracker = LayoutProbe::new("RF namespace fixture");
+            tracker.reject_above(1024 * 1024);
             let stop = ConnectorStopOwner::new();
             let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
             let creation = creator(tracker, &control);
@@ -2634,7 +2634,7 @@ mod typed_domain_creation_tests {
         };
         semantic.fields[0].value_type_id = Some(selected_id);
         wire.logical_domain.as_mut().unwrap().execution_types = Some(table);
-        let tracker = MemTracker::new_root("RF scoped child");
+        let tracker = LayoutProbe::new("RF scoped child");
         let stop = ConnectorStopOwner::new();
         let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
@@ -2672,7 +2672,7 @@ mod typed_domain_creation_tests {
             false,
         );
         let wire = domain(&source);
-        let tracker = MemTracker::new_root("RF canonical scope");
+        let tracker = LayoutProbe::new("RF canonical scope");
         let stop = ConnectorStopOwner::new();
         let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);

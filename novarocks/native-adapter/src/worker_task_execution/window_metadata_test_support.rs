@@ -108,7 +108,7 @@ impl Capture<'_, '_> {
 }
 fn prepare_actual_operator(
     operator: &mut dyn novarocks_execution::exec::pipeline::operator::Operator,
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
     error: Arc<RuntimeErrorState>,
     host: &mut Capture<'_, '_>,
 ) -> ExecutionResult<()> {
@@ -125,7 +125,7 @@ pub fn prepare_window_metadata_for_test(
     compiled: CompiledTaskProgram,
     node: ProgramNodeId,
     binding: &QueryMemoryBinding,
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
     preparation: &PreparationControlLoan<'_>,
     control: &dyn PureCompileControl,
 ) -> ExecutionResult<PreparedWindowMetadataForTest> {
@@ -168,7 +168,7 @@ pub fn prepare_window_metadata_graph_for_test(
     pipeline_dop: i32,
     root_sink_dop: Option<i32>,
     binding: &QueryMemoryBinding,
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
     preparation: &PreparationControlLoan<'_>,
     control: &dyn PureCompileControl,
 ) -> ExecutionResult<PreparedWindowMetadataGraphForTest> {

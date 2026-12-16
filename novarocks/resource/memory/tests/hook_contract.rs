@@ -84,78 +84,53 @@ fn without_heap_calls<R>(operation: impl FnOnce() -> R) -> R {
     result
 }
 
-#[test]
-fn stock_and_over_authorization_hooks_do_not_touch_heap_or_root() {
-    let a = authority(32_768);
-    let q = work(&a);
-    let domain = q.create_domain(1_024).unwrap();
-    let root_before = a.root().interactions();
-    let mut scope = domain.activate(128).unwrap();
-    let first = without_heap_calls(|| scope.record_allocation(64));
-    assert_eq!(scope.stock_bytes(), 64);
-    let second = without_heap_calls(|| scope.record_allocation(96));
-    assert_eq!(scope.stock_bytes(), 0);
-    let third = without_heap_calls(|| scope.record_allocation(1_024));
-    without_heap_calls(|| free(second, 96));
-    assert_eq!(
-        a.root().interactions(),
-        root_before,
-        "hook does not refill the parent/root"
-    );
-    let receipt = scope.finish();
-    assert_eq!(receipt.accepted_live, 1_088);
-    assert_eq!(receipt.debt, 64);
-    without_heap_calls(|| {
-        free(first, 64);
-        free(third, 1_024);
-    });
-}
+use novarocks_memory::attribution::AttributingAllocator;
+use std::ptr::NonNull;
 
+struct Block(NonNull<u8>);
+// SAFETY: only the remote owner can use and release the block after send.
+unsafe impl Send for Block {}
+fn layout() -> Layout {
+    Layout::from_size_align(600, 8).unwrap()
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: matching allocator, layout and sole release of this block.
+        unsafe { AttributingAllocator::new(System).dealloc(self.0.as_ptr(), layout()) }
+    }
+}
 #[test]
 fn remote_and_post_teardown_late_free_do_not_allocate_or_destroy_record_in_hook() {
-    let a = authority(32_768);
-    let q = work(&a);
-    let domain = q.create_domain(512).unwrap();
-    let mut scope = domain.activate(512).unwrap();
-    let early = scope.record_allocation(256);
-    let late = scope.record_allocation(256);
-    scope.finish();
-    std::thread::spawn(move || without_heap_calls(|| free(early, 256)))
+    let scope = task();
+    let record = scope.record_ref();
+    let block = scope
+        .run(|| {
+            without_heap_calls(|| {
+                // SAFETY: valid nonzero layout for the System backing.
+                Block(
+                    NonNull::new(unsafe { AttributingAllocator::new(System).alloc(layout()) })
+                        .unwrap(),
+                )
+            })
+        })
+        .unwrap();
+    assert_eq!(scope.accounted_bytes(), 608);
+    drop(scope);
+    std::thread::spawn(move || without_heap_calls(|| drop(block)))
         .join()
         .unwrap();
-    q.retire(&exited()).unwrap();
-    drop(domain);
-    drop(q);
-    std::thread::spawn(move || without_heap_calls(|| free(late, 256)))
-        .join()
-        .unwrap();
-    // The final hook only publishes free facts. Core metadata is destroyed
-    // later by an explicit non-hook maintenance caller.
-    assert_eq!(
-        a.pressure_projection().residual_metadata,
-        OWNER_METADATA_BYTES
-    );
-    a.reclaim_idle_funding();
-    assert_eq!(a.pressure_projection().residual_metadata, 0);
+    let store = lane::global_store();
+    assert_eq!(store.snapshot_ref(record).unwrap().outstanding, 0);
+    store.reclaim(usize::MAX);
+    assert!(store.resolve(record).is_none());
 }
-
 #[test]
-fn zero_byte_publication_and_final_free_use_no_heap_calls_and_retain_an_origin() {
-    let a = authority(16_384);
-    let q = work(&a);
-    let domain = q.create_domain(64).unwrap();
-    let mut scope = domain.activate(64).unwrap();
-    let origin = without_heap_calls(|| scope.record_allocation(0));
-    scope.finish();
-    q.retire(&exited()).unwrap();
-    drop(domain);
-    drop(q);
-    a.reclaim_idle_funding();
-    assert_eq!(
-        a.pressure_projection().residual_metadata,
-        OWNER_METADATA_BYTES
-    );
-    without_heap_calls(|| free(origin, 0));
-    a.reclaim_idle_funding();
-    assert_eq!(a.pressure_projection().residual_metadata, 0);
+fn zero_sized_request_and_release_do_not_touch_the_heap() {
+    let scope = task();
+    let owner = scope.explicit_owner();
+    let layout = Layout::from_size_align(0, 8).unwrap();
+    without_heap_calls(|| owner.allocate_with(layout, || Ok::<_, ()>(())).unwrap());
+    // SAFETY: matching empty allocation, no underlying block.
+    without_heap_calls(|| unsafe { owner.deallocate_with(layout, || {}) });
+    assert_eq!(scope.accounted_bytes(), 0);
 }

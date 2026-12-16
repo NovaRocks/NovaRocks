@@ -272,7 +272,7 @@ impl TypeTableDecoder<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution::runtime::mem_tracker::MemTracker;
+    use novarocks_execution::runtime::layout_probe::LayoutProbe;
     use novarocks_scalar_types::{CompileControlError, PureCompileControl};
     use std::sync::{
         Mutex,
@@ -426,8 +426,8 @@ mod tests {
     #[test]
     fn request_flushes_pending_work_before_creation_and_finish_observes_the_tail() {
         let control = control(CompileControlError::Cancelled);
-        let tracker = MemTracker::new_root("shared type work");
-        let creation = TypeConstruction::try_with_control(tracker, &control).unwrap();
+        let tracker = LayoutProbe::new("shared type work");
+        let creation = TypeConstruction::try_observed(tracker, &control).unwrap();
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         resources.work.step().unwrap();
         control.calls.lock().unwrap().clear();
@@ -453,8 +453,8 @@ mod tests {
             CompileControlError::ResourceExhausted,
         ] {
             let control = control(cause.clone());
-            let tracker = MemTracker::new_root("shared type control");
-            let creation = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+            let tracker = LayoutProbe::new("shared type control");
+            let creation = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
             let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
             resources.work.step().unwrap();
             let before = tracker.current();

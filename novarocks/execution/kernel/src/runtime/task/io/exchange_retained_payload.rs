@@ -17,12 +17,11 @@
 
 //! The original encoded allocation and its accounting travel with all byte aliases.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 
-use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::observable::Observable;
 
 /// The send threshold and retained bytes for one frozen output backpressure domain.
@@ -94,35 +93,13 @@ impl Drop for SendBufferObligation {
 /// retain the same backing owner after local custody or Task cancellation.
 pub(crate) struct ExchangeRetainedPayload {
     bytes: Bytes,
-    capacity: usize,
-    accounting: Arc<Mutex<Option<TrackedBytes>>>,
     send_buffer: Option<Arc<SendBufferObligation>>,
 }
 
-struct EncodedBacking {
-    // Drop the physical allocation before releasing its accounting holder.
-    storage: Vec<u8>,
-    _accounting: Arc<Mutex<Option<TrackedBytes>>>,
-}
-
-impl AsRef<[u8]> for EncodedBacking {
-    fn as_ref(&self) -> &[u8] {
-        &self.storage
-    }
-}
-
 impl ExchangeRetainedPayload {
-    pub(crate) fn new(storage: Vec<u8>, accounting: Option<TrackedBytes>) -> Self {
-        let capacity = storage.capacity();
-        let accounting = Arc::new(Mutex::new(accounting));
-        let bytes = Bytes::from_owner(EncodedBacking {
-            storage,
-            _accounting: Arc::clone(&accounting),
-        });
+    pub(crate) fn new(storage: Vec<u8>) -> Self {
         Self {
-            bytes,
-            capacity,
-            accounting,
+            bytes: Bytes::from(storage),
             send_buffer: None,
         }
     }
@@ -142,75 +119,25 @@ impl ExchangeRetainedPayload {
     pub(crate) fn bytes(&self) -> &Bytes {
         &self.bytes
     }
-
-    pub(crate) fn transfer_to(&self, tracker: Arc<MemTracker>) {
-        let mut accounting = self
-            .accounting
-            .lock()
-            .expect("exchange backing accounting lock");
-        match accounting.as_mut() {
-            Some(accounting) => accounting.transfer_to(tracker),
-            None => *accounting = Some(TrackedBytes::new(self.capacity, tracker)),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn original_allocation_charge_survives_custody_and_every_actual_rpc_alias() {
-        let pending = MemTracker::new_root("PendingPayloads");
-        let retained = MemTracker::new_root("SendQueuePayloads");
+    fn original_allocation_survives_custody_and_every_actual_rpc_alias() {
         let mut storage = Vec::with_capacity(128);
         storage.extend_from_slice(b"original wire bytes");
         let pointer = storage.as_ptr();
-        let capacity = storage.capacity();
-        let payload = ExchangeRetainedPayload::new(
-            storage,
-            Some(TrackedBytes::new(capacity, pending.clone())),
-        );
-        assert_eq!(payload.bytes().as_ptr(), pointer);
-        assert_eq!(pending.current(), capacity as i64);
+        let payload = ExchangeRetainedPayload::new(storage);
         let rpc = payload.bytes().clone();
         let replay = rpc.clone();
-        payload.transfer_to(retained.clone());
-        assert_eq!(pending.current(), 0);
-        assert_eq!(retained.current(), capacity as i64);
-        // The sender/driver can release custody while real RPC aliases live.
         drop(payload);
-        assert_eq!(rpc.as_ref(), b"original wire bytes");
-        assert_eq!(retained.current(), capacity as i64);
+        assert_eq!(rpc.as_ptr(), pointer);
         drop(rpc);
-        assert_eq!(retained.current(), capacity as i64);
-        drop(replay);
-        assert_eq!(retained.current(), 0);
-        assert_eq!(retained.allocated(), retained.deallocated());
+        assert_eq!(replay.as_ptr(), pointer);
+        assert_eq!(&replay[..], b"original wire bytes");
     }
-
-    #[test]
-    fn late_binding_and_repeated_transfer_keep_one_charge_for_the_same_backing() {
-        let first = MemTracker::new_root("First");
-        let second = MemTracker::new_root("Second");
-        let mut storage = Vec::with_capacity(64);
-        storage.extend_from_slice(b"same backing");
-        let capacity = storage.capacity();
-        let payload = ExchangeRetainedPayload::new(storage, None);
-        let rpc = payload.bytes().clone();
-        payload.transfer_to(first.clone());
-        payload.transfer_to(first.clone());
-        assert_eq!(first.current(), capacity as i64);
-        assert_eq!(first.allocated(), capacity as i64);
-        payload.transfer_to(second.clone());
-        assert_eq!(first.current(), 0);
-        assert_eq!(second.current(), capacity as i64);
-        drop(payload);
-        assert_eq!(second.current(), capacity as i64);
-        drop(rpc);
-        assert_eq!(second.current(), 0);
-    }
-
     #[test]
     fn soft_task_threshold_observes_actual_allocations_and_last_custody_holder() {
         const KIB: usize = 1024;
@@ -222,7 +149,7 @@ mod tests {
             seen.fetch_add(1, Ordering::Relaxed);
         }));
         let publish = |size| {
-            let mut payload = ExchangeRetainedPayload::new(vec![0; size * KIB], None);
+            let mut payload = ExchangeRetainedPayload::new(vec![0; size * KIB]);
             assert!(payload.charge_send_buffer(&buffer));
             assert!(payload.charge_send_buffer(&buffer));
             payload

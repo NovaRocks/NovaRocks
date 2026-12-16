@@ -79,7 +79,6 @@ pub(crate) enum ExecutionReason {
         reason = "Stable Execution failure reason retained after its producer retired; never renumber or reuse."
     )]
     JoinRowIdExtent = 31,
-    LocalExchangeMissingBinding = 32,
     AsyncSinkInvalidCapacity = 40,
     AsyncSinkNotActivated = 41,
     AsyncSinkReceiverClosed = 42,
@@ -193,7 +192,6 @@ pub(crate) enum ExecutionReason {
     NestedLoopRowIdExtent = 182,
     ChunkMissingSlot = 183,
     ChunkInvalidColumnIndex = 184,
-    OperatorMemoryTrackerMissing = 185,
     SeriesDuplicateBounds = 193,
     // 194 and 195 retired with runtime-configured series batch sizing.
     SeriesInputPort = 196,
@@ -209,7 +207,6 @@ pub(crate) enum ExecutionReason {
     TableCursorInputPort = 206,
     TableCursorAlreadyFailed = 207,
     // 208 and 209 retired with runtime-configured table function batch sizing.
-    ChunkSplitExceedsCharge = 210,
     ChunkSplitExceedsReservation = 211,
     #[expect(
         dead_code,

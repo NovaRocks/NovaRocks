@@ -57,6 +57,12 @@ impl LocalMemoryLimitFacts {
         }
         let resource = failure.resource()?;
         let reported_signed = LocalMemoryConsumers::parts(detail)?.0;
+        let target = resource.requested?;
+        let delta = match (resource.request_scope, resource.required_growth) {
+            (Some(ResourceScope::Request), Some(growth)) if growth <= target => growth,
+            (None | Some(ResourceScope::Request), None) => target,
+            _ => return None,
+        };
         let facts = Self {
             limit_bytes: resource.limit?,
             allocated_bytes: match (resource.committed, reported_signed) {
@@ -64,16 +70,15 @@ impl LocalMemoryLimitFacts {
                 (None, Some(value)) => value,
                 _ => return None,
             },
-            delta_bytes: resource.requested?,
+            delta_bytes: delta,
         };
         (resource.dimension == ResourceDimension::Bytes
             && resource.constraint_scope == Some(ResourceScope::Query)
             && facts.delta_bytes != 0
-            && matches!(resource.request_scope, None | Some(ResourceScope::Request))
             && (i128::from(facts.allocated_bytes) + i128::from(facts.delta_bytes)
                 > i128::from(facts.limit_bytes)
                 || resource.request_scope == Some(ResourceScope::Request)
-                    && facts.delta_bytes > facts.limit_bytes))
+                    && target > facts.limit_bytes))
             .then_some(facts)
     }
 }
@@ -151,27 +156,4 @@ impl LocalMemoryConsumers {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_consumer_details_keep_original_ids_and_names() {
-        let consumers = [
-            LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Stage(StageId::new(u32::MAX).unwrap()),
-                bytes: u64::MAX,
-            },
-            LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Named("A;B:π"),
-                bytes: 3,
-            },
-        ];
-        let encoded = LocalMemoryConsumers::encode(&consumers).unwrap();
-        assert_eq!(
-            LocalMemoryConsumers::decode(encoded.as_str()).unwrap(),
-            consumers
-        );
-        assert!(LocalMemoryConsumers::decode("local-memory-consumers-v1;s0:3;").is_none());
-        assert!(LocalMemoryConsumers::decode("local-memory-consumers-v1;n1:π3;").is_none());
-    }
-}
+mod tests;

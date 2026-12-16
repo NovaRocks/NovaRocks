@@ -183,13 +183,12 @@ fn attributed_exchange_driver(
         Some(query_id),
         None,
         None,
-        None,
         Some(runtime.clone()),
     )
     .with_query_memory(Some(memory));
     let exchange =
         LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
-    exchange.accept(None, chunk(1)).unwrap();
+    exchange.accept(chunk(1)).unwrap();
     let rows = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
         LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
@@ -248,7 +247,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
             assert_eq!(driver.process(TURN), DriverState::Finished);
             assert!(node.waits().is_empty());
         } else {
-            exchange.accept(None, chunk(2)).unwrap();
+            exchange.accept(chunk(2)).unwrap();
             assert_ne!(frontier.generation(), generation);
             assert_eq!(
                 driver.process(TURN),
@@ -292,8 +291,8 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
         rows,
         mut driver,
     } = attributed_exchange_driver(QueryId::new(17, 16), Some(credit.clone()));
-    exchange.accept(None, chunk(2)).unwrap();
-    exchange.accept(None, chunk(3)).unwrap();
+    exchange.accept(chunk(2)).unwrap();
+    exchange.accept(chunk(3)).unwrap();
     assert_eq!(
         driver.process(TURN),
         DriverState::Blocked(BlockedReason::Memory)

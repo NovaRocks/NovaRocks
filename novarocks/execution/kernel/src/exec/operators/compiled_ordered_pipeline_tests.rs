@@ -62,7 +62,7 @@ impl rf::RuntimeFilterSession for BothPorts {
 #[test]
 fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_chain() {
     let consumer = Consumer::new(Bind::Live);
-    consumer.tracker.install_limit_once(64 << 20).unwrap();
+    consumer.tracker.reject_above(64 << 20);
     let tracker = consumer.tracker.clone();
     let producer = super::super::super::session(&consumer.fixture);
     let session = Arc::new(BothPorts {

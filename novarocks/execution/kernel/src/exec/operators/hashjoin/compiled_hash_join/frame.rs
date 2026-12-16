@@ -356,7 +356,7 @@ pub(crate) fn frame_fixture_inputs(
     frame: &JoinBuildFrame,
     program: &LocalProgram,
     factory: &Arc<dyn InputConstructionFactory>,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
     error: &Arc<RuntimeErrorState>,
 ) -> ExecutionResult<()> {
     use super::super::{
@@ -376,7 +376,7 @@ pub(crate) fn frame_fixture_inputs(
         let owner = factory.begin_typed_construction(chunk.chunk_schema())?;
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator::new(tracker.clone()),
             host: crate::runtime::tracked_state_allocator::expression_allocation_host(Arc::clone(
                 tracker,
             )),

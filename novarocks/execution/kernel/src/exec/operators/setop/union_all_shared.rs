@@ -27,6 +27,8 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -34,7 +36,6 @@ use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
 use crate::exec::pipeline::driver_step::{DriverStep, publish_to_queue};
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::ExecutionResult;
 
@@ -50,19 +51,13 @@ struct UnionAllState {
 pub(crate) struct UnionAllSharedState {
     inner: Arc<Mutex<UnionAllState>>,
     observable: Arc<Observable>,
-    label: String,
-    queue_tracker: Arc<OnceLock<Arc<MemTracker>>>,
+
     memory: Arc<OnceLock<ChunkBufferMemoryManager>>,
     producer_count: usize,
 }
 
 impl UnionAllSharedState {
-    pub(crate) fn new(producer_count: usize, node_id: i32) -> Self {
-        let label = if node_id >= 0 {
-            format!("union_all_queue_{node_id}")
-        } else {
-            "union_all_queue".to_string()
-        };
+    pub(crate) fn new(producer_count: usize, _node_id: i32) -> Self {
         Self {
             inner: Arc::new(Mutex::new(UnionAllState {
                 buffer: VecDeque::new(),
@@ -71,8 +66,7 @@ impl UnionAllSharedState {
                 abandoned_producer: false,
             })),
             observable: Arc::new(Observable::new()),
-            label,
-            queue_tracker: Arc::new(OnceLock::new()),
+
             memory: Arc::new(OnceLock::new()),
             producer_count,
         }
@@ -151,18 +145,14 @@ impl UnionAllSharedState {
     }
 
     #[cfg(test)]
-    pub(crate) fn push_chunk(
-        &self,
-        tracker: Option<&Arc<MemTracker>>,
-        chunk: Chunk,
-    ) -> ExecutionResult<()> {
-        self.publish_chunk(tracker, chunk, None)
+    pub(crate) fn push_chunk(&self, chunk: Chunk) -> ExecutionResult<()> {
+        self.publish_chunk(chunk, None)
     }
 
     pub(crate) fn publish_chunk(
         &self,
-        tracker: Option<&Arc<MemTracker>>,
-        mut chunk: Chunk,
+
+        chunk: Chunk,
         step: Option<&DriverStep<'_>>,
     ) -> ExecutionResult<()> {
         let memory = self.memory.get().ok_or_else(|| {
@@ -172,9 +162,7 @@ impl UnionAllSharedState {
                 ),
             )
         })?;
-        if let Some(tracker) = tracker {
-            chunk.transfer_to(tracker);
-        }
+
         let notify = self.observable.defer_notify();
         let mut guard = self.inner.lock().expect("union all state lock");
         if guard.consumer_closed {
@@ -249,15 +237,6 @@ impl UnionAllSharedState {
 
     pub(crate) fn observable(&self) -> Arc<Observable> {
         Arc::clone(&self.observable)
-    }
-
-    pub(crate) fn queue_mem_tracker(&self, state: &RuntimeState) -> Option<Arc<MemTracker>> {
-        let root = state.mem_tracker()?;
-        let label = self.label.clone();
-        let tracker = self
-            .queue_tracker
-            .get_or_init(|| MemTracker::new_child(label, &root));
-        Some(Arc::clone(tracker))
     }
 }
 
@@ -344,11 +323,11 @@ mod tests {
     fn consumer_cancel_drains_custody_and_wakes_blocked_producers() {
         let rt = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(2, 7, 1, 1);
-        let tracker = MemTracker::new_root("union retained input");
+        let tracker = LayoutProbe::new("union retained input");
         let mut retained = chunk(2);
-        retained.transfer_to(&tracker);
+        retained.attach_test_source(&tracker);
         let weak = Arc::downgrade(&retained.columns()[0]);
-        shared.push_chunk(None, retained).unwrap();
+        shared.push_chunk(retained).unwrap();
         let observable = shared.observable();
         let generation = observable.generation();
         let mut active = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
@@ -387,7 +366,7 @@ mod tests {
         first.close().unwrap();
         assert!(observable.generation() > before);
         assert!(matches!(shared.next_chunk(), SourceRead::Pending));
-        shared.push_chunk(None, chunk(3)).unwrap();
+        shared.push_chunk(chunk(3)).unwrap();
         second.cancel();
         second.close().unwrap();
         let SourceRead::Chunk(output) = shared.next_chunk() else {

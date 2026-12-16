@@ -36,7 +36,7 @@ fn a_foreign_pool_cannot_grant_the_original_type_construction_or_task_memory() {
         .establish_query_resources(execution(45), None)
         .unwrap();
     assert!(matches!(
-        foreign.type_construction_tracker(&context, None),
+        foreign.validate_type_construction(&context, None),
         Err(RpcTaskAdmissionError::ForeignMemoryPool)
     ));
     assert!(matches!(
@@ -62,7 +62,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
                 &Arc::new(AttemptMemoryLimit::new()),
             )
             .unwrap();
-        let query = context.memory_binding().memory_scope().unwrap().query();
+        let query = context.memory_binding().memory_scope().query();
         assert_eq!(query.limit_bytes(), expected_limit);
         let equivalent = QueryMemoryRequest {
             node_query_bytes: Some(expected_limit as i64),
@@ -70,14 +70,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
         let original = runtime
             .prepare_query_memory_typed(&context, equivalent)
             .unwrap();
-        assert!(
-            original
-                .binding()
-                .memory_scope()
-                .unwrap()
-                .query()
-                .same_query(query)
-        );
+        assert!(original.binding().memory_scope().query().same_query(query));
         drop(original);
         for changed in [Some(0), Some(32 << 20)] {
             assert!(matches!(
@@ -96,7 +89,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
 
 #[test]
 fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
-    use novarocks_memory::{PrepaidMemoryError, attribution::AttributingAllocator};
+    use novarocks_memory::{GrowthError, attribution::AttributingAllocator};
     use std::alloc::{GlobalAlloc, Layout, System};
 
     let request = QueryMemoryRequest {
@@ -121,12 +114,14 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         .establish_participation_query_resources(execution(40), request, &attempt)
         .unwrap();
     assert!(manager.observation_metadata_bytes() > 0);
-    let scope = context.memory_binding().memory_scope().unwrap();
+    let scope = context.memory_binding().memory_scope();
     assert_eq!(scope.query().limit_bytes(), 0);
-    assert_eq!(scope.try_prepaid(0).unwrap().bytes(), 0);
+    let mut growth = scope.growth();
+    growth.set_bytes(0).unwrap();
+    assert_eq!(growth.remaining_bytes(), 0);
     assert!(matches!(
-        scope.try_prepaid(1),
-        Err(PrepaidMemoryError::QueryLimit {
+        scope.growth().set_bytes(1),
+        Err(GrowthError::QueryLimit {
             allocated: 0,
             limit: 0,
             ..
@@ -144,7 +139,7 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         .unwrap();
     assert_eq!(scope.query().accounted_bytes(), 0);
     assert!(matches!(
-        runtime.type_construction_tracker(
+        runtime.validate_type_construction(
             &context,
             QueryMemoryRequest {
                 node_query_bytes: None,

@@ -9,12 +9,11 @@ use crate::exec::pipeline::global_driver_executor::GlobalDriverExecutor;
 use crate::runtime::exchange::ExecutionExchangeRegistry;
 use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
-use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
+
 use crate::runtime::node_memory::NodeMemory;
 use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
-#[cfg(test)]
-use novarocks_memory::MemoryAuthority;
+
 use novarocks_memory::{LocalMemoryManager, lane::LaneShards};
 
 /// Production driver turn duration, shared by every execution worker.
@@ -147,49 +146,22 @@ pub struct ExecutionRuntime {
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
-    memory: ExecutionMemory,
+    memory: Arc<LocalMemoryManager>,
     node_memory: Arc<NodeMemory>,
+    #[cfg(test)]
+    test_pool_pump: Option<Arc<super::node_memory::PoolNotificationPump>>,
     services: Arc<ExecutionServices>,
-    mem_root: Arc<MemTracker>,
+
     exchange_registry: Arc<ExecutionExchangeRegistry>,
     driver_executor: Arc<GlobalDriverExecutor>,
     exchange_unit_scheduler: Arc<ExchangeUnitSendScheduler>,
     exchange_send_buffer_total: Arc<AtomicUsize>,
 }
 
-#[derive(Clone)]
-enum ExecutionMemory {
-    Worker(Arc<LocalMemoryManager>),
-    #[cfg(test)]
-    Fixture(Arc<MemoryAuthority>),
-}
-
-impl ExecutionMemory {
-    fn create_service_observation(&self) -> LaneShards {
-        match self {
-            Self::Worker(manager) => manager.create_service_observation(),
-            #[cfg(test)]
-            Self::Fixture(authority) => authority.root().create_lane_shards(),
-        }
-    }
-}
-
-/// A real, small memory authority for tests that need to build an
-/// [`ExecutionRuntime`].
-///
-/// Tests get the production type rather than a stub: the authority is the
-/// thing under test in W2A, and a stub would let a wiring mistake pass.
 #[cfg(test)]
-pub(crate) fn test_memory_authority() -> Arc<MemoryAuthority> {
+pub(crate) fn test_memory_manager() -> Arc<LocalMemoryManager> {
     const BOUND: u64 = 64 * 1024 * 1024;
-    Arc::new(
-        MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-            BOUND,
-            BOUND - BOUND / 4,
-            BOUND / 4,
-        ))
-        .expect("the test partition must be valid"),
-    )
+    Arc::new(LocalMemoryManager::for_worker(BOUND, BOUND / 4, BOUND / 2).unwrap())
 }
 
 impl ExecutionRuntime {
@@ -197,12 +169,12 @@ impl ExecutionRuntime {
     pub fn new(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
-        memory_authority: Arc<MemoryAuthority>,
+        memory: Arc<LocalMemoryManager>,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         Self::new_with_exchange_flow_limits(
             config,
             function_set,
-            memory_authority,
+            memory,
             ExchangeFlowLimits::default(),
         )
     }
@@ -211,35 +183,22 @@ impl ExecutionRuntime {
     pub fn new_with_exchange_flow_limits(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
-        memory_authority: Arc<MemoryAuthority>,
+        memory: Arc<LocalMemoryManager>,
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
-        Self::assemble(
-            config,
-            function_set,
-            ExecutionMemory::Fixture(memory_authority),
-            exchange_flow_limits,
-        )
+        let mut runtime = Self::new_worker(config, function_set, memory, exchange_flow_limits)?;
+        let pump = runtime
+            .node_memory
+            .attach_pool(runtime.memory.pool_handle().unwrap())
+            .expect("test memory pool");
+        runtime.test_pool_pump = Some(Arc::new(pump));
+        Ok(runtime)
     }
 
     pub fn new_worker(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
         memory: Arc<LocalMemoryManager>,
-        exchange_flow_limits: ExchangeFlowLimits,
-    ) -> Result<Self, ExecutionRuntimeConfigError> {
-        Self::assemble(
-            config,
-            function_set,
-            ExecutionMemory::Worker(memory),
-            exchange_flow_limits,
-        )
-    }
-
-    fn assemble(
-        config: ExecutionRuntimeConfig,
-        function_set: Arc<SealedExecutionFunctionSet>,
-        memory: ExecutionMemory,
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         config.validate()?;
@@ -269,12 +228,13 @@ impl ExecutionRuntime {
             exchange_flow_limits,
             function_set,
             node_memory: Arc::new(NodeMemory::new()),
+            #[cfg(test)]
+            test_pool_pump: None,
             memory,
             services: Arc::new(services),
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
-            mem_root: MemTracker::new_child("execution", &process_mem_tracker()),
             exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
                 exchange_flow_limits,
                 Some(exchange_directory_observation),
@@ -309,24 +269,9 @@ impl ExecutionRuntime {
         &self.services
     }
 
-    pub fn mem_root(&self) -> Arc<MemTracker> {
-        Arc::clone(&self.mem_root)
-    }
-
-    /// Returns the legacy funding authority installed by this fixture.
     #[cfg(test)]
-    pub fn memory_authority(&self) -> &Arc<MemoryAuthority> {
-        self.fixture_authority()
-            .expect("only fixture runtimes own the legacy funding authority")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture_authority(&self) -> Option<&Arc<MemoryAuthority>> {
-        match &self.memory {
-            #[cfg(test)]
-            ExecutionMemory::Fixture(authority) => Some(authority),
-            ExecutionMemory::Worker(_) => None,
-        }
+    pub(crate) fn memory_manager(&self) -> &Arc<LocalMemoryManager> {
+        &self.memory
     }
 
     pub fn create_service_observation(&self) -> LaneShards {
@@ -421,7 +366,7 @@ fn test_runtime_with_functions_and_slice(
         ExecutionRuntime::new(
             test_execution_config(driver_time_slice),
             functions,
-            test_memory_authority(),
+            test_memory_manager(),
         )
         .expect("test execution runtime"),
     )
@@ -570,7 +515,7 @@ mod tests {
         let runtime = ExecutionRuntime::new_with_exchange_flow_limits(
             config(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
             limits,
         )
         .expect("explicit exchange limits construct a runtime");
@@ -604,7 +549,7 @@ mod tests {
         let error = ExecutionRuntime::new(
             config,
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect_err("zero queue must be rejected");
         assert_eq!(
@@ -619,7 +564,7 @@ mod tests {
         let runtime = ExecutionRuntime::new(
             config.clone(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("valid runtime config");
         assert_eq!(runtime.config(), &config);
@@ -636,7 +581,7 @@ mod tests {
         ExecutionRuntime::new(
             config,
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("-1 preserves the unlimited local exchange contract");
     }
@@ -647,7 +592,7 @@ mod tests {
             let runtime = ExecutionRuntime::new(
                 config(),
                 test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("valid runtime config");
             let probes = runtime.driver_executor.exit_probes();
@@ -663,7 +608,7 @@ mod tests {
         let runtime = ExecutionRuntime::new(
             config(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("valid runtime config");
         let probes = runtime.driver_executor.exit_probes();
@@ -676,27 +621,5 @@ mod tests {
             .expect("repeated driver shutdown");
 
         assert!(probes.all_exited());
-    }
-
-    /// The execution runtime owns a branch, not a second root. A root here
-    /// would make every byte charged under it invisible to the one process
-    /// memory boundary.
-    #[test]
-    fn execution_mem_root_is_a_child_of_the_process_root() {
-        let runtime = ExecutionRuntime::new(
-            config(),
-            test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
-        )
-        .expect("valid runtime config");
-        let mem_root = runtime.mem_root();
-        assert_eq!(mem_root.label(), "execution");
-        assert!(
-            crate::runtime::mem_tracker::process_mem_tracker()
-                .children()
-                .iter()
-                .any(|child| std::sync::Arc::ptr_eq(child, &mem_root)),
-            "the execution mem root must hang off the process root"
-        );
     }
 }

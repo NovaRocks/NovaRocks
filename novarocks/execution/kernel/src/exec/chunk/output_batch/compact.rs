@@ -17,33 +17,29 @@
 
 //! Detach a small selected View from a known large, mostly unused body.
 
-use super::{Chunk, QueryMemoryBinding, add, optionally_funded, wrap_output};
+use super::{Chunk, wrap_output};
 #[cfg(novarocks_dev_controls)]
 use super::{OutputBatchObservation, OutputBatchPath};
 use crate::{
     exec::{
-        chunk::{
-            ARROW_BUFFER_OWNER_METADATA_BOUND, ArrayNormalizationStep, selected_window::funded_vec,
-        },
+        chunk::{ArrayNormalizationStep, selected_window::funded_vec},
         pipeline::operator::InputConstructionFactory,
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::{
-    array::{ArrayRef, BinaryViewArray, StringViewArray},
+    array::{BinaryViewArray, StringViewArray},
     buffer::Buffer,
 };
 use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_value_arrays::{ValueFailure, compact::CompactPlan};
-use std::alloc::Layout;
 
 pub(super) fn try_compact_view_window(
     window: &Chunk,
     policy: ScanOutputPolicy,
     factory: &dyn InputConstructionFactory,
     control: &dyn KernelEvaluationControl,
-    memory: Option<&QueryMemoryBinding>,
     #[cfg(novarocks_dev_controls)] observe: Option<&mut OutputBatchObservation>,
 ) -> ExecutionResult<Option<Chunk>> {
     let [source] = window.columns() else {
@@ -54,11 +50,10 @@ pub(super) fn try_compact_view_window(
     if source.nulls().is_some() {
         return Ok(None);
     }
-    let (buffers, wrapper) = if let Some(values) = source.as_any().downcast_ref::<StringViewArray>()
-    {
-        (values.data_buffers(), Layout::new::<StringViewArray>())
+    let buffers = if let Some(values) = source.as_any().downcast_ref::<StringViewArray>() {
+        values.data_buffers()
     } else if let Some(values) = source.as_any().downcast_ref::<BinaryViewArray>() {
-        (values.data_buffers(), Layout::new::<BinaryViewArray>())
+        values.data_buffers()
     } else {
         return Ok(None);
     };
@@ -83,28 +78,14 @@ pub(super) fn try_compact_view_window(
     if plan.facts().copied_bytes >= target {
         return Ok(None);
     }
-    let allocations = plan.output_layouts();
-    let mut peak = novarocks_scalar_types::owned_resources::layout::arc_layout(wrapper)
-        .map_err(super::ConstructionFailure::from)?
-        .size();
-    for layout in allocations {
-        peak = add(peak, layout.size())?;
-        peak = add(peak, ARROW_BUFFER_OWNER_METADATA_BOUND)?;
-    }
-
-    let construct = || -> ExecutionResult<ArrayRef> {
-        let output = plan
-            .execute_observed(&mut |layout| Ok(retained.request(layout)?), &mut work)
-            .map_err(value_failure)?;
-        control.checkpoint(0)?;
-        Ok(output.array)
-    };
-    let Some((mut array, backing)) = optionally_funded(memory, peak, construct)? else {
-        return Ok(None);
-    };
-    if let Some(backing) = backing {
-        array = factory.retain_decoded_source(array, backing, retained.as_ref())?;
-    }
+    let array = plan
+        .execute_observed(
+            &mut |layout| Ok::<_, ExecutionFailure>(retained.request(layout)?),
+            &mut work,
+        )
+        .map_err(value_failure)?
+        .array;
+    control.checkpoint(0)?;
     let mut columns = funded_vec(retained.as_ref(), 1)?;
     columns.push(array);
     let output = wrap_output(window, columns, window.len(), retained.as_ref(), control)?;

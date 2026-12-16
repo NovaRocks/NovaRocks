@@ -389,7 +389,7 @@ fn unicode_large_body_continues_without_growth_and_finalizes_on_a_separate_turn(
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
 fn actual_factory(
-    tracker: &Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
     error: &Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 ) -> Arc<dyn InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -403,14 +403,14 @@ fn actual_factory(
 #[test]
 fn compiled_statistics_schema_last_slot_retains_prepare_owner_after_output_exit() {
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("compiled statistics last schema slot");
+        crate::runtime::layout_probe::LayoutProbe::new("compiled statistics last schema slot");
     let state = RuntimeState::default();
     let graph = compiled_graph(true, &state);
     let error = state.error_state();
     let error_weak = Arc::downgrade(&error);
     let creation = actual_factory(&tracker, &error);
     let mut values = graph.pipelines[0].factories[0].create(0, 0);
-    values.set_mem_tracker(tracker.clone());
+
     values.set_construction_factory(creation.clone());
     values.bind_runtime_state(&state).unwrap();
     values.prepare().unwrap();
@@ -474,14 +474,14 @@ fn compiled_statistics_schema_last_slot_retains_prepare_owner_after_output_exit(
 #[test]
 fn compiled_statistics_prepare_refusal_preserves_actual_memory_cause_and_old_host() {
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("compiled statistics prepare refusal");
+        crate::runtime::layout_probe::LayoutProbe::new("compiled statistics prepare refusal");
     let state = RuntimeState::default();
     let graph = compiled_graph(true, &state);
     let creation = actual_factory(&tracker, &state.error_state());
     let mut operator = graph.pipelines[0].factories[1].create(0, 0);
     operator.set_construction_factory(creation.clone());
     let before = tracker.current();
-    tracker.install_limit_once(before + 1).unwrap();
+    tracker.reject_above(before + 1);
     let refused = operator.prepare().unwrap_err();
     assert!(
         matches!(
@@ -726,12 +726,12 @@ fn real_compiled_builder_selects_the_protected_source_only_for_statistics_root()
         assert_eq!(factories.len(), 2);
         assert_eq!(factories[1].name() == NAME, protected);
         if protected {
-            let tracker = crate::runtime::mem_tracker::MemTracker::new_root(
+            let tracker = crate::runtime::layout_probe::LayoutProbe::new(
                 "compiled statistics protected source",
             );
             let construction = actual_factory(&tracker, &state.error_state());
             let mut source = factories[0].create(0, 0);
-            source.set_mem_tracker(tracker.clone());
+
             source.set_construction_factory(construction.clone());
             source.bind_runtime_state(&state).unwrap();
             source.prepare().unwrap();
@@ -1050,7 +1050,7 @@ fn sql_authored_statistics_materializer(
 fn frozen_statistics_mappings_emit_all_artifacts_past_the_old_metadata_limit() {
     let state = RuntimeState::default();
     let label = "x".repeat(65_520);
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("statistics mappings");
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("statistics mappings");
     let construction = actual_factory(&tracker, &state.error_state());
     let (factory, input) = sql_authored_statistics_materializer(&label, 256, construction.as_ref());
     assert_eq!(

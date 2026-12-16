@@ -73,9 +73,9 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
-    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, ExecutionResult,
-    LocalTaskLaunchError, LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution,
-    ScanAssignments, TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
+    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
+    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, ScanAssignments,
+    TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
     prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
@@ -767,45 +767,26 @@ impl RpcTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
                 preparation_child.begin_root_birth().map_err(host_failure)?;
-                let node = self.execution_runtime.node_memory();
-                let create = || {
-                    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
-                    loop {
-                        let wait = node.watch_pool_decrease();
-                        let channel = novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
-                            novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                                task: identity,
-                                contract: Arc::clone(contract),
-                            },
-                            Arc::clone(&self.result_retained_budget),
-                            bounded_limits,
-                            self.execution_runtime.execution_health(),
-                            BackendPreparationChild::root_birth_metadata_bytes(),
-                            crate::root_result_reader::precredited_root_send_metadata_bytes(),
-                            Some(memory),
-                        );
-                        match (channel, wait) {
-                            (Ok(channel), _) => return Ok(channel),
-                            (Err(error), Some(wait))
-                                if error.failure_fact().reason()
-                                    == memory_reason::PREPAID_POOL_FULL =>
-                            {
-                                wait_for_root_preparation_memory(preparation, memory, wait)?;
-                            }
-                            (Err(error), _) => return Err(error.into_execution()),
-                        }
-                    }
-                };
-                let channel = match create() {
+                let channel =
+                    novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
+                        novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                            task: identity,
+                            contract: Arc::clone(contract),
+                        },
+                        Arc::clone(&self.result_retained_budget),
+                        bounded_limits,
+                        self.execution_runtime.execution_health(),
+                        BackendPreparationChild::root_birth_metadata_bytes(),
+                        crate::root_result_reader::root_send_metadata_layout_bytes(),
+                        Some(memory),
+                    );
+                let channel = match channel {
                     Ok(channel) => channel,
                     Err(error) => {
                         preparation_child.root_birth_refused();
-                        return Err(execution_rejection(error));
+                        return Err(execution_rejection(error.into_execution()));
                     }
                 };
-                if channel.memory_scope().is_some() {
-                    channel.bind_pool_readiness(Arc::clone(self.execution_runtime.node_memory()));
-                }
                 preparation_child.record_root_birth(&channel);
                 let waker = preparation.readiness_waker();
                 if let Err(original) = channel.bind_preparation_exit_waker(waker) {
@@ -818,6 +799,12 @@ impl RpcTaskExecutionHost {
                         "Root output exit has a different original readiness source",
                     )));
                 }
+                // The channel is already registered for rollback. A real
+                // metadata overage must retain this attempt's original cause.
+                if let Err(error) = channel.check_memory_limit() {
+                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                    return Err(execution_rejection(error.into_execution()));
+                }
                 match RpcRootResultSession::try_open_prepared(
                     channel.clone(),
                     &self.root_producer_pool,
@@ -825,7 +812,13 @@ impl RpcTaskExecutionHost {
                     preparation_child,
                     memory.observation(),
                 ) {
-                    Ok(session) => Some(session),
+                    Ok(session) => {
+                        if let Err(error) = channel.check_memory_limit() {
+                            channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                            return Err(execution_rejection(error.into_execution()));
+                        }
+                        Some(session)
+                    }
                     Err(error) => {
                         // A session refusal after channel birth still owes an
                         // actual sealed output. This is physical host cleanup,
@@ -883,11 +876,8 @@ impl RpcTaskExecutionHost {
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
-        if let (Some(measurements), Some(scope)) = (
-            task_control.execution_measurements(),
-            memory.binding().memory_scope(),
-        ) {
-            measurements.bind_memory(scope.observe());
+        if let Some(measurements) = task_control.execution_measurements() {
+            measurements.bind_memory(memory.binding().memory_scope().observe());
         }
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
@@ -896,9 +886,7 @@ impl RpcTaskExecutionHost {
         let prepared_exit_readiness = preparation_scope.readiness_waker();
         let preparation = preparation_stop.borrow_control();
         let control = TaskPreparationControl::new(task_stop.view(), preparation_stop.clone());
-        let type_tracker = memory.tracker();
         let type_creation = crate::type_construction::TypeConstruction::try_new(
-            type_tracker,
             task_stop.view(),
             preparation_stop.clone(),
         )
@@ -1152,13 +1140,15 @@ impl RpcTaskExecutionHost {
                 &runtime_filter_bindings,
             )
             .map_err(|cause| HostRejection::from_domain(TaskFailureCategory::Protocol, cause))?;
-        let admission =
-            self.queries
-                .prepare_admission_with_memory(descriptor_task_key, memory, runtime_filter);
+        let admission = self
+            .queries
+            .prepare_admission_with_memory(memory, runtime_filter);
         // Scan sources open their providers only when preparation binds them,
-        // which needs the admitted fragment tracker installed first.
+        // which needs the admitted Task memory scope installed first.
         typed_runtime
-            .install_connector_resource_binding(admission.task_mem_tracker())
+            .install_connector_resource_binding(
+                admission.query_memory().expect("validated Task memory"),
+            )
             .map_err(internal_failure)?;
         if writers.has_writers() {
             let resources = typed_runtime
@@ -3205,30 +3195,6 @@ pub(super) fn execution_rejection(source: ExecutionFailure) -> HostRejection {
     HostRejection::from_domain_with_detail(failure_category(&source), source, detail)
 }
 
-fn wait_for_root_preparation_memory(
-    preparation: &novarocks_worker::TaskPreparationContext<'_>,
-    memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    wait: novarocks_execution::runtime::node_memory::PoolMemoryWait,
-) -> ExecutionResult<()> {
-    let view = preparation.view();
-    let control = view.borrow_control();
-    let stop = preparation.runtime_control().stop_observable();
-    memory.observation().run_service(|| {
-        let thread = std::thread::current();
-        let notify = Arc::new(move || thread.unpark());
-        let _pool = wait.notification().observable.subscribe(notify.clone());
-        let _stop = stop.subscribe(notify);
-        loop {
-            control.checkpoint()?;
-            memory.check_live_limit()?;
-            if wait.has_decreased() {
-                return Ok(());
-            }
-            std::thread::park();
-        }
-    })
-}
-
 fn host_failure<E>(source: E) -> HostRejection
 where
     E: std::error::Error
@@ -3377,6 +3343,7 @@ pub(super) mod ordinary_preparation_test_support;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod compiled_aggregate;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -3817,15 +3784,11 @@ pub(crate) mod tests {
                     .sum(),
             }
         }
-        fn query_mem_tracker_execution(
+        fn participation(
             &self,
             execution: QueryExecutionId,
-        ) -> Option<Arc<novarocks_execution::runtime::mem_tracker::MemTracker>> {
-            self.0
-                .lock()
-                .unwrap()
-                .get(&execution)
-                .map(|context| context.tracker())
+        ) -> Option<Arc<ParticipationResources>> {
+            self.0.lock().unwrap().get(&execution).cloned()
         }
     }
 
@@ -6075,7 +6038,8 @@ pub(crate) mod tests {
                 MemoryConsumer::Stage(1),
             )
             .unwrap();
-        let _credit = memory.try_prepaid(90).unwrap();
+        let mut _credit = memory.growth();
+        _credit.set_bytes(90).unwrap();
         let original = ExecutionFailure::task_memory_limit(
             &memory,
             ExceededMemoryLimit {
@@ -6460,16 +6424,7 @@ pub(crate) mod tests {
         > {
             self.inner.stream_close_facts(key, expected)
         }
-        fn ensure_mem_tracker(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            root: &Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
-        ) -> Result<
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.ensure_mem_tracker(key, root)
-        }
+
         fn snapshot(
             &self,
             key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
@@ -6719,7 +6674,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let descriptor = descriptor_with(task, kernel, 1, topology);
-            let tracker = novarocks_execution::runtime::mem_tracker::MemTracker::new_root(
+            let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
                 "strict input close fixture",
             );
             let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -7652,6 +7607,15 @@ pub(crate) mod tests {
             Self::with_settings(query, 1, 256 * 1024 * 1024, true)
         }
         fn with_settings(query: i64, dop: i32, legacy_root_bytes: usize, profile: bool) -> Self {
+            Self::with_host(query, dop, legacy_root_bytes, profile, |_| {})
+        }
+        fn with_host(
+            query: i64,
+            dop: i32,
+            legacy_root_bytes: usize,
+            profile: bool,
+            configure: impl FnOnce(&mut RpcTaskExecutionHost),
+        ) -> Self {
             let backend = novarocks_cluster_types::testkit::worker_process_id();
             let facts = Arc::new(StubParticipationFacts::default());
             facts.set_participation_dop(dop);
@@ -7669,6 +7633,7 @@ pub(crate) mod tests {
                 inner.result_retained_limits.per_process().get(),
             )
             .unwrap();
+            configure(&mut inner);
             let counting = Arc::new(CountingHost::from_rpc_host(inner));
             let node = super::super::tests::node_fixture::RpcNodeFixture::start(
                 backend,
@@ -7901,11 +7866,11 @@ pub(crate) mod tests {
         let query = execution;
         assert_eq!(original.active_tasks(), 0);
         drop(original);
-        assert!(fixture.manager.query_mem_tracker_execution(query).is_some());
+        assert!(fixture.manager.participation(query).is_some());
 
         fixture.quiesce();
         fixture.release();
-        assert!(fixture.manager.query_mem_tracker_execution(query).is_none());
+        assert!(fixture.manager.participation(query).is_none());
     }
 
     /// A winning round interprets its body once; a replay of the same
@@ -9258,7 +9223,7 @@ pub(crate) mod tests {
             interpreter_with_functions(Arc::new(sealed_rand_subset()))
         }
 
-        fn interpreter_with_functions(
+        pub(super) fn interpreter_with_functions(
             functions: Arc<PureEngineFunctionCatalog>,
         ) -> CompiledPackageInterpreter<std::convert::Infallible> {
             let providers = PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
@@ -9366,11 +9331,11 @@ pub(crate) mod tests {
             cap: Option<usize>,
         ) -> (
             NamespaceAuditResult,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
             usize,
         ) {
             use crate::type_construction::{TypeConstruction, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_constant_v2::prepare_constant_namespace_input_derived_with_factory_in;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::decode_package_type_table_with_factory_in;
@@ -9397,8 +9362,8 @@ pub(crate) mod tests {
                 .unwrap();
             authored.constants.push(extra);
             let raw = authored.encode_to_vec();
-            let tracker = MemTracker::new_root("candidate cumulative pool namespace");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate cumulative pool namespace");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let mut work = CompileCheckpoints::try_new(&Unbounded, CompilePhase::Decode).unwrap();
             let model = FragmentDecodeResourceModel::try_new(&Unbounded).unwrap();
             let prepared = prepare_package_wire_in(
@@ -9511,15 +9476,15 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_functions::ConstantPool,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::TypeConstruction;
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             let (bytes, _) = select_one_producer();
-            let tracker = MemTracker::new_root("compiled constant late pool");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled constant late pool");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -9589,15 +9554,15 @@ pub(crate) mod tests {
             limits: novarocks_plan_codec::physical_type_v2::PackageTypeProjectionLimits,
         ) -> CandidateTypeFeeAudit {
             use crate::type_construction::{TypeConstruction, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::decode_package_type_table_with_factory_in;
             use novarocks_scalar_types::{CompileCheckpoints, ValueSchemaCreation};
             use std::cell::Cell;
 
             let (raw, _) = select_one_producer();
-            let tracker = MemTracker::new_root("candidate type fee audit");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate type fee audit");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let mut work = CompileCheckpoints::try_new(&Unbounded, CompilePhase::Decode).unwrap();
             let model = FragmentDecodeResourceModel::try_new(&Unbounded).unwrap();
             let prepared = prepare_package_wire_in(
@@ -10258,11 +10223,11 @@ pub(crate) mod tests {
         fn compiled_interpreter_scoped_logical_leaf_outlives_program_without_parent_charge() {
             use crate::type_construction::{TypeConstruction, TypeScope};
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::{ValueKind, ValueSchemaCreation, ValueTypeRef};
             let (bytes, _) = select_sql_producer("SELECT CAST(1 AS BIGINT)");
-            let tracker = MemTracker::new_root("compiled logical late leaf");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled logical late leaf");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let scopes = CompiledTypeScopes::new(&actual);
             let mut exact = |layout| actual.request_layout(layout);
             let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
@@ -10313,16 +10278,16 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_scalar_types::TypedValueBinding,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::TypeConstruction;
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             // This literal preserves the original non-null BIGINT custody promise.
             let (bytes, _) = select_sql_producer("SELECT 2147483648");
-            let tracker = MemTracker::new_root("compiled complete binding late reference");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled complete binding late reference");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -10367,10 +10332,10 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_scalar_types::TypedValueBinding,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::{
                 BorrowedFieldTypeRoot, TypeProjectionLimits,
@@ -10429,8 +10394,8 @@ pub(crate) mod tests {
             encode.finish().unwrap();
             authored.types = Some(encoded);
             let bytes = authored.encode_to_vec();
-            let tracker = MemTracker::new_root("candidate complete nested type child");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate complete nested type child");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -10566,7 +10531,7 @@ pub(crate) mod tests {
         fn compiled_interpreter_first_actual_tracker_cause_has_no_control_tail() {
             use crate::type_construction::{TypeConstruction, TypeConstructionError};
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             use std::sync::atomic::{AtomicUsize, Ordering};
             struct Trace(AtomicUsize);
@@ -10577,11 +10542,11 @@ pub(crate) mod tests {
                 }
             }
             let (bytes, _) = select_one_producer();
-            let tracker = MemTracker::new_root("compiled first typed refusal");
+            let tracker = LayoutProbe::new("compiled first typed refusal");
             let control = Trace(AtomicUsize::new(0));
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+            let actual = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
             let prior = tracker.current();
-            tracker.install_limit_once(prior).unwrap();
+            tracker.reject_above(prior);
             let scopes = CompiledTypeScopes::new(&actual);
             let refused_at = std::cell::Cell::new(None);
             let mut exact = |layout| {

@@ -505,7 +505,7 @@ fn state() -> RuntimeState {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         )
@@ -523,7 +523,6 @@ fn state_with_runtime(runtime: &Arc<ExecutionRuntime>) -> RuntimeState {
         None,
         None,
         None,
-        Some(MemTracker::new_root("content apply Task")),
         Some(runtime.clone()),
     )
 }
@@ -546,7 +545,7 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
             let change_counts = authors
                 .claim(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink)
                 .unwrap()
-                .declare_units(actual_root_dop.get(), state.mem_tracker().unwrap())
+                .declare_units(actual_root_dop.get())
                 .unwrap();
             let states = authors.seal().unwrap();
             states
@@ -840,7 +839,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
     let program = program(verify_only);
     let state = state();
     let error = state.error_state();
-    let tracker = state.mem_tracker().unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("content apply");
     let construction = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -866,7 +865,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
         &[(0, contract)], |_| Ok(DataType::Int64), session,
     ).unwrap();
     let kind = SummaryKind::DeleteVerification;
-    let summary_state = TaskSummaryState::new(kind, 1, tracker.clone()).unwrap();
+    let summary_state = TaskSummaryState::new(kind, 1).unwrap();
     let stages = Arc::new(
         ContentApplyStages::new(
             program.clone(),
@@ -879,7 +878,6 @@ fn run_content_apply_target_phase(verify_only: bool) {
             },
             handoff.clone(),
             summary_state.clone(),
-            tracker,
             std::num::NonZeroU32::new(1).unwrap(),
             error,
         )

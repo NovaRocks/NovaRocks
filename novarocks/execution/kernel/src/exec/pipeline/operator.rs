@@ -32,7 +32,6 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::dependency::DependencyHandle;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::TaskEventSink;
@@ -202,10 +201,6 @@ pub trait OperatorLifecycle: Send {
 
     fn on_downstream_backpressure(&mut self, _paused: bool) {}
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let _ = tracker;
-    }
-
     /// The preparation owner installs construction observations before any
     /// source or processor can create independently retained typed storage.
     fn set_construction_factory(&mut self, _factory: Arc<dyn InputConstructionFactory>) {}
@@ -232,6 +227,15 @@ pub trait OperatorLifecycle: Send {
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<crate::exec::chunk::ChunkSchemaRef> {
         None
+    }
+
+    /// Preparation that needs independent storage may open this instance's
+    /// scope before allocation. Ordinary preparation remains Task-attributed.
+    fn prepare_with_memory(
+        &mut self,
+        _memory: Option<&Arc<crate::runtime::query_memory::OperatorMemory>>,
+    ) -> ExecutionResult<()> {
+        self.prepare()
     }
 
     fn prepare(&mut self) -> ExecutionResult<()> {
@@ -926,7 +930,7 @@ mod tests {
     fn fixture_factory() -> Arc<dyn super::InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver fixture"),
+            crate::runtime::layout_probe::LayoutProbe::new("typed receiver fixture"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap()

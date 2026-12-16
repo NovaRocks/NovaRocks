@@ -88,7 +88,7 @@ pub(crate) const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportEr
 /// Direct operator fixtures install the same original tracker/control host as
 /// pipeline preparation; the representation profile has one production owner.
 pub(crate) fn runtime_construction_factory(
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
     error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 ) -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -1024,9 +1024,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled aggregate fixture",
-        )),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
 }
@@ -1069,27 +1066,26 @@ pub(crate) fn try_run_in_fixture(
     )
 }
 
-/// The same original local execution lane with an explicit declared query
-/// tracker. This is test input wiring, not a new source, control or executor.
+/// Observe the actual construction and release of this instance’s output.
 pub(crate) fn try_run_with_tracker(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
     bindings: ExchangeBindings,
     instance: UniqueId,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Result<(), String> {
     let original = fixture.state(instance);
-    let state = Arc::new(RuntimeState::new(
+    let mut state = Arc::new(RuntimeState::new(
         None,
         None,
         None,
         Some(instance),
         None,
-        Some(tracker),
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     ));
+    Arc::get_mut(&mut state).unwrap().construction_probe = Some(tracker);
     try_run_in(
         program,
         sink,

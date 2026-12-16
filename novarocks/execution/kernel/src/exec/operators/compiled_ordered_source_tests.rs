@@ -230,22 +230,22 @@ impl SourceCase {
         let turn = DriverTurn::new(std::num::NonZeroU64::MIN);
         let (connector, observation) = turn.connector_binding();
         operator.bind_connector_turn(connector, observation);
-        operator.set_mem_tracker(consumer.tracker.clone());
+
         operator.set_construction_factory(consumer._creation.clone());
         operator.set_task_event_sink(consumer.effects.clone());
         operator.prepare().unwrap();
-        let tracker = consumer.tracker.clone();
+
         let runtime_error = consumer.state.error_state();
         Self {
             consumer,
             source,
             _factory: factory,
-            operator: OperatorInstance::new(0, operator, Some(tracker), runtime_error),
+            operator: OperatorInstance::new(0, operator, runtime_error),
             turn,
         }
     }
     fn bind(&mut self) {
-        self.consumer.tracker.install_limit_once(64 << 20).unwrap();
+        self.consumer.tracker.reject_above(64 << 20);
         self.operator
             .bind_runtime_state(&self.consumer.state)
             .unwrap();
@@ -583,14 +583,9 @@ fn compiled_ordered_source_bind_refusal_never_claims_a_stream_and_refunds_its_pr
             source
                 .consumer
                 .tracker
-                .install_limit_once(before.checked_add(1).unwrap())
-                .unwrap();
+                .reject_above(before.checked_add(1).unwrap());
         } else {
-            source
-                .consumer
-                .tracker
-                .install_limit_once(64 << 20)
-                .unwrap();
+            source.consumer.tracker.reject_above(64 << 20);
         }
         let error = source
             .operator

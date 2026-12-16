@@ -36,13 +36,14 @@ use arrow::datatypes::Int32Type;
 use arrow::datatypes::{Schema, SchemaRef};
 
 use crate::exec::node::table_writer::PositionShardChunkSource;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
-use super::memory::{ChunkAccounting, ChunkMemoryCharge, chunk_bytes_i64, record_batch_bytes};
+use super::memory::{ChunkMemoryCharge, record_batch_bytes};
 use super::schema::{
     ChunkSchema, ChunkSchemaRef, align_chunk_schema_to_batch, align_chunk_schema_to_columns,
 };
@@ -54,20 +55,12 @@ use super::typed_array_normalization::{
     ArrayNormalizationStep, normalize_execution_array_observed,
 };
 
-/// Shared charge for original chunk buffers and retained source backing.
-/// Cloning shares the existing charge; the final backing owner releases it.
-#[derive(Clone)]
-enum ChunkAccountingCharge {
-    WholeBatch(Arc<ChunkAccounting>),
-    AdditionalBuffers(super::AdditionalBufferLedger),
-}
-impl std::fmt::Debug for ChunkAccountingCharge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::WholeBatch(owner) => std::fmt::Debug::fmt(owner, f),
-            Self::AdditionalBuffers(owner) => std::fmt::Debug::fmt(owner, f),
-        }
-    }
+/// A plain ordered page owns its Arrow storage directly. Capturing its
+/// batch keeps the original buffers alive without invoicing their size.
+#[derive(Debug, Clone)]
+enum BufferSource {
+    Scan,
+    Filtered(super::AdditionalBufferLedger),
 }
 
 /// A chunk of data, consisting of multiple rows.
@@ -77,14 +70,8 @@ pub struct Chunk {
     position_shard_source: Option<PositionShardChunkSource>,
     batch: Arc<RecordBatch>,
     chunk_schema: ChunkSchemaRef,
-    accounting: Option<ChunkAccountingCharge>,
-    /// A provider reservation that already charges the Arrow buffers in this
-    /// chunk to the admitted fragment hierarchy.
-    ///
-    /// The mutex makes the opaque SPI lease shareable with zero-copy `Chunk`
-    /// clones. While it is present, `transfer_to` must not create a second
-    /// charge for the same buffers. The last chunk owner releases the original
-    /// provider charge.
+    accounting: Option<BufferSource>,
+    /// Zero-copy aliases keep the original provider reservation alive.
     connector_output_memory: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
     connector_source_holds: Option<Arc<Vec<SharedSourceHold>>>,
     // Actual array type backing may be shared by later slices. The current
@@ -100,7 +87,7 @@ pub struct Chunk {
 pub struct ChunkBatchProjection {
     batch: Arc<RecordBatch>,
     chunk_schema: ChunkSchemaRef,
-    accounting: Option<ChunkAccountingCharge>,
+    accounting: Option<BufferSource>,
     connector_output_memory: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
     connector_source_holds: Option<Arc<Vec<SharedSourceHold>>>,
     array_type_storage: ValueTypeStorageLifetime,
@@ -112,7 +99,7 @@ pub struct ChunkBatchProjection {
 // references and finite creation holds. It carries no query/context capability.
 struct ChunkSourceStorageHold {
     _schema: ChunkSchemaRef,
-    _accounting: Option<ChunkAccountingCharge>,
+    _accounting: Option<BufferSource>,
     _connector_output_memory: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
     _connector_source_holds: Option<Arc<Vec<SharedSourceHold>>>,
     _array_type_storage: ValueTypeStorageLifetime,
@@ -196,18 +183,17 @@ impl Chunk {
         self.position_shard_source.as_ref()
     }
 
+    pub(crate) fn retain_ordered_page(&mut self) {
+        if self.chunk_schema.is_typed() && !self.source_authority().is_attached() {
+            self.accounting = Some(BufferSource::Scan);
+        }
+    }
+
     pub(crate) fn source_authority(&self) -> super::ChunkSourceAuthorityRef<'_> {
         match self.accounting.as_ref() {
-            Some(ChunkAccountingCharge::AdditionalBuffers(ledger)) => ledger.source_authority(),
-            Some(ChunkAccountingCharge::WholeBatch(owner)) => {
-                super::ChunkSourceAuthorityRef::from_attached(
-                    Some(owner),
-                    self.connector_output_memory.as_ref(),
-                    self.connector_source_holds.as_ref(),
-                )
-            }
+            Some(BufferSource::Filtered(ledger)) => ledger.source_authority(),
+            Some(BufferSource::Scan) => super::ChunkSourceAuthorityRef::for_scan(&self.batch),
             None => super::ChunkSourceAuthorityRef::from_attached(
-                None,
                 self.connector_output_memory.as_ref(),
                 self.connector_source_holds.as_ref(),
             ),
@@ -323,7 +309,7 @@ impl Chunk {
     /// Retain only the original shared buffer funding handles. Newly decoded
     /// buffers are covered by the hydration caller's separate creation hold.
     /// This carries neither an entire source chunk nor a query/context owner.
-    pub(super) fn retain_source_buffer_funding(&mut self, source: &Self) {
+    pub(crate) fn retain_source_buffer_funding(&mut self, source: &Self) {
         self.accounting = source.accounting.clone();
         self.connector_output_memory = source.connector_output_memory.clone();
         self.connector_source_holds = source.connector_source_holds.clone();
@@ -700,16 +686,10 @@ impl Chunk {
     ) -> Result<(), super::root_schema_backing::RootSchemaBackingError> {
         inspection.charge(std::mem::size_of::<Self>())?;
         inspection.charge_arc(self.batch.as_ref())?;
-        match &self.accounting {
-            Some(ChunkAccountingCharge::WholeBatch(accounting)) => {
-                inspection.charge_arc(accounting.as_ref())?
-            }
-            Some(ChunkAccountingCharge::AdditionalBuffers(ledger)) => {
-                inspection.charge(ledger.holder_bytes().map_err(|_| {
-                    super::root_schema_backing::RootSchemaBackingError::UnsupportedType
-                })?)?
-            }
-            None => {}
+        if let Some(BufferSource::Filtered(ledger)) = &self.accounting {
+            inspection.charge(ledger.holder_bytes().map_err(|_| {
+                super::root_schema_backing::RootSchemaBackingError::UnsupportedType
+            })?)?;
         }
         if let Some(output_memory) = &self.connector_output_memory {
             inspection.charge_arc(output_memory.as_ref())?;
@@ -758,14 +738,10 @@ impl Chunk {
 
     pub fn slice(&self, offset: usize, length: usize) -> Self {
         assert!(
-            !self.chunk_schema.is_typed()
-                && !matches!(
-                    self.accounting,
-                    Some(ChunkAccountingCharge::AdditionalBuffers(_))
-                ),
+            !self.chunk_schema.is_typed() && self.accounting.is_none(),
             "typed chunk slicing requires a supplied creation lifetime and observer"
         );
-        let mut out = Self {
+        Self {
             batch: Arc::new(self.batch.slice(offset, length)),
             chunk_schema: Arc::clone(&self.chunk_schema),
             accounting: None,
@@ -775,16 +751,7 @@ impl Chunk {
             construction_storage: ValueTypeStorageLifetime::pure(),
             position_shard_source: self.position_shard_source.clone(),
             output_column_metadata: self.output_column_metadata.clone(),
-        };
-        if let Some(ChunkAccountingCharge::WholeBatch(accounting)) = self.accounting.as_ref() {
-            if accounting.retained_at_original_owner() {
-                out.accounting = self.accounting.clone();
-            } else {
-                let tracker = accounting.tracker();
-                out.transfer_to(&tracker);
-            }
         }
-        out
     }
 
     /// Slice under a new wrapper creation hold while keeping only the original
@@ -985,92 +952,20 @@ impl Chunk {
         record_batch_bytes(&self.batch)
     }
 
-    /// Keep the existing backing invoice fixed before handing out branch
-    /// aliases. Provider and delta owners already retain their source charges.
-    pub(crate) fn retain_shared_accounting(&self) {
-        if let Some(ChunkAccountingCharge::WholeBatch(accounting)) = self.accounting.as_ref() {
-            accounting.retain_at_original_owner();
-        }
-    }
-
-    pub fn transfer_to(&mut self, tracker: &Arc<MemTracker>) {
-        if let Some(accounting) = self.accounting.as_ref() {
-            if let ChunkAccountingCharge::WholeBatch(accounting) = accounting {
-                accounting.transfer_to(tracker);
-            }
-            return;
-        }
-        if self.connector_output_memory.is_some() || self.connector_source_holds.is_some() {
-            return;
-        }
-        let bytes = chunk_bytes_i64(&self.batch);
-        if bytes <= 0 {
-            return;
-        }
-        self.accounting = Some(ChunkAccountingCharge::WholeBatch(Arc::new(
-            ChunkAccounting::new(bytes, tracker),
-        )));
-    }
-
-    /// Transfers this chunk's complete accounting lease while enforcing the
-    /// destination tracker limit. A failed first charge remains attached to
-    /// the chunk so dropping it releases the live bytes instead of leaking an
-    /// exceeded counter.
-    pub fn try_transfer_to(
-        &mut self,
-        tracker: &Arc<MemTracker>,
-    ) -> Result<(), crate::runtime::mem_tracker::MemTrackerLimitExceeded> {
-        if let Some(accounting) = self.accounting.as_ref() {
-            return match accounting {
-                ChunkAccountingCharge::WholeBatch(accounting) => {
-                    accounting.try_transfer_to_typed(tracker)
-                }
-                ChunkAccountingCharge::AdditionalBuffers(_) => Ok(()),
-            };
-        }
-        if self.connector_output_memory.is_some() || self.connector_source_holds.is_some() {
-            return Ok(());
-        }
-        let bytes = chunk_bytes_i64(&self.batch);
-        if bytes <= 0 {
-            return Ok(());
-        }
-        let result = tracker.consume_and_check_limit_typed(bytes);
-        self.accounting = Some(ChunkAccountingCharge::WholeBatch(Arc::new(
-            ChunkAccounting::from_charged(bytes, tracker),
-        )));
-        result
-    }
-
     #[cfg(test)]
-    pub(crate) fn memory_lease(&self) -> Option<ChunkMemoryCharge> {
-        match self.accounting.as_ref()? {
-            ChunkAccountingCharge::WholeBatch(accounting) => {
-                Some(ChunkMemoryCharge::accounted(Arc::clone(accounting)))
-            }
-            ChunkAccountingCharge::AdditionalBuffers(_) => None,
-        }
+    pub(crate) fn attach_test_source(&mut self, probe: &Arc<LayoutProbe>) {
+        self.attach_test_bytes(probe, self.logical_bytes());
+    }
+    #[cfg(test)]
+    fn attach_test_bytes(&mut self, probe: &Arc<LayoutProbe>, bytes: usize) {
+        let source = crate::exec::pipeline::async_writer::tests::test_output(probe, bytes)
+            .into_shared_source();
+        self.attach_connector_source_holds(Arc::new(vec![source]))
+            .unwrap();
     }
 
-    /// Moves this chunk's accounting owner without cloning it. Consumers that
-    /// retain only a zero-copy projection can then split the projected bytes
-    /// from the unprojected remainder exactly.
+    /// Preserve source holds or pass an exclusive provider token to the writer.
     pub(crate) fn take_memory_lease(&mut self) -> Option<ChunkMemoryCharge> {
-        if matches!(
-            self.accounting,
-            Some(ChunkAccountingCharge::AdditionalBuffers(_))
-        ) {
-            return None;
-        }
-        if matches!(
-            self.accounting.as_ref(),
-            Some(ChunkAccountingCharge::WholeBatch(accounting)) if accounting.retained_at_original_owner()
-        ) {
-            return None;
-        }
-        if let Some(ChunkAccountingCharge::WholeBatch(accounting)) = self.accounting.take() {
-            return Some(ChunkMemoryCharge::accounted(accounting));
-        }
         if let Some(holds) = &self.connector_source_holds {
             return Some(ChunkMemoryCharge::shared_connector(
                 Arc::clone(holds),
@@ -1106,7 +1001,7 @@ impl Chunk {
                 ),
             ));
         }
-        self.accounting = Some(ChunkAccountingCharge::AdditionalBuffers(ledger));
+        self.accounting = Some(BufferSource::Filtered(ledger));
         Ok(())
     }
 
@@ -1432,10 +1327,8 @@ mod shared_batch_projection_tests {
             |_| Ok(()),
         )
         .unwrap();
-        let tracker = MemTracker::new_root("source-values-fixture");
-        chunk.accounting = Some(ChunkAccountingCharge::WholeBatch(Arc::new(
-            ChunkAccounting::new(12, &tracker),
-        )));
+        let tracker = LayoutProbe::new("source-values-fixture");
+        chunk.attach_test_bytes(&tracker, 12);
         let neutral = chunk
             .source_storage_lifetime_observed::<LayoutResourceError>(
                 ValueTypeStorageLifetime::pure(),
@@ -1451,7 +1344,7 @@ mod shared_batch_projection_tests {
     }
     #[test]
     fn neutral_source_set_keeps_all_finite_charges_without_keeping_batches() {
-        let tracker = MemTracker::new_root("multiple source custody");
+        let tracker = LayoutProbe::new("multiple source custody");
         let drops = Arc::new(AtomicUsize::new(0));
         let mut inputs = Vec::new();
         let mut batches = Vec::new();
@@ -1467,9 +1360,7 @@ mod shared_batch_projection_tests {
                 |_| Ok(()),
             )
             .unwrap();
-            chunk.accounting = Some(ChunkAccountingCharge::WholeBatch(Arc::new(
-                ChunkAccounting::new(4, &tracker),
-            )));
+            chunk.attach_test_bytes(&tracker, 4);
             batches.push(Arc::downgrade(&chunk.batch));
             inputs.push(chunk);
         }
@@ -1508,10 +1399,8 @@ mod shared_batch_projection_tests {
             |_| Ok(()),
         )
         .unwrap();
-        let tracker = MemTracker::new_root("source-values-refusal");
-        chunk.accounting = Some(ChunkAccountingCharge::WholeBatch(Arc::new(
-            ChunkAccounting::new(4, &tracker),
-        )));
+        let tracker = LayoutProbe::new("source-values-refusal");
+        chunk.attach_test_bytes(&tracker, 4);
         assert!(matches!(
             chunk.source_storage_lifetime_observed::<LayoutResourceError>(
                 ValueTypeStorageLifetime::pure(),
@@ -1547,8 +1436,8 @@ mod shared_batch_projection_tests {
         )
         .unwrap();
         assert_eq!(wrapper_requests, 1);
-        let tracker = MemTracker::new_root("shared batch source");
-        source.transfer_to(&tracker);
+        let tracker = LayoutProbe::new("shared batch source");
+        source.attach_test_source(&tracker);
         assert!(tracker.current() > 0);
         let clone = source.clone();
         let projection = source.batch_projection();
@@ -1977,7 +1866,7 @@ mod shared_batch_projection_tests {
         )
         .unwrap();
         let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
-        let tracker = MemTracker::new_root("nested dictionary slice");
+        let tracker = LayoutProbe::new("nested dictionary slice");
         let error = Arc::new(RuntimeErrorState::default());
         let error_weak = Arc::downgrade(&error);
         let factory = try_runtime_input_construction_factory(
@@ -2003,7 +1892,7 @@ mod shared_batch_projection_tests {
                 |step| source_owner.observe(0, &[], step),
             )
             .unwrap();
-        source.transfer_to(&tracker);
+        source.attach_test_source(&tracker);
         drop(source_owner);
         let before = tracker.current();
         for refused_constructor in 0..4 {

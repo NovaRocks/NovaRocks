@@ -35,7 +35,7 @@ use novarocks_functions::{
     FunctionKind, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
 use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
@@ -77,20 +77,10 @@ fn array(ty: &DataType, values: &[Option<i64>]) -> ArrayRef {
     }
 }
 fn binding() -> QueryMemoryBinding {
-    let mut config = AuthorityConfig::new(1 << 20, 1 << 19, 1 << 19);
-    config.max_accounts = 16;
-    config.max_active_owners = 8;
-    config.metadata_budget_bytes = 1 << 16;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    QueryMemoryBinding::try_new(
+    crate::runtime::query_memory::test_query_memory_binding(
         QueryExecutionId::new(QueryId::new(37, 306), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
+        crate::runtime::execution_runtime::test_memory_manager(),
     )
-    .unwrap()
 }
 fn control(binding: Option<&QueryMemoryBinding>) -> RuntimeKernelControl {
     let state = RuntimeState::default().with_query_memory(binding.cloned());
