@@ -53,7 +53,7 @@ pub(crate) fn validate_projection_target(
             "MV target schema observation belongs to another requested locator".to_string(),
         );
     }
-    reconstruct_keyed_runtime_bindings(&projection, observation.exact_schema())
+    reconstruct_keyed_runtime_bindings(projection, observation.exact_schema())
 }
 
 /// Schema version may advance after a rename or an unrelated added column.

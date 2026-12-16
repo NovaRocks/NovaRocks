@@ -35,8 +35,7 @@ internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHAR
 
 环境名使用 `[a-z0-9][_a-z0-9]*`。NovaRocks 对带版本前缀的完整环境名做 SHA-256，
 以 `env1.` 和小写无填充 Base32 形成部署域。该域供 JWT、密钥派生和成员描述符使用。
-原始环境名保留在 FE 的节点信息中。FE SQLite 的 `novarocks.state-store.cluster-id`
-单独标识本地库。
+原始环境名保留在 FE 的节点信息中。
 
 每个部署使用密码学随机数生成至少 32 字节随机材料，并安全分发给各角色。
 

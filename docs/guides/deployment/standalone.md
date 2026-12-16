@@ -42,7 +42,7 @@ coordinator 与 worker 各使用
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
 检查包括角色、RPC 互信、实际地址覆盖和端口冲突。控制器按相同配置目录规则检查
-静态 catalog、本机凭据和 coordinator SQLite 路径。完整配置见[分布式部署](distributed.md)、
+静态 catalog 和本机凭据。完整配置见[分布式部署](distributed.md)、
 [角色本地 catalog 部署](catalogs.md)和 [RPC trust](internal-communication.md)。
 
 ## 启动

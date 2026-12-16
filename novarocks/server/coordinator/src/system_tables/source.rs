@@ -223,8 +223,8 @@ pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) principal: Option<&'a str>,
 }
 
-/// Implementations retain the original statement pins, I/O owner, CPU sources
-/// and StateStore requests in their stable Source until actual close. Borrowing
+/// Implementations retain the original statement pins, I/O owner and CPU
+/// sources in their stable Source until actual close. Borrowing
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
 pub(crate) trait StatementSystemTableSource: Send + Sync {

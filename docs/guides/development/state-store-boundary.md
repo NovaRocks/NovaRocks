@@ -12,10 +12,11 @@ dependency direction.
 | `novarocks/state-store/testkit` | `novarocks-state-store-testkit` | Shared test mechanics: the in-memory reference store and the behaviour suite every provider is expected to satisfy. |
 | `novarocks/state-store/{sqlite,mysql,foundationdb}` | one package each | Physical storage: connections, workers, private schema and encoding, driver errors, internal metrics. |
 
-Consumers (the frontend application runtime, and the server as composition
-root) depend on the API crate only. SQLite is the only production provider;
-MySQL and FoundationDB are experimental leaf crates that exist to keep the
-contract honest against more than one storage model.
+The FE and Server no longer host a StateStore. They do not open SQLite,
+schedule abandoned-attempt sweeps, or load storage policy. A transitive
+dependency such as the catalog attachment library does not activate storage.
+The provider crates and their conformance suites remain independently usable.
+See [ADR-0335](../../adr/ADR-0335-verify-mv-rewrites-against-the-lake-without-frontend-storage.md).
 
 ## Where does my change go?
 
@@ -105,8 +106,8 @@ supervisor publishes it and therefore releases the evidence.
 That leaves one case with nobody in it: an attempt whose commit was dispatched
 and whose handles were all dropped before anything settled. Those queue as
 abandoned, keep their capacity slot, and are returned by a host driving
-`drain_abandoned_attempts` — see `state_store::sweeper`. The supervisor spawns
-nothing, so an unwired host means the mechanism never runs.
+`drain_abandoned_attempts` on that instance. The supervisor spawns
+no task. A consumer opening an instance owns that scheduling decision.
 
 A provider that is not ready to release yet says so without it counting as a
 fault, so an ordinary sweep on a busy instance is quiet.

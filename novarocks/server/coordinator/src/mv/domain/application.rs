@@ -276,6 +276,55 @@ pub struct MvCreateDocumentSeed {
     pub dependencies: Vec<CreateMvDependencyRequest>,
 }
 
+pub(crate) fn connector_failure_cause(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_failure_types::SharedFailureCause {
+    use novarocks_failure_types::SharedFailureCause;
+    if let Some(cause) = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<SharedFailureCause>())
+    {
+        return cause.clone();
+    }
+    SharedFailureCause::from_static_detail(error, "MV guard provider operation failed")
+}
+
+pub(crate) fn connector_application_error(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
+        error,
+    ))
+}
+
+pub(crate) fn document_application_error(
+    error: novarocks_mv::persistence::documents::MvDocumentError,
+) -> novarocks_query::session_error::QueryServiceError {
+    use novarocks_mv::persistence::documents::MvDocumentError;
+    match error {
+        MvDocumentError::Connector(error)
+        | MvDocumentError::KeyedStorage(
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
+        ) => connector_application_error(error),
+        MvDocumentError::KeyedStorage(
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            },
+        ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
+            novarocks_failure_types::SharedFailureCause::new(legacy),
+        ),
+        error => application_error(error.to_string()),
+    }
+}
+
+pub(crate) fn application_error(
+    message: impl Into<String>,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::new(
+        novarocks_query::session_error::QueryServiceErrorKind::Internal,
+        message,
+    )
+}
+
 #[cfg(test)]
 mod compile_error_tests {
     use super::*;
@@ -442,51 +491,75 @@ mod compile_error_tests {
     }
 }
 
-pub(crate) fn connector_failure_cause(
-    error: novarocks_connector_types::ConnectorError,
-) -> novarocks_failure_types::SharedFailureCause {
-    use novarocks_failure_types::SharedFailureCause;
-    if let Some(cause) = std::error::Error::source(&error)
-        .and_then(|source| source.downcast_ref::<SharedFailureCause>())
-    {
-        return cause.clone();
+#[cfg(test)]
+mod document_failure_tests {
+    use super::*;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_query::api::ExecutionFailurePresentation;
+
+    #[test]
+    fn keyed_invalid_keeps_the_original_cause() {
+        let connector = ConnectorError::from_domain_static(
+            ConnectorErrorKind::Interrupted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            "actual document read refused",
+        );
+        let cause = connector_failure_cause(connector.clone());
+        let keyed = document_application_error(
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(
+                KeyedDocumentReadError::Invalid(connector),
+            ),
+        );
+        assert_eq!(keyed.failure_cause(), Some(&cause));
+        assert_eq!(
+            keyed.execution_failure().unwrap().fact(),
+            cause.failure_fact()
+        );
     }
-    SharedFailureCause::from_static_detail(error, "MV guard provider operation failed")
-}
+    #[test]
+    fn legacy_document_keeps_generic_unsupported_and_codec_source() {
+        use novarocks_failure_types::{FailureClass, SharedFailureCause, domain};
+        let legacy = KeyedDocumentReadError::LegacyFormat {
+            key: "original-legacy-key".into(),
+        };
+        let service = document_application_error(
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(legacy.clone()),
+        );
 
-pub(crate) fn connector_application_error(
-    error: novarocks_connector_types::ConnectorError,
-) -> novarocks_query::session_error::QueryServiceError {
-    novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
-        error,
-    ))
-}
-
-pub(crate) fn document_application_error(
-    error: novarocks_mv::persistence::documents::MvDocumentError,
-) -> novarocks_query::session_error::QueryServiceError {
-    use novarocks_mv::persistence::documents::MvDocumentError;
-    match error {
-        MvDocumentError::Connector(error)
-        | MvDocumentError::KeyedStorage(
-            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
-        ) => connector_application_error(error),
-        MvDocumentError::KeyedStorage(
-            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
-                ..
-            },
-        ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
-            novarocks_failure_types::SharedFailureCause::new(legacy),
-        ),
-        error => application_error(error.to_string()),
+        let cause = service.failure_cause().unwrap();
+        assert_eq!(
+            cause.downcast_ref::<KeyedDocumentReadError>(),
+            Some(&legacy)
+        );
+        assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
+        assert_eq!(
+            cause.failure_fact().reason().domain(),
+            domain::METADATA.get()
+        );
+        assert_eq!(cause.failure_fact().reason().code(), 916);
+        assert_eq!(
+            std::error::Error::source(&service)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
+            Some(cause)
+        );
+        assert_eq!(
+            service.execution_failure().unwrap().fact(),
+            cause.failure_fact()
+        );
+        assert_eq!(
+            service
+                .execution_failure()
+                .unwrap()
+                .descriptor()
+                .descriptor
+                .code
+                .as_str(),
+            "query.execution.unsupported"
+        );
+        assert!(service.compile_control_error().is_none());
+        assert!(service.compile_control_provenance().is_none());
+        assert!(!service.message().contains("[UnsupportedCompiledShape]"));
     }
-}
-
-pub(crate) fn application_error(
-    message: impl Into<String>,
-) -> novarocks_query::session_error::QueryServiceError {
-    novarocks_query::session_error::QueryServiceError::new(
-        novarocks_query::session_error::QueryServiceErrorKind::Internal,
-        message,
-    )
 }

@@ -159,7 +159,6 @@ pub struct DmlExecutionKernel {
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     connector_runtime: Option<tokio::runtime::Handle>,
     dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
     write_runtime: Option<(
@@ -236,37 +235,9 @@ impl DmlExecutionKernel {
             mv_storage_observation,
             mv_index,
             connector_runtime: None,
-            state_store: None,
             dispatch_executor: None,
             write_runtime: None,
         }
-    }
-
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
-    pub(crate) fn snapshot_io_profile(
-        &self,
-        profile: novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-        novarocks_connector_types::ConnectorError,
-    > {
-        let Some(binding) = &self.state_store else {
-            return Ok(profile);
-        };
-        let mut dependencies = profile.initial_dependencies().to_vec();
-        dependencies.extend_from_slice(binding.blocking_dependency_facts());
-        dependencies.sort_unstable();
-        dependencies.dedup();
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
-            *profile.geometry(),
-            dependencies,
-        )
     }
 
     /// Original role-owned handles, installed before any INSERT action.
@@ -323,8 +294,7 @@ impl DmlExecutionKernel {
                     Arc::clone(&self.sealed_functions),
                     self.constant_policy,
                 )),
-            )
-            .with_state_store_original(self.state_store.clone()),
+            ),
         )
     }
 
@@ -490,10 +460,6 @@ pub(crate) struct MaintenanceRewriteRuntime {
 }
 
 impl MaintenanceExecutionKernel {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Maintenance assembles independently owned connector, catalogue, statistics, and compile capabilities."
-    )]
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,

@@ -171,7 +171,6 @@ pub struct DmlEnginePorts {
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     connector_runtime: tokio::runtime::Handle,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         crate::rpc::data_runtime::CoordinatorDataRuntime,
@@ -216,7 +215,6 @@ impl DmlEnginePorts {
             mv_index,
             connector_runtime,
             write_runtime: None,
-            state_store: None,
         }
     }
 
@@ -227,14 +225,6 @@ impl DmlEnginePorts {
         dispatch: DispatchExecutor,
     ) -> Self {
         self.write_runtime = Some((blocking, data, dispatch));
-        self
-    }
-
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
         self
     }
 
@@ -256,8 +246,7 @@ impl DmlEnginePorts {
             Arc::clone(&self.mv_storage_observation),
             self.mv_index.clone(),
         )
-        .with_connector_runtime(self.connector_runtime.clone())
-        .with_state_store_original(self.state_store.clone());
+        .with_connector_runtime(self.connector_runtime.clone());
         match &self.write_runtime {
             Some((blocking, data, dispatch)) => {
                 kernel.with_write_runtime(blocking.clone(), data.clone(), dispatch.clone())
@@ -391,10 +380,6 @@ pub struct MaintenanceCommandPorts {
 }
 
 impl MaintenanceCommandPorts {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "This constructor binds distinct FE capability owners; a second configuration aggregate would duplicate the authoritative capability shape."
-    )]
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,

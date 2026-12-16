@@ -101,7 +101,6 @@ pub(crate) struct CompletionFactOwners {
     connector_control: Arc<ConnectorControlHost>,
     statistics: Arc<UnifiedStatisticsResolver>,
     materialized_views: RewriteIndex,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     view_read_functions: Option<view_storage::ViewReadFunctions>,
     dispatch_executor: novarocks_query::cpu::DispatchExecutor,
@@ -132,13 +131,6 @@ impl CompletionFactOwners {
         self
     }
 
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
     pub(crate) fn system_relations(
         &self,
     ) -> &Arc<novarocks_query::system_tables::SystemTableRegistry> {
@@ -170,7 +162,6 @@ impl CompletionFactOwners {
             connector_control,
             statistics,
             materialized_views,
-            state_store: None,
             required_constants,
             mv_storage_observation,
             view_read_functions: None,

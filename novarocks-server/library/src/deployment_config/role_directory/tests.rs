@@ -314,7 +314,7 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
         .unwrap();
         fs::write(
             publication.join("novarocks.properties"),
-            format!("novarocks.state-store.cluster-id={catalog}\n"),
+            format!("novarocks.catalog.skip-catalogs={catalog}\n"),
         )
         .unwrap();
     }
@@ -346,14 +346,14 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
     .unwrap();
     assert_eq!(role.etc_dir(), first);
     assert!(role.loader_path("etc/catalog/first.properties").is_file());
-    let cluster_id = role
+    let skipped_catalogs = role
         .take_sidecar(declared(
             FilePurpose::Sidecar,
-            "novarocks.state-store.cluster-id",
+            "novarocks.catalog.skip-catalogs",
         ))
         .unwrap()
         .unwrap();
-    assert_eq!(cluster_id.as_str(), "first");
+    assert_eq!(skipped_catalogs.as_str(), "first");
     let levels = role.take_logging_levels().unwrap().unwrap();
     assert_eq!(levels["novarocks"].as_str(), "INFO");
     assert_eq!(

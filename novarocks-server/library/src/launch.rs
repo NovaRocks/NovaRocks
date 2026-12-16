@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure server launch resolution. This module performs no logging, runtime,
-//! StateStore, directory, or listener side effect.
+//! directory, or listener side effect.
 
 mod role_inputs;
 
@@ -1201,10 +1201,9 @@ mod tests {
     }
 
     #[test]
-    fn process_settings_mismatch_does_not_open_sqlite_or_logs() {
+    fn process_settings_mismatch_does_not_create_data_or_logs() {
         let fixture = tempfile::tempdir().unwrap();
         let log_dir = fixture.path().join("must-not-exist");
-        let sqlite = fixture.path().join("must-not-exist.sqlite");
         let fe = fixture.path().join("fe");
         let be = fixture.path().join("be");
         write_config(
@@ -1213,12 +1212,14 @@ mod tests {
             "127.0.0.1",
             (19080, 18040, 19030),
             &format!("log.path={}/server.log\n", log_dir.display()),
-            &format!("novarocks.state-store.path={}\n", sqlite.display()),
+            "",
         );
         write_config(&be, false, "127.0.0.1", (19081, 18041, 19082), "", "");
+        let data = fe.join("data");
+        fs::write(fe.join("node.properties"), format!("node.environment=blue_\nnode.bind-ip=127.0.0.1\nnode.internal-address=localhost\nnode.data-dir={}\n", data.display())).unwrap();
         assert!(launch_error(pair(&fe, &be)).contains("process configuration mismatch"));
+        assert!(!data.exists());
         assert!(!log_dir.exists());
-        assert!(!sqlite.exists());
     }
 
     #[test]

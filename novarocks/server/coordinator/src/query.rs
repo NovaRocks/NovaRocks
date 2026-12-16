@@ -1009,7 +1009,6 @@ fn product_command_error(error: CommandError) -> RoutedExecutionError {
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
 #[derive(Clone)]
 pub struct CoordinatorQueryService {
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     #[cfg(novarocks_dev_controls)]
     statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
@@ -1045,14 +1044,6 @@ pub struct CoordinatorQueryService {
 }
 
 impl CoordinatorQueryService {
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
-
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_statement_observation(
         mut self,
@@ -1107,7 +1098,6 @@ impl CoordinatorQueryService {
         Self {
             #[cfg(novarocks_dev_controls)]
             statement_observation: None,
-            state_store: None,
             #[cfg(novarocks_dev_controls)]
             result_handoff: None,
             session_catalog_resolver,

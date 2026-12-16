@@ -19,9 +19,9 @@
 //! This is a separate process worker set from command execution: a command
 //! may wait for domain progress while holding its own worker.
 
+use std::{future::Future, pin::Pin};
 #[cfg(test)]
-use std::num::NonZeroUsize;
-use std::{future::Future, pin::Pin, time::Instant};
+use std::{num::NonZeroUsize, time::Instant};
 
 use crate::query_execution::internal_consumer::domain_state::{
     InternalDomainFailure, InternalDomainSlot,
@@ -52,8 +52,6 @@ use novarocks_workload_control::joint_admission::{
 };
 use std::sync::{Arc, Weak};
 
-mod execution_control;
-use execution_control::CpuWorkControl;
 mod creator_job;
 mod metadata_geometry;
 mod scoped_statistics;
@@ -1044,14 +1042,6 @@ impl InternalResultCpu {
             .provider_creator_source(scope)
     }
 
-    pub(crate) fn metadata_cpu_continuation_source(
-        &self,
-        io: &crate::query_execution::maintenance::io_admission::MetadataIoAdmission,
-        root: &WorkScope,
-    ) -> Result<InternalCpuActionSource, WorkError> {
-        io.metadata_cpu_continuation_source(self.factory.as_ref().ok_or(WorkError::NotReady)?, root)
-    }
-
     /// Same factory, bounded pool, original receipt/forwarder/cause algorithm.
     /// Input metadata is separate from the cumulative Internal result window.
     pub(crate) fn submit_provider_creator(
@@ -1095,7 +1085,7 @@ impl InternalResultCpu {
             window,
             backing,
             source,
-            cancellation.into(),
+            cancellation,
             runtime,
             wake,
         )
@@ -1107,7 +1097,7 @@ impl InternalResultCpu {
         window: ResultWindowAlias,
         backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
         source: Option<InternalCpuActionSource>,
-        control: CpuWorkControl,
+        control: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
     ) -> ProviderReadCpuJob {
@@ -1207,7 +1197,7 @@ impl InternalResultCpu {
             self.executor.clone(),
             self.factory.clone(),
             source,
-            cancellation.into(),
+            cancellation,
             wake,
             Arc::clone(&retirement),
             completed,
@@ -1434,13 +1424,13 @@ impl Drop for ProviderCreatorInputLoan<'_> {
 // unique input/Operation and cannot destroy them on forwarder cancellation.
 fn make_cpu_work(
     packet: Weak<InternalCpuRetirement<OperationOutput>>,
-    control: CpuWorkControl,
+    control: QueryCancellationView,
 ) -> impl FnOnce() -> OperationResult + Send + 'static {
     move || {
         let packet = packet
             .upgrade()
             .ok_or_else(|| cpu_execution_failure("internal CPU job lost its original packet"))?;
-        if let Some(failure) = control.failure() {
+        if let Some(failure) = control.reason().map(cpu_cancellation_failure) {
             return Err(failure);
         }
         let operation = packet
@@ -1494,19 +1484,22 @@ enum CpuOfferProgress {
 
 fn cpu_wait_failure(
     packet: &InternalCpuRetirement<OperationOutput>,
-    control: &CpuWorkControl,
+    control: &QueryCancellationView,
     error: CpuQueueWaitError,
 ) -> ExecutionFailureInput {
     let error = match error {
         CpuQueueWaitError::Cancelled(reason) => return cpu_cancellation_failure(reason),
         CpuQueueWaitError::DeadlineExceeded => {
-            return control.failure().unwrap_or_else(|| {
-                ExecutionFailureInput::new(
-                    QueryFailureReason::DeadlineExceeded.failure_fact(),
-                    SafeDetail::truncating("internal result CPU reached the original deadline"),
-                    ExecutionFailureSite::Coordinator,
-                )
-            });
+            return control
+                .reason()
+                .map(cpu_cancellation_failure)
+                .unwrap_or_else(|| {
+                    ExecutionFailureInput::new(
+                        QueryFailureReason::DeadlineExceeded.failure_fact(),
+                        SafeDetail::truncating("internal result CPU reached the original deadline"),
+                        ExecutionFailureSite::Coordinator,
+                    )
+                });
         }
         reason @ (CpuQueueWaitError::Closed | CpuQueueWaitError::FactoryMismatch) => {
             let error = if reason == CpuQueueWaitError::Closed {
@@ -1527,7 +1520,7 @@ fn cpu_wait_failure(
 
 fn poll_cpu_offer(
     packet: &InternalCpuRetirement<OperationOutput>,
-    control: &CpuWorkControl,
+    control: &QueryCancellationView,
     wait: Pin<&mut impl Future<Output = Result<CpuQueueReservation, CpuQueueWaitError>>>,
     original: &mut Option<CpuQueueReservation>,
     cx: &mut std::task::Context<'_>,
@@ -1594,12 +1587,12 @@ async fn acquire_cpu_offer(
     packet: &InternalCpuRetirement<OperationOutput>,
     executor: &CoordinatorCpuExecutor,
     factory: &InternalCpuFactoryBinding,
-    control: &CpuWorkControl,
+    control: &QueryCancellationView,
 ) -> Result<(), ExecutionFailureInput> {
     loop {
         let wait = executor.reserve_internal_result_closed_factory(
             factory,
-            control.queue_cancellation(),
+            Some(control.clone()),
             control.deadline(),
         );
         tokio::pin!(wait);
@@ -1669,7 +1662,7 @@ impl Drop for CpuPublicationLoan<'_> {
 fn publish_cpu_work(
     packet: &Arc<InternalCpuRetirement<OperationOutput>>,
     executor: &CoordinatorCpuExecutor,
-    control: &CpuWorkControl,
+    control: &QueryCancellationView,
 ) -> Result<(), ExecutionFailureInput> {
     let mut lease = CpuActionLoan::take(packet);
     let state = lease.state();
@@ -1803,25 +1796,12 @@ async fn make_operation_forwarder(
     executor: CoordinatorCpuExecutor,
     factory: Option<InternalCpuFactoryBinding>,
     source: Option<InternalCpuActionSource>,
-    control: CpuWorkControl,
+    control: QueryCancellationView,
     wake: Arc<dyn StatusIntakeWake>,
     packet: Arc<InternalCpuRetirement<OperationOutput>>,
     mut completed: oneshot::Sender<OperationResult>,
 ) {
     let Some(source) = source else {
-        if control.requires_original_source() {
-            finish_unpublished(&packet);
-            let error = cpu_execution_failure("metadata obligation lost its original CPU source");
-            if let Err(original) = completed.send(Err(error)) {
-                packet
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .outcome = Some(original);
-            }
-            packet.notify(0, wake.as_ref());
-            return;
-        }
         // Ordinary non-Root work consumes the exact same registered closed
         // factory but receives no joint claim or finite proof exemption.
         make_closed_legacy_forwarder(executor, control, wake, packet, completed).await;
@@ -1860,7 +1840,7 @@ async fn make_operation_forwarder(
         .expect("Root source captured from the same bound CPU owner");
     let admission = tokio::select! {
         biased;
-        failure = control.stopped() => Err(failure),
+        reason = control.cancelled() => Err(cpu_cancellation_failure(reason)),
         _ = completed.closed() => Err(cpu_execution_failure("internal CPU consumer closed before publication")),
         result = acquire_cpu_offer(&packet, &executor, factory, &control) => result,
     };
@@ -1879,7 +1859,7 @@ async fn make_operation_forwarder(
     }
     let early = tokio::select! {
         biased;
-        failure = control.stopped() => Err(failure),
+        reason = control.cancelled() => Err(cpu_cancellation_failure(reason)),
         _ = completed.closed() => Err(cpu_execution_failure("internal result CPU consumer closed")),
         result = std::future::poll_fn(|cx| poll_cpu_result(&packet, cx)) => Ok(result),
     };
@@ -1917,20 +1897,20 @@ async fn make_operation_forwarder(
 
 async fn make_closed_legacy_forwarder(
     executor: CoordinatorCpuExecutor,
-    control: CpuWorkControl,
+    control: QueryCancellationView,
     wake: Arc<dyn StatusIntakeWake>,
     packet: Arc<InternalCpuRetirement<OperationOutput>>,
     mut completed: oneshot::Sender<OperationResult>,
 ) {
     let work = executor.execute_preserving_controlled(
-        control.queue_cancellation(),
+        Some(control.clone()),
         control.deadline(),
         make_cpu_work(Arc::downgrade(&packet), control.clone()),
     );
     tokio::pin!(work);
     let early = tokio::select! {
         biased;
-        failure = control.stopped() => Err(failure),
+        reason = control.cancelled() => Err(cpu_cancellation_failure(reason)),
         _ = completed.closed() => Err(cpu_execution_failure("internal result CPU consumer closed")),
         result = &mut work => Ok(result),
     };
@@ -2287,13 +2267,13 @@ mod tests {
             .runtime()
             .provider_creator_source(&fixture.root.owner.scope())
             .unwrap();
-        original_metadata_forwarder_controlled(fixture, input, source, cancellation.view().into())
+        original_metadata_forwarder_controlled(fixture, input, source, cancellation.view())
     }
     fn original_metadata_forwarder_controlled(
         fixture: &RootCpuBackpressure,
         input: novarocks_connector_api::connector::ProviderMetadataCpuInput,
         source: InternalCpuActionSource,
-        control: CpuWorkControl,
+        control: QueryCancellationView,
     ) -> (
         Arc<InternalCpuRetirement<OperationOutput>>,
         OriginalCpuForwarder,
@@ -2363,11 +2343,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn positive_metadata_obligation_uses_same_queue_after_root_cancel_and_keeps_finite_control()
-     {
-        use novarocks_connector_api::connector::{
-            ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
-        };
+    async fn positive_metadata_source_uses_same_queue_after_root_cancel_and_observes_stop() {
         use std::sync::atomic::Ordering;
         for stop_obligation in [false, true] {
             let (mut fixture, payload) = RootCpuBackpressure::new_with_payload();
@@ -2397,28 +2373,13 @@ mod tests {
             let source = factory
                 .provider_metadata_continuation_source(&payload, &fixture.root.owner.scope())
                 .unwrap();
-            let initial_stop = ConnectorStopOwner::new();
-            let obligation_stop = ConnectorStopOwner::new();
-            let initial = ConnectorRequestContext::try_new(
-                Instant::now() + Duration::from_secs(10),
-                initial_stop.view(),
-                1024,
-                4096,
-                novarocks_connector_types::testkit::statement_operation_identity(),
-            )
-            .unwrap();
-            initial_stop.request_stop();
-            assert!(initial.check_active().is_err());
-            let obligation = initial.for_existing_obligation(
-                Instant::now() + Duration::from_secs(10),
-                obligation_stop.view(),
-            );
+            let continuation = QueryCancellationSource::new();
             let (input, observation) = metadata_canary(None);
             let (packet, mut forwarder, mut completion) = original_metadata_forwarder_controlled(
                 &fixture,
                 input,
                 source,
-                CpuWorkControl::existing_metadata_obligation(&obligation),
+                continuation.view(),
             );
             assert!(poll_original_forwarder(&mut forwarder).is_pending());
             fixture.drive();
@@ -2430,16 +2391,19 @@ mod tests {
                 Err(oneshot::error::TryRecvError::Empty)
             ));
             if stop_obligation {
-                obligation_stop.request_stop();
+                continuation.request(QueryCancellationReason::ExecutionCancellationRequested);
                 assert!(poll_original_forwarder(&mut forwarder).is_ready());
                 let failure = completion
                     .try_recv()
                     .unwrap()
                     .err()
-                    .expect("the obligation's own finite stop still refuses unstarted CPU");
+                    .expect("continuation cancellation refuses unstarted CPU");
                 assert_eq!(
                     failure.fact(),
-                    obligation.check_active().unwrap_err().failure_fact()
+                    cpu_cancellation_failure(
+                        QueryCancellationReason::ExecutionCancellationRequested
+                    )
+                    .fact()
                 );
                 assert_eq!(observation.calls.load(Ordering::Acquire), 0);
                 assert!(

@@ -42,7 +42,6 @@ use novarocks_native_adapter::management_http::{
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
-use novarocks_state_store_runtime::{StateStoreHostInput, StateStoreProviderRegistry};
 
 use crate::{
     application::{
@@ -65,11 +64,6 @@ pub struct CoordinatorApplicationOpenConfig {
     pub backend_open: ClusterWorkerOpenConfig,
     /// Provider-owned FE control role factories composed by the server root.
     pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
-    /// Typed StateStore host input. The FE remains the owner of opening and
-    /// shutting down this host; the server only supplies the composition data.
-    pub state_store_input: Option<StateStoreHostInput>,
-    /// Concrete provider registrations supplied only by Server composition.
-    pub state_store_provider_registry: StateStoreProviderRegistry,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
     pub native_trust: Arc<RpcTrust>,
@@ -174,9 +168,7 @@ pub fn prepare_coordinator_application_for_server(
     config: &CoordinatorApplicationOpenConfig,
     data_runtime: Handle,
 ) -> Result<CoordinatorApplicationHost, CoordinatorApplicationError> {
-    CoordinatorApplicationHost::prepare_with_role_factories_and_state_store_registry(
-        config.state_store_input.clone(),
-        &config.state_store_provider_registry,
+    CoordinatorApplicationHost::prepare_with_role_factories(
         config.execution.clone(),
         config.backend_open.clone(),
         config.connector_control_role_factories.clone(),
@@ -567,7 +559,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         )
-        .with_state_store_original(host.state_store_original_binding())
         .with_write_runtime(
             host.connector_blocking_io_supervisor(),
             host.write_data_runtime(),
@@ -602,8 +593,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         host.optimizer_query_mem_limit_bytes(),
         host.statement_clock(),
         host.serving_lifecycle().admission(),
-    )
-    .with_state_store_original(host.state_store_original_binding());
+    );
     #[cfg(novarocks_dev_controls)]
     let query_service = query_service.with_statement_observation(
         host.test_session
@@ -641,7 +631,7 @@ async fn build_coordinator_query_session_factory(
 }
 
 /// Drives the product-owned runtimes to convergence before the Host releases
-/// the coordinator, topology, or StateStore they reach through immutable ports.
+/// the coordinator or topology they reach through immutable ports.
 async fn shutdown_coordinator_role_products_to_convergence(
     products: &mut CoordinatorRoleProducts,
     attempt_timeout: Duration,
@@ -1164,7 +1154,7 @@ async fn run_client_listeners_with_supervision(
     if result.is_err() {
         management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
     }
-    // Management stays available while the application closes its state store.
+    // Management stays available while the application shuts down.
     // Release SQL ownership here and interrupt unfinished request uploads.
     management_server.sql.send_replace(None);
     trino_server.finalize();
@@ -1212,12 +1202,6 @@ async fn wait_for_coordinator_listener_failure(
 }
 
 #[cfg(test)]
-#[derive(Clone)]
-struct CoordinatorTestServerConfig {
-    state_store_input: Option<StateStoreHostInput>,
-}
-
-#[cfg(test)]
 async fn run_coordinator_server_until_shutdown_with_ports<
     F,
     Host,
@@ -1230,7 +1214,6 @@ async fn run_coordinator_server_until_shutdown_with_ports<
     ShutdownHost,
     ShutdownHostFuture,
 >(
-    config: CoordinatorTestServerConfig,
     shutdown: F,
     open_host: OpenHost,
     extract_service: ExtractService,
@@ -1239,18 +1222,17 @@ async fn run_coordinator_server_until_shutdown_with_ports<
 ) -> Result<(), CoordinatorApplicationError>
 where
     F: Future<Output = ()> + Send,
-    OpenHost: FnOnce(Option<StateStoreHostInput>) -> OpenHostFuture,
+    OpenHost: FnOnce() -> OpenHostFuture,
     OpenHostFuture: Future<Output = Result<Host, CoordinatorApplicationError>>,
     ExtractService: FnOnce(&Host) -> Service,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, F) -> ServeFuture,
+    Serve: FnOnce(Service, F) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
     ShutdownHost: FnOnce(Host) -> ShutdownHostFuture,
     ShutdownHostFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
-    let state_store_input = config.state_store_input.clone();
-    let host = open_host(state_store_input).await?;
+    let host = open_host().await?;
     let service = extract_service(&host);
-    let server_result = serve(config, service, shutdown).await;
+    let server_result = serve(service, shutdown).await;
     let shutdown_result = shutdown_host(host).await;
 
     combine_server_and_shutdown(server_result, shutdown_result)
@@ -1270,7 +1252,6 @@ async fn run_coordinator_server_with_signal_and_ports<
     ShutdownHost,
     ShutdownHostFuture,
 >(
-    config: CoordinatorTestServerConfig,
     signal: S,
     open_host: OpenHost,
     extract_service: ExtractService,
@@ -1280,18 +1261,17 @@ async fn run_coordinator_server_with_signal_and_ports<
 where
     S: Future<Output = Result<(), E>> + Send + 'static,
     E: std::fmt::Display + Send + 'static,
-    OpenHost: FnOnce(Option<StateStoreHostInput>) -> OpenHostFuture,
+    OpenHost: FnOnce() -> OpenHostFuture,
     OpenHostFuture: Future<Output = Result<Host, CoordinatorApplicationError>>,
     ExtractService: FnOnce(&Host) -> Service,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, ShutdownSignal) -> ServeFuture,
+    Serve: FnOnce(Service, ShutdownSignal) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
     ShutdownHost: FnOnce(Host) -> ShutdownHostFuture,
     ShutdownHostFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
-    let state_store_input = config.state_store_input.clone();
-    let host = open_host(state_store_input).await?;
+    let host = open_host().await?;
     let service = extract_service(&host);
-    let server_result = run_server_until_signal(config, service, signal, serve).await;
+    let server_result = run_server_until_signal(service, signal, serve).await;
     let shutdown_result = shutdown_host(host).await;
 
     combine_server_and_shutdown(server_result, shutdown_result)
@@ -1316,7 +1296,6 @@ fn combine_server_and_shutdown(
 
 #[cfg(test)]
 async fn run_server_until_signal<S, E, Service, Serve, ServeFuture>(
-    config: CoordinatorTestServerConfig,
     service: Service,
     signal: S,
     serve: Serve,
@@ -1324,7 +1303,7 @@ async fn run_server_until_signal<S, E, Service, Serve, ServeFuture>(
 where
     S: Future<Output = Result<(), E>> + Send + 'static,
     E: std::fmt::Display + Send + 'static,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, ShutdownSignal) -> ServeFuture,
+    Serve: FnOnce(Service, ShutdownSignal) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
     let mut signal = Box::pin(signal);
@@ -1354,7 +1333,6 @@ where
     });
 
     let server_result = serve(
-        config,
         service,
         Box::pin(async move {
             let _ = shutdown_rx.await;
@@ -1402,14 +1380,10 @@ mod tests {
     use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
-        CoordinatorTestServerConfig, build_coordinator_query_session_factory,
-        run_coordinator_server_until_shutdown_with_ports,
+        build_coordinator_query_session_factory, run_coordinator_server_until_shutdown_with_ports,
         run_coordinator_server_with_signal_and_ports,
         shutdown_coordinator_application_to_convergence,
         shutdown_coordinator_role_products_to_convergence,
-    };
-    use crate::state_store::testing::{
-        input as test_state_store_input, registry as test_state_store_registry,
     };
     use crate::{
         application::{
@@ -1505,28 +1479,24 @@ mod tests {
         };
         use novarocks_workload_control::WorkError;
 
-        let registry = test_state_store_registry();
         let mut receiving = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut receiving,
-                Some(test_state_store_input("describe-output-local-budget")),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                )
-                .try_with_local_result_bytes_for_test(32 * 1024)
-                .expect("install a small original Local result window"),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut receiving,
+            CoordinatorExecutionConfig::new_for_test(
+                NonZeroUsize::new(1).unwrap(),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
             )
-            .await
-            .expect("open coordinator application host");
+            .try_with_local_result_bytes_for_test(32 * 1024)
+            .expect("install a small original Local result window"),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let observation = host.workload_observation();
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
@@ -1666,12 +1636,6 @@ mod tests {
         }
     }
 
-    fn coordinator_config() -> CoordinatorTestServerConfig {
-        CoordinatorTestServerConfig {
-            state_store_input: None,
-        }
-    }
-
     fn coordinator_backend_open_config() -> ClusterWorkerOpenConfig {
         ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
@@ -1767,14 +1731,10 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn development_catalog_ddl_uses_the_same_role_source_without_attachment_writes() {
-        let state_store = test_state_store_input("cp2-cutover");
-        let registry = test_state_store_registry();
+    async fn development_catalog_ddl_uses_the_same_role_source() {
         let mut host_receiving_9 = None;
-        let mut host = CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_9,
-            Some(state_store),
-            &registry,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 builtin_function_catalog(),
@@ -1796,14 +1756,6 @@ mod tests {
         )
         .await
         .expect("open coordinator application host");
-        let store = host.state_store().expect("coordinator StateStore");
-        let attachments = novarocks_catalog::CatalogAttachmentRepository::open(
-            Arc::clone(&store),
-            host.run_policy(),
-        )
-        .await
-        .expect("open catalog attachment repository");
-
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -1830,7 +1782,6 @@ mod tests {
             .await
             .expect("CREATE CATALOG publishes the development definition");
         settle_governed_completion(result);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Ready(_)
@@ -1882,14 +1833,6 @@ mod tests {
             .await
             .expect("DROP CATALOG retires the development catalog");
         settle_governed_completion(result);
-        assert!(
-            attachments
-                .get(&instance_id)
-                .await
-                .expect("read attachment")
-                .is_none(),
-            "development DROP CATALOG must leave no StateStore attachment"
-        );
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Absent
@@ -1929,7 +1872,6 @@ mod tests {
             error.user_error().unwrap().code().as_str(),
             "sql.parse.unexpected_token",
         );
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         session.close();
         drop(session);
 
@@ -1943,7 +1885,6 @@ mod tests {
             .await
             .expect("typed CREATE CATALOG admission");
         settle_governed_completion(created);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Ready(_)
@@ -1959,14 +1900,9 @@ mod tests {
             .await
             .expect("typed DROP CATALOG admission");
         settle_governed_completion(dropped);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         session.close();
         drop(session);
 
-        // The ready session factory and this test's probe both hold StateStore references; the
-        // host owns closing the deployment lock, so release them first.
-        drop(attachments);
-        drop(store);
         drop(session_factory);
         shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
             .await
@@ -1976,27 +1912,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlx2_application_coordinator_services_inject_statistics_application_port() {
-        let state_store = test_state_store_input("statistics-application-port");
-        let registry = test_state_store_registry();
         let mut host_receiving_7 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_7,
-                Some(state_store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                ),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("open coordinator application host");
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_7,
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -2049,87 +1980,74 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn role_products_inject_their_unique_mv_product_into_the_coordinator_adapter() {
-        for state_store in [
-            None,
-            Some(test_state_store_input("mv-product-role-composition")),
+        let mut host_receiving_6 = None;
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_6,
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
+        let (session_factory, mut products) = build_coordinator_query_session_factory(
+            &mut host,
+            Arc::new(
+                novarocks_query::system_tables::SystemTableRegistry::try_new([])
+                    .expect("sealed system table declarations"),
+            ),
+            Arc::new(UnavailableMvStorageObservationPort),
+        )
+        .await
+        .expect("build ready coordinator session factory");
+
+        assert!(std::ptr::eq(
+            products.mv_product_service.as_ref(),
+            products.mv_service.product_service(),
+        ));
+        // Unknown catalogs fail inside the governed action before backend work.
+        for (name, sql) in [
+            ("mv-drop", "DROP MATERIALIZED VIEW missing.sales.orders_mv"),
+            (
+                "mv-refresh",
+                "REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
+            ),
+            (
+                "mv-explain",
+                "EXPLAIN REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
+            ),
         ] {
-            let registry = test_state_store_registry();
-            let mut host_receiving_6 = None;
-            let mut host =
-                CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                    &mut host_receiving_6,
-                    state_store,
-                    &registry,
-                    CoordinatorExecutionConfig::new_for_test(
-                        std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                        builtin_function_catalog(),
-                        crate::application::test_constant_policy(),
-                    ),
-                    coordinator_backend_open_config(),
-                    Vec::new(),
-                    tokio::runtime::Handle::current(),
-                    test_rpc_trust(),
-                    CoordinatorRpcTransport::plaintext(),
-                )
+            let session = session_factory
+                .open_statement_session(test_statement_request(&products.query_control, name))
+                .expect("open MV statement session");
+            let result = session
+                .execute_statement(sql)
                 .await
-                .expect("open coordinator application host");
-            let (session_factory, mut products) = build_coordinator_query_session_factory(
-                &mut host,
-                Arc::new(
-                    novarocks_query::system_tables::SystemTableRegistry::try_new([])
-                        .expect("sealed system table declarations"),
-                ),
-                Arc::new(UnavailableMvStorageObservationPort),
-            )
-            .await
-            .expect("build ready coordinator session factory");
+                .expect("governed admission");
+            let (output, terminal) = result.into_parts();
+            let StatementResult::GovernedError(result) = output else {
+                panic!("unknown catalog must fail inside the original statement: {sql}");
+            };
+            let (error, mut protocol) = result.into_parts();
+            assert!(error.execution_failure().is_some(), "{sql}: {error:?}");
+            let _ = protocol.fail();
+            terminal.complete();
+            session.close();
+        }
 
-            assert!(std::ptr::eq(
-                products.mv_product_service.as_ref(),
-                products.mv_service.product_service(),
-            ));
-            // An unknown catalog fails inside each governed action. No repository
-            // or backend is necessary to reach the original admission path.
-            for (name, sql) in [
-                ("mv-drop", "DROP MATERIALIZED VIEW missing.sales.orders_mv"),
-                (
-                    "mv-refresh",
-                    "REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
-                ),
-                (
-                    "mv-explain",
-                    "EXPLAIN REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
-                ),
-            ] {
-                let session = session_factory
-                    .open_statement_session(test_statement_request(&products.query_control, name))
-                    .expect("open MV statement session");
-                let result = session
-                    .execute_statement(sql)
-                    .await
-                    .expect("governed admission");
-                let (output, terminal) = result.into_parts();
-                let StatementResult::GovernedError(result) = output else {
-                    panic!("unknown catalog must fail inside the original statement: {sql}");
-                };
-                let (error, mut protocol) = result.into_parts();
-                assert!(error.execution_failure().is_some(), "{sql}: {error:?}");
-                let _ = protocol.fail();
-                terminal.complete();
-                session.close();
-            }
-
-            drop(session_factory);
-            shutdown_coordinator_role_products_to_convergence(
-                &mut products,
-                Duration::from_secs(1),
-            )
+        drop(session_factory);
+        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
             .await
             .expect("shutdown coordinator role products");
-            host.shutdown()
-                .await
-                .expect("shutdown coordinator application host");
-        }
+        host.shutdown()
+            .await
+            .expect("shutdown coordinator application host");
     }
     #[tokio::test]
     async fn host_opens_before_server_bind() {
@@ -2138,14 +2056,13 @@ mod tests {
         let server_port = RecordingServerPort::new(Arc::clone(&events));
 
         run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            move |_| {
+            move || {
                 host_port.record("host_open");
                 async { Ok(RecordingHostPort) }
             },
             |_| (),
-            move |_, (), shutdown| async move {
+            move |(), shutdown| async move {
                 server_port.record("server_bind");
                 shutdown.await;
                 Ok(())
@@ -2162,24 +2079,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn normal_shutdown_drains_server_before_store() {
+    async fn normal_shutdown_drains_server_before_host() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let server_port = RecordingServerPort::new(Arc::clone(&events));
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            move |_, (), shutdown| async move {
+            move |(), shutdown| async move {
                 server_port.record("server_started");
                 shutdown.await;
                 server_port.record("server_drained");
                 Ok(())
             },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2188,32 +2104,28 @@ mod tests {
 
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["server_started", "server_drained", "store_shutdown"]
+            ["server_started", "server_drained", "host_shutdown"]
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn production_shutdown_has_a_finite_process_exit_boundary() {
-        let registry = test_state_store_registry();
         let mut host_receiving_5 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_5,
-                Some(test_state_store_input("server-bounded-shutdown-owner")),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                ),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("open coordinator application host");
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_5,
+            CoordinatorExecutionConfig::new_for_test(
+                NonZeroUsize::new(1).unwrap(),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         host.install_statement_control_for_test();
         let serving = host.serving_snapshot_reader();
         assert!(!serving.coordinator_serving_snapshot().base_ready());
@@ -2265,13 +2177,10 @@ mod tests {
         drop(host);
     }
 
-    async fn open_serving_test_host(name: &str) -> CoordinatorApplicationHost {
-        let registry = test_state_store_registry();
+    async fn open_serving_test_host() -> CoordinatorApplicationHost {
         let mut receiving = None;
-        CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+        CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,
-            Some(test_state_store_input(name)),
-            &registry,
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
                 builtin_function_catalog(),
@@ -2289,7 +2198,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serving_drain_refuses_new_governed_roots() {
-        let mut host = open_serving_test_host("server-drain-closes-root-admission").await;
+        let mut host = open_serving_test_host().await;
         let (request, shutdown) = role_stop_channel();
         host.install_statement_control_for_test();
         assert!(
@@ -2329,11 +2238,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_readiness_never_opens_admission_after_stop_or_installation_failure() {
-        for (name, signal) in [
-            ("server-startup-stop-before-ready", true),
-            ("server-startup-installation-failure", false),
-        ] {
-            let mut host = open_serving_test_host(name).await;
+        for signal in [true, false] {
+            let mut host = open_serving_test_host().await;
             let (request, shutdown) = role_stop_channel();
             let admission = host.serving_lifecycle().admission();
             if signal {
@@ -2384,13 +2290,12 @@ mod tests {
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             std::future::pending::<()>(),
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            |_, (), _| async { Err(CoordinatorApplicationError::server("core startup failed")) },
+            |(), _| async { Err(CoordinatorApplicationError::server("core startup failed")) },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2401,19 +2306,18 @@ mod tests {
         assert!(error.to_string().contains("core startup failed"));
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["store_shutdown"]
+            ["host_shutdown"]
         );
     }
 
     #[tokio::test]
     async fn server_and_shutdown_failure_preserve_server_error() {
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             std::future::pending::<()>(),
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            |_, (), _| async { Err(CoordinatorApplicationError::server("core server failed")) },
-            |_| async { Err(CoordinatorApplicationError::server("store shutdown failed")) },
+            |(), _| async { Err(CoordinatorApplicationError::server("core server failed")) },
+            |_| async { Err(CoordinatorApplicationError::server("host shutdown failed")) },
         )
         .await
         .expect_err("both failures should be returned");
@@ -2423,7 +2327,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("cleanup failed: Server: store shutdown failed")
+                .contains("cleanup failed: Server: host shutdown failed")
         );
     }
 
@@ -2435,19 +2339,18 @@ mod tests {
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         let error = run_coordinator_server_with_signal_and_ports(
-            coordinator_config(),
             async { Err::<(), _>("Ctrl-C registration failed") },
-            move |_| {
+            move || {
                 host_port.record("host_open");
                 async { Ok(RecordingHostPort) }
             },
             |_| (),
-            move |_, (), _| async move {
+            move |(), _| async move {
                 server_port.record("server_bind");
                 Ok(())
             },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2458,7 +2361,7 @@ mod tests {
         assert!(error.to_string().contains("Ctrl-C registration failed"));
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["host_open", "store_shutdown"]
+            ["host_open", "host_shutdown"]
         );
     }
 
@@ -2468,16 +2371,15 @@ mod tests {
         let server_called_in_port = Arc::clone(&server_called);
 
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            |_| async {
+            || async {
                 Err::<RecordingHostPort, _>(CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::ViewServiceOpen,
                     "corrupt coordinator view record",
                 ))
             },
             |_| (),
-            move |_, (), _| async move {
+            move |(), _| async move {
                 server_called_in_port.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             },
@@ -2491,39 +2393,6 @@ mod tests {
             CoordinatorApplicationErrorKind::ViewServiceOpen
         );
         assert!(!server_called.load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn full_process_config_passes_provider_neutral_state_store_input_to_host() {
-        let mut config = coordinator_config();
-        let input = test_state_store_input("coordinator-cluster");
-        config.state_store_input = Some(input.clone());
-        let captured = Arc::new(Mutex::new(None));
-        let captured_in_port = Arc::clone(&captured);
-
-        run_coordinator_server_until_shutdown_with_ports(
-            config,
-            async {},
-            move |host_config| {
-                *captured_in_port.lock().expect("captured config lock") = host_config;
-                async { Ok(RecordingHostPort) }
-            },
-            |_| (),
-            |_, (), shutdown| async move {
-                shutdown.await;
-                Ok(())
-            },
-            |_| async { Ok(()) },
-        )
-        .await
-        .expect("coordinator orchestration should succeed");
-
-        let captured = captured
-            .lock()
-            .expect("captured config lock")
-            .clone()
-            .expect("state store input");
-        assert_eq!(captured, input);
     }
 
     #[cfg(all(unix, novarocks_dev_controls))]
@@ -2680,23 +2549,19 @@ mod tests {
             declaration.write_private(&path)?;
             let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)?;
             let mut runner = RunnerSession::start(declaration)?;
-            let registry = test_state_store_registry();
             let mut host_receiving_3 = None;
-            let opened =
-                CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                    &mut host_receiving_3,
-                    Some(test_state_store_input("g2-real-entry")),
-                    &registry,
-                    execution_config.with_test_session(
-                        crate::test_session::CoordinatorTestSessionConfig::new(prepared),
-                    ),
-                    coordinator_backend_open_config(),
-                    Vec::new(),
-                    tokio::runtime::Handle::current(),
-                    test_rpc_trust(),
-                    CoordinatorRpcTransport::plaintext(),
-                )
-                .await;
+            let opened = CoordinatorApplicationHost::open_with_role_factories(
+                &mut host_receiving_3,
+                execution_config.with_test_session(
+                    crate::test_session::CoordinatorTestSessionConfig::new(prepared),
+                ),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await;
             let mut host = match opened {
                 Ok(host) => host,
                 Err(primary) => {
@@ -2925,23 +2790,19 @@ mod tests {
             declaration.write_private(&path)?;
             let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)?;
             let mut runner = RunnerSession::start(declaration)?;
-            let registry = test_state_store_registry();
             let mut host_receiving_2 = None;
-            let opened =
-                CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                    &mut host_receiving_2,
-                    Some(test_state_store_input("g2-real-entry")),
-                    &registry,
-                    execution_config.with_test_session(
-                        crate::test_session::CoordinatorTestSessionConfig::new(prepared),
-                    ),
-                    coordinator_backend_open_config(),
-                    Vec::new(),
-                    tokio::runtime::Handle::current(),
-                    test_rpc_trust(),
-                    CoordinatorRpcTransport::plaintext(),
-                )
-                .await;
+            let opened = CoordinatorApplicationHost::open_with_role_factories(
+                &mut host_receiving_2,
+                execution_config.with_test_session(
+                    crate::test_session::CoordinatorTestSessionConfig::new(prepared),
+                ),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await;
             let mut host = match opened {
                 Ok(host) => host,
                 Err(primary) => {

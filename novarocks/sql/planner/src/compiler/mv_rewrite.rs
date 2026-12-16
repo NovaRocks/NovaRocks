@@ -1720,10 +1720,6 @@ pub(crate) struct SqlImvRewriteSnapshot {
 }
 
 impl SqlImvRewriteSnapshot {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The constructor validates each frozen field against occurrence identity before publishing the snapshot; a bundle would obscure those cross-field checks."
-    )]
     pub(crate) fn from_frozen_parts(
         target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,

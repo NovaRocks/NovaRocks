@@ -252,6 +252,7 @@ impl IndexState {
 }
 
 /// Clones share one FE's index. A new FE starts with no candidates.
+// Design: ADR-0335 (docs/adr/ADR-0335-verify-mv-rewrites-against-the-lake-without-frontend-storage.md)
 #[derive(Clone, Default)]
 pub struct RewriteIndex {
     state: Arc<Mutex<IndexState>>,

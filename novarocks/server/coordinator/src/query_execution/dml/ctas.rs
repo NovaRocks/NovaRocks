@@ -106,9 +106,7 @@ impl CtasTargetBinding {
             &self.planning,
         )
         .map_err(internal_failure)?;
-        kernel
-            .snapshot_io_profile(stack.session().io_profile().map_err(connector_failure)?)
-            .map_err(connector_failure)
+        stack.session().io_profile().map_err(connector_failure)
     }
 
     pub(crate) fn qualified_name(&self) -> String {

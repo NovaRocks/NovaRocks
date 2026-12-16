@@ -453,11 +453,13 @@ mod compile_control_tests {
     }
 
     #[test]
-    fn original_repository_failure_keeps_its_domain_without_compile_provenance() {
+    fn original_connector_failure_keeps_its_domain_without_compile_provenance() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::session_error::QueryServiceError;
-        let original =
-            SharedFailureCause::new(novarocks_state_store::StateStoreOriginalUnsupported);
+        let original = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            "original connector request refused",
+        ));
         let expected = original.failure_fact();
         let error = QueryServiceError::from_failure_cause(original.clone());
         let governed = service(CoordinatorQueryCompilerError::Application(error.clone()));

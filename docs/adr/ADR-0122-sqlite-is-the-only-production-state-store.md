@@ -5,6 +5,10 @@ domain: [crate-boundary, configuration]
 status: active
 supersedes: [ADR-0093]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0335
+    scope: "FE production database opening and configuration. Provider isolation remains in force."
+    link: "ADR-0335-verify-mv-rewrites-against-the-lake-without-frontend-storage.md"
 date: 2026-08-27
 provenance:
   - "implementation: SQLite StateStore production baseline"

@@ -19,10 +19,10 @@
 //! Layouts do not pay for backing, certify a task, or bound opaque pointees.
 
 use super::{
-    CoordinatorCpuExecutor, CpuWorkControl, ExecutionFailureInput, ExecutorJobFailure,
-    InternalCpuActionSource, InternalCpuRetired, InternalCpuRetirement, InternalDomainFailure,
-    InternalDomainSlot, InternalResultCpuJob, InternalResultOperation, InternalResultValue,
-    OperationResult, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
+    CoordinatorCpuExecutor, ExecutionFailureInput, ExecutorJobFailure, InternalCpuActionSource,
+    InternalCpuRetired, InternalCpuRetirement, InternalDomainFailure, InternalDomainSlot,
+    InternalResultCpuJob, InternalResultOperation, InternalResultValue, OperationResult,
+    QueryCancellationView, StatusIntakeWake, make_cpu_work, make_operation_forwarder, oneshot,
 };
 use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::{
@@ -148,7 +148,7 @@ type OperationForwarderFactory<F> = fn(
     CoordinatorCpuExecutor,
     Option<super::InternalCpuFactoryBinding>,
     Option<InternalCpuActionSource>,
-    CpuWorkControl,
+    QueryCancellationView,
     Arc<dyn StatusIntakeWake>,
     Arc<InternalCpuRetirement<Output>>,
     Completion,
@@ -166,7 +166,7 @@ fn forwarder_layout<F: std::future::Future<Output = ()>>(
 // This neither constructs a dummy packet/input nor assumes a capture ABI.
 pub(super) fn operation_call_layout() -> Layout {
     fn of<F: FnOnce() -> OperationResult + Send + 'static>(
-        _: fn(Weak<InternalCpuRetirement<Output>>, CpuWorkControl) -> F,
+        _: fn(Weak<InternalCpuRetirement<Output>>, QueryCancellationView) -> F,
     ) -> Layout {
         CoordinatorCpuExecutor::preserving_call_layout::<OperationResult, F>()
     }

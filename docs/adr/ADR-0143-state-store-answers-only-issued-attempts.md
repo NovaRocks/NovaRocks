@@ -5,6 +5,10 @@ domain: [provider-spi, frontend-durable-records]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0335
+    scope: "FE scheduling and draining abandoned attempts. Provider attempt semantics remain in force."
+    link: "ADR-0335-verify-mv-rewrites-against-the-lake-without-frontend-storage.md"
 date: 2026-09-09
 provenance:
   - "discussion: 2026-09-09 StateStore commit-resolution scope and the attempt contract"
