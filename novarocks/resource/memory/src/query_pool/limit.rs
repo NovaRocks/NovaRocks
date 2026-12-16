@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(loom)]
+use crate::sync::LoomTryUpdate as _;
 use crate::sync::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 const OPEN: u32 = 0;
@@ -135,13 +137,13 @@ impl QueryBytes {
     }
 
     pub(super) fn try_credit(&self, delta: i64) -> Result<(), i64> {
-        let before =
-            self.accounted
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |before| {
-                    before
-                        .checked_add(delta)
-                        .filter(|after| i128::from(*after) <= i128::from(self.limit))
-                })?;
+        let before = self
+            .accounted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |before| {
+                before
+                    .checked_add(delta)
+                    .filter(|after| i128::from(*after) <= i128::from(self.limit))
+            })?;
         self.observe_peak(before + delta);
         Ok(())
     }

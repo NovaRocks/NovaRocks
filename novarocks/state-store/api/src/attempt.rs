@@ -499,7 +499,7 @@ impl AttemptSupervisor {
         // `fetch_add` would wrap and start reissuing identities this instance
         // has already handed out, so the counter is advanced only while a next
         // value exists.
-        let sequence = match self.inner.next_sequence.fetch_update(
+        let sequence = match self.inner.next_sequence.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             |current| current.checked_add(1),

@@ -2384,8 +2384,8 @@ impl PipelineDriver {
                 .retire_workspace(&control, || self.operators[edge].release_root_workspace());
             self.edge_retirement[edge].retire(&control);
         }
-        for edge in 0..index {
-            self.edge_retirement[edge].retire(&control);
+        for edge in &mut self.edge_retirement[..index] {
+            edge.retire(&control);
         }
         let start = std::mem::replace(&mut self.retired_prefix_len, end);
         for ordinal in start..end {

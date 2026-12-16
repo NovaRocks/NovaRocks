@@ -82,7 +82,7 @@ impl WriteSpreadState {
 }
 
 fn add_bytes(counter: &AtomicU64, bytes: u64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
         Some(live.saturating_add(bytes))
     });
 }

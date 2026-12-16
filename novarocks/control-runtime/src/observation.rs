@@ -272,7 +272,7 @@ struct ObservationState {
 impl ObservationState {
     fn add(&self, counter: &AtomicU64, n: u64) {
         if counter
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(n))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(n))
             .is_err()
         {
             self.overflow.store(true, Ordering::Release);
@@ -389,7 +389,7 @@ impl RuntimeObservation {
         if let Some(state) = &self.0
             && state.inputs[class.index()]
                 .credits
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     value.checked_sub(1)
                 })
                 .is_err()

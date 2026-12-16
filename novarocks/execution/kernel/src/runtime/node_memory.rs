@@ -249,7 +249,7 @@ impl NodeMemory {
 
     pub(crate) fn allocate_identity(&self) -> u64 {
         self.next_identity
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .expect("memory holder identity exhausted")

@@ -461,7 +461,7 @@ fn c02_p2_constructor_seven_typed_refusals_stop_before_body_and_successor() {
         let control = Control::new(None);
         let mut success = Constructors::new(&control);
         assert!(evaluate(stage, &mut success).is_ok());
-        for ordinal in 0..success.births.len() {
+        for (ordinal, birth) in success.births.iter().enumerate() {
             for cause in causes() {
                 let control = Control::new(None);
                 let mut work = Constructors::new(&control);
@@ -471,7 +471,7 @@ fn c02_p2_constructor_seven_typed_refusals_stop_before_body_and_successor() {
                     if actual == stage && actual_cause == cause));
                 assert_eq!(work.births.len(), ordinal + 1);
                 assert_eq!(work.bodies, ordinal);
-                assert_eq!(control.trace().len(), success.births[ordinal].callbacks);
+                assert_eq!(control.trace().len(), birth.callbacks);
                 assert_eq!(work.original.drops.load(Ordering::SeqCst), 1);
             }
         }

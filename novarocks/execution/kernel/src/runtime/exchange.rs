@@ -956,7 +956,7 @@ impl ExecutionExchangeRegistry {
         }
         let consumer = receiver
             .next_consumer
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| exchange_contract("exchange consumer identity space exhausted"))?;
         Ok(ExchangeReceiverPin {
             key,

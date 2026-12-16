@@ -99,7 +99,7 @@ impl BuildCsr {
     }
     pub(crate) fn group(&self, key: BulkKey) -> ExecutionResult<Range<usize>> {
         let cell = self.layout.cell(key)?;
-        let base = self.bases.values[cell / self.layout.width.get()];
+        let base = self.bases.values[cell / self.layout.width];
         let start = base
             .checked_add(
                 self.layout
@@ -601,22 +601,20 @@ impl CsrObligation {
                     if self.stage == CsrStage::Count {
                         layout
                             .count(&self.cells, cell)?
-                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                                n.checked_add(1)
-                            })
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                             .map_err(|_| arithmetic())?;
                     } else {
                         let (bases, rows) = self.scatter.as_ref().expect("original scatter lease");
                         let cursor = layout.cursor(&self.cells, cell)?;
                         let count = layout.count(&self.cells, cell)?.load(Ordering::Relaxed);
                         let ordinal = cursor
-                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                                 (n < count).then(|| n + 1)
                             })
                             .map_err(|_| {
                                 build_contract("CSR scatter exceeded its counted class")
                             })?;
-                        let start = bases.values[cell / layout.width.get()]
+                        let start = bases.values[cell / layout.width]
                             .checked_add(layout.offset(&self.cells, cell)?.load(Ordering::Relaxed))
                             .ok_or_else(arithmetic)?;
                         let row = self
@@ -673,7 +671,7 @@ impl CsrObligation {
                 ));
             }
             if self.stage == CsrStage::Prefix {
-                self.owner.sums[self.obligation.range().start / self.owner.layout.width.get()]
+                self.owner.sums[self.obligation.range().start / self.owner.layout.width]
                     .store(self.sum, Ordering::Relaxed);
             }
             self.owner.ranges.complete(&mut self.obligation)?;

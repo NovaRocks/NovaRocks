@@ -376,7 +376,7 @@ impl ConnectorOwnedMetadataInventory {
     fn register(&self, additional: u64) -> Result<NonZeroU64, ConnectorError> {
         let previous = self
             .live_bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
                 live.checked_add(additional)
                     .filter(|sum| sum.checked_add(self.initial_bytes).is_some())
             })

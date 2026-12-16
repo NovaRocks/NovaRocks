@@ -1220,9 +1220,10 @@ fn advance_probe(
         }
     }
     drop(pair_page);
-    for row in closed_start..cursor.row {
+    for (offset, state) in cursor.matched[closed_start..cursor.row].iter().enumerate() {
         control.checkpoint(1)?;
-        let matched = cursor.matched[row] == ProbeMatch::True;
+        let row = closed_start + offset;
+        let matched = *state == ProbeMatch::True;
         let emit = match prep.definition.kind {
             JoinType::LeftOuter
             | JoinType::FullOuter

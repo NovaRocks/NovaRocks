@@ -111,8 +111,8 @@ impl Path {
     }
     fn field(self, s: &ClientRenderSchema) -> Result<&RenderField, RenderError> {
         let mut f = &s.columns()[self.column as usize].field;
-        for i in 0..self.depth as usize {
-            let n = self.children[i] as usize;
+        for &child_index in &self.children[..usize::from(self.depth)] {
+            let n = usize::from(child_index);
             f = match &f.render_type {
                 N::List(child) if n == 0 => child,
                 N::Map { key, .. } if n == 0 => key,

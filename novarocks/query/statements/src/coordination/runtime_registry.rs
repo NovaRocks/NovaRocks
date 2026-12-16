@@ -443,7 +443,7 @@ impl LogicalExecutionJoinReceipt {
 impl LogicalExecutionRuntimeRegistry {
     pub fn new() -> Self {
         let id = NEXT_REGISTRY_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .expect("logical execution runtime registry identity exhausted");

@@ -729,16 +729,15 @@ async fn run_client(
 ) {
     while !peer.stop.is_cancelled() {
         crate::worker_metrics::exchange_grant_event("rebuild");
-        let generation =
-            match generations.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                old.checked_add(1)
-            }) {
-                Ok(old) => NonZeroU64::new(old + 1).expect("checked nonzero generation"),
-                Err(_) => {
-                    peer.refuse_all(exchange_failure(FailureClass::Resource, 454));
-                    return;
-                }
-            };
+        let generation = match generations.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            old.checked_add(1)
+        }) {
+            Ok(old) => NonZeroU64::new(old + 1).expect("checked nonzero generation"),
+            Err(_) => {
+                peer.refuse_all(exchange_failure(FailureClass::Resource, 454));
+                return;
+            }
+        };
         peer.generation.store(generation.get(), Ordering::Release);
         let revision = peer.revision.load(Ordering::Acquire);
         let subscription = codec::DecodedExchangeGrantSubscription {

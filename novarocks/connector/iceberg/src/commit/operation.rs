@@ -589,7 +589,7 @@ impl IcebergCommitOperation {
         let ordinal = self
             .inner
             .attempt_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg attempt ordinal exhausted"))?;
         let token = AttemptToken::new(self.token(), ordinal);
         let admission: Arc<dyn IcebergWriteAdmission> = self.inner.clone();
@@ -965,7 +965,7 @@ impl IcebergCommitAttempt {
             .operation
             .inner
             .object_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg object ordinal exhausted"))?;
         let scope = self.token.path_component();
         let object = ObjectIdentity::new(format!(

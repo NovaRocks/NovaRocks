@@ -17,7 +17,7 @@
 
 //! Task preparation payload weights. Input getters execute only on host work;
 //! the Core receives neutral costs and performs all admission decisions.
-use novarocks_execution_types::{CreateTask, TaskCreationInput};
+use novarocks_execution_types::{CatalogHandle, CreateTask, TaskCreationInput};
 use novarocks_worker_decisions::creation::CreationCost;
 
 pub(crate) fn measure(
@@ -43,7 +43,7 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
         // one slice reference plus the items and one text reference plus
         // word-aligned content per catalog. These are admission weights.
         bytes = bytes
-            .saturating_add(std::mem::size_of_val(&handles))
+            .saturating_add(std::mem::size_of::<&[CatalogHandle]>())
             .saturating_add(std::mem::size_of_val(handles));
         for handle in handles {
             let name_bytes = handle.catalog_name().as_str().len();

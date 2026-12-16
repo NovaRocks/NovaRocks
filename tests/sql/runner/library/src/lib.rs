@@ -3785,20 +3785,18 @@ fn run_case_observed(
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
         for db in dbs {
-            for (connection, role) in [(&target_case_db_admin_conn, "target")] {
-                if let Err(error) = session::drop_case_database_until(
-                    connection,
-                    ctx.query_timeout,
-                    db,
-                    role,
-                    Some(ctx.cleanup_deadline()),
-                    Some(cleanup_guard.clone()),
-                ) {
-                    let _ = writeln!(
-                        log,
-                        "    case cleanup failure {role} database={db}: {error:#}"
-                    );
-                }
+            if let Err(error) = session::drop_case_database_until(
+                &target_case_db_admin_conn,
+                ctx.query_timeout,
+                db,
+                "target",
+                Some(ctx.cleanup_deadline()),
+                Some(cleanup_guard.clone()),
+            ) {
+                let _ = writeln!(
+                    log,
+                    "    case cleanup failure target database={db}: {error:#}"
+                );
             }
         }
     };

@@ -646,12 +646,8 @@ mod process_panic_tests {
         assert_eq!(secondary_drops.load(Ordering::SeqCst), 0);
         assert_eq!(publication_secondary_drops.load(Ordering::SeqCst), 0);
         assert!(scope.primary.iter().all(Option::is_none));
-        for index in 0..2 {
-            let secondary = scope.secondary[index]
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<Secondary>()
-                .unwrap();
+        for entry in &scope.secondary {
+            let secondary = entry.as_ref().unwrap().downcast_ref::<Secondary>().unwrap();
             assert_eq!(secondary.drops.load(Ordering::SeqCst), 0);
             assert!(!secondary.data.bytes.is_empty());
         }

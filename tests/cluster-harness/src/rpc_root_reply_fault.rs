@@ -1157,7 +1157,7 @@ impl ByteCredit {
         let core = context.core.clone();
         let previous = core
             .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 current
                     .checked_add(bytes)
                     .filter(|next| *next <= core.bounds.maximum_owned_buffer_bytes)

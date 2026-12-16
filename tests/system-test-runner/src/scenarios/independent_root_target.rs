@@ -777,11 +777,8 @@ mod tests {
             assert_eq!(target.fresh_tasks.len(), placements.len());
             assert_eq!(target.root_backend_index, placements[0]);
             assert_eq!(target.root.stage_id().get(), 1);
-            for slot in 0..BACKENDS {
-                assert_eq!(
-                    target.participations[slot].is_some(),
-                    placements.contains(&slot)
-                );
+            for (slot, participation) in target.participations.iter().enumerate() {
+                assert_eq!(participation.is_some(), placements.contains(&slot));
             }
         }
     }

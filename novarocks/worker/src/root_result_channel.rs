@@ -591,7 +591,7 @@ impl RootReservationPositions {
     fn try_admit(&self, limit: usize) -> bool {
         assert!(limit < Self::CLOSED, "root position bound fits its count");
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 if state & Self::CLOSED == 0 && state < limit {
                     Some(state + 1)
                 } else {
@@ -1958,7 +1958,7 @@ impl RootResultChannel {
             let limit = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
             self.physical
                 .deliveries
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < limit).then_some(n + 1)
                 })
                 .map_err(|committed| {

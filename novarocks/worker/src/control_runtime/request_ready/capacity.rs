@@ -57,7 +57,7 @@ impl Wake for SourceCapacityWake {
         };
         shared
             .source_capacity_revision
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_add(1))
             .unwrap_or_else(|_| std::process::abort());
         let owner = shared
             .source_capacity_owner

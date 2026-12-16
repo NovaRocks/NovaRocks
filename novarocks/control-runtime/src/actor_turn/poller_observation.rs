@@ -118,7 +118,7 @@ mod production {
         }
         fn increment(&self, counter: &AtomicU64) {
             if counter
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .is_err()
             {
                 // Diagnostic overflow makes observation unavailable; it must

@@ -65,7 +65,7 @@ impl ConnectorPayloadByteBudget for Budget {
         bytes: usize,
     ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
         self.held
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
                 held.checked_add(bytes).filter(|total| *total <= self.cap)
             })
             .map_err(|_| {

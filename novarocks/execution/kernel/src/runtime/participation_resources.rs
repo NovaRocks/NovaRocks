@@ -72,7 +72,7 @@ impl ParticipationResources {
 
     fn guard(&self, memory: ParticipationTaskMemory) -> ParticipationTaskGuard {
         self.active_tasks
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1)
             })
             .expect("actual query Task count fits usize");
@@ -109,7 +109,7 @@ impl Drop for ParticipationTaskGuard {
         // The original memory reference exits before publishing the diagnostic decrement.
         drop(self.memory.take());
         self.active_tasks
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_sub(1)
             })
             .expect("one actual query Task exit per guard");

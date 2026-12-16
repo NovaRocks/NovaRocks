@@ -57,7 +57,7 @@ impl ExchangeSendBuffer {
 
     fn retain(self: &Arc<Self>, bytes: usize) -> Option<Arc<SendBufferObligation>> {
         self.retained
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
                 retained.checked_add(bytes)
             })
             .ok()?;

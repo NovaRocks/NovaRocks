@@ -39,7 +39,7 @@ impl Control {
 impl KernelEvaluationControl for Control {
     fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
         self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
                 remaining.checked_sub(1)
             })
             .map(|_| ())

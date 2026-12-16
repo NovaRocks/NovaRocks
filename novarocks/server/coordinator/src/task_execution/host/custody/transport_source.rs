@@ -62,10 +62,6 @@ pub(crate) enum TransportSourceEvent {
     Report(SendReportReturn),
     #[allow(
         dead_code,
-        reason = "The original failure owner retains the typed attachment refusal."
-    )]
-    #[allow(
-        dead_code,
         reason = "The original failure owner retains the unresolved result and its exit custody."
     )]
     RefusedResult(ReturnedActorTransportResult),

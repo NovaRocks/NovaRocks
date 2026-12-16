@@ -205,7 +205,7 @@ pub(crate) struct ConnectorBlockingIoJoinPin {
 impl ConnectorBlockingIoJoinPin {
     fn new(cell: &Arc<ResponsibilityCell>) -> Self {
         cell.pending_joins
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
             .expect("finite original Connector joins cannot overflow");
         Self {
             cell: Arc::clone(cell),

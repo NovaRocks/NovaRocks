@@ -409,7 +409,7 @@ fn caller_drop_full_stderr_helper() {
     // mode before Drop so a synchronous inherited-stderr diagnostic would hang.
     unsafe extern "C" {
         fn fcntl(fd: i32, command: i32, ...) -> i32;
-        fn write(fd: i32, buffer: *const u8, length: usize) -> isize;
+        fn write(fd: i32, buffer: *const std::ffi::c_void, length: usize) -> isize;
     }
     #[cfg(target_os = "macos")]
     const NONBLOCK: i32 = 0x4;
@@ -427,7 +427,7 @@ fn caller_drop_full_stderr_helper() {
                 if Instant::now() >= deadline || filled >= 16 * 1024 * 1024 {
                     return Err(std::io::Error::other("helper stderr never became full"));
                 }
-                let count = unsafe { write(2, bytes.as_ptr(), length) };
+                let count = unsafe { write(2, bytes.as_ptr().cast(), length) };
                 if count > 0 {
                     filled += count as usize;
                     continue;
