@@ -50,7 +50,7 @@ pub(super) fn client(
     }
     let client = TrinoClient::new(port, user, cx.deadline(), &evidence)?;
     if mode == Mode::Proxy {
-        return authenticated(client, user, dir)?.as_trusted_edge();
+        return authenticated(client, user, dir)?.into_trusted_edge();
     }
     Ok(client)
 }
@@ -479,13 +479,17 @@ pub(super) fn listener_matrix(cx: &mut ScenarioContext, dir: &Path) -> Result<()
         ("password", Some("PASSWORD"), None, Some(403)),
         ("override", Some("PASSWORD"), Some("true"), Some(200)),
     ] {
-        let mut launch = ScenarioLaunchConfig::default();
-        launch.rpc_trust_fixture = if plain.is_none() {
-            RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::AutomaticHttps {
-                password_file: None,
-            })
-        } else {
-            RpcTrustFixture::plaintext_ip().with_primary(PrimaryFixture::Dual)
+        let mut launch = ScenarioLaunchConfig {
+            rpc_trust_fixture: if plain.is_none() {
+                RpcTrustFixture::automatic_encoded_ip().with_primary(
+                    PrimaryFixture::AutomaticHttps {
+                        password_file: None,
+                    },
+                )
+            } else {
+                RpcTrustFixture::plaintext_ip().with_primary(PrimaryFixture::Dual)
+            },
+            ..ScenarioLaunchConfig::default()
         };
         for target in [RoleTarget::Fe, RoleTarget::AllBe] {
             let config = &mut launch.config_overlay;
