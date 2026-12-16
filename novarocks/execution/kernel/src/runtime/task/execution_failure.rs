@@ -284,9 +284,10 @@ impl ExecutionFailure {
                 source.retain_source_lifetime(custody);
                 return;
             }
+            #[cfg(any(test, novarocks_dev_controls))]
+            ExecutionFailureCause::Construction(ConstructionFailure::Memory(_)) => Err(custody),
             ExecutionFailureCause::Construction(
                 ConstructionFailure::MissingOwner
-                | ConstructionFailure::Memory(_)
                 | ConstructionFailure::InvalidSource(_)
                 | ConstructionFailure::Resource(_),
             )

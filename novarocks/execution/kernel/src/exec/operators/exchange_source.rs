@@ -40,6 +40,7 @@ use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use crate::runtime::exchange::{self, ExchangeUnitPoll};
 use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
+#[cfg(novarocks_dev_controls)]
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverKey;
 use novarocks_cluster_types::UniqueId;
@@ -379,12 +380,10 @@ impl OperatorLifecycle for ExchangeSourceOperator {
         self.receiver_progress.bind_profile(profiles.unique);
     }
 
+    #[cfg(novarocks_dev_controls)]
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        #[cfg(novarocks_dev_controls)]
-        {
-            self.test_observer = state.exchange_test_observer();
-            self.destination_task = state.error_state().task_identity();
-        }
+        self.test_observer = state.exchange_test_observer();
+        self.destination_task = state.error_state().task_identity();
         Ok(())
     }
 }
