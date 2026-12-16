@@ -18,8 +18,7 @@
 //! Private cache elections and the exact handoff into Tonic are visible here.
 
 use super::super::{
-    CoordinatorDataRuntime, RpcChannelSource, RpcDialAttempt, RpcDialHandoff, RpcEndpoint,
-    RpcEndpointDomain, RpcLane, RpcLaneChannel,
+    CoordinatorDataRuntime, RpcEndpoint, RpcEndpointDomain, RpcLane, RpcLaneChannel,
 };
 use super::*;
 use novarocks_cluster_types::testkit::worker_process_id;
@@ -39,28 +38,21 @@ fn client(runtime: &CoordinatorDataRuntime, address: std::net::SocketAddr) -> Cl
     )
 }
 
-fn reserve_dial(client: &Client, method: RpcMethod) -> RpcDialHandoff {
-    let mut selected = Some(client.prepare_channel_source(method).unwrap());
-    let mut handoff = None;
-    assert_eq!(
-        RpcChannelSource::try_reserve_in(&mut selected, &mut handoff).unwrap(),
-        RpcDialAttempt::Installed
-    );
-    assert!(selected.is_none());
-    handoff.unwrap()
-}
-
 #[tokio::test]
 async fn independent_dials_follower_cancellation_and_one_physical_publication() {
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let first = client(&runtime, listener.local_addr().unwrap());
-    let second = client(&runtime, "127.0.0.1:1".parse().unwrap());
-    let blocked = reserve_dial(&second, SHORT);
-    let long = reserve_dial(&first, LONG);
-    let RpcDialHandoff::Reserved(leader) = reserve_dial(&first, SHORT) else {
-        panic!("the short group has an independent leader");
-    };
+    let other_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = client(&runtime, other_listener.local_addr().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut blocked = Box::pin(second.ready_call(SHORT, deadline));
+    let long_client = client(&runtime, other_listener.local_addr().unwrap());
+    let mut long = Box::pin(long_client.ready_call(LONG, deadline));
+    let mut leader = Box::pin(first.ready_call(SHORT, deadline));
+    assert!(futures::poll!(&mut blocked).is_pending());
+    assert!(futures::poll!(&mut long).is_pending());
+    assert!(futures::poll!(&mut leader).is_pending());
     let admission = runtime.transport_admission();
     assert_eq!(
         admission
@@ -69,7 +61,6 @@ async fn independent_dials_follower_cancellation_and_one_physical_publication() 
             .data_handshakes,
         3
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut cancelled = Box::pin(first.ready_call(SHORT, deadline));
     let mut follower = Box::pin(first.ready_call(FILTER, deadline));
     assert!(futures::poll!(&mut cancelled).is_pending());
@@ -83,17 +74,13 @@ async fn independent_dials_follower_cancellation_and_one_physical_publication() 
         3
     );
 
-    let mut published = None;
-    timeout_at(deadline, leader.connect_in(&mut published))
-        .await
-        .unwrap()
-        .unwrap();
+    let (_, published) = timeout_at(deadline, leader).await.unwrap().unwrap();
     let (socket, _) = timeout_at(deadline, listener.accept())
         .await
         .unwrap()
         .unwrap();
     let (_, acquired) = follower.await.unwrap();
-    assert!(published.unwrap().same_generation_for_test(&acquired));
+    assert!(published.same_generation_for_test(&acquired));
     assert_eq!(
         admission
             .coordinator_outgoing_snapshot()
@@ -102,7 +89,7 @@ async fn independent_dials_follower_cancellation_and_one_physical_publication() 
         2
     );
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
-    drop((acquired, socket, long, blocked));
+    drop((acquired, published, socket, long, blocked));
     runtime.close_rpc_outgoing().unwrap();
 }
 
@@ -258,26 +245,25 @@ async fn queue_expiry_cancellation_and_stale_ready_never_submit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn original_deadline_covers_cold_physical_wait_and_cancellation() {
-    use novarocks_native_adapter::rpc_transport_admission::TransportClass;
+async fn original_deadline_covers_shared_cold_dial_wait_and_cancellation() {
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let client = client(&runtime, "127.0.0.1:1".parse().unwrap());
     let admission = runtime.transport_admission();
     let key = client.channel_key(SHORT).unwrap();
-    let stock = (0..admission.handshake_positions(TransportClass::Data))
-        .map(|_| admission.try_reserve_coordinator_dial(key.lane).unwrap())
-        .collect::<Vec<_>>();
+    let stock = runtime
+        .begin_dial(runtime.select_slot(&key).unwrap())
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    let mut leader = Box::pin(client.ready_call(SHORT, deadline));
-    assert!(futures::poll!(&mut leader).is_pending());
+    let mut first = Box::pin(client.ready_call(SHORT, deadline));
+    assert!(futures::poll!(&mut first).is_pending());
     let mut follower = Box::pin(client.ready_call(FILTER, deadline + Duration::from_secs(1)));
     assert!(futures::poll!(&mut follower).is_pending());
-    // The 2s network timer has not started while waiting on handshake stock.
     tokio::time::advance(Duration::from_secs(3)).await;
-    assert!(futures::poll!(&mut leader).is_pending());
+    assert!(futures::poll!(&mut first).is_pending());
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(leader.await.is_err());
-    assert!(matches!(futures::poll!(&mut follower), Poll::Ready(Err(_))));
+    assert!(first.await.is_err());
+    assert!(futures::poll!(&mut follower).is_pending());
+    drop(follower);
     assert_eq!(runtime.cached_connections(&key), 0);
     drop(stock);
     runtime.close_rpc_outgoing().unwrap();
@@ -444,21 +430,19 @@ async fn a_follower_observes_the_same_typed_tcp_failure_as_the_leader() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = client(&runtime, listener.local_addr().unwrap());
     drop(listener);
-    let RpcDialHandoff::Reserved(leader) = reserve_dial(&client, SHORT) else {
-        panic!("the first request must lead the cold dial");
-    };
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut leader = Box::pin(client.ready_call(SHORT, deadline));
+    assert!(futures::poll!(&mut leader).is_pending());
     let mut follower = Box::pin(client.ready_call(FILTER, deadline));
     assert!(futures::poll!(&mut follower).is_pending());
-    let mut published = None;
-    let failed = timeout_at(deadline, leader.connect_in(&mut published))
-        .await
-        .unwrap()
-        .unwrap_err();
+    let failed = leader.await.err().expect("the original TCP dial failed");
     let observed = follower.await.err().expect("the shared generation failed");
     assert!(failed.observed_connection_loss());
     assert!(observed.observed_connection_loss());
     assert_eq!(failed.to_string(), observed.to_string());
-    assert!(published.is_none());
+    assert_eq!(
+        runtime.cached_connections(&client.channel_key(SHORT).unwrap()),
+        0
+    );
     runtime.close_rpc_outgoing().unwrap();
 }

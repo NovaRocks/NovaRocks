@@ -43,11 +43,12 @@ use novarocks_control_runtime_core::{
     completion::{ConsumerKind, Consumption},
     fair_queue::FairQueueError,
     identity::{ConsumerId, ScopeId, WorkId},
+    mailbox::InputClass,
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{
-    AdvanceParticipationDomain, ParticipationRef, TaskOperationId, UpdateTask,
+    AdvanceParticipationDomain, ParticipationRef, TaskDomainUpdate, TaskOperationId, UpdateTask,
 };
 use std::{
     any::Any,
@@ -71,7 +72,26 @@ pub(crate) enum RejectedIngressPayload {
     TaskDomain(UpdateTask),
     ParticipationDomain(AdvanceParticipationDomain),
 }
+/// Classify the whole original Update, before its rich fields move to a
+/// causal request, a terminal inspection, or an early refusal owner.
+pub(in crate::control_runtime) fn task_update_class(domains: &[TaskDomainUpdate]) -> InputClass {
+    if !domains.is_empty()
+        && domains
+            .iter()
+            .all(|domain| matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. }))
+    {
+        InputClass::Control
+    } else {
+        InputClass::Ordinary
+    }
+}
 impl RejectedIngressPayload {
+    pub(in crate::control_runtime) fn class(&self) -> InputClass {
+        match self {
+            Self::TaskDomain(original) => task_update_class(original.domains()),
+            Self::Create { .. } | Self::ParticipationDomain(_) => InputClass::Ordinary,
+        }
+    }
     fn metadata(&self) -> (TaskOperationId, &'static str) {
         match self {
             Self::Create { payload, .. } => (payload.request.envelope().operation_id(), "create"),
@@ -277,14 +297,17 @@ struct Custody {
     participation: ParticipationRef,
     operation: TaskOperationId,
     kind: &'static str,
+    class: InputClass,
     exit_custody: ExitCustody,
     report: ReportSlot,
     header: WorkRetirementObserver,
     namespace: ControlRequestReady,
     ready: Arc<Ready>,
     state: Mutex<State>,
-    // This is transport admission bookkeeping, not the rich Work capture.
-    // It cannot return before the same report/header genuinely retire.
+    // The original ordinary transport permit provides backpressure even
+    // after its RPC returns. Only this row's final retirement can release
+    // the last reference and wake the actual gate waiter. Pure closes keep
+    // their own control backing without borrowing an ordinary permit.
     _ingress: WorkerIngressResponsibility,
     retained: Mutex<Option<Arc<Custody>>>,
 }
@@ -525,6 +548,7 @@ impl RejectedIngressLane {
             participation,
             operation,
             kind,
+            class: payload.class(),
             exit_custody,
             report,
             header,
@@ -708,11 +732,15 @@ impl RejectedIngressLane {
                 }
                 ExitCustodyPhase::Retired => {}
             }
-            self.ledger
-                .reap_scope_ready(self.scope.id(), 1)
-                .map_err(RejectedIngressAdvanceError::Runtime)?;
-            if !original.owner.header.is_retired() {
-                self.ready.mark(key); // Finite ready-header work, not live-I/O polling.
+            // Reap this exact cleanup header. An unrelated Root's busy
+            // ready list must not delay returning the original ingress.
+            if !original.owner.header.is_retired()
+                && !self
+                    .ledger
+                    .reap_observed_header(&original.owner.header)
+                    .map_err(RejectedIngressAdvanceError::Runtime)?
+            {
+                self.ready.mark(key);
                 continue;
             }
             let original = self
@@ -723,7 +751,7 @@ impl RejectedIngressLane {
                 work = ?novarocks_control_runtime_core::identity::ScopedWorkRef {
                     scope: original.owner.key.0, work: original.owner.key.1 },
                 operation = %original.owner.operation, kind = original.owner.kind,
-                "Worker original rejected ingress retired");
+                class = ?original.owner.class, "Worker original rejected ingress retired");
             let retained = original
                 .owner
                 .retained

@@ -78,38 +78,15 @@ fn run(original: Queued) {
         }
     }
 }
-fn limits(
-    requests: NonZeroUsize,
-    workers: NonZeroUsize,
-    jobs_per_request: usize,
-) -> Option<HostExecutorLimits> {
-    // At most one job per admitted R in each pool, plus N physical tails that
-    // can outlive logical retirement. All R may name one Participation, so neither
-    // participation count nor cumulative Task T is a valid per-group bound here.
-    let bound = NonZeroUsize::new(
-        requests
-            .get()
-            .checked_mul(jobs_per_request)?
-            .checked_add(workers.get())?,
-    )?;
-    Some(HostExecutorLimits {
-        jobs: bound,
-        per_group: bound,
-        workers,
-    })
-}
-
 #[derive(Debug)]
 pub(crate) enum EstablishExecutorStartError {
     AlreadyStarted,
-    GeometryOverflow,
     Spawn(std::io::Error),
 }
 impl std::fmt::Display for EstablishExecutorStartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AlreadyStarted => f.write_str("Establish executors already started"),
-            Self::GeometryOverflow => f.write_str("Establish executor geometry overflow"),
             Self::Spawn(error) => write!(f, "Establish executor worker spawn failed: {error}"),
         }
     }
@@ -145,19 +122,8 @@ impl EstablishExecutors {
         getter_workers: NonZeroUsize,
         cleanup_workers: NonZeroUsize,
     ) -> Result<Self, EstablishExecutorStartRefusal> {
-        let (Some(getters), Some(cleanup)) = (
-            limits(ready.limit(), getter_workers, 1),
-            // Original source disposal, reply notification and protocol
-            // observation retain their R. Pre-R disposal retains its actual
-            // Runtime batch/window backing, bounded by the same ingress R
-            // geometry, without charging or constructing another Worker R.
-            limits(ready.limit(), cleanup_workers, 4),
-        ) else {
-            return Err(EstablishExecutorStartRefusal {
-                error: EstablishExecutorStartError::GeometryOverflow,
-                owner: None,
-            });
-        };
+        let getters = HostExecutorLimits::for_workers(getter_workers);
+        let cleanup = HostExecutorLimits::for_workers(cleanup_workers);
         match HostExecutorPair::start_with_waker(
             getters,
             cleanup,

@@ -563,7 +563,7 @@ impl Fixture {
     }
 
     async fn observe_request(&self, request: MvCurrentProjectionRequest) -> CurrentResult {
-        let mut cpu = CurrentCpuFixture::new();
+        let cpu = CurrentCpuFixture::new();
         let registration = CurrentProjectionCapture::new();
         let source = OriginalManagedTargetCurrentSource {
             expected: self.managed.object_id(),
@@ -572,12 +572,7 @@ impl Fixture {
             metadata_cpu: &cpu.factory,
             registration: &registration,
         };
-        let result = current_with_driver(
-            &cpu.control,
-            &mut cpu.driver,
-            source.observe_current_keyed(request),
-        )
-        .await;
+        let result = component_watchdog(source.observe_current_keyed(request)).await;
         drop(registration);
         cpu.close().await;
         result
@@ -649,25 +644,21 @@ async fn admitted_current_rejects_a_foreign_catalog_before_metadata_or_document_
 struct CurrentCpuFixture {
     owner: crate::query_execution::internal_result_cpu::InternalResultCpuOwner,
     control: novarocks_workload_control::WorkloadControl,
-    driver: novarocks_workload_control::joint_admission::JointProgressDriver,
     root: novarocks_workload_control::RootWork,
     factory: super::CurrentProjectionMetadataCpu,
 }
 impl CurrentCpuFixture {
     fn new() -> Self {
-        use crate::query_execution::internal_consumer::domain_cpu::root_action_tests::{
-            bind, root_control,
-        };
+        use crate::query_execution::internal_consumer::domain_cpu::root_action_tests::root_control;
         let mut owner =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new_for_test()
                 .unwrap();
-        let (control, _, mut driver) = root_control(&mut owner);
+        let control = root_control(&mut owner);
         let root = control
             .try_begin_root(novarocks_workload_control::WorkRequest::new(
                 novarocks_workload_control::WorkClass::Query,
             ))
             .unwrap();
-        bind(&root.owner.scope(), &mut driver);
         let window =
             novarocks_workload_control::ResultWindowAlias::from_root_owner(&root.owner).unwrap();
         let cancel = novarocks_query::cancellation::QueryCancellationSource::new();
@@ -682,7 +673,6 @@ impl CurrentCpuFixture {
         Self {
             owner,
             control,
-            driver,
             root,
             factory,
         }
@@ -691,14 +681,12 @@ impl CurrentCpuFixture {
         let Self {
             mut owner,
             control,
-            driver,
             root,
             factory,
         } = self;
         drop(factory);
         root.owner.complete();
         root.business.release();
-        drop(driver);
         drop(control);
         owner
             .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
@@ -706,38 +694,17 @@ impl CurrentCpuFixture {
             .unwrap();
     }
 }
-async fn current_with_driver<F: std::future::Future>(
-    control: &novarocks_workload_control::WorkloadControl,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    future: F,
-) -> F::Output {
-    // Same event-driven original driver pattern as domain_cpu::root_action_tests.
-    tokio::pin!(future);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match driver.step() {
-                novarocks_workload_control::joint_admission::JointProgress::More => {
-                    tokio::task::yield_now().await
-                }
-                novarocks_workload_control::joint_admission::JointProgress::Idle(revision) => {
-                    tokio::select! {
-                        biased;
-                        result=&mut future=>return result,
-                        _=control.wait_progress(revision)=>{},
-                    }
-                }
-            }
-        }
-    })
-    .await
-    .expect("original Current CPU/component watchdog")
+async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(5), future)
+        .await
+        .expect("original component watchdog")
 }
 
 #[tokio::test]
 async fn original_current_source_borrows_the_same_pending_capture_and_exact_admission() {
     use std::future::Future;
     let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
+    let cpu = CurrentCpuFixture::new();
     let registration = CurrentProjectionCapture::new();
     let (release, gate) = tokio::sync::oneshot::channel();
     *fixture.caps.async_capture_gate.lock().unwrap() = Some(gate);
@@ -761,9 +728,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     assert!(original.as_mut().poll(&mut cx).is_pending());
     assert_eq!(*fixture.caps.events.lock().unwrap(), vec!["async-capture"]);
     release.send(()).unwrap();
-    let observed = current_with_driver(&cpu.control, &mut cpu.driver, original.as_mut())
-        .await
-        .unwrap();
+    let observed = component_watchdog(original.as_mut()).await.unwrap();
     assert_eq!(observed.management_target, fixture.managed);
     assert_eq!(observed.view.current_snapshot, Some(17));
     assert_eq!(
@@ -793,7 +758,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
 async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
+    let cpu = CurrentCpuFixture::new();
     let refusal = ConnectorError::from_domain_static(
         ConnectorErrorKind::Interrupted,
         novarocks_scalar_types::CompileControlError::ResourceExhausted,
@@ -814,14 +779,10 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
         metadata_cpu: &cpu.factory,
         registration: &registration,
     };
-    let error = current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
-        source.observe_current_keyed(fixture.request()),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = component_watchdog(source.observe_current_keyed(fixture.request()))
+        .await
+        .err()
+        .unwrap();
     assert_eq!(error.original_failure(), Some(&original));
     assert_eq!(error.original_failure().unwrap().failure_fact(), fact);
     assert!(registration.local_health_failure().is_none());
@@ -834,7 +795,7 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
 async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actual_cpu_tail() {
     use std::sync::atomic::Ordering;
     let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
+    let cpu = CurrentCpuFixture::new();
     let registration = super::CurrentProjectionCapture::new();
     let request = || ConnectorTableObjectCaptureRequest {
         table: fixture.caps.current.lock().unwrap().table.clone(),
@@ -843,9 +804,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
         context: fixture.request().context().clone(),
     };
     let first = fixture.resolver.planning_pin();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
+    component_watchdog(
         registration
             .capture
             .capture(&first, &cpu.factory, request()),
@@ -886,9 +845,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
         binding: Arc::new(binding),
     }
     .planning_pin();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
+    component_watchdog(
         registration
             .capture
             .capture(&selected, &cpu.factory, request()),
@@ -914,7 +871,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
             .capture
             .capture(&first, &cpu.factory, request()),
     );
-    current_with_driver(&cpu.control,&mut cpu.driver,async {
+    component_watchdog(async {
         tokio::select! {
             result=&mut borrower=>panic!("metadata handed off before actual CPU tail: {}",result.is_ok()),
             _=entered=>{},
@@ -931,11 +888,9 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     // Source, accepted QB job or its actual worker/forwarder receipt.
     drop(borrower);
     tail.release();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
-        std::future::poll_fn(|cx| registration.poll_capture_closed(cx)),
-    )
+    component_watchdog(std::future::poll_fn(|cx| {
+        registration.poll_capture_closed(cx)
+    }))
     .await;
     assert_eq!(tail.calls.load(Ordering::SeqCst), 1);
     assert_eq!(tail.source_drops.load(Ordering::SeqCst), 1);

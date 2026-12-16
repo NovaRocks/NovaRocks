@@ -117,11 +117,7 @@ pub(super) async fn original_plan(
     data: &CoordinatorDataRuntime,
     observed: Arc<OriginalSplitObservation>,
 ) -> RoundSplitAssignmentPlan {
-    // Bound parents obtain their same-class child through the original joint
-    // request/receipt author. No LP input-bank loan or metadata lock is held
-    // while this actual admission future waits.
-    let mut admission = ConnectorBlockingIoResponsibility::request(scope, window).unwrap();
-    let responsibility = admission.ready().await.unwrap();
+    let responsibility = ConnectorBlockingIoResponsibility::admit(scope, window).unwrap();
     let scan = ScanNodeKey::new(fragment, 7);
     let backing = responsibility.retain_backing();
     let source = RoundSplitSource {

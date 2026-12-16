@@ -42,7 +42,7 @@ impl TaskHostRecord {
         completion_transfer: AdmittedCompletionTransfer,
         admission: CutSourceAdmission,
     ) -> Result<(CausalInputCustody, InputAuthor), DomainReturnRefusal> {
-        let (cut, sender) = match self.resources.causal.admit_input(
+        let (cut, sender) = match self.resources.causal.admit_feedback(
             &completion_transfer.work,
             1,
             self.pending.clone(),

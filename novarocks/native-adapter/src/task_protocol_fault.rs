@@ -1609,6 +1609,120 @@ fn claim_by_detail(
     controls.claim(kind, execution_id, process_id, false)
 }
 
+// Only the nominated replay receives this wrapper. A real preparation still
+// consumes its original assignment and cannot produce a disposal witness.
+use novarocks_execution::runtime::task_control::TaskExecutionControl;
+use novarocks_execution_types::creation::{CreationContent, TaskCreationInput};
+
+#[derive(Debug)]
+struct UnusedAssignment {
+    original: Option<Box<dyn CreationContent>>,
+    live: std::sync::Arc<TaskExecutionControl>,
+    claim: crate::test_controls::RpcHoldClaim,
+}
+
+pub(crate) fn observe_unused_create(
+    input: TaskCreationInput,
+    live: std::sync::Arc<TaskExecutionControl>,
+    claim: crate::test_controls::RpcHoldClaim,
+) -> TaskCreationInput {
+    let (fragment, original) = input.into_parts();
+    TaskCreationInput::new(
+        fragment,
+        Box::new(UnusedAssignment {
+            original: Some(original),
+            live,
+            claim,
+        }),
+    )
+}
+
+impl CreationContent for UnusedAssignment {
+    fn encoded_len(&self) -> usize {
+        self.original
+            .as_ref()
+            .expect("original assignment")
+            .encoded_len()
+    }
+    fn retained_bytes(&self) -> usize {
+        self.original
+            .as_ref()
+            .expect("original assignment")
+            .retained_bytes()
+            .saturating_add(std::mem::size_of::<Self>())
+    }
+    fn into_stored(mut self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self.original
+            .take()
+            .expect("original assignment")
+            .into_stored()
+    }
+}
+
+impl UnusedAssignment {
+    fn observe_stop(&mut self) -> Result<(), String> {
+        let cancellation = self.claim.cancellation();
+        let path = novarocks_dev_controls::registry_hold_socket_path(&self.claim.token)?;
+        let deadline = cancellation
+            .deadline()
+            .min(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        let mut stream = novarocks_dev_controls::liveness::connect_until(&path, deadline, || {
+            !cancellation.is_active()
+        })
+        .map_err(|error| error.to_string())?;
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(1)))
+            .map_err(|e| e.to_string())?;
+        if self.live.is_stopped() {
+            return Err("Task stopped before disposal".into());
+        }
+        self.claim.record_hit()?;
+        stream
+            .write_all(self.claim.token.as_bytes())
+            .map_err(|e| e.to_string())?;
+        // Report the actual waiter's signal, without waiting for arbitrary
+        // observer code queued behind this same physical worker.
+        let mut stopped = false;
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(20)))
+            .map_err(|e| e.to_string())?;
+        while cancellation.is_active() && std::time::Instant::now() < deadline {
+            if !stopped && self.live.is_stopped() {
+                stream.write_all(b"S").map_err(|e| e.to_string())?;
+                stopped = true;
+            }
+            let mut command = [0];
+            match stream.read(&mut command) {
+                Ok(1) if command == *b"R" => {
+                    drop(self.original.take());
+                    stream.write_all(b"D").map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+                Ok(_) => return Err("disposal rendezvous closed".into()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for UnusedAssignment {
+    fn drop(&mut self) {
+        if self.original.is_some()
+            && let Err(error) = self.observe_stop()
+        {
+            tracing::error!(%error, "Unused Create observation failed");
+        }
+    }
+}
+
 /// Parks one exact accepted preparation at its RPC host boundary. The
 /// Worker already owns the queued/running position and backing charge; no
 /// registry lock or RPC ingress permit is held by this rendezvous.

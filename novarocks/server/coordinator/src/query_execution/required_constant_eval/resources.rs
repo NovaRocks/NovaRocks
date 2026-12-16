@@ -66,15 +66,25 @@ impl std::fmt::Debug for BackingGuard {
 }
 impl Backing {
     fn new(window: &ResultWindowAlias, initial: usize) -> Result<Arc<Self>, CompileControlError> {
+        Self::for_value(window, initial, false)
+    }
+    fn for_value(
+        window: &ResultWindowAlias,
+        initial: usize,
+        snapshot: bool,
+    ) -> Result<Arc<Self>, CompileControlError> {
         let holder = arc_layout(Layout::new::<Self>())
             .map_err(layout_error)?
             .size();
         let bytes = initial
             .checked_add(holder)
             .ok_or_else(|| source(WorkError::ArithmeticOverflow))?;
-        let bytes = window
-            .reserve_payload_bytes(extent(bytes)?)
-            .map_err(source)?;
+        let bytes = if snapshot {
+            window.track_snapshot_bytes(extent(bytes)?)
+        } else {
+            window.track_payload_bytes(extent(bytes)?)
+        }
+        .map_err(source)?;
         Ok(Arc::new(Self {
             bytes: Mutex::new(bytes),
         }))
@@ -181,7 +191,6 @@ impl RootScope<'_> {
             tracing::debug!(
                 requested_bytes = bytes,
                 retained_bytes = self.window.retained_payload_bytes(),
-                capacity_bytes = self.window.payload_capacity_bytes(),
                 "Statement value layout request refused by the original window"
             );
         })
@@ -230,8 +239,13 @@ pub(crate) fn with_root_value_creation<T>(
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut novarocks_scalar_types::ValueSchemaCreation<'_, CompileControlError>) -> T,
 ) -> Result<T, CompileControlError> {
-    let factory = root_factory(root, window, control)?;
-    let scope = factory.begin_scope()?;
+    root_factory(root, window, control)?;
+    control.checkpoint(CompilePhase::LowerProgram, 0)?;
+    let scope = RootScope {
+        backing: Backing::for_value(window, 0, true)?,
+        window,
+        control,
+    };
     Ok(scope.with_creation(body))
 }
 fn root_factory<'a>(

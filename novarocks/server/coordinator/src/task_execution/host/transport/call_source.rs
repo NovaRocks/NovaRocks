@@ -35,9 +35,6 @@ use crate::{
         publication::{AttemptPublicationOwner, OriginalHostFailure},
     },
 };
-use novarocks_attempt::port_output::{
-    AttemptAuthorization, AttemptToLogical, AttemptToLogicalBody,
-};
 use novarocks_attempt::{effect::EffectBody, failure::HostFailureRef, input::AttemptInput};
 use novarocks_control_runtime::{
     actor_turn::{ActorTurnError, EffectTicket},
@@ -56,10 +53,7 @@ use novarocks_control_runtime_core::{
     scope::{ScopeError, WorkKind},
 };
 use novarocks_coordination_types::AttemptActionId;
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 type Position = CausalInputObligation<CoordinatorActor>;
 
@@ -116,7 +110,7 @@ pub(super) enum TransportRelease {
 impl TransportRelease {
     pub(super) fn dispose(self) {
         match self {
-            Self::QueuedInput(original) => drop(original),
+            Self::QueuedInput(_original) => {}
             Self::Creation { request, seed } => {
                 drop(request);
                 drop(seed);
@@ -357,17 +351,8 @@ impl AttemptCallSource {
             EffectBody::ReleaseQueuedInput { .. } | EffectBody::ReleaseCreationPayload { .. } => {
                 WorkKind::Cleanup
             }
-            EffectBody::EstablishAuthorization { .. }
-            | EffectBody::Port(AttemptToLogical {
-                body:
-                    AttemptToLogicalBody::AuthorizationRequest {
-                        request:
-                            AttemptAuthorization::BeginAdmission(_)
-                            | AttemptAuthorization::ReauthorizeEstablish { .. },
-                        ..
-                    },
-                ..
-            }) => WorkKind::Business,
+            // Closing the scope cannot erase a committed authorization
+            // request that waited behind an earlier port result.
             _ => WorkKind::Settlement,
         };
         let work = match self.reserve_work(self.generation, kind) {
@@ -495,7 +480,7 @@ impl AttemptCallSource {
     ) -> PreparedEffectJob {
         let (effect, work) = self.begin_binding(ticket);
         let owner = self.owner.as_ref().expect("original call owner").clone();
-        prepare_actor_transport(effect, result, work, VecDeque::new(), self.observer, |_| {
+        prepare_actor_transport(effect, result, work, self.observer, |_| {
             let confirmation = match (&owner, &ticket.effect) {
                 (
                     AttemptCallOwner::ReadConfirmation(ingress),
@@ -546,10 +531,8 @@ impl AttemptCallSource {
             Some(AttemptCallOwner::SubscriptionOpen)
         ));
         let (effect, work) = self.begin_binding(ticket);
-        prepare_actor_transport(effect, result, work, VecDeque::new(), self.observer, |_| {
-            bind()
-        })
-        .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
+        prepare_actor_transport(effect, result, work, self.observer, |_| bind())
+            .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
     }
 
     fn begin_binding(
@@ -887,7 +870,7 @@ mod retained_tests {
             );
             let effect = AttemptEffectEnvelope::new(AttemptEffect {
                 id: action(71),
-                class: EffectClass::Business,
+                class: EffectClass::Settlement,
                 body: EffectBody::Port(AttemptToLogical {
                     activation: activation(),
                     action: action(71),
@@ -916,8 +899,11 @@ mod retained_tests {
                 AttemptCallOwner::LogicalPort(FactRole::Authorization),
                 position,
             );
-            let result = calls.prepay(&effect).unwrap().unwrap();
             let ticket = f.emit(false, CoordinatorEffect::Attempt(effect.clone()));
+            if !owner_failed {
+                f.attempt.scope.request_stop().unwrap();
+            }
+            let result = calls.prepay(&effect).unwrap().unwrap();
             let mut job = calls.bind(&ticket, result);
             let mut retirements = TransportRetirements::new(
                 f.runtime.clone(),

@@ -175,7 +175,30 @@ pub(super) fn serving_families(snapshot: CoordinatorServingSnapshot) -> Vec<Metr
             .map_or(0, |millis| (millis / 1_000) as i64),
     );
     drain_elapsed_seconds.set((snapshot.drain.elapsed_ms / 1_000) as i64);
-    let mut families = Vec::with_capacity(11);
+    let result_bytes = IntGaugeVec::new(
+        Opts::new(
+            "novarocks_coordinator_result_bytes",
+            "Result storage and wire references by kind. Replay and response lengths can overlap.",
+        ),
+        &["kind", "stat"],
+    )
+    .expect("register coordinator result observations");
+    for (index, kind) in ["buffer", "snapshot", "internal", "replay", "response"]
+        .into_iter()
+        .enumerate()
+    {
+        let governance = &snapshot.workload.governance;
+        for (stat, bytes) in [
+            ("current", governance.result_bytes[index]),
+            ("peak", governance.peak_result_bytes[index]),
+        ] {
+            result_bytes
+                .with_label_values(&[kind, stat])
+                .set(i64::try_from(bytes).unwrap_or(i64::MAX));
+        }
+    }
+    let mut families = Vec::with_capacity(12);
+    families.extend(result_bytes.collect());
     families.extend(serving_state.collect());
     families.extend(base_ready.collect());
     families.extend(catalog_source_mode.collect());

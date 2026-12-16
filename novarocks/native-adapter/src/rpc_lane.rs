@@ -22,15 +22,8 @@
 //! and BE-to-BE RPC also use local stream positions. Isolated FE unary
 //! requests use peer SETTINGS for HTTP/2 concurrency.
 //!
-//! Positions are counts. The bytes Hyper, H2 and Tonic keep per stream are
-//! bounded by their public configuration and verified by the transport
-//! measurement gate; see `rpc_transport_geometry`.
-//!
-//! Design: ADR-0170 (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
-
-mod request_custody;
-use request_custody::StreamCustody;
-pub use request_custody::{RpcRequestCustody, rpc_request_custody_layouts};
+//! Client stream gates are per physical channel. Incoming streams are
+//! limited by HTTP/2 on the connection that serves them.
 
 use std::fmt;
 use std::future::Future;
@@ -41,7 +34,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::Frame;
-use novarocks_execution_types::result_support::ResultSupportGeometry;
+/// Connection settings used by both ends of the installed RPC stack.
+pub const STREAMS_PER_CONNECTION: usize = 128;
+pub const TONIC_PENDING_PER_CONNECTION: usize = 8;
+pub const CONNECT_DEADLINE_MS: u64 = 2000;
+pub(crate) const HANDSHAKE_DEADLINE_MS: u64 = 2000;
+pub(crate) const H2_STREAM_WINDOW: u32 = 262144;
+pub(crate) const H2_CONNECTION_WINDOW: u32 = 1048576;
+pub(crate) const H2_HEADER_BYTES: u32 = 16384;
 use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
@@ -179,10 +179,8 @@ impl PositionKind {
 /// notification after the transition has happened; admission never reads
 /// back from it, so metrics cannot change an admission decision.
 pub trait RpcTransportObserver: Send + Sync + 'static {
-    /// Positions of one class and kind currently in use, and their limit.
-    fn positions(&self, _class: TransportClass, _kind: PositionKind, _used: usize, _limit: usize) {}
-    /// One connection was refused for lack of a position.
-    fn refused(&self, _class: TransportClass) {}
+    /// Actual connections and handshakes, through their original public exits.
+    fn positions(&self, _class: TransportClass, _kind: PositionKind, _used: usize) {}
     /// A connection bound to a lane was established (+1) or exited (-1).
     fn lane_connections(&self, _lane: RpcLane, _delta: i64) {}
     /// A stream position was taken (+1) or returned (-1).
@@ -260,11 +258,6 @@ impl RpcLaneStreamGate {
         self.permit_with_exit(Some(permit), None)
     }
 
-    /// A Worker response holder independent of subscription positions.
-    pub(crate) fn response_holder(&self) -> RpcLaneStreamPermit {
-        self.permit_with_exit(None, None)
-    }
-
     fn permit_with_exit(
         &self,
         permit: Option<OwnedSemaphorePermit>,
@@ -281,8 +274,9 @@ impl RpcLaneStreamGate {
             lane: self.lane,
             direction: self.direction,
             observer,
+            cache_use: None,
             _outgoing_exit: outgoing_exit,
-            ready: Arc::clone(&self.ready),
+            ready: Some(Arc::clone(&self.ready)),
         }
     }
 }
@@ -290,12 +284,31 @@ impl RpcLaneStreamGate {
 /// One request or response holder, including a local position when required.
 pub struct RpcLaneStreamPermit {
     permit: Option<OwnedSemaphorePermit>,
-    ready: Arc<tokio::sync::Notify>,
+    ready: Option<Arc<tokio::sync::Notify>>,
     lane: RpcLane,
     direction: StreamDirection,
     observer: SharedObserver,
+    cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
     // Last: a body/future and its original permit exit before this observation.
     _outgoing_exit: Option<CoordinatorOutgoingCallExit>,
+}
+
+impl RpcLaneStreamPermit {
+    pub(crate) fn incoming(lane: RpcLane, observer: SharedObserver) -> Self {
+        let direction = StreamDirection::Incoming;
+        if let Some(metrics) = &observer {
+            metrics.lane_streams(lane, direction, 1);
+        }
+        Self {
+            permit: None,
+            ready: None,
+            lane,
+            direction,
+            observer,
+            cache_use: None,
+            _outgoing_exit: None,
+        }
+    }
 }
 
 impl fmt::Debug for RpcLaneStreamPermit {
@@ -311,12 +324,17 @@ impl Drop for RpcLaneStreamPermit {
     fn drop(&mut self) {
         if let Some(permit) = self.permit.take() {
             drop(permit);
-            self.ready.notify_waiters();
+            self.ready.as_ref().expect("local gate").notify_waiters();
         }
         if let Some(observer) = &self.observer {
             observer.lane_streams(self.lane, self.direction, -1);
         }
     }
+}
+
+enum StreamCustody {
+    Direct { _permit: RpcLaneStreamPermit },
+    Shared(Arc<RpcLaneStreamPermit>),
 }
 
 /// A response body that holds its stream position until its public exit:
@@ -354,21 +372,20 @@ impl RpcLaneStreamBody {
         permit: Option<RpcLaneStreamPermit>,
     ) -> BoxBody {
         match permit {
-            Some(permit) => Self::boxed_with_custody(
-                inner,
-                Some(StreamCustody::ServedExchange(Arc::new(permit))),
-            ),
+            Some(permit) => {
+                Self::boxed_with_custody(inner, Some(StreamCustody::Shared(Arc::new(permit))))
+            }
             None => inner,
         }
     }
 }
 
-struct ServedExchangeFrame {
+struct RetainedFrame {
     bytes: Bytes,
     _permit: Arc<RpcLaneStreamPermit>,
 }
 
-impl AsRef<[u8]> for ServedExchangeFrame {
+impl AsRef<[u8]> for RetainedFrame {
     fn as_ref(&self) -> &[u8] {
         self.bytes.as_ref()
     }
@@ -383,12 +400,17 @@ impl HttpBody for RpcLaneStreamBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let polled = Pin::new(self.inner.as_mut().expect("original response body")).poll_frame(cx);
-        if let Some(StreamCustody::ServedExchange(permit)) = &self.permit {
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            // An ended body holds no live stream. Outstanding DATA aliases
+            // and the other half of the call still own their own references.
+            drop(self.permit.take());
+        }
+        if let Some(StreamCustody::Shared(permit)) = &self.permit {
             return polled.map(|item| {
                 item.map(|frame| {
                     frame.map(|frame| {
                         frame.map_data(|bytes| {
-                            Bytes::from_owner(ServedExchangeFrame {
+                            Bytes::from_owner(RetainedFrame {
                                 bytes,
                                 _permit: Arc::clone(permit),
                             })
@@ -396,14 +418,6 @@ impl HttpBody for RpcLaneStreamBody {
                     })
                 })
             });
-        }
-        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
-            // Legacy observers retain their original public-body semantics.
-            // Paid calls retain the same source through actual inner Drop;
-            // outgoing Bytes aliases independently keep their same tail.
-            if matches!(self.permit, Some(StreamCustody::Direct { .. })) {
-                drop(self.permit.take());
-            }
         }
         polled
     }
@@ -459,6 +473,7 @@ pub struct RpcLaneChannel {
     reserved: Option<OwnedSemaphorePermit>,
     outgoing_admission: Option<RpcTransportAdmission>,
     outgoing_changed: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+    pub(crate) cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
     // Keep last; see ChannelReleaseNotification.
     _release_notification: ChannelReleaseNotification,
 }
@@ -481,6 +496,7 @@ impl Clone for RpcLaneChannel {
             reserved: None,
             outgoing_admission: self.outgoing_admission.clone(),
             outgoing_changed: None,
+            cache_use: self.cache_use.clone(),
             _release_notification: ChannelReleaseNotification(Arc::clone(&self.gate.ready)),
         }
     }
@@ -547,6 +563,7 @@ impl RpcLaneChannel {
             reserved: None,
             outgoing_admission: None,
             outgoing_changed: None,
+            cache_use: None,
             _release_notification: release_notification,
         }
     }
@@ -655,8 +672,17 @@ impl RpcLaneChannel {
                 return Box::pin(async move { Err(error.into()) });
             }
         };
-        let permit = self.gate.permit_with_exit(reserved, outgoing_exit);
-        let permit = StreamCustody::install(permit, &mut request);
+        let mut permit = self.gate.permit_with_exit(reserved, outgoing_exit);
+        permit.cache_use = self.cache_use.clone();
+        // Request DATA, the response future and response DATA share one
+        // physical stream. Submission alone cannot retire the stream.
+        let permit = Arc::new(permit);
+        let request_body = std::mem::replace(request.body_mut(), tonic::body::empty_body());
+        *request.body_mut() = RpcLaneStreamBody::boxed_with_custody(
+            request_body,
+            Some(StreamCustody::Shared(permit.clone())),
+        );
+        let permit = StreamCustody::Shared(permit);
         if let Err(error) = check(&mut request) {
             return Box::pin(async move { Err(error) });
         }
@@ -689,9 +715,7 @@ impl Future for RpcLaneResponseFuture {
                 ))
             }
             Poll::Ready(Err(error)) => {
-                if matches!(self.permit, Some(StreamCustody::Direct { .. })) {
-                    drop(self.permit.take());
-                }
+                drop(self.permit.take());
                 Poll::Ready(Err(error.into()))
             }
         }
@@ -712,72 +736,34 @@ impl Drop for RpcLaneResponseFuture {
 }
 
 fn client_streams_per_connection() -> usize {
-    usize::try_from(ResultSupportGeometry::V1.transport_streams_per_connection)
-        .expect("validated RPC geometry fits the target")
+    STREAMS_PER_CONNECTION
 }
 
-/// Keep the existing short Exchange tail allowance within the existing
-/// HTTP/2 stream limit. Data and control clones share the original channel.
+/// Data and control clones share one channel. The control partition lets a
+/// demand registration progress while ordinary Exchange sends are stalled.
 pub(crate) fn exchange_control_streams_per_connection() -> usize {
-    let positions =
-        usize::try_from(ResultSupportGeometry::V1.transport_exchange_short_tails_per_peer)
-            .expect("validated Exchange control geometry fits the target");
-    assert!(positions > 0 && positions < client_streams_per_connection());
-    positions
+    32
 }
 
-/// Public Tonic endpoint settings from the frozen geometry: connect deadline,
-/// fixed receive windows, header list size and the Tonic request queue.
-/// Peer SETTINGS govern HTTP/2 concurrency. Settings Tonic 0.12 does not expose
-/// keep the Hyper/H2 defaults recorded in `rpc_transport_geometry`.
 pub fn configure_rpc_endpoint(endpoint: tonic::transport::Endpoint) -> tonic::transport::Endpoint {
-    let g = ResultSupportGeometry::V1;
     endpoint
         .tcp_keepalive(Some(Duration::from_secs(60)))
-        .connect_timeout(Duration::from_millis(g.transport_connect_deadline_ms))
-        .http2_adaptive_window(g.transport_h2_adaptive_window)
-        .initial_stream_window_size(Some(
-            u32::try_from(g.transport_h2_stream_receive_window_bytes)
-                .expect("validated RPC stream window fits HTTP/2"),
-        ))
-        .initial_connection_window_size(Some(
-            u32::try_from(g.transport_h2_connection_receive_window_bytes)
-                .expect("validated RPC connection window fits HTTP/2"),
-        ))
-        .http2_max_header_list_size(
-            u32::try_from(g.transport_h2_header_bytes)
-                .expect("validated RPC header list fits HTTP/2"),
-        )
-        .buffer_size(
-            usize::try_from(g.transport_tonic_pending_per_connection)
-                .expect("validated RPC pending queue fits the target"),
-        )
+        .connect_timeout(Duration::from_millis(CONNECT_DEADLINE_MS))
+        .http2_adaptive_window(false)
+        .initial_stream_window_size(Some(H2_STREAM_WINDOW))
+        .initial_connection_window_size(Some(H2_CONNECTION_WINDOW))
+        .http2_max_header_list_size(H2_HEADER_BYTES)
+        .buffer_size(TONIC_PENDING_PER_CONNECTION)
 }
 
-/// The single short-read socket is the minimum for physical isolation
-/// without taking away any of the advertised subscription connections.
-/// It shares the observation endpoint and traffic class.
-pub(crate) fn observation_connections(g: &ResultSupportGeometry) -> std::io::Result<u64> {
-    g.transport_connections_per_coordinator_worker_observation
-        .checked_add(1)
-        .ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
-}
-
-/// The connection count a Coordinator keeps per Backend process, endpoint and
-/// lane, from the frozen geometry.
+/// Connections per active Backend process and endpoint. Short observations
+/// have their own physical channel in the coordinator.
 pub fn coordinator_lane_connections(lane: CoordinatorRpcLane) -> usize {
-    let g = ResultSupportGeometry::V1;
-    let count = match lane {
-        CoordinatorRpcLane::ResultData => g.transport_connections_per_coordinator_worker_result,
-        CoordinatorRpcLane::Submission => g.transport_connections_per_coordinator_worker_submission,
-        CoordinatorRpcLane::Observation => {
-            g.transport_connections_per_coordinator_worker_observation
-        }
-        CoordinatorRpcLane::LifecycleControl => {
-            g.transport_connections_per_coordinator_worker_lifecycle_control
-        }
-    };
-    usize::try_from(count).expect("validated RPC lane connection count fits the target")
+    match lane {
+        CoordinatorRpcLane::ResultData | CoordinatorRpcLane::Observation => 4,
+        CoordinatorRpcLane::Submission => 2,
+        CoordinatorRpcLane::LifecycleControl => 1,
+    }
 }
 
 /// Which admission a dial attempt takes.
@@ -821,7 +807,7 @@ pub(crate) fn admitted_connector_service(
                 Some(admission) => Some(
                     match dial {
                         RpcDial::Worker(class, key) => admission.try_dial(class, key),
-                        RpcDial::Coordinator(lane) => admission.coordinator_dial(lane).await,
+                        RpcDial::Coordinator(lane) => admission.try_dial_lane(lane),
                     }
                     .map_err(|error| {
                         std::io::Error::new(error.kind(), "RPC dial admission refused")

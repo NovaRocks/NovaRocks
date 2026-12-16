@@ -17,14 +17,13 @@
 
 //! RPC transport position metrics. The role decides which real observations to publish.
 
-use prometheus::{IntCounterVec, IntGaugeVec, Opts, Registry};
+use prometheus::{IntGaugeVec, Opts, Registry};
 
 use crate::rpc_lane::{PositionKind, RpcLane, RpcTransportObserver, StreamDirection};
 use crate::rpc_transport_admission::TransportClass;
 
 pub struct RpcTransportMetrics {
     positions: IntGaugeVec,
-    refused: IntCounterVec,
     connections: IntGaugeVec,
     streams: IntGaugeVec,
 }
@@ -35,16 +34,9 @@ impl RpcTransportMetrics {
             positions: IntGaugeVec::new(
                 Opts::new(
                     "novarocks_rpc_transport_positions",
-                    "RPC live connection and handshake positions by class and kind, including usage and limits.",
+                    "RPC live connection and handshake counts by class and kind.",
                 ),
                 &["class", "kind", "dimension"],
-            )?,
-            refused: IntCounterVec::new(
-                Opts::new(
-                    "novarocks_rpc_transport_refused_connections_total",
-                    "Cumulative RPC connections refused for lack of a connection or handshake position.",
-                ),
-                &["class"],
             )?,
             connections: IntGaugeVec::new(
                 Opts::new(
@@ -61,17 +53,12 @@ impl RpcTransportMetrics {
                 &["lane", "direction", "dimension"],
             )?,
         };
-        // These counters start when the role installs the observer.
-        for class in [TransportClass::Data, TransportClass::Control] {
-            metrics.refused.with_label_values(&[class.label()]);
-        }
         Ok(metrics)
     }
 
     pub fn register(&self, registry: &Registry) -> Result<(), String> {
         for collector in [
             Box::new(self.positions.clone()) as Box<dyn prometheus::core::Collector>,
-            Box::new(self.refused.clone()),
             Box::new(self.connections.clone()),
             Box::new(self.streams.clone()),
         ] {
@@ -84,16 +71,11 @@ impl RpcTransportMetrics {
 }
 
 impl RpcTransportObserver for RpcTransportMetrics {
-    fn positions(&self, class: TransportClass, kind: PositionKind, used: usize, limit: usize) {
-        for (dimension, value) in [("used", used), ("limit", limit)] {
-            self.positions
-                .with_label_values(&[class.label(), kind.label(), dimension])
-                .set(i64::try_from(value).unwrap_or(i64::MAX));
-        }
-    }
-
-    fn refused(&self, class: TransportClass) {
-        self.refused.with_label_values(&[class.label()]).inc();
+    fn positions(&self, class: TransportClass, kind: PositionKind, used: usize) {
+        let (dimension, value) = ("used", used);
+        self.positions
+            .with_label_values(&[class.label(), kind.label(), dimension])
+            .set(i64::try_from(value).unwrap_or(i64::MAX));
     }
 
     fn lane_connections(&self, lane: RpcLane, delta: i64) {

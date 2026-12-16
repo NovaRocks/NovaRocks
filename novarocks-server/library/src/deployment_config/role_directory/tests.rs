@@ -22,6 +22,52 @@ use super::*;
 use crate::deployment_config::declared;
 
 #[test]
+fn retired_workload_settings_name_the_original_file_and_current_migration() {
+    let temporary = tempfile::tempdir().unwrap();
+    let cwd = temporary.path().canonicalize().unwrap();
+    fs::write(cwd.join("config.properties"), "").unwrap();
+    for namespace in ["coordinator-workload", "frontend-workload"] {
+        for name in [
+            "concurrency-limit",
+            "waiting-limit",
+            "capacity-wait-timeout-ms",
+            "client-result-all-objects-bytes",
+            "internal-result-positions",
+            "internal-result-all-objects-bytes",
+            "control-inflight-limit",
+            "control-ready-limit",
+            "unknown-creates-limit",
+            "obligation-records-limit",
+            "scope-records-limit",
+            "joint-progress-turn-budget",
+            "retired-backing-recheck-ms",
+        ] {
+            let key = format!("novarocks.runtime.{namespace}.{name}");
+            fs::write(cwd.join("novarocks.properties"), format!("{key}=1\n")).unwrap();
+            let error = RoleDirectory::read_with_env(
+                &cwd,
+                &cwd,
+                &cwd,
+                ClusterRole::Coordinator,
+                cfg!(novarocks_dev_controls),
+                |_| None,
+            )
+            .err()
+            .expect("retired key")
+            .to_string();
+            let hint = match name {
+                "concurrency-limit" => "query.max-concurrent-queries",
+                "waiting-limit" => "query.max-queued-queries",
+                _ => "Remove this key",
+            };
+            for required in [key.as_str(), "novarocks.properties", hint] {
+                assert!(error.contains(required), "missing {required} in {error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn retired_executor_keys_report_the_original_sidecar_key() {
     for key in [
         "novarocks.runtime.query-blocking-worker-threads",
@@ -545,4 +591,48 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
     let refusal = role.finish().unwrap_err();
     assert_eq!(refusal.kind, DiagnosticKind::UnknownKey);
     assert_eq!(refusal.source.purpose, FilePurpose::Sidecar);
+}
+
+// Inject the reference before runtime projection so neither the test process
+// environment nor another role can supply a public value.
+#[test]
+fn worker_file_cache_redacts_the_input_derived_pool_and_conflict() {
+    use crate::app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state};
+    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().canonicalize().unwrap();
+    fs::write(cwd.join("config.properties"), "coordinator=false\n").unwrap();
+    fs::write(
+        cwd.join("novarocks.properties"),
+        format!("novarocks.runtime.mem-limit=1200000000B\n{KEY}=${{ENV:CACHE_BYTES}}\n"),
+    )
+    .unwrap();
+    for bytes in ["67108864", "922222222"] {
+        let mut input =
+            RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Worker, true, move |key| {
+                assert_eq!(key, "CACHE_BYTES");
+                Some(OsString::from(bytes))
+            })
+            .unwrap();
+        let mut config = NovaRocksConfig::default();
+        config.cluster.role = ClusterRole::Worker;
+        let result = apply_runtime_and_state(&mut input, &mut config);
+        if bytes == "67108864" {
+            result.unwrap();
+            assert!(config.runtime.cache.private_cache_budget);
+            for property in [KEY, "novarocks.effective.memory.pool-capacity-bytes"] {
+                let row = input
+                    .report_mut()
+                    .properties
+                    .iter()
+                    .find(|row| row.property == property)
+                    .unwrap();
+                assert_eq!(row.runtime, RuntimeState::Redacted);
+            }
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("page-cache-capacity"), "{error}");
+            assert!(!error.contains(bytes));
+        }
+    }
 }

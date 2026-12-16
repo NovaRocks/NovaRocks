@@ -47,7 +47,6 @@ pub(super) const PARTICIPATION_INTERNAL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
     effects: ParticipationActor::MAX_STEP_ACTIONS,
-    requests: 0,
     cuts: 0,
     replies: 0,
     completions: 0,

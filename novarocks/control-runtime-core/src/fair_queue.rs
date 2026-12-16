@@ -102,6 +102,11 @@ impl<G: Copy + Ord + Debug, W: Copy + Ord + Debug> FairWorkQueue<G, W> {
     pub fn eligible_fifo(max_work: usize, per_group: usize) -> Self {
         Self::with_discipline(Some(max_work), Some(per_group), Discipline::EligibleFifo)
     }
+    /// Accepted jobs already belong to their Task. Preserve enqueue priority
+    /// without subjecting the handoff to a second admission decision.
+    pub fn unbounded_eligible_fifo() -> Self {
+        Self::with_discipline(None, None, Discipline::EligibleFifo)
+    }
     fn with_discipline(
         max_work: Option<usize>,
         per_group: Option<usize>,

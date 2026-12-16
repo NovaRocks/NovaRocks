@@ -49,31 +49,14 @@ pub(crate) struct HostExecutorLimits {
     pub workers: NonZeroUsize,
 }
 impl HostExecutorLimits {
-    /// The physical loading window follows preparation and actual workers.
-    /// A full loader queue leaves the same pending job in its Task host.
-    pub(crate) fn for_loading(
-        preparing: usize,
-        per_participation: usize,
-        workers: usize,
-    ) -> Result<Self, super::node_geometry::NodeGeometryError> {
-        use super::node_geometry::NodeGeometryError;
-        let positive =
-            |value| NonZeroUsize::new(value).ok_or(NodeGeometryError::InvalidBootstrapManifest);
-        let preparing = positive(preparing)?.get();
-        let per_participation = positive(per_participation)?.get();
-        let workers = positive(workers)?;
-        let window = |positions: usize| {
-            positive(
-                positions
-                    .checked_add(workers.get())
-                    .ok_or(NodeGeometryError::Overflow)?,
-            )
-        };
-        Ok(Self {
-            jobs: window(preparing)?,
-            per_group: window(preparing.min(per_participation))?,
+    /// Each physical worker can own one queued or running job. Full leaves
+    /// the original with its producer until the executor signals progress.
+    pub(crate) fn for_workers(workers: NonZeroUsize) -> Self {
+        Self {
+            jobs: workers,
+            per_group: workers,
             workers,
-        })
+        }
     }
 }
 
@@ -120,6 +103,7 @@ impl<J: QueuedPreparation> QueuedPreparation for HostJob<J> {
     }
 }
 struct Shared<J: QueuedPreparation> {
+    usage: Arc<super::node_metrics::PreparationUsage>,
     queue: PreparationQueue<HostJob<J>>,
     gate: Mutex<Gate>,
     ready: Notify,
@@ -225,6 +209,9 @@ impl<J: QueuedPreparation> Clone for HostExecutorHandle<J> {
     }
 }
 impl<J: QueuedPreparation> HostExecutorHandle<J> {
+    pub(crate) fn usage(&self) -> &Arc<super::node_metrics::PreparationUsage> {
+        &self.shared.usage
+    }
     pub(crate) fn try_preparation_snapshot(
         &self,
     ) -> Result<
@@ -323,7 +310,16 @@ where
         limits: HostExecutorLimits,
         runner: F,
     ) -> Result<Self, (std::io::Error, Self)> {
-        Self::start_inner(limits, runner, None, false)
+        Self::start_inner(
+            limits.workers.get(),
+            PreparationQueue::new(
+                limits.jobs.get(),
+                limits.per_group.get(),
+                limits.workers.get(),
+            ),
+            runner,
+            None,
+        )
     }
     /// The original driver retries retained jobs after real physical capacity
     /// or shutdown state changes. Its standard I/O waker runs without any
@@ -333,34 +329,44 @@ where
         runner: F,
         waker: Waker,
     ) -> Result<Self, (std::io::Error, Self)> {
-        Self::start_inner(limits, runner, Some(waker), false)
+        Self::start_inner(
+            limits.workers.get(),
+            PreparationQueue::new(
+                limits.jobs.get(),
+                limits.per_group.get(),
+                limits.workers.get(),
+            ),
+            runner,
+            Some(waker),
+        )
     }
     /// Task preparation preserves the original enqueue order among currently
     /// eligible Context heads. Other host pools retain group round-robin.
     pub(crate) fn start_eligible_fifo_with_waker(
-        limits: HostExecutorLimits,
+        workers: NonZeroUsize,
         runner: F,
         waker: Waker,
     ) -> Result<Self, (std::io::Error, Self)> {
-        Self::start_inner(limits, runner, Some(waker), true)
+        Self::start_inner(
+            workers.get(),
+            PreparationQueue::eligible_fifo(workers.get()),
+            runner,
+            Some(waker),
+        )
     }
     #[expect(
         clippy::disallowed_methods,
         reason = "The original host pool owns and joins its worker threads; see ADR-0218."
     )]
     fn start_inner(
-        limits: HostExecutorLimits,
+        count: usize,
+        queue: PreparationQueue<HostJob<J>>,
         runner: F,
         waker: Option<Waker>,
-        eligible_fifo: bool,
     ) -> Result<Self, (std::io::Error, Self)> {
-        let count = limits.workers.get();
         let shared = Arc::new(Shared {
-            queue: if eligible_fifo {
-                PreparationQueue::eligible_fifo(limits.jobs.get(), limits.per_group.get(), count)
-            } else {
-                PreparationQueue::new(limits.jobs.get(), limits.per_group.get(), count)
-            },
+            usage: Arc::default(),
+            queue,
             gate: Mutex::new(Gate {
                 accepting: true,
                 workers: (0..count)
@@ -556,101 +562,13 @@ mod tests {
     }
 
     #[test]
-    fn loading_geometry_follows_preparation_and_worker_tails() {
-        let limits =
-            HostExecutorLimits::for_loading(17, 9, 4).expect("valid original loading geometry");
-        assert_eq!(limits.jobs.get(), 21);
-        assert_eq!(limits.per_group.get(), 13);
-        assert_eq!(limits.workers.get(), 4);
-    }
-
-    #[test]
-    fn loading_geometry_rejects_invalid_config_before_any_runner_transfer() {
-        for (tasks, active, workers) in [(0, 3, 1), (2, 0, 1), (2, 3, 0)] {
-            assert_eq!(
-                HostExecutorLimits::for_loading(tasks, active, workers).unwrap_err(),
-                super::super::node_geometry::NodeGeometryError::InvalidBootstrapManifest,
-            );
+    fn loading_uses_its_own_worker_count() {
+        for count in [1, 4, 17] {
+            let limits = HostExecutorLimits::for_workers(NonZeroUsize::new(count).unwrap());
+            assert_eq!(limits.jobs.get(), count);
+            assert_eq!(limits.per_group.get(), count);
+            assert_eq!(limits.workers.get(), count);
         }
-    }
-
-    #[test]
-    fn loading_geometry_checks_physical_tail_overflow() {
-        use super::super::node_geometry::NodeGeometryError;
-        assert_eq!(
-            HostExecutorLimits::for_loading(usize::MAX, 1, 1).unwrap_err(),
-            NodeGeometryError::Overflow
-        );
-        let limits = HostExecutorLimits::for_loading(1, usize::MAX, 1).unwrap();
-        assert_eq!(limits.per_group.get(), 2);
-    }
-
-    #[test]
-    fn loading_geometry_preserves_all_live_positions_behind_a_retired_business_tail() {
-        let limits =
-            HostExecutorLimits::for_loading(3, 3, 1).expect("valid actual inventory bound");
-        let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let release_rx = Mutex::new(release_rx);
-        let executor = match HostExecutor::start(limits, move |job: Job| {
-            let old = job.queue_key() == (ScopeId::new(1).unwrap(), WorkId::new(1).unwrap());
-            run(job);
-            if old {
-                // The original job has been consumed, but the physical queue
-                // still retains its running key until this outer runner returns.
-                started_tx.send(()).unwrap();
-                release_rx.lock().unwrap().recv().unwrap();
-            }
-        }) {
-            Ok(executor) => executor,
-            Err((error, _owner)) => panic!("actual host thread start failed: {error}"),
-        };
-        let handle = executor.handle();
-        submit(&handle, job(1, 1, || {}));
-        started_rx.recv_timeout(WAIT).unwrap();
-        let completed = Arc::new(AtomicUsize::new(0));
-        let mut refused = Vec::with_capacity(4);
-        let mut admitted = 0;
-        // A=3 live candidates belong to one new Context, distinct from the
-        // old physical tail. C=1 plus N=1 must retain both Context addresses.
-        for work in 1..=3 {
-            let completed = completed.clone();
-            match handle.try_submit(job(2, work, move || {
-                completed.fetch_add(1, Ordering::SeqCst);
-            })) {
-                Ok(()) => admitted += 1,
-                Err(original) => refused.push(original),
-            }
-        }
-        let ran_before_release = completed.load(Ordering::SeqCst);
-        // Only the physical A+N bound is tested here. The queue itself grants
-        // no business admission, including for a body whose key fits storage.
-        let overflow = match handle.try_submit(job(2, 4, || {})) {
-            Ok(()) => None,
-            Err((reason, original)) => {
-                let metadata = (reason, original.queue_key());
-                refused.push((reason, original));
-                Some(metadata)
-            }
-        };
-        release_tx.send(()).unwrap();
-        match executor.shutdown() {
-            Ok(runner) => drop(runner),
-            Err((reason, _owner)) => panic!("actual executor drain failed: {reason:?}"),
-        }
-        // Even a deliberately restored old geometry must release the gate,
-        // join its actual worker and dispose original refusals before failing.
-        drop(refused);
-        assert_eq!(admitted, 3);
-        assert_eq!(ran_before_release, 0);
-        assert_eq!(
-            overflow,
-            Some((
-                HostSubmitError::Queue(FairQueueError::Full),
-                (ScopeId::new(2).unwrap(), WorkId::new(4).unwrap())
-            ))
-        );
-        assert_eq!(completed.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -1131,6 +1049,7 @@ mod tests {
         const CHILD: &str = "NOVAROCKS_HOST_WORKER_FAILURE_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let shared = Arc::new(Shared::<Job> {
+                usage: Arc::default(),
                 queue: PreparationQueue::new(1, 1, 1),
                 gate: Mutex::new(Gate {
                     accepting: true,
@@ -1169,6 +1088,7 @@ mod tests {
     fn readiness_between_predicate_and_sleep_is_not_lost() {
         // This is the same next_body/wait split used by every physical worker.
         let shared = Arc::new(Shared::<Job> {
+            usage: Arc::default(),
             queue: PreparationQueue::new(1, 1, 1),
             gate: Mutex::new(Gate {
                 accepting: true,

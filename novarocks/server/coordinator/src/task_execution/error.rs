@@ -790,7 +790,6 @@ mod canonical_input_tests {
     fn wait_verdict_in_a_terminal_error_branch_is_an_invariant_not_a_resource_failure() {
         for outcome in [
             OperationOutcome::NotReady,
-            OperationOutcome::PreparationBusy,
             OperationOutcome::ReleaseNotReady,
             OperationOutcome::AdmissionTicketStillActive,
         ] {

@@ -19,8 +19,7 @@
 
 use super::{
     ActorSendReports, ActorTransportWork, AdmissionSource, BoundSend, FrozenSendRequests,
-    PreparedSendBatch, QueueWindow, SendBindingError, SendKey, SourceLayouts,
-    actor_transport_layouts, original_run, prepare_actor_transport,
+    PreparedSendBatch, QueueWindow, SendBindingError, SendKey, prepare_actor_transport,
 };
 use crate::{
     control_runtime::{
@@ -29,11 +28,11 @@ use crate::{
         transport_withdrawal::AttemptEffectEnvelope,
     },
     rpc::{
-        apply_send_owner::{ApplySendPort, shared_apply_layouts},
+        apply_send_owner::ApplySendPort,
         transport::Client,
         transport_capacity::{RpcTransportCapacity, TransportCapacityError},
     },
-    task_execution::host::{custody::storage_layouts, failure_lifecycle::LifecycleStarts},
+    task_execution::host::failure_lifecycle::LifecycleStarts,
 };
 use novarocks_attempt::effect::EffectBody;
 use novarocks_cluster_types::WorkerProcessId;
@@ -42,25 +41,17 @@ use novarocks_control_runtime::{
     causal_input::CausalInputObligation,
     completion::ReportSlot,
     reported_work::ReportedWork,
-    transaction::{RuntimeError, RuntimeLedger, ScopeHandle},
+    transaction::{RuntimeLedger, ScopeHandle},
 };
 use novarocks_control_runtime_core::{
-    capacity::{CapacityError, ReservationResources, ResourceVector},
+    capacity::{ReservationResources, ResourceVector},
     identity::{ConsumerId, ReservationId},
     owned_storage::OwnedSlotNeed,
-    scope::{ScopeError, WorkKind},
+    scope::WorkKind,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_native_adapter::rpc_codec::UnaryEncodingPlan;
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_workload_control::{
-    WorkError,
-    joint_admission::{RpcAsyncActionAuthority, RpcAsyncActionQuote},
-};
-use std::{alloc::Layout, collections::VecDeque, sync::Arc};
-
-/// Backend, Physical, Action and Reply each dispose under an actual role.
-pub(super) const APPLY_DISPOSAL_ROLES: usize = 4;
+use std::sync::Arc;
 const ROLE_STORAGE: OwnedSlotNeed = OwnedSlotNeed {
     work_headers: 1,
     completions: 1,
@@ -92,7 +83,6 @@ pub(crate) struct SendContext {
     pub(crate) scope: ScopeHandle,
     pub(crate) layout: RpcTransportCapacity,
     pub(crate) transport: TransportBudget,
-    pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
     pub(crate) clock: Arc<dyn MonotonicClock>,
@@ -102,7 +92,7 @@ pub(crate) struct SendContext {
 #[derive(Debug)]
 #[allow(
     dead_code,
-    reason = "Send preflight preserves the exact original batch or quotation failure."
+    reason = "Send preflight preserves the exact original batch or binding failure."
 )]
 pub(crate) enum SendPreflightError {
     Batch(SendBindingError),
@@ -110,7 +100,6 @@ pub(crate) enum SendPreflightError {
     WrongBudget,
     WrongOwner,
     Reports,
-    Quote(WorkError),
 }
 
 #[must_use = "an unclaimed send still owns the original result and reports"]
@@ -130,7 +119,6 @@ pub(crate) struct PreparedActorSend {
     effect: Arc<AttemptEffectEnvelope>,
     batch: PreparedSendBatch,
     context: SendContext,
-    ordinary: Option<(RpcAsyncActionQuote, UnaryEncodingPlan)>,
     reports: Arc<ActorSendReports>,
     lifecycle: Option<LifecycleStarts>,
 }
@@ -184,18 +172,13 @@ impl PreparedActorSend {
             {
                 return Err(SendPreflightError::Reports);
             }
-            let ordinary = (!protocol.control_progress)
-                .then(|| quote(batch.operations(), context.transport))
-                .transpose()
-                .map_err(SendPreflightError::Quote)?;
-            Ok((batch, ordinary))
+            Ok(batch)
         })();
         match prepared {
-            Ok((batch, ordinary)) => Ok(Self {
+            Ok(batch) => Ok(Self {
                 effect,
                 batch,
                 context,
-                ordinary,
                 reports,
                 lifecycle: None,
             }),
@@ -290,14 +273,12 @@ impl PreparedActorSend {
                 self.effect,
                 result,
                 original,
-                VecDeque::new(),
                 self.context.observer,
                 |_| ActorTransportWork::Control(Box::new(control)),
             )
             .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
             return Ok((job, header));
         }
-        let (quote, encoding) = self.ordinary.expect("original ordinary invoice");
         let window = QueueWindow::split(
             &mut capacity,
             self.context.layout.clone(),
@@ -309,125 +290,32 @@ impl PreparedActorSend {
         let report =
             ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, self.context.observer)
                 .expect("original guard's paid exit report");
-        let mut cleanup = VecDeque::with_capacity(APPLY_DISPOSAL_ROLES);
-        for _ in 0..APPLY_DISPOSAL_ROLES {
-            cleanup.push_back(cleanup_role(
-                &self.context.scope,
-                capacity.id(),
-                self.context.observer,
-            ));
-        }
         let original = ReportedWork::try_new(work, capacity, report)
             .expect("same original queue Work and exit report");
-        let backend = batch.backend;
         let context = self.context;
         let job = prepare_actor_transport(
             self.effect,
             result,
             original,
-            cleanup,
             context.observer,
             |registration| {
                 let (queue, resolved) = admission
                     .bind_send(self.batch, window, registration)
                     .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
                 ActorTransportWork::Send(Box::new(BoundSend {
-                    backend,
                     scope_generation: ticket.generation,
-                    ledger: context.ledger,
-                    scope: context.scope,
-                    layout: context.layout,
                     transport: context.transport,
                     queue,
                     resolved,
-                    authority: context.authority,
-                    original_quote: quote,
-                    encoding,
                     client: context.client,
                     apply: context.apply,
                     reports: super::send_reports::SendReports::Actor(self.reports),
                     clock: context.clock,
                     lifecycle: self.lifecycle,
-                    original_captures: Box::new(()),
                 }))
             },
         )
         .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
         Ok((job, header))
     }
-}
-
-pub(super) fn cleanup_role(
-    scope: &ScopeHandle,
-    parent: ReservationId,
-    observer: ConsumerId,
-) -> ReportedWork {
-    let reserve = || {
-        let epoch = scope.gates()?.generation;
-        scope.reserve_child_next(
-            epoch,
-            parent,
-            ReservationResources::new(ResourceVector::default(), ROLE_STORAGE),
-            WorkKind::Cleanup,
-        )
-    };
-    // A real Scope failure can advance the epoch once while binding. An
-    // original cleanup child may still be derived under that failed epoch.
-    let guard = match reserve() {
-        Err(
-            RuntimeError::Scope(ScopeError::GenerationMismatch)
-            | RuntimeError::Capacity(CapacityError::Scope(ScopeError::GenerationMismatch)),
-        ) => reserve(),
-        original => original,
-    }
-    .expect("original send cleanup role");
-    let (work, mut capacity) = guard
-        .bind(WorkKind::Cleanup)
-        .expect("original cleanup guard");
-    let report = ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, observer)
-        .expect("paid original disposal report");
-    ReportedWork::try_new(work, capacity, report).expect("same original disposal Work")
-}
-
-fn quote(
-    operations: &[crate::task_execution::intent::OperationIntent],
-    budget: TransportBudget,
-) -> Result<(RpcAsyncActionQuote, UnaryEncodingPlan), WorkError> {
-    let [effect, handoff, bound, result, retirement, send] =
-        actor_transport_layouts(true).map_err(|_| WorkError::ArithmeticOverflow)?;
-    let mut layouts = Vec::from([effect, handoff, bound, result, retirement, send]);
-    layouts.extend(shared_source_layouts()?);
-    original_run(operations, budget, SourceLayouts { original: &layouts })
-}
-
-pub(super) fn shared_source_layouts() -> Result<[Layout; 15], WorkError> {
-    let local = storage_layouts().map_err(|_| WorkError::ArithmeticOverflow)?;
-    let apply_layouts = shared_apply_layouts()?;
-    let disposal_value = [
-        apply_layouts.rpc_value,
-        apply_layouts.physical_value,
-        apply_layouts.action_value,
-        apply_layouts.reply_value,
-    ]
-    .into_iter()
-    .max_by_key(Layout::size)
-    .unwrap();
-    Ok([
-        local.transport_record,
-        local.transport_registration,
-        local.exit_custody,
-        local.panic_sink,
-        local.disposal_record,
-        local.disposal_carrier,
-        local.exit_custody,
-        local.panic_sink,
-        Layout::array::<ReportedWork>(APPLY_DISPOSAL_ROLES)
-            .map_err(|_| WorkError::ArithmeticOverflow)?,
-        apply_layouts.origin,
-        apply_layouts.reply_backing,
-        apply_layouts.physical_return_cell,
-        apply_layouts.disposal_input,
-        apply_layouts.disposal_input,
-        disposal_value,
-    ])
 }

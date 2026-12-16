@@ -25,9 +25,8 @@ use std::sync::Arc;
 use arrow::array::{Int32Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_fs::{
-    CacheOptions, DataCacheManager, DataCachePageCacheOptions, FileErrorKind, FileFormat,
-    FileProjection, ParquetInterpretationPolicy, inspect_parquet_metadata,
-    open_file_reader_with_parquet_inspection, plan_parquet_input_ranges,
+    FileErrorKind, FileFormat, FileProjection, ParquetInterpretationPolicy,
+    inspect_parquet_metadata, open_file_reader_with_parquet_inspection, plan_parquet_input_ranges,
 };
 use parquet::arrow::{ARROW_SCHEMA_META_KEY, ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::file::metadata::KeyValue;
@@ -65,23 +64,8 @@ fn policy_fixture(bad_last_hint: bool) -> Fixture {
 }
 
 #[test]
-fn same_file_interpretations_share_raw_footer_but_never_arrow_schema() {
-    let _ = DataCacheManager::instance().init_page_cache(DataCachePageCacheOptions {
-        capacity: 1024 * 1024,
-        evict_probability: 100,
-    });
+fn same_file_interpretations_preserve_physical_facts_and_apply_the_selected_hint_policy() {
     let fixture = policy_fixture(false);
-    let cache = DataCacheManager::instance().external_context(CacheOptions {
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    });
     let request = fixture.request(
         FileFormat::Parquet(ParquetInterpretationPolicy::UseArrowHint),
         FileProjection::All,
@@ -89,19 +73,11 @@ fn same_file_interpretations_share_raw_footer_but_never_arrow_schema() {
         1024 * 1024,
     );
     let inspect = |policy| {
-        inspect_parquet_metadata(
-            fixture.file.clone(),
-            Some(cache.clone()),
-            request.context.clone(),
-            policy,
-        )
-        .expect("inspect under selected policy")
+        inspect_parquet_metadata(fixture.file.clone(), None, request.context.clone(), policy)
+            .expect("inspect under selected policy")
     };
     let skipped = inspect(ParquetInterpretationPolicy::SkipArrowHint);
     let used = inspect(ParquetInterpretationPolicy::UseArrowHint);
-    let skipped_again = inspect(ParquetInterpretationPolicy::SkipArrowHint);
-    assert!(Arc::ptr_eq(skipped.raw_metadata(), used.raw_metadata()));
-    assert!(Arc::ptr_eq(skipped.schema(), skipped_again.schema()));
     assert!(
         !skipped
             .schema()

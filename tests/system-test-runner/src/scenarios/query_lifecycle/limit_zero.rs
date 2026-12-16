@@ -19,6 +19,7 @@ use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation}
 use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_cluster_harness::LaunchProfile;
+use novarocks_test_trino_client::StatementDetailView;
 use std::time::Instant;
 
 pub(super) const FAULT: &str = "create-task-before-worker-hold";
@@ -147,6 +148,7 @@ fn run_fixture(
     let deadline = context.deadline();
     let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let pending = session.submit(sql)?;
+    let details = pending.submission_observation().detail.cloned();
     let cancel = pending.cancel_handle();
     let (pending, observation) = selected.arm_pending(context, pending, sql)?;
     let (done_tx, done) = mpsc::sync_channel(1);
@@ -234,9 +236,11 @@ fn run_fixture(
             held[target_index].payload
         );
         let proxy = context.handle().rpc_fault_proxy(target)?;
-        proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Drop);
-        proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Drop);
-        proxy.disconnect_all();
+        // Block all traffic to this live process, including cleanup. Closing
+        // sockets here would also inject connection loss and force redials
+        // unrelated to whether an unadmitted sender can delay Root success.
+        proxy.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Paused);
+        proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Paused);
         let restore = RestoreProxy(proxy);
         context.action(format!(
             "partitioned live BE[{target}] process={process} with {identity} still held before Worker; root BE[{root_backend}] remains reachable"
@@ -250,16 +254,19 @@ fn run_fixture(
                 create.release()?;
             }
         }
-        context.remaining("receive complete LIMIT 0 result with unknown sender")?;
-        let deadline = context.deadline();
-        let response = loop {
-            match done.try_recv() {
-                Ok(response) => {
-                    break response
-                        .context("LIMIT 0 must seal while its unneeded Create is unknown")?;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => bail!("LIMIT 0 client actor disconnected"),
-                Err(mpsc::TryRecvError::Empty) => {}
+        // ADR-0308 permits a FINISHED query to await remote statistics
+        // before returning its last page. Observe the original decision while
+        // partitioned so its own cleanup can still use the restored transport.
+        let details = details.context("LIMIT 0 submission omitted its original infoUri")?;
+        loop {
+            let bytes = details
+                .get(StatementDetailView::Pruned, deadline)
+                .map_err(|error| anyhow::anyhow!("read LIMIT 0 query details: {error:?}"))?;
+            let detail: Value = serde_json::from_slice(&bytes)?;
+            match detail["state"].as_str() {
+                Some("FINISHED") => break,
+                Some("FAILED") | None => bail!("LIMIT 0 did not succeed: {detail}"),
+                Some(_) => {}
             }
             while let Some(mut create) =
                 listener.try_receive(&selected.token, context.deadline())?
@@ -274,16 +281,7 @@ fn run_fixture(
                 "LIMIT 0 did not complete while exact unneeded Create remained unknown: {identity}"
             );
             thread::sleep(RESOURCE_POLL_INTERVAL);
-        };
-        ensure!(
-            response.is_result_set()
-                && response.columns.len() == 1
-                && response.columns[0].name == "v"
-                && response.columns[0].type_signature.raw_type == "bigint"
-                && response.columns[0].type_signature.arguments.is_empty()
-                && response.rows.is_empty(),
-            "LIMIT 0 returned an unexpected typed result: {response:?}"
-        );
+        }
         ensure!(
             context.process_ids().backends[target] == process_pid
                 && context.handle().worker_process_id(target)? == process,
@@ -370,7 +368,7 @@ fn run_fixture(
             &held[root_index],
             offset,
         )?;
-        context.action(format!("empty root result completed on exact attempt={execution} while {identity} remained unadmitted on live partitioned process={process}"));
+        context.action(format!("query {} reached FINISHED with empty Root EOS on exact attempt={execution} while {identity} remained unadmitted on live partitioned process={process}", details.query_id()));
         drop(restore);
         Ok(execution)
     })();
@@ -394,8 +392,19 @@ fn run_fixture(
             result,
             combine(released_and_cleared, combine(cancelled, joined)),
         )?;
-        // The public answer above is the seal witness. Full background cleanup
-        // evidence is read after restoring transport and releasing all holds.
+        let response = done
+            .try_recv()
+            .context("LIMIT 0 client exited without a result")??;
+        ensure!(
+            response.is_result_set()
+                && response.columns.len() == 1
+                && response.columns[0].name == "v"
+                && response.columns[0].type_signature.raw_type == "bigint"
+                && response.columns[0].type_signature.arguments.is_empty()
+                && response.rows.is_empty(),
+            "LIMIT 0 returned an unexpected typed result: {response:?}"
+        );
+        // Require the real terminal page as well as positive closure evidence.
         let terminal = context
             .handle()
             .await_query_lifecycle_statement_observation(&observation, true, deadline)?;

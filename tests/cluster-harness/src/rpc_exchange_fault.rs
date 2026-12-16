@@ -2398,11 +2398,23 @@ async fn forward_grants(
     let mut reader = MessageReader {
         pending: Bytes::new(),
     };
-    while let Some(message) = reader
-        .next(body, buffers.clone())
-        .await
-        .context("Exchange grant stage=read-message")?
-    {
+    // A stopped watch can be the last user of this connection. Its
+    // downstream CANCEL must retire the original upstream subscription even
+    // if the publisher never emits another message.
+    loop {
+        let message = tokio::select! {
+            message = reader.next(body, buffers.clone()) => {
+                let Some(message) = message.context("Exchange grant stage=read-message")? else { break };
+                message
+            }
+            reset = poll_fn(|cx| output.poll_reset(cx)) => {
+                let reason = reset.context("Exchange grant stage=idle-reset")?;
+                ensure!(output.stream_id().as_u32() == downstream && reason == h2::Reason::CANCEL,
+                    "unexpected Exchange grant reset for {scope:?}: {reason:?}");
+                return settle_grant_peer_cancel(core, ObservedGrantPeerCancel { scope }, sending)
+                    .map_err(|reason| anyhow::anyhow!("Exchange grant idle cancellation rejected for {scope:?}: {reason:?}"));
+            }
+        };
         let wire = wire::ExchangeGrantBatch::decode(
             single_message(&message).context("Exchange grant stage=decode-envelope")?,
         )
@@ -3461,6 +3473,15 @@ mod tests {
     #[tokio::test]
     async fn bound_unarmed_grant_subscription_cancels_without_losing_its_h2_connection()
     -> Result<()> {
+        ordinary_grant_cancellation(true).await
+    }
+
+    #[tokio::test]
+    async fn idle_grant_subscription_propagates_cancel_without_another_publication() -> Result<()> {
+        ordinary_grant_cancellation(false).await
+    }
+
+    async fn ordinary_grant_cancellation(publish: bool) -> Result<()> {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
@@ -3487,7 +3508,8 @@ mod tests {
                     let batch=codec::DecodedExchangeGrantBatch {generation:expected.generation,snapshot:true,snapshot_complete:true,
                         states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
                     let body=encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("ordinary_unarmed_snapshot"))?);
-                    let mut output=response.send_response(Response::new(()),false)?;output.send_data(body,false)?;
+                    let mut output=response.send_response(Response::new(()),false)?;
+                    if publish {output.send_data(body,false)?;}
                     let reset=poll_fn(|cx|output.poll_reset(cx)).await?;let _=up_reset_tx.send(reset);
                     std::future::pending::<Result<()>>().await
                 };

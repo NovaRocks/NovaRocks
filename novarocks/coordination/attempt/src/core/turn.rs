@@ -350,10 +350,6 @@ impl AttemptCore for Core {
                     .enabled
                     .then(|| self.execution.next_lifecycle_deadline())
                     .flatten(),
-                self.candidates
-                    .enabled
-                    .then(|| self.execution.next_create_retry_deadline())
-                    .flatten(),
                 self.convergence.next_deadline(),
                 self.terminal.next_deadline(),
                 self.execution.diagnostics().deadline(),
@@ -1679,19 +1675,6 @@ impl Core {
             self.candidates.admission_pause,
             Some(AdmissionPause::Awaiting(..))
         );
-        // A retry that becomes due behind the saved Task cursor needs a
-        // fresh pass after it reaches the end, even during participant work.
-        if (waiting_for_task_admission || self.candidates.task_after.is_some())
-            && self
-                .execution
-                .next_create_retry_deadline()
-                .is_some_and(|deadline| self.execution.monotonic_now().has_reached(deadline))
-        {
-            self.candidates.wake = true;
-        }
-        if !self.execution.consume_create_retry_wakes(context) {
-            return Ok(());
-        }
         if !self.candidates.stage_cancels_done {
             while let Some((operation, request)) = self
                 .execution

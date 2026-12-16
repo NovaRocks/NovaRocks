@@ -271,13 +271,12 @@ impl ProposalSummary {
     }
 }
 
-/// Causal cuts are prepaid by admitted roles. A consumed cell remains occupied
+/// Each cut owns its summary. A consumed cell remains occupied
 /// through effect/capture exit and every declared completion consumer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CutId(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CutError {
-    Full,
     IdentityOrder,
     IdentityExhausted,
     Unknown,
@@ -300,8 +299,8 @@ struct ConsumingCut {
     id: CutId,
     abandoning: bool,
 }
+#[derive(Default)]
 pub struct CausalSegments {
-    limit: usize,
     last_cut: u64,
     open: ProposalSummary,
     cells: std::collections::BTreeMap<CutId, CutCell>,
@@ -313,18 +312,6 @@ pub struct CausalSegments {
     failed: bool,
 }
 impl CausalSegments {
-    pub fn new(max_cuts: usize) -> Self {
-        Self {
-            limit: max_cuts,
-            last_cut: 0,
-            open: ProposalSummary::default(),
-            cells: Default::default(),
-            filled: Default::default(),
-            consuming_cut: None,
-            consuming_open: None,
-            failed: false,
-        }
-    }
     /// Predicts retention in the current open segment, including while an
     /// earlier segment is consuming. This grants no paid source position.
     pub fn will_retain(&self, proposal: &Proposal) -> bool {
@@ -350,9 +337,6 @@ impl CausalSegments {
         }
         if id.0 <= self.last_cut {
             return Err(CutError::IdentityOrder);
-        }
-        if self.cells.len() == self.limit {
-            return Err(CutError::Full);
         }
         Ok(())
     }
@@ -384,7 +368,7 @@ impl CausalSegments {
         Ok(())
     }
     /// Revoke a role that never registered or published a cut. The role's
-    /// actual teardown is still observed before its prepaid cell is reusable.
+    /// actual teardown is still observed before removing its cell.
     pub fn revoke_unused(&mut self, id: CutId) -> Result<(), CutError> {
         let cell = self.cells.get(&id).ok_or(CutError::Unknown)?;
         if cell.filled {
@@ -575,7 +559,7 @@ impl CausalSegments {
         self.consuming_cut = Some(ConsumingCut { id, abandoning });
         Ok(segment)
     }
-    /// Records this cut's successful Core consumption. Its prepaid cell still
+    /// Records this cut's successful Core consumption. Its cell still
     /// retains independent effect, capture and consumer retirement obligations.
     /// The open summary's actual source custody is not released by this call.
     pub fn finish_consume(&mut self, id: CutId) -> Result<(), CutError> {
@@ -650,34 +634,6 @@ mod tests {
     use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     use novarocks_execution_types::{AbortCause, CancelReason, TaskFailure};
     use std::num::NonZeroU16;
-
-    #[test]
-    fn reservation_precheck_does_not_publish_a_cell_or_advance_its_identity() {
-        let mut cuts = CausalSegments::new(1);
-        assert_eq!(
-            cuts.check_reserve_cut(CutId(0)),
-            Err(CutError::IdentityOrder)
-        );
-        cuts.check_reserve_cut(CutId(1)).unwrap();
-        assert_eq!(cuts.resident_cuts(), 0);
-        assert_eq!(cuts.next_cut(), None);
-        cuts.reserve_cut(CutId(1), 1).unwrap();
-        assert_eq!(cuts.check_reserve_cut(CutId(2)), Err(CutError::Full));
-        assert_eq!(cuts.resident_cuts(), 1);
-        cuts.seal_cut(CutId(1)).unwrap();
-        cuts.begin_consume(CutId(1)).unwrap();
-        cuts.finish_consume(CutId(1)).unwrap();
-        cuts.observe_captures_exit(CutId(1)).unwrap();
-        cuts.observe_effects_exit(CutId(1)).unwrap();
-        cuts.consume(CutId(1), 0).unwrap();
-        cuts.retire(CutId(1)).unwrap();
-        cuts.check_reserve_cut(CutId(2)).unwrap();
-        assert_eq!(cuts.resident_cuts(), 0);
-        cuts.reserve_cut(CutId(2), 0).unwrap();
-        cuts.seal_cut(CutId(2)).unwrap();
-        cuts.begin_abandon(CutId(2)).unwrap();
-        assert_eq!(cuts.check_reserve_cut(CutId(3)), Err(CutError::NotReady));
-    }
 
     fn diagnostic(n: u16, cleanup: bool) -> Diagnostic {
         Diagnostic {
@@ -848,36 +804,8 @@ mod tests {
         assert_eq!(result.diagnostics.entries.len(), 1);
     }
     #[test]
-    fn cut_reuse_waits_for_consumption_effects_and_capture_exit() {
-        let mut cuts = CausalSegments::new(1);
-        cuts.reserve_cut(CutId(1), 3).unwrap();
-        cuts.push(proposal(1, 1));
-        cuts.seal_cut(CutId(1)).unwrap();
-        assert_eq!(cuts.reserve_cut(CutId(2), 1), Err(CutError::Full));
-        assert_eq!(cuts.resident_segments(), 2);
-        let summary = cuts.begin_consume(CutId(1)).unwrap();
-        cuts.push(proposal(3, 2));
-        assert_eq!(cuts.resident_segments(), 2);
-        assert!(
-            summary
-                .apply(ConclusionState::default(), Diagnostics::default())
-                .state
-                .accepted
-                .is_some()
-        );
-        cuts.finish_consume(CutId(1)).unwrap();
-        cuts.observe_effects_exit(CutId(1)).unwrap();
-        cuts.consume(CutId(1), 0).unwrap();
-        cuts.observe_captures_exit(CutId(1)).unwrap();
-        assert_eq!(cuts.retire(CutId(1)), Err(CutError::ExitUnobserved));
-        cuts.consume(CutId(1), 1).unwrap();
-        cuts.retire(CutId(1)).unwrap();
-        cuts.reserve_cut(CutId(2), 1).unwrap();
-        assert_eq!(cuts.reserve_cut(CutId(1), 1), Err(CutError::IdentityOrder));
-    }
-    #[test]
     fn cut_order_follows_handoff_rather_than_role_reservation_order() {
-        let mut cuts = CausalSegments::new(2);
+        let mut cuts = CausalSegments::default();
         cuts.reserve_cut(CutId(1), 1).unwrap();
         cuts.reserve_cut(CutId(2), 1).unwrap();
         cuts.seal_cut(CutId(2)).unwrap();
@@ -896,7 +824,7 @@ mod tests {
     }
     #[test]
     fn open_proposals_progress_without_cut_credits_or_other_inputs() {
-        let mut cuts = CausalSegments::new(0);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         let summary = cuts.begin_open().unwrap();
         cuts.push(proposal(3, 2));
@@ -916,7 +844,7 @@ mod tests {
     }
     #[test]
     fn unused_cut_revocation_waits_for_original_role_teardown() {
-        let mut cuts = CausalSegments::new(1);
+        let mut cuts = CausalSegments::default();
         cuts.reserve_cut(CutId(1), 1).unwrap();
         assert_eq!(cuts.revoke_unused(CutId(1)), Err(CutError::ExitUnobserved));
         cuts.observe_captures_exit(CutId(1)).unwrap();
@@ -927,7 +855,7 @@ mod tests {
     #[test]
     fn failed_core_abandons_only_its_consumption_leg() {
         use novarocks_control_runtime_core::completion::Consumption;
-        let mut cuts = CausalSegments::new(1);
+        let mut cuts = CausalSegments::default();
         cuts.reserve_cut(CutId(1), 1).unwrap();
         cuts.push(proposal(3, 1));
         cuts.seal_cut(CutId(1)).unwrap();
@@ -967,7 +895,7 @@ mod tests {
     }
     #[test]
     fn partial_delivery_keeps_one_segments_candidate_qualification_and_diagnostic_order() {
-        let mut cuts = CausalSegments::new(1);
+        let mut cuts = CausalSegments::default();
         let mut state = ConclusionState::default();
         let mut diagnostics = Diagnostics::default();
         let mut original = Vec::new();
@@ -1014,79 +942,9 @@ mod tests {
         assert!(cuts.resident_segments() <= cuts.resident_cuts() + 2);
     }
     #[test]
-    fn open_core_ack_unblocks_a_prepaid_cut_without_reusing_original_source_custody() {
-        use novarocks_control_runtime_core::completion::Consumption;
-        let input = [
-            proposal(3, 1),
-            proposal(3, 2),
-            proposal(2, 3),
-            proposal(3, 4),
-        ];
-        let mut cuts = CausalSegments::new(1);
-        cuts.reserve_cut(CutId(1), 1).unwrap();
-        assert_eq!(cuts.push(input[0].clone()), None);
-        cuts.cleanup(diagnostic(100, true));
-        assert_eq!(cuts.push(input[1].clone()), Some(SourceId(2)));
-        let open = cuts.begin_open().unwrap();
-        assert_segment_bound(&cuts);
-        cuts.push(input[2].clone());
-        cuts.cleanup(diagnostic(102, true));
-        assert_eq!(cuts.push(input[3].clone()), Some(SourceId(4)));
-        cuts.seal_cut(CutId(1)).unwrap();
-        assert_eq!(cuts.resident_segments(), 3);
-        assert_segment_bound(&cuts);
-        assert!(matches!(
-            cuts.begin_consume(CutId(1)),
-            Err(CutError::Consuming)
-        ));
-        assert_eq!(cuts.core_consumption(CutId(1)), Some(Consumption::Pending));
-        let open_result = open.apply(ConclusionState::default(), Diagnostics::default());
-        cuts.observe_open_consumed().unwrap();
-        assert_eq!(cuts.observe_open_consumed(), Err(CutError::NotReady));
-        let closing = cuts.begin_consume(CutId(1)).unwrap();
-        assert_eq!(
-            cuts.resident_segments(),
-            3,
-            "open custody and current cut occupy different slots"
-        );
-        assert_segment_bound(&cuts);
-        let result = closing.apply(open_result.state, open_result.diagnostics);
-        assert_eq!(
-            (result.state, result.diagnostics),
-            reference(ConclusionState::default(), Diagnostics::default(), &input)
-        );
-        assert!(
-            result.released.is_empty(),
-            "the same-segment definite loser was returned at handoff"
-        );
-        cuts.finish_consume(CutId(1)).unwrap();
-        assert_eq!(cuts.core_consumption(CutId(1)), Some(Consumption::Consumed));
-        assert!(matches!(cuts.begin_open(), Err(CutError::Consuming)));
-        assert_eq!(cuts.reserve_cut(CutId(2), 1), Err(CutError::Full));
-        assert_eq!(cuts.retire(CutId(1)), Err(CutError::ExitUnobserved));
-        cuts.observe_captures_exit(CutId(1)).unwrap();
-        cuts.observe_effects_exit(CutId(1)).unwrap();
-        assert_eq!(cuts.retire(CutId(1)), Err(CutError::ExitUnobserved));
-        cuts.consume(CutId(1), 0).unwrap();
-        cuts.retire(CutId(1)).unwrap();
-        assert_eq!(
-            cuts.resident_segments(),
-            2,
-            "the slow original source still occupies the open custody slot"
-        );
-        assert_segment_bound(&cuts);
-        cuts.reserve_cut(CutId(2), 1).unwrap();
-        cuts.push(proposal(3, 5));
-        assert!(matches!(cuts.begin_open(), Err(CutError::Consuming)));
-        cuts.finish_open().unwrap();
-        cuts.begin_open().unwrap();
-        cuts.finish_open().unwrap();
-        assert_segment_bound(&cuts);
-    }
-    #[test]
     fn finishing_open_custody_never_clears_an_overlapping_cut_or_its_fifo_successor() {
         use novarocks_control_runtime_core::completion::Consumption;
-        let mut cuts = CausalSegments::new(2);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();
         cuts.reserve_cut(CutId(1), 1).unwrap();
@@ -1115,7 +973,7 @@ mod tests {
     #[test]
     fn failed_cut_teardown_preserves_open_custody_and_never_acknowledges_a_failed_core() {
         use novarocks_control_runtime_core::completion::Consumption;
-        let mut cuts = CausalSegments::new(2);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();
         for id in [CutId(1), CutId(2)] {
@@ -1158,7 +1016,7 @@ mod tests {
     #[test]
     fn abandoning_open_metadata_fences_reuse_without_finishing_the_current_cut() {
         use novarocks_control_runtime_core::completion::Consumption;
-        let mut cuts = CausalSegments::new(1);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();
         cuts.observe_open_consumed().unwrap();
@@ -1211,7 +1069,7 @@ mod tests {
     }
     #[test]
     fn pending_source_readiness_checks_leave_the_original_summary_untouched() {
-        let mut cuts = CausalSegments::new(1);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(4, 1));
         cuts.push(proposal(3, 2));
         let mut ready = std::collections::BTreeSet::from([SourceId(1)]);
@@ -1247,7 +1105,7 @@ mod tests {
     }
     #[test]
     fn cut_peeks_match_fifo_and_both_consuming_gates_without_taking_a_prefix() {
-        let mut cuts = CausalSegments::new(2);
+        let mut cuts = CausalSegments::default();
         cuts.push(proposal(1, 1));
         cuts.begin_open().unwrap();
         cuts.reserve_cut(CutId(1), 1).unwrap();
@@ -1312,7 +1170,7 @@ mod tests {
     }
     #[test]
     fn failed_peeks_and_retention_predictions_never_grant_normal_consumption() {
-        let mut cuts = CausalSegments::new(2);
+        let mut cuts = CausalSegments::default();
         cuts.reserve_cut(CutId(1), 1).unwrap();
         cuts.reserve_cut(CutId(2), 1).unwrap();
         cuts.push(proposal(3, 1));
@@ -1347,7 +1205,7 @@ mod tests {
     }
     #[test]
     fn queued_failed_open_abandons_without_a_positive_core_receipt_or_new_source_credit() {
-        let mut segments = CausalSegments::new(0);
+        let mut segments = CausalSegments::default();
         segments.push(proposal(3, 1));
         assert!(!segments.open_is_empty());
         let original = segments.begin_abandon_open().unwrap();
@@ -1359,7 +1217,7 @@ mod tests {
     }
     #[test]
     fn failed_open_takeover_cannot_bypass_an_earlier_reserved_cut_holder() {
-        let mut segments = CausalSegments::new(1);
+        let mut segments = CausalSegments::default();
         segments.reserve_cut(CutId(1), 0).unwrap();
         segments.push(proposal(3, 1));
         assert!(matches!(

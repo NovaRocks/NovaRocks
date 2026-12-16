@@ -69,8 +69,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             .expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
             16 * 1024 * 1024,
-            novarocks_execution_types::result_support::ResultSupportGeometry::V1
-                .root_joint_retained_bytes_per_process as usize,
+            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
         )
         .expect("valid test result retained-byte limits"),
         root_producer_limits: crate::root_result_session::RootProducerLimits::try_new(

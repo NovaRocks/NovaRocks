@@ -34,14 +34,13 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::domain_tracker::{
     TaskDomainIntentTracker, TaskDomainReceiptExpectation, verify_task_domain_receipt,
 };
 use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
 use novarocks_coordination_types::{
-    MonotonicInstant, ObservedTaskTransition, StatusObservation, classify_observation,
+    ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
 };
 use novarocks_execution_types::{
@@ -239,8 +238,6 @@ pub struct RemoteTask {
     normal_stand_down: bool,
     fenced_out: bool,
     create_waiting_for_establish: bool,
-    create_busy_until: Option<MonotonicInstant>,
-    create_busy_rejections: u32,
     pending_ordinary: VecDeque<PendingUpdate>,
     pending_control: VecDeque<PendingUpdate>,
     next_pending_ordinal: u64,
@@ -342,8 +339,6 @@ impl RemoteTask {
             normal_stand_down: false,
             fenced_out: false,
             create_waiting_for_establish: false,
-            create_busy_until: None,
-            create_busy_rejections: 0,
             pending_ordinary: VecDeque::new(),
             pending_control: VecDeque::new(),
             next_pending_ordinal: 0,
@@ -431,7 +426,6 @@ impl RemoteTask {
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
         self.create_waiting_for_establish = false;
-        self.create_busy_until = None;
         self.discard_pending_input(false);
         self.discard_pending(false);
         if self.released_update.as_ref().is_some_and(|released| {
@@ -448,7 +442,6 @@ impl RemoteTask {
     pub(crate) fn discard_creation_after_attempt_failure(&mut self) {
         self.close_creation();
         self.create_waiting_for_establish = false;
-        self.create_busy_until = None;
         self.discard_pending(true);
         self.discard_pending_input(true);
         self.withdraw_unsent_preparations();
@@ -622,17 +615,10 @@ impl RemoteTask {
             )
     }
 
-    pub(super) fn create_retry_deadline(&self) -> Option<MonotonicInstant> {
-        self.create_busy_until
-    }
-
-    fn create_sendable(&self, now: MonotonicInstant) -> bool {
+    fn create_sendable(&self) -> bool {
         !self.create_ownership_proven
             && self.create_in_flight.is_none()
             && !self.create_waiting_for_establish
-            && self
-                .create_busy_until
-                .is_none_or(|deadline| now.has_reached(deadline))
             && !matches!(self.state, RemoteTaskState::Terminal)
             && matches!(
                 self.creation,
@@ -648,9 +634,8 @@ impl RemoteTask {
     /// turns is measured once and never encoded until it is admitted.
     pub(crate) fn create_candidate(
         &mut self,
-        now: MonotonicInstant,
     ) -> Result<Option<CreateCandidate>, TaskExecutionError> {
-        if !self.create_sendable(now) {
+        if !self.create_sendable() {
             return Ok(None);
         }
         let creation = match self.creation {
@@ -759,9 +744,8 @@ impl RemoteTask {
     /// Release the already-retained passive Create request into the lane.
     pub(crate) fn release_retained_create(
         &mut self,
-        now: MonotonicInstant,
     ) -> Result<OperationIntent, TaskExecutionError> {
-        if !self.create_sendable(now) || !matches!(self.creation, CreationReplay::Frozen(_)) {
+        if !self.create_sendable() || !matches!(self.creation, CreationReplay::Frozen(_)) {
             return Err(TaskExecutionError::Schedule(format!(
                 "task {} has no create to release",
                 self.identity
@@ -775,12 +759,9 @@ impl RemoteTask {
     }
 
     #[cfg(test)]
-    pub(crate) fn release_create(
-        &mut self,
-        now: MonotonicInstant,
-    ) -> Result<OperationIntent, TaskExecutionError> {
+    pub(crate) fn release_create(&mut self) -> Result<OperationIntent, TaskExecutionError> {
         self.note_creation_retained();
-        self.release_retained_create(now)
+        self.release_retained_create()
     }
 
     /// Records one domain fact for this task.
@@ -1185,7 +1166,6 @@ impl RemoteTask {
     pub(crate) fn on_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        now: MonotonicInstant,
         participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
@@ -1193,7 +1173,7 @@ impl RemoteTask {
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, now, participation_established)
+        self.apply_create_ack(ack, participation_established)
     }
 
     /// Fold a Source-correlated definitive reply while the newer replay is
@@ -1202,7 +1182,6 @@ impl RemoteTask {
     pub(crate) fn on_prior_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        now: MonotonicInstant,
         participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
@@ -1213,13 +1192,12 @@ impl RemoteTask {
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, now, participation_established)
+        self.apply_create_ack(ack, participation_established)
     }
 
     fn apply_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        now: MonotonicInstant,
         participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         self.create_in_flight = None;
@@ -1287,24 +1265,12 @@ impl RemoteTask {
                         ack,
                         OperationKind::CreateTask,
                     ))?;
-                if self.create_ownership_proven
-                    && matches!(
-                        outcome,
-                        OperationOutcome::NotReady | OperationOutcome::PreparationBusy
-                    )
-                {
+                if self.create_ownership_proven && matches!(outcome, OperationOutcome::NotReady) {
                     return Ok(CreateSettlement::Created);
                 }
                 match outcome {
                     OperationOutcome::NotReady => {
                         self.create_waiting_for_establish = !participation_established;
-                    }
-                    OperationOutcome::PreparationBusy => {
-                        self.create_busy_rejections = self.create_busy_rejections.saturating_add(1);
-                        let shift = self.create_busy_rejections.saturating_sub(1).min(5);
-                        let delay_ms = 10_u64.saturating_mul(1_u64 << shift);
-                        self.create_busy_until =
-                            Some(now.saturating_add(Duration::from_millis(delay_ms)));
                     }
                     _ => {
                         self.enter_terminal();

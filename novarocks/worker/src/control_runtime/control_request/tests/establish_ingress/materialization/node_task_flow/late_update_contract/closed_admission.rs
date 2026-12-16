@@ -16,7 +16,7 @@
 // under the License.
 
 //! Quiesce preserves original Task update inspection while ordinary Participation
-//! domain admission refuses execution. Both retain actual paid raw disposal.
+//! domain admission refuses execution. Both retain actual raw disposal.
 
 use super::*;
 use novarocks_execution_types::{ParticipationState, QuiesceParticipation};
@@ -101,7 +101,7 @@ fn quiesce_original_context(
         scene
             .node
             .ordinary_participation_admission_closed_for_test(participation)
-            && scene.ledger.used(Dimension::Requests.id()) == 0
+            && scene.node.registered_requests_for_test() == 0
     }) {
         return Err(Box::new(
             "the real Quiesce did not close ordinary admission with R0",
@@ -161,7 +161,7 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
             if observed.drops.load(Ordering::SeqCst) != 0
                 || observed.host_drops.load(Ordering::SeqCst) != 0
                 || ingress_gate.available_permits() != 0
-                || scene.ledger.used(Dimension::Requests.id()) != 1
+                || scene.node.registered_requests_for_test() != 1
             {
                 recorded.lock().unwrap().push(
                     "the quiesced Task update refunded its original rich raw, ingress or R before actual Drop".into(),
@@ -172,7 +172,7 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
                 observed.drops.load(Ordering::SeqCst) == 1
                     && observed.host_drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
                     "the original quiesced Task update did not physically dispose its raw and ingress",
@@ -188,8 +188,17 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
     assert!(mismatches.is_empty(), "{mismatches:?}");
 }
 
+struct OrdinaryWake(std::sync::mpsc::SyncSender<()>);
+impl std::task::Wake for OrdinaryWake {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.try_send(());
+    }
+}
+
 #[test]
 fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
     let mismatches = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorded = mismatches.clone();
     let disposed = Arc::new(DisposalObservation::default());
@@ -204,6 +213,8 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
             let control = quiesce_original_context(scene, participation, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(60);
+            let held_drop = Arc::new(PreparationGate::default());
+            let _release = ReleasePreparationGate(held_drop.clone());
             let request = novarocks_execution_types::AdvanceParticipationDomain::new(
                 operation,
                 participation,
@@ -212,7 +223,7 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                     payload: Arc::new(OriginalDomainContent {
                         bytes: Some(vec![91; 64]),
                         observed: observed.clone(),
-                        drop_gate: None,
+                        drop_gate: Some(held_drop.clone()),
                     }),
                 },
             );
@@ -245,14 +256,41 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                     refusal,
                 )));
             };
+            // No RPC remains in flight. The original ordinary position is
+            // still held by the real Root cleanup, not by the refusal.
+            if !wait_until(|| held_drop.entered()) {
+                return Err(Box::new(
+                    "the rejected ingress did not start physical disposal",
+                ));
+            }
+            assert!(!retains_original);
+            assert_eq!(scene.node.registered_requests_for_test(), 0);
+            assert_eq!(observed.drops.load(Ordering::SeqCst), 0);
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            let wake = Waker::from(Arc::new(OrdinaryWake(sender)));
+            let mut context = Context::from_waker(&wake);
+            let mut next = Box::pin(ingress_gate.clone().acquire_owned());
+            assert!(next.as_mut().poll(&mut context).is_pending());
+            assert!(receiver.try_recv().is_err());
+            held_drop.release();
+            receiver
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| Box::new(error) as Failure)?;
+            let Poll::Ready(Ok(ordinary)) = next.as_mut().poll(&mut context) else {
+                return Err(Box::new(
+                    "ordinary admission did not recover on the original cleanup wake",
+                ));
+            };
+            assert_eq!(observed.host_drops.load(Ordering::SeqCst), 1);
+            drop(ordinary);
             if !wait_until(|| {
                 observed.drops.load(Ordering::SeqCst) == 1
                     && observed.host_drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 recorded.lock().unwrap().push(format!(
-                    "closed Participation-domain HandoffRefused retained original rich input/ingress without automatic paid disposal: retains_original={retains_original}",
+                    "closed Participation-domain HandoffRefused retained original rich input/ingress without automatic disposal: retains_original={retains_original}",
                 ));
             }
             scene
@@ -267,7 +305,7 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
                 observed.drops.load(Ordering::SeqCst) == 1
                     && observed.host_drops.load(Ordering::SeqCst) == 1
                     && ingress_gate.available_permits() == 1
-                    && scene.ledger.used(Dimension::Requests.id()) == 0
+                    && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
                     "the exact refused Participation-domain original did not physically clean up",

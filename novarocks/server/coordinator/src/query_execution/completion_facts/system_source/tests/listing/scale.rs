@@ -173,24 +173,14 @@ fn receive_and_run(
 async fn round_trip(rows: usize, padding_bytes: usize) {
     let padding = "a".repeat(padding_bytes);
     let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let mut config = ResultCapacityConfig::V1;
-    // These explicit component grants cover the retained source, the locked
-    // IPC operation's complete requests, and both coexisting prost buffers.
-    // They are fixture inputs, not new product defaults or system-table caps.
-    config.all_objects_bytes[0] = if padding_bytes == 0 {
-        16 << 20
-    } else {
-        192 << 20
-    };
     let standard_rows = SystemTableRegistry::try_new([])
         .unwrap()
         .declarations(&SystemTableBinding::System)
         .count();
-    let mut fixture = Fixture::new_in(
+    let fixture = Fixture::new_in(
         &provider,
         ResultWindowClass::Client,
         registry(rows - standard_rows, &padding),
-        config,
         Duration::from_secs(30),
     )
     .await;
@@ -215,19 +205,15 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
     let taken = ReadAccessSink::new();
     let completed = tokio::time::timeout(
         Duration::from_secs(30),
-        driven(
-            &fixture.control,
-            &mut fixture.driver,
-            driver.complete(
-                request(
-                    "SELECT table_name FROM system.information_schema.tables",
-                    SqlCompileIntent::Query,
-                    control.clone(),
-                ),
-                source.scope.capacity.scope(),
-                &taken,
-                cpu.as_ref(),
+        driver.complete(
+            request(
+                "SELECT table_name FROM system.information_schema.tables",
+                SqlCompileIntent::Query,
+                control.clone(),
             ),
+            source.scope.capacity.scope(),
+            &taken,
+            cpu.as_ref(),
         ),
     )
     .await
@@ -343,7 +329,7 @@ async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_act
 }
 
 #[tokio::test]
-async fn indivisible_system_value_above_the_empty_original_window_keeps_typed_resource_refusal() {
+async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
     let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
     let source = fixture.source();
@@ -359,21 +345,23 @@ async fn indivisible_system_value_above_the_empty_original_window_keeps_typed_re
     let input = "x".repeat(9 << 20);
     let mut values = [None; 10];
     values[9] = Some(input.as_str());
-    let error = source
+    let staged = source
         .stage_row(&values.map(crate::system_tables::SystemValueRef::from))
-        .unwrap_err();
-    let SqlCompileError::CompilationSource(cause) = sql_error(error) else {
-        panic!("original resource author must survive the snapshot adapter")
-    };
-    assert_eq!(
-        cause.failure_fact().class(),
-        novarocks_failure_types::FailureClass::Resource
-    );
-    assert_eq!(
-        input.len(),
-        9 << 20,
-        "the borrowed input is unchanged by refusal"
-    );
+        .unwrap();
+    assert!(matches!(staged, RowStage::Staged));
+    let snapshot = source.finish_snapshot().await.unwrap();
+    assert_eq!(snapshot.batches.len(), 1);
+    let names = snapshot.batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names.value(0).as_bytes(), input.as_bytes());
+    let held = fixture.control.result_handles().snapshot().current_bytes[1];
+    assert!(held >= input.len() as u64);
+    drop(snapshot);
+    assert!(fixture.control.result_handles().snapshot().current_bytes[1] < held);
     assert!(provider.calls().is_empty());
     drop(source);
     fixture.finish(false).await;

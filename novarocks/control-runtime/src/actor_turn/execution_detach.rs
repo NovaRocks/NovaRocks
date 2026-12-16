@@ -386,7 +386,7 @@ impl<A: Actor> ActorHostTurn<A> {
                 .standing_inputs
                 .remove(&source.standing_input_id)
                 .expect("preflighted original idle metadata Source");
-            credit_wakes.extend(inbox.return_input_credit(original.class, original.member));
+            credit_wakes.extend(inbox.return_input_credit(original.class, original.credit));
             original
                 .producer_header
                 .expect("preflighted original source pin")

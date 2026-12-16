@@ -98,7 +98,6 @@ pub(crate) fn start() -> AttemptStart {
                 AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
             )]
             .into(),
-            preparation_positions: [(backend, deployment_window)].into(),
             deployment_window,
             establish_material: [(
                 participation,

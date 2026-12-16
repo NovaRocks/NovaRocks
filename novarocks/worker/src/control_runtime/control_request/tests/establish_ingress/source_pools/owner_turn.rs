@@ -92,14 +92,14 @@ fn original_ready_turn_submits_getter_return_and_disposes_rejected_source_before
         .unwrap()
         .retired
         == 0
-        && f.ledger.used(Dimension::Requests.id()) == 1;
+        && f.root.request_ready().registered() as u64 == 1;
     drop(delivery);
     drop(external);
     let retired = advance_until(&mut f, &handles, |f| f.root.resources().requests.is_empty());
     drop(handles);
     pools.finish();
     foreign_pools.finish();
-    let fees_zero = f.ledger.used(Dimension::Requests.id()) == 0;
+    let fees_zero = f.root.request_ready().registered() as u64 == 0;
     f.finish();
     foreign.finish();
     assert!(wrong_owner && untouched && gone && held_for_delivery && fees_zero);
@@ -174,7 +174,7 @@ fn original_ready_turn_publishes_getter_panic_failure_without_claiming_raw_exit(
         f.root.resources().requests[&input].submitted
     });
     let raw_still_owned =
-        drops.load(Ordering::SeqCst) == 0 && f.ledger.used(Dimension::Requests.id()) == 1;
+        drops.load(Ordering::SeqCst) == 0 && f.root.request_ready().registered() as u64 == 1;
     f.runtime.poll_one(Tick(1)).unwrap();
     f.root.index_control_effects(8).unwrap();
     let reply = f.root.take_control_effect(8).unwrap().unwrap();
@@ -229,4 +229,66 @@ fn a_cancelled_original_return_keeps_authority_for_actual_withdrawal_and_cleanup
     assert_eq!(completed.retired, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn full_cleanup_executor_parks_and_retries_the_same_original_disposal() {
+    let extra = ESTABLISH_REQUEST_STORAGE
+        .checked_sub(CONTROL_REQUEST_STORAGE)
+        .unwrap();
+    let mut f = Fixture::with_control_storage(
+        2,
+        2,
+        AdmissionStorage {
+            loading: Default::default(),
+            accepted: Default::default(),
+            participation: Default::default(),
+        },
+        extra.checked_add(extra).unwrap().resources().unwrap(),
+    );
+    let pools = SourcePoolGuard::start(&mut f);
+    let gate = Gate::new();
+    let mut jobs = Vec::new();
+    for ordinal in 1..=2 {
+        let held = (ordinal == 1).then(|| gate.clone());
+        let (raw, getters, drops) = request(&f, None, held, false);
+        let (input, external) = admit(&mut f);
+        f.root
+            .begin_establish_ingress(input, raw, PayloadId(ordinal))
+            .unwrap()
+            .cancel_before_start();
+        assert!(matches!(
+            f.root.take_establish_ingress(input).unwrap(),
+            Some(EstablishIngressOutcome::CancelledBeforeStart)
+        ));
+        let job = f.root.begin_unsubmitted_withdrawal(input).unwrap().unwrap();
+        f.root
+            .stage_establish_disposal(input, job)
+            .unwrap_or_else(|(error, _)| panic!("{error:?}"));
+        drop(external);
+        jobs.push((input, getters, drops));
+    }
+    let handles = pools.handles();
+    // One physical cleanup worker. Keep both originals in the Root until
+    // their actual exits, even when the second handoff returns Full.
+    let first = f.root.advance_ready_requests(handles, None, 1).unwrap();
+    assert_eq!(first.dispatched, 1);
+    gate.entered.wait();
+    let second = f.root.advance_ready_requests(handles, None, 8);
+    let held = f.root.resources().requests[&jobs[1].0]
+        .pending_disposal
+        .is_some()
+        && jobs[1].2.load(Ordering::SeqCst) == 0;
+    gate.resume.wait();
+    assert_eq!(second.unwrap().dispatched, 0);
+    assert!(held);
+    let completed = advance_until(&mut f, handles, |f| f.root.resources().requests.is_empty());
+    assert_eq!(completed.dispatched, 1);
+    assert_eq!(completed.retired, 2);
+    for (_, getters, drops) in jobs {
+        assert_eq!(getters.load(Ordering::SeqCst), 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+    }
+    pools.finish();
+    f.finish();
 }

@@ -568,7 +568,7 @@ impl ParticipationHostJobs {
             retired: false,
         });
         let c = s.creator.as_mut().unwrap();
-        c.permit = Some(self.0.runtime.reserve_admitted_input(
+        c.permit = Some(self.0.runtime.reserve_owned_input(
             self.0.control,
             self.0.actor,
             InputClass::Control,

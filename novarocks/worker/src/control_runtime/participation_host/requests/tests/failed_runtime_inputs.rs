@@ -155,7 +155,7 @@ fn queued_submitted_request_is_woken_by_actual_failed_input_take_and_stays_paid_
         delivery.body(),
         ParticipationReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
     ));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
 
     // Consume the original publication wake. A blocked R is still in its
     // real inventory; an empty ready queue proves only that this wake was used.
@@ -226,7 +226,7 @@ fn queued_submitted_request_is_woken_by_actual_failed_input_take_and_stays_paid_
         }
     }
     assert!(took_original);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
     let awakened = ready
         .next_participation_ready(&ready_owner(&f))
         .expect("taking this exact queued R input must notify its original address again");
@@ -241,7 +241,7 @@ fn queued_submitted_request_is_woken_by_actual_failed_input_take_and_stays_paid_
             .unwrap(),
         "abandoning the Core input does not end the real external delivery"
     );
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
 
     drop((handle, delivery));
     let mut retired = false;
@@ -263,7 +263,7 @@ fn queued_submitted_request_is_woken_by_actual_failed_input_take_and_stays_paid_
         }
     }
     assert!(retired);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     assert_eq!(ready.registered(), 0);
     let mut queues_empty = false;
     for _ in 0..4 {

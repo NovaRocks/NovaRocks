@@ -1015,7 +1015,6 @@ fn original_provider_completion_fixture(
         drop(window);
         root.owner.complete();
         root.business.release();
-        crate::task_execution::blocking_io::tests::settle_control(&control);
         control.close_admission();
         assert!(control.shutdown().is_ok());
         drop(adapter);

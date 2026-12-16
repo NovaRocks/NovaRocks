@@ -241,7 +241,11 @@ impl AuthorizationGate {
         };
         Ok(AuthorizationStep::Request(AttemptEffect {
             id: action,
-            class: EffectClass::Business,
+            // The flight is already registered. Its original authorization
+            // request must reach the logical owner even after cancellation,
+            // so the owner can reject it and settle the exact token. Only
+            // the subsequent ordinary SendBatch can start business I/O.
+            class: EffectClass::Settlement,
             body,
         }))
     }
@@ -672,6 +676,7 @@ mod tests {
             else {
                 panic!("expected original authorization request");
             };
+            assert_eq!(effect.class, EffectClass::Settlement);
             assert!(match effect.body {
                 EffectBody::EstablishAuthorization {
                     operation: original,

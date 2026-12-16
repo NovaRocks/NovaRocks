@@ -802,8 +802,7 @@ mod tests {
     };
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     use super::*;
@@ -877,9 +876,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         (control, capacity)
     }

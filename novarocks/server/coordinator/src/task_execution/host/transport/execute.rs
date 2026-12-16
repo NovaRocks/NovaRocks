@@ -42,40 +42,6 @@ pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> Operati
 fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
     wire::classify_apply_status(status)
 }
-pub(super) async fn ready_source(
-    client: &Client,
-    method: RpcMethod,
-    expires_at: tokio::time::Instant,
-    source: RpcCallSource,
-) -> Result<RpcCallSource, ChannelAcquisitionError> {
-    let (reserved, acquired) = match source {
-        RpcCallSource::Warm { acquired, call } => (call, acquired),
-        RpcCallSource::Cold(handoff) => {
-            let acquired = match handoff {
-                crate::rpc::transport::RpcDialHandoff::Ready(acquired) => acquired,
-                crate::rpc::transport::RpcDialHandoff::Reserved(dial) => {
-                    let mut acquired = None;
-                    tokio::time::timeout_at(expires_at, dial.connect_in(&mut acquired))
-                        .await
-                        .map_err(|_| {
-                            ChannelAcquisitionError::retryable_network("Apply dial timed out")
-                        })??;
-                    acquired
-                        .ok_or_else(|| ChannelAcquisitionError::fatal("missing selected channel"))?
-                }
-            };
-            let call = client
-                .reserve_acquired(&acquired, method, expires_at)
-                .await?;
-            (call, acquired)
-        }
-    };
-    Ok(RpcCallSource::Warm {
-        call: reserved,
-        acquired,
-    })
-}
-
 pub(crate) async fn send_operations_in(
     client: &Client,
     request: EncodedMethodRequest,
@@ -84,7 +50,6 @@ pub(crate) async fn send_operations_in(
     clock: &dyn MonotonicClock,
     lifecycle: Option<&LifecycleStarts>,
     selected: &mut Option<RpcCallSource>,
-    action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     reply_plan: Option<novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan>,
 ) -> Result<(), OperationDispatchResult> {
     let method = match &request {
@@ -94,13 +59,10 @@ pub(crate) async fn send_operations_in(
     let source = selected
         .take()
         .ok_or(OperationDispatchResult::NonWorkerRejected)?;
-    let RpcCallSource::Warm {
+    let RpcCallSource {
         call: reserved,
         acquired,
-    } = source
-    else {
-        unreachable!("only ready instances pass the handoff")
-    };
+    } = source;
     let call = async {
         let mut grpc = client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
             if let Some(starts) = lifecycle {
@@ -114,15 +76,8 @@ pub(crate) async fn send_operations_in(
                     novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
                         prost::Message::encoded_len(&request),
                     )
-                    .expect("the admitted method still fits the original invoice");
-                let mut wire = tonic::Request::new(request);
-                wire.extensions_mut().insert(
-                    novarocks_native_adapter::rpc_lane::RpcRequestCustody::from_retained_action(
-                        action_tail
-                            .take()
-                            .expect("ordinary Apply keeps its action tail"),
-                    ),
-                );
+                    .expect("the encoded batch passed its method size check");
+                let wire = tonic::Request::new(request);
                 let codec = novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan.expect("ordinary reply claim"), encoding);
                 grpc.unary(
                     wire,

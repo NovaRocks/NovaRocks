@@ -1287,7 +1287,7 @@ fn refund_panic_keeps_original_generation_retained_as_unknown() {
 
 #[test]
 fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_reap() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
+    use crate::query_execution::backend_execution_adapter::child_tests as wc;
     use crate::task_execution::host::subscriptions::SubscriptionSource;
     use novarocks_attempt::observation::SubscriptionRequest;
     use novarocks_control_runtime::{
@@ -1299,20 +1299,16 @@ fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_r
     use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     let f = Fixture::new(8, 4);
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
     let source =
-        SubscriptionSource::from_cohort(f.key.participation, &scope, &cohort, f.input.clone())
-            .unwrap();
-    assert_eq!(cohort.remaining(), 0);
+        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
     let request = |generation| SubscriptionRequest {
         participation: f.key.participation,
         generation: NonZeroU64::new(generation).unwrap(),
@@ -1366,23 +1362,18 @@ fn one_wc_source_child_survives_generation_exit_until_original_jobs_and_frames_r
         source
             .reap_generation(NonZeroU64::new(generation).unwrap())
             .unwrap();
-        assert_eq!(
-            cohort.remaining(),
-            0,
-            "generation rollover must not take a second paid WC child"
-        );
     }
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
     drop(source);
-    drop((cohort, grant, capacity, scope));
-    wc::finish(control, root, driver);
+    drop((grant, capacity, scope));
+    wc::finish(control, root);
     f.finish();
 }
 
 #[test]
 fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
+    use crate::query_execution::backend_execution_adapter::child_tests as wc;
     use crate::task_execution::host::subscriptions::*;
     use novarocks_attempt::{
         failure::{AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure},
@@ -1482,19 +1473,16 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
         let hanging = mode >= 2;
         let refund_panic = mode == 3;
         let f = Fixture::new(8, 4);
-        let (control, mut driver, capacity) = wc::fixture();
+        let (control, capacity) = wc::fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let scope = root.owner.scope();
-        wc::bind(&scope, &mut driver);
         let grant = capacity
             .try_acquire(&scope, ResultWindowClass::Client)
             .unwrap();
-        let cohort = wc::cohort(&scope, 1, &mut driver);
         let source =
-            SubscriptionSource::from_cohort(f.key.participation, &scope, &cohort, f.input.clone())
-                .unwrap();
+            SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
         let request = SubscriptionRequest {
             participation: f.key.participation,
             generation: NonZeroU64::new(2).unwrap(),
@@ -1649,8 +1637,7 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
                 // Production's failure custodian retains these exact originals;
                 // normal cleanup would falsely discharge the unknown loan.
                 std::mem::forget((
-                    f, source, phase, cohort, grant, capacity, scope, root, control, driver,
-                    panic_sink,
+                    f, source, phase, grant, capacity, scope, root, control, panic_sink,
                 ));
                 continue;
             }
@@ -1719,8 +1706,8 @@ fn generation_keeps_phase_rpc_exit_and_actual_claim_return_as_independent_facts(
         source.close_new_jobs();
         source.close_after_jobs().unwrap();
         drop(source);
-        drop((cohort, grant, capacity, scope));
-        wc::finish(control, root, driver);
+        drop((grant, capacity, scope));
+        wc::finish(control, root);
         f.finish();
     }
 }
@@ -2804,10 +2791,6 @@ fn ordered_protocol_fixture(
         .plan
         .admission_epochs
         .insert(backend, start.plan.admission_epochs[&root_backend]);
-    start
-        .plan
-        .preparation_positions
-        .insert(backend, start.plan.preparation_positions[&root_backend]);
     start.sources = sources;
 
     let activation = start.activation.identity;

@@ -26,9 +26,7 @@ use crate::query_execution::{
         TaskUpdateTransportErrorKind,
     },
 };
-use crate::task_execution::host::{
-    pumps::split::SplitDeliveryRecords, transport::queue_input::tests::Governed,
-};
+use crate::task_execution::host::pumps::split::SplitDeliveryRecords;
 use crate::wake::CountingWake;
 use novarocks_attempt::{
     graph::TaskGraph,
@@ -239,13 +237,11 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
         .bind(WorkKind::Settlement)
         .unwrap();
     parent.start().unwrap();
-    let wc = Governed::new();
     let mut admission = AdmissionSource::new(
         &parent,
         &payer,
         generation,
         ConsumerId::new(1).unwrap(),
-        wc.authority(),
         Default::default(),
     )
     .unwrap_or_else(|_| panic!("the original split payer"));
@@ -522,7 +518,6 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
     }
     assert!(requests.is_empty() && admission.is_drained());
     drop(admission);
-    assert!(wc.finish());
     parent.body_exited().unwrap();
     parent.captures_exited().unwrap();
     payer.finish().unwrap();

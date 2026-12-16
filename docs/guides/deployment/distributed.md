@@ -108,8 +108,6 @@ novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
 novarocks.runtime.internal-communication-ingress.ordinary-running=8
 novarocks.runtime.internal-communication-ingress.ordinary-waiting=8
 novarocks.runtime.internal-communication-ingress.control-worker-threads=4
-novarocks.runtime.internal-communication-ingress.control-running=4
-novarocks.runtime.internal-communication-ingress.control-waiting=4
 novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
 novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes=67108864
 novarocks.runtime.internal-communication-ingress.control-request-max-bytes=1048576
@@ -125,7 +123,7 @@ RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties
 `exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个输出缓冲
 的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
 发送留存达到阈值时，生产者等留存释放后再开始下一次编码。数据消息仍受 ordinary request 上限约束。
-Control 有自己的 Tokio runtime、线程及运行与等待资格。
+Control 使用独立的 Tokio 运行时和线程。普通入口的运行与等待限制只约束普通请求。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
@@ -137,23 +135,19 @@ handler 前拒绝错误域，不转发到另一条 listener：
 
 同一 Data 连接上，`DeliverExchangeUnit` 使用普通入口资源，`RegisterExchangeDemand` 与
 `SubscribeExchangeGrants` 的建立使用 Exchange 控制入口资源。空流的 End 通过
-`RegisterExchangeDemand` 发送。订阅建立完成后归还短执行位，响应流随实际连接寿命计量。
+`RegisterExchangeDemand` 发送。需求登记和授信使用控制侧阻塞线程，响应流随实际连接寿命计量。
 
 worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准入 attempt 冻结完整 worker descriptor，再按具体 RPC method
 选择其中的 Data 或 Control endpoint，不重新查询 membership，也不在 Control 缺失时拨 Data。
-消息尺寸门位于 protobuf 对象构造之前，Worker 的 Context reservation 仍是另一道
-独立门。等待资格可以设为零；`ordinary_running` 不得超过
-`max_blocking_threads`，`control_running` 不得超过 `control_worker_threads`，
-control 请求/响应上限也不得超过各自 ordinary 上限。Server 在启动前验证这些关系。
+消息尺寸检查在构造 protobuf 对象之前执行。普通入口按实际工作量排队，
+控制与 Root 请求各自使用原方法期限和报文限制。
 四个 `*_request_max_bytes` / `*_response_max_bytes` 按具体 RPC 方法生效；示例中的 64 MiB 是默认值，
 不是配置天花板。coordinator 客户端与 worker 入口应部署相同的消息上限；提高上限时同步调整两侧，并核对原请求
 排队窗口能容纳最大请求与必要控制载体。旧的 Task 描述符额度配置不再使用，48 MiB 只作组批目标，
 不能替代具体方法的有效线长限制。gRPC 的 32 位长度表示范围与 checked arithmetic 仍保留。
 
-上述默认组合的帧尺寸乘积估算是普通类 2048 MiB、控制类 520 MiB；它用于审查配置，
-不是进程 RSS 或累计保留回复的内存上界。Joint 只登记回复布局责任，不提供回复总字节配额或物理内存
-授予；请求窗口与结果窗口也不替代该容量。实际资源与退出边界见
-[ADR-0227](../../adr/ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md)。
+队列只控制排队的操作与请求字节。各类响应的在途引用独立跟踪，
+不能用帧大小与并发上限的乘积估计进程内存上界。
 
 启动 worker：
 
@@ -207,6 +201,58 @@ query.max-length=1000000
 internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 catalog.management=static
 ```
+
+### 默认资源组与语句排队
+
+在 coordinator 的 `config.properties` 设置以下两个可选项。示例使用默认值。
+
+```properties
+query.max-concurrent-queries=1000
+query.max-queued-queries=5000
+```
+
+两项均接受 1 到 2147483647 的整数。一个 coordinator 的客户端语句共用 `global` 组。
+首次 GET 前不占运行或排队名额。解析和确定原期限后按先到先服务排队，获准后才查表。
+队满报告 `QUERY_QUEUE_FULL`（131074）。原语句期限包含等待时间，超时报
+`EXCEEDED_TIME_LIMIT`（131075）。当前不支持文件资源组管理器，不要部署 `resource-groups.properties`。
+
+尚有未发布行时，停读会阻止继续拉取。HEAD 和同页重放可以维持联系。
+最后一行发布且根结束与业务结论都已确定时归还名额。客户端继续取到终页，核对最终状态、
+统计和会话效果。大于分页目标的合法单行可以独占一页，物理内存和格式限制仍然生效。
+命令与读写共享队列。SQL `CALL system.runtime.kill_query(...)` 也可能遇到满队。
+沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
+或 `DELETE /v1/query/{id}` 可以独立申请取消。不要据此推断所有远端工作已退出或已提交的写入已撤回。
+
+### 从旧配置升级
+
+以下后缀来自 `novarocks.properties` 的 `novarocks.runtime.coordinator-workload.`
+或 `novarocks.runtime.frontend-workload.`。先移除旧键。即使同时设置了新值，保留旧键也会导致启动失败。
+
+| 旧后缀 | 操作 |
+|---|---|
+| `concurrency-limit` | 在 coordinator 的 `config.properties` 改用 `query.max-concurrent-queries` |
+| `waiting-limit` | 改用 `query.max-queued-queries`，按真实排队语句数重新选值 |
+| `capacity-wait-timeout-ms` | 删除，核对语句和物理请求的原期限 |
+| `client-result-all-objects-bytes`、`internal-result-positions`、`internal-result-all-objects-bytes` | 删除，核对消费速度与实际保留数据 |
+| `control-inflight-limit`、`control-ready-limit` | 删除，观察实际活动工作和控制推进 |
+| `unknown-creates-limit`、`obligation-records-limit`、`scope-records-limit` | 删除，继续核对原操作与清理结果 |
+| `joint-progress-turn-budget`、`retired-backing-recheck-ms` | 删除，使用实际进度和退出通知 |
+
+最后三行的七项均无替代键。worker 在 `novarocks.runtime.` 下删除 `task-preparation-max-tasks`、
+`task-preparation-max-tasks-per-participation`、`task-preparation-max-bytes`、
+`internal-communication-ingress.control-running` 和 `internal-communication-ingress.control-waiting`。
+保留 `task-preparation-max-workers` 和 `internal-communication-ingress.control-worker-threads`。
+
+保留 coordinator 的 `novarocks.runtime.task-dispatch-{create,update,lifecycle}-permits`。
+部署窗口沿用 Create 许可。`task-dispatch-control-permits` 默认 4，仍供宿主和报告存储使用，
+不限制一次取消能推进的操作总数。`task-{query-worker,worker}-max-queued-{operations,bytes}`
+管理实际普通发送队列。保留 `task-operation-*` 的组批、排队和等待参数。
+`coordinator-workload.logical-*` 中的参与票据、建立、行投递和远端清理期限仍由原宿主使用。
+各键的真实拼写和角色见[配置矩阵](config-support.md)。
+
+升级前保存原版本程序和各角色整套目录，按下文[升级集群](#升级集群)切换。
+回退时先停止新请求并排空原查询，再整体恢复匹配的旧程序、角色配置和对应版本监控。
+核对各 worker 重新登记、清单和就绪状态，再恢复流量。避免混用两版角色或重放提交结果未知的写入。
 
 ### 查询详情与历史
 
@@ -299,27 +345,17 @@ file.refresh-period=5s
 
 只在可信代理和内部节点能直连主监听的网络启用 `http-server.process-forwarded=ACCEPT`。边缘先清除外部转发头，再写入实际公开协议、主机、端口和可选的 `X-Forwarded-Prefix`，并把带前缀的续页和取消转发到 FE。缺省 REJECT 遇到 `X-Forwarded-*` 返回 406，IGNORE 使用直接连接。转发不改变节点公布的 URI。双开时内部 HTTPS 必需则节点公布 HTTPS，否则公布 HTTP。
 
-## 内部通信握手资格与文件描述符基线
+## 内部连接与文件描述符
 
-worker 进程的握手准入按 Data 32、Control 8 独立计数，同类的实际
-accepted/dial 路径使用同一资格来源，两个类别不互借。listener 在应用 clone、connection
-任务和 TLS/H2 I/O 前取得资格；不足时关闭刚 accepted 的连接，不排一个无界握手队列。
-从 accept 开始的 2 秒绝对期限覆盖 TLS、preface 和初始 SETTINGS。只有 peer SETTINGS
-已成功校验并应用、初始本地 SETTINGS 与 ACK 已实际 flush 后才归还握手资格；失败或取消
-等待实际握手 owner 退出。成功后正常应用 stream 不再受这条握手期限约束。
+Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进程、端点、方向和通信类别。
+握手和首个认证请求受原期限保护。长订阅与短观察分开拨号，同代并发拨号共享结果。
+连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
+版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
 
-独立 listener/runtime 与 Control 8 个位置，使 Data 半开连接耗尽其 32 个握手位置时不会
-占用 Control 握手资格。这不是所有 CPU、socket、TLS、stream、缓存及外部 Connector
-owner 的完整资源隔离证明，也不代表已经发布 bounded-root/V1 支持。
-
-启动在 bind 前只通过 `getrlimit(RLIMIT_NOFILE)` 查询 soft/hard limit：worker 的 soft limit
-至少 1024，coordinator 至少 2048。不满足时启动失败；NovaRocks 不调用 `setrlimit` 自动提高限制。
-部署者应在进程启动环境或服务管理器中设置符合基线的限制。
-
-当前 worker 内部通信的文件描述符预算是 Data 518 + Control 20 + 2 listener + 2 accepted refusal
-transient，共 542 个 socket positions；1024 基线留下 482 的算术余量。查询和比较本身不
-预留这些 FD，也不证明 Connector、普通文件、OS scheduler 或其他进程内使用者已取得
-独立 FD headroom。coordinator 的 2048 是本角色 operational baseline，不由 worker 的 542 推导。
+部署者按峰值并发、长期订阅、连接换代、目录和存储文件的实际使用设置进程 `RLIMIT_NOFILE`。
+服务不提高或预留描述符，也不再按角色核对固定启动下限。监听遇到 `EMFILE` 或 `ENFILE` 后
+等待 100 ms 再尝试接受连接，关闭可以打断等待。核对进程和系统的打开文件数以及各连接的
+实际寿命，释放占用后用新连接验证恢复。已失败的发起请求仍按原期限和结果处理。
 
 ## 内部通信入口容量与观测
 
@@ -336,11 +372,10 @@ coordinator 的 `novarocks_worker_registrations` 计全部已登记 Control 地�
 `novarocks_eligible_workers` 单独报告可放置数。按 [指标迁移表](metrics-migration.md) 更新抓取、告警和仪表盘查询。
 
 worker management HTTP 的 `/metrics` 或 `/metrics?type=json` 提供当前 RPC 准入的具名读数。
-`novarocks_rpc_ingress_slots{class,phase,dimension}` 可比较 ordinary/control
-的 running/waiting `used` 与 `limit`；`novarocks_rpc_response_backings`
-显示仍持有资格的 body/DATA backing，
-`novarocks_worker_node_resources{resource}` 显示原 Worker 账本仍持有的
-任务、准备与请求额度，以及 Context 元数据数量；Context 数量不是准入上限。
+`novarocks_rpc_ingress_slots{class,phase,dimension}` 提供 ordinary 的 running/waiting 占用和上限。
+control、exchange_control 和 root_result 只观察真实 running 占用。
+`novarocks_rpc_response_backings` 记录仍在途的 body 和 DATA。
+`novarocks_worker_node_resources{resource}` 显示实际任务、准备输入、请求与 Context 元数据。
 `novarocks_rpc_ingress_oldest_wait_since_unixtime_seconds`、
 `novarocks_rpc_ingress_last_progress_unixtime_seconds` 与拒绝/等待累计计数辅助
 判断门是否在推进。`novarocks_rpc_async_first_poll_lag_seconds` 与
@@ -383,8 +418,8 @@ retirement identity/origin；未检查的 Core 内容仍未知，不能据此声
 owner；不可用时省略该 owner 数值，不能用上次读数或零替代。跨 owner 采样不是原子快照，
 记录与估计均不授准入容量、不触发提前淘汰，也不能作为物理退出证明。
 `novarocks_task_preparation_snapshot_available` 为 1 时，本次 scrape 含有
-原 preparation ledger 和物理公平队列的分别采样。队列出队、Installed 或 terminal
-都不替代完整准备工作实际退出；只有实际退出后才归还准备额度。
+实际准备输入、等待作业与运行线程的独立样本。Accepted 只表示已接管，
+出队、Installed 或终止回执都不能证明输入已被释放。
 缺失采样 owner 或独立采样锁忙时，该指标为 0 并省略该族数值；不能解释成零占用
 或沿用旧读数，也不能推断整个控制面被锁住。Root ownership、execution quiescence、
 control plane 与 admission 各有自己的 availability 指标和采样边界。
@@ -498,7 +533,7 @@ curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<coordinator-host>:8
 2. 找到该 PID 对应的 `NOVAROCKS_READY`，取安装 `node_id`、本次 `process_id`、本机监听端口及公布的 `control_endpoint`。NAT 场景下公布的 Control 端口可以与本机端口不同。
 3. 用 `control_endpoint` 在 `GET /novarocks/v1/workers` 的 schema 4 `workers[]` 中定位行，查看 `last_announce_age_ms`。登记后尚未取得描述符时，`node_id`、`process_id` 及 Data `endpoint` 均为空。
 4. 核对该行的 `node_id`、`process_id` 与 READY 一致，且 `identity_verified=true`。按安装名查询 `system.runtime.nodes`，它展示已观察到且版本匹配的 worker，失去资格后仍可显示为 `inactive`。同名安装分别产行；管理响应的 `conflicts` 列出当前进程及已知的 HTTP、Control RPC 和 Data RPC 地址。
-5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 6 `cluster.eligible_worker_count` 查看汇总。同一资源的顶层 `coordinator` 对象提供该 coordinator 的安装名和本次进程 UUID，零个合格 worker 时也可读取。
+5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 7 `cluster.eligible_worker_count` 查看汇总。同一资源的顶层 `coordinator` 对象提供该 coordinator 的安装名和本次进程 UUID，零个合格 worker 时也可读取。
 
 无登记行时，先查看 worker 日志里的公告入口和失败原因。coordinator 的 `novarocks_worker_announce_total{outcome}` 只统计进入登记处理的公告，网络发送失败与登记前的认证拒绝均未进入该计数。
 
@@ -543,7 +578,16 @@ discovery.uri=https://coordinator-gateway.example/analytics
 - `old-attempts-limit`
 - `logical-replacement-reservation-ms`
 
-仓外脚本、监控和就绪探针读取 `/novarocks/v1/cluster` 时应核对 schema 6，删除对 `workload.governance.old_attempts` 的读取和告警。继续按原字段检查运行中工作、未知创建和清理。按资源分别判断版本，`/novarocks/v1/workers` 仍用 schema 4。
+读取 `/novarocks/v1/cluster` 时核对 schema 7。`workload.governance.admitted_queries`
+是已授予许可的语句数，`queued_queries` 和 `peak_queued_queries` 是真实排队数及峰值。
+删除对 `old_attempts`、`unknown_creates`、`control_ready`、`control_inflight`、
+`waiting_records`、`waiting_bytes` 及其旧峰值的依赖。分别观察 `obligations`、
+`obligations_settled_with_evidence` 与 `obligations_tracking_ended_remote_unknown`。
+`result_bytes` 和 `peak_result_bytes` 依次记录缓冲、快照、内部数据、重放和响应。
+也可读取 `novarocks_coordinator_result_bytes{kind,stat}`。重放和响应可能引用同一载荷。
+按原查询 ID 查 `infoUri` 的 `resourceGroupId`、`queryStats.queuedTime` 及 `nova` 的
+`resourceGroupWaitMillis`、`grantedAt`、`releasedAt`、`releaseReason` 和结果字节。
+前者包含领取前的等待，资源组等待只含实际排队。
 
 每段分布式计算最多启动一次。执行中的 worker 退出导致计算失败时，即使尚未返回首行，原请求也会收到错误。同一页重取和同一操作的协议重放仍然有效。可用节点恢复放置资格后，可以另行提交读请求。新请求可能读取不同快照。
 
@@ -584,14 +628,14 @@ discovery.uri=https://coordinator-gateway.example/analytics
 | coordinator 启动时拒绝 catalog | 运行 `bin/launcher run --etc-dir DIR --print-config --format json` 核对角色中的 catalog 文件和引用。动态模式需要开发构建和 coordinator 的 `catalog.store=memory`。 |
 | worker 启动时配置校验失败 | 核对 `discovery.uri`、角色专用键及两条 RPC 监听的非零独立端口。 |
 | RPC 或 management endpoint 冲突 | 让 coordinator 主监听、worker Data gRPC、worker Control gRPC、worker management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
-| 启动拒绝 RPC 文件描述符基线 | 检查 worker soft `RLIMIT_NOFILE` 至少 1024、coordinator 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
+| 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 coordinator/worker 混合。 |
 
 ### Worker 内存配置迁移
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
-P 的 70%。两项支持固定字节数，headroom 与查询上限之和须在 P 以内。
+P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
 coordinator 只提供进程内存观测，并以条数和最小寿命约束查询历史。
 
 在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
@@ -602,14 +646,36 @@ coordinator 只提供进程内存观测，并以条数和最小寿命约束查�
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
 
-### 原结果保留预算与大快照
+### Worker 文件缓存迁移
 
-`novarocks.runtime.coordinator-workload.client-result-all-objects-bytes` 配置每个原 Client holder 的
-保留预算，默认仍为 8 MiB（8388608 字节）。它组合到原 `ResultCapacityConfig.all_objects_bytes[0]`，
-不新增资源所有者，不改变 Client 窗口位置、CPU、Local/Internal 容量或并发。完整系统快照在同一个
-原 Root 下按实际字节计费；拆成更多批次不能减少整份快照的累计保留量。复制或编码时仍支付
-old+new 实际共存峰，最后真实别名退出后才归还。配置必须非零，保留实际表示范围与 checked 算术，
-不按历史 profile 设等值门或额外最大值。RPC 操作回复不接入这个结果预算。
+在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
+
+```properties
+novarocks.runtime.cache.page-cache-capacity=67108864
+```
+
+未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
+
+升级前从每台 Worker 及配置模板删除下面五个旧键。表内均省略 `novarocks.runtime.cache.`。旧键即使填 `false` 或与容量并存也会被拒绝。
+
+| 旧键 | 迁移动作 |
+| --- | --- |
+| `page-cache-enable`、`parquet-page-cache-enable` | 如果以前已有正容量但依靠任一开关关闭，请同时移除容量或设为 `0`。保留正容量会启用缓存。 |
+| `page-cache-evict-probability` | 删除。按条目的实际字节权重进行 LRU 逐出。 |
+| `parquet-meta-cache-enable`、`parquet-meta-cache-ttl-seconds` | 删除。Parquet 检查结果仅在扫描内复用。 |
+
+仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
+
+```sql
+SET SESSION novarocks_enable_populate_datacache = false;
+```
+
+同时设置 `novarocks_enable_scan_datacache = false` 可绕过已有条目。用 `RESET SESSION` 分别恢复默认权限。回退时同步恢复匹配版本的配置。参见 [ADR-0336](../../adr/ADR-0336-worker-file-cache-budget-and-ownership.md) 和[文件缓存指标](metrics-migration.md#worker-文件缓存指标)。
+
+### Root 保留与大快照
+
+coordinator 按需投影并保留快照批次，记录实际在用字节和峰值。列举大量名称时同时检查
+计划、报文长度和实际内存。客户端分页只能减慢后续拉取，无法缩小已构造的快照。
 
 worker 的 `novarocks.runtime.result-retained-bytes-per-root` 默认仍为 16 MiB（16777216 字节），
 `novarocks.runtime.result-retained-bytes-per-process` 默认仍为 4 GiB（4294967296 字节）。每 Root 预算必须非零且
@@ -617,31 +683,6 @@ worker 的 `novarocks.runtime.result-retained-bytes-per-root` 默认仍为 16 Mi
 保管 Arrow 输入、hydrate、scratch、元数据和输出段，不能与一份 wire payload 的长度上限比较。
 该错误启动比较已删除，实际报文长度及其余 Root renderer / typed IPC 政策保持各自边界。
 
-已计划的大名称 listing 及取消场景使用下面的显式资源输入；它们不是产品默认值、最小所需预算、
-新的能力上限或物理内存上界：
-
-| 角色与原配置 | 场景输入 | 依据与责任 |
-|---|---|---|
-| coordinator `novarocks.runtime.coordinator-workload.client-result-all-objects-bytes` | 201326592（192 MiB） | 原 Client 大快照组件正例使用的输入；继续同 Root 实际计费 |
-| 每个 worker `novarocks.runtime.result-retained-bytes-per-root` | 268435456（256 MiB） | 原结果支持 geometry 的 Root 报价，覆盖输入与 hydrate 各 96 MiB、2 MiB scratch、1 MiB 元数据及有限分段/发送持有 |
-| 每个 worker `novarocks.runtime.result-retained-bytes-per-process` | 4294967296（4 GiB） | 原进程预算，未从名称或 wire 字节数重新估算 |
-
-在原 1FE+3BE 场景记录 coordinator 与全部 worker 的有效配置；取消场景保留其 worker 覆盖，合并 overlay 时
-核对每个角色实际生效的 Properties 胜者。验证仍须经原 RPC 路径实际返回并逐项核对 257 个完整名称：
-256 个各 64 KiB，另一个 1 字节，共 16777217 名称字节。COUNT、截短名称或组件正例不能代替该结果；
-较小原预算下的类型化资源拒绝仍是资源事实，不能改写为成功。场景还保留原有取消、实际退出和
-65537 行正例的独立断言。这些输入只说明场景的支持配置，不宣称分布式运行或最终验收已经通过。
-
-### coordinator 分布式执行容量
-
-coordinator 的共用控制账本按进程及准确 `BackendProcessId` 申领 RPC 传输条数和字节。队列字节与编码共存计费，普通工作受独立上限约束，为控制动作保留进展空间。进入 I/O 时归还纯队列阶段份额。实际 I/O 和 captures 退出后，原宿主归还同一次发送的剩余队列与编码份额。WC 继续提供排队输入、联合派发准入和原载荷保管。精确重放沿用冻结请求并为新发送代次重新准入。见 [ADR-0230](../../adr/ADR-0230-frontend-attempt-decisions-and-transport-custody.md)。
-
-访问 coordinator management `/metrics` 时，`novarocks_control_runtime_transport_process` 显示进程各维度用量和上限，`novarocks_control_runtime_transport_keyed` 显示活跃 worker 进程键的对应值。归零键退出账本。抓取同时读取 `novarocks_control_runtime_observation_available`，账本样本不可用时忽略该次缺失。容量等待指标只反映原登记和释放唤醒，实际准入仍以原请求重试为准。
-
-coordinator 默认将每个依赖域的累计保管上限设为 12 GiB，将原进程 RPC 发送队列的累计字节上限设为 1 GiB。前者包含尚未交付的结果、写入和清理责任；后者覆盖排队及已接收发送的原始字节。它们是准入上限，不是启动时预分配量，也不代表进程 RSS 上限。默认支持目标是至少 8 个完整依赖域，同时保留前台与收尾操作的保护空间；实际支持界由启动时各资源作者的完整报价和物理容量共同验证。
-
-依赖域来自真实选中的 Provider、存储和 RPC endpoint，数量不等于 worker 数。同一 worker 的 Data 与 Control endpoint 可能分别形成依赖域。计划使用的完整集合超过当前支持界时，会明确拒绝；系统不会丢弃域、猜测单机数量或自动提高显式配置。
-
-在 `novarocks.properties` 中用 `novarocks.runtime.task-worker-max-queued-bytes` 覆盖进程 RPC 发送队列字节上限。依赖域完整保管容量沿该层当前的固定供给规则。
-
-较低的显式值仍按原值执行，可能减少可支持的完整依赖域数量或拒绝相应动作。部署调大上限时，应同时检查完整保管、RPC 队列字节与位置、元数据、计算和未交付写入责任；只提高保管字节不能补足物理队列。新默认允许更多累计保管暴露，满载时仍由全局、每域及各执行类别的原准入保护限制。
+大名称列举和取消演练为各 worker 显式设置每 Root 256 MiB、每进程 4 GiB。
+这些输入用于核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。
+部署时根据实际持有量和可用内存配置，不把这组测试输入作为放置门槛。

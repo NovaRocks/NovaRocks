@@ -478,13 +478,11 @@ pub(crate) mod tests {
         novarocks_workload_control::RootWork,
         novarocks_workload_control::ResultWindowGrant,
     ) {
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
         let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .expect("workload")
             .owner;
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .expect("capacity");
+
         control.mark_ready().expect("ready");
         let (root, window) = control
             .root_admission()
@@ -498,12 +496,6 @@ pub(crate) mod tests {
         while !predicate() {
             assert!(Instant::now() < deadline, "original owner did not converge");
             std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    pub(crate) fn settle_control(control: &novarocks_workload_control::WorkloadControl) {
-        while let Some(permit) = control.next_control() {
-            permit.acknowledge();
         }
     }
 }

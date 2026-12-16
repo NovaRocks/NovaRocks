@@ -23,9 +23,8 @@ impl CoordinatorWorkloadCapacityProfile {
     pub fn try_for(
         inputs: CoordinatorCapacityInputs,
         workload: &WorkloadConfig,
-        result: CoordinatorResultCapacityProfile,
         transport: CoordinatorTaskTransportBudget,
     ) -> Result<Self, WorkError> {
-        Self::from_configuration(inputs, workload, Some(result.declared()), Some(transport))
+        Self::from_configuration(inputs, workload, Some(transport))
     }
 }

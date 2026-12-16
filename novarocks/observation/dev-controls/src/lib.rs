@@ -201,6 +201,8 @@ pub enum QueryLifecycleFaultKind {
     ConnectorWriteAppendHold,
     /// Holds original Exchange deliveries before an RPC exists.
     ExchangeDeliverBeforeRpcHold,
+    /// Occupy the actual Data blocking thread on one authenticated Unit.
+    ExchangeDeliveryReceiverHold,
     /// Holds a demand-driven Exchange sender before its first backlog registration.
     ExchangeDeliverBeforeDemandHold,
     /// Holds the selected mark join at its original sole build publication point.
@@ -208,7 +210,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -244,6 +246,7 @@ impl QueryLifecycleFaultKind {
         Self::ConnectorWriteFinalFinalizeFailure,
         Self::ConnectorWriteAppendHold,
         Self::ExchangeDeliverBeforeRpcHold,
+        Self::ExchangeDeliveryReceiverHold,
         Self::ExchangeDeliverBeforeDemandHold,
         Self::JoinBuildBeforePublishHold,
     ];
@@ -297,6 +300,7 @@ impl QueryLifecycleFaultKind {
             Self::ConnectorWriteFinalFinalizeFailure => "connector-write-final-finalize-failure",
             Self::ConnectorWriteAppendHold => "connector-write-append-hold",
             Self::ExchangeDeliverBeforeRpcHold => "exchange-deliver-before-rpc-hold",
+            Self::ExchangeDeliveryReceiverHold => "exchange-delivery-receiver-hold",
             Self::ExchangeDeliverBeforeDemandHold => "exchange-deliver-before-demand-hold",
             Self::JoinBuildBeforePublishHold => "join-build-before-publish-hold",
         }
@@ -318,7 +322,7 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 33] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 34] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -370,6 +374,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 33] = [
     QueryLifecycleFaultKind::ConnectorWriteFinalFinalizeFailure,
     QueryLifecycleFaultKind::ConnectorWriteAppendHold,
     QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+    QueryLifecycleFaultKind::ExchangeDeliveryReceiverHold,
     QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
 ];
 

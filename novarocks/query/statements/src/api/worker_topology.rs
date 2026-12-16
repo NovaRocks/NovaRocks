@@ -510,7 +510,6 @@ mod tests {
             "test-deployment",
             "test-build",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor")

@@ -152,7 +152,8 @@ pub fn governed_statement_begin_error(
             governed_cancellation_error(reason)
         }
         GovernedQueryStatementBeginError::Admission(
-            error @ (WorkError::Capacity(_)
+            error @ (WorkError::QueryQueueFull(_)
+            | WorkError::Capacity(_)
             | WorkError::CapacityWaitTimeout
             | WorkError::ArithmeticOverflow),
         ) => QueryServiceError::from_failure_cause(

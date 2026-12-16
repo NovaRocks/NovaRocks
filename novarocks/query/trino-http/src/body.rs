@@ -38,6 +38,7 @@ struct ResponseCustody {
     _owner: Arc<dyn Send + Sync>,
 }
 struct PageCustodyInner {
+    _wire: Option<novarocks_workload_control::ResponseBytes>,
     _page: Option<Arc<Page>>,
     progress: Arc<Notify>,
 }
@@ -70,6 +71,7 @@ pub(crate) fn response(page: Arc<Page>, progress: Arc<Notify>) -> Response {
     retain_until_flush(
         &mut response,
         Arc::new(PageCustodyInner {
+            _wire: page.wire.as_ref().map(|wire| wire.response()),
             _page: Some(page),
             progress,
         }),
@@ -280,6 +282,7 @@ mod tests {
             chunks: vec![Bytes::from_static(b"{\"data\":[[1]]}")],
             headers: HeaderMap::new(),
             status: StatusCode::OK,
+            wire: None,
             _window: None,
         });
         let weak = Arc::downgrade(&page);

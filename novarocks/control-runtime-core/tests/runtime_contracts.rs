@@ -75,6 +75,39 @@ fn finish(scope: &mut ScopeState, id: WorkId) {
 }
 
 #[test]
+fn measured_bytes_follow_the_original_reservation_without_a_process_limit() {
+    let limits = vector(&[(1, 2)]);
+    assert!(matches!(
+        CapacityLedger::with_measured_dimensions(limits.clone(), [dimension(1)]),
+        Err(CapacityError::DuplicateDimension)
+    ));
+    let mut ledger = CapacityLedger::with_measured_dimensions(limits, [dimension(2)]).unwrap();
+    let mut a = scope(1);
+    let mut b = scope(2);
+    let id = ledger
+        .try_reserve_bundle(&mut a, request(1, &[(1, 1), (2, u64::MAX)]))
+        .unwrap();
+    assert_eq!(ledger.dimension_usage(dimension(1)), Some((1, Some(2))));
+    assert_eq!(ledger.dimension_usage(dimension(2)), Some((u64::MAX, None)));
+    assert_eq!(
+        ledger.try_reserve_bundle(&mut b, request(2, &[(1, 1), (2, 1)])),
+        Err(CapacityError::Overflow)
+    );
+    assert_eq!(
+        ledger.try_reserve_bundle(&mut b, request(2, &[(1, 2)])),
+        Err(CapacityError::Exhausted(dimension(1)))
+    );
+    assert_eq!(
+        ledger.try_reserve_bundle(&mut b, request(2, &[(3, 1)])),
+        Err(CapacityError::UnknownDimension)
+    );
+    assert_eq!(ledger.used(dimension(1)), 1);
+    assert_eq!(b.work_count(), 0);
+    ledger.rollback_unbound(&mut a, id).unwrap();
+    assert_eq!(ledger.dimension_usage(dimension(2)), Some((0, None)));
+}
+
+#[test]
 fn bundle_failure_does_not_charge_any_dimension_or_publish_a_guard() {
     let mut ledger = CapacityLedger::new(vector(&[(1, 2), (2, 10)]));
     let mut a = scope(1);

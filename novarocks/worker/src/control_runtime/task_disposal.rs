@@ -54,7 +54,6 @@ pub(crate) const TASK_DISPOSAL_STORAGE: StorageNeed = StorageNeed {
     effects: 0,
     cuts: 0,
     replies: 0,
-    requests: 0,
 };
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TaskDisposalOrigin {

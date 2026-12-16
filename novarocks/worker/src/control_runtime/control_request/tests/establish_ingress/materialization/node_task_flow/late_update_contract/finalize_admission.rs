@@ -89,7 +89,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                         .node
                         .original_task_request_for_test(participation, old_request.author);
                     if !window
-                        || scene.ledger.used(Dimension::Requests.id()) != 1
+                        || scene.node.registered_requests_for_test() != 1
                         || attached.is_none_or(|facts| {
                             facts.0 != old_request || facts.1 != task || !facts.2
                         })
@@ -126,7 +126,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                     // Never hold the Retire ticket while awaiting Core reply:
                     // its later completion effect uses the same dispatcher.
                     let admission_returned = wait_until(|| {
-                        scene.ledger.used(Dimension::Requests.id()) == 2 || caller.is_finished()
+                        scene.node.registered_requests_for_test() == 2 || caller.is_finished()
                     });
                     scene
                         .node
@@ -155,7 +155,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                             {
                                 failures.push("the actual Finalize-window Core reply changed its operation/deadline/terminal verdict".into());
                             }
-                            if scene.ledger.used(Dimension::Requests.id()) != 2 {
+                            if scene.node.registered_requests_for_test() != 2 {
                                 failures.push("the actual Finalize-window reply and old Task read did not retain their two original Rs".into());
                             }
                             drop(failures);
@@ -203,7 +203,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                         observed.drops.load(Ordering::SeqCst) == 1
                             && observed.host_drops.load(Ordering::SeqCst) == 1
                             && ingress_gate.available_permits() == 1
-                            && scene.ledger.used(Dimension::Requests.id()) == 1
+                            && scene.node.registered_requests_for_test() == 1
                     }) {
                         return Err(Box::new(
                             "the actual Finalize-window rich Drop/ingress/R did not settle to the still-held original Task-read R",
@@ -220,7 +220,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                 Some(hook),
             )?;
             if !wait_until(|| {
-                scene.ledger.used(Dimension::Requests.id()) == 0
+                scene.node.registered_requests_for_test() == 0
                     && scene
                         .node
                         .retired_task_contract_for_test(participation, task)

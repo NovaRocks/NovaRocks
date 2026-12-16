@@ -327,19 +327,12 @@ fn launch_planning_config(
         ..Default::default()
     };
     for (key, value) in [
-        (
-            "novarocks.runtime.coordinator-workload.concurrency-limit",
-            concurrency_limit,
-        ),
-        ("novarocks.runtime.coordinator-workload.waiting-limit", 512),
-        (
-            "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms",
-            30000,
-        ),
+        ("query.max-concurrent-queries", concurrency_limit),
+        ("query.max-queued-queries", 512),
     ] {
         launch
             .config_overlay
-            .set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
+            .set(RoleTarget::Fe, RoleFile::Config, key, value.to_string());
     }
     let definitions = [
         iceberg.catalog(false, &iceberg.facts.s3_endpoint),
@@ -1454,7 +1447,7 @@ fn run_queued_provider(
                 .pointer("/workload/governance/admitted_queries")
                 .and_then(serde_json::Value::as_u64);
             let waiting = state
-                .pointer("/workload/governance/waiting_records")
+                .pointer("/workload/governance/queued_queries")
                 .and_then(serde_json::Value::as_u64);
             if admitted == Some(1) && waiting.is_some_and(|n| n >= 1) {
                 fs::write(

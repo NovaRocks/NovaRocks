@@ -41,13 +41,13 @@ pub(crate) struct Settlement {
     pub(crate) session: Option<std::sync::Arc<dyn novarocks_query::session::QuerySession>>,
 }
 impl SettlementOwner {
-    pub(crate) fn replay_budget(&self) -> Option<novarocks_workload_control::ResultReplayBudget> {
+    pub(crate) fn replay_usage(&self) -> Option<novarocks_workload_control::ResultReplayUsage> {
         let window = match self {
             Self::Streaming(owner) => owner.result_window_alias().ok(),
             Self::Governed(owner) => owner.result_window_alias().ok(),
             Self::Ungoverned => None,
         }?;
-        Some(window.replay_budget())
+        Some(window.replay_usage())
     }
 
     pub(crate) fn external_effect_disposition(
@@ -60,7 +60,7 @@ impl SettlementOwner {
         }
     }
 
-    fn cancellation_view(&self) -> Option<QueryCancellationView> {
+    pub(crate) fn cancellation_view(&self) -> Option<QueryCancellationView> {
         match self {
             Self::Streaming(owner) => Some(owner.cancellation()),
             Self::Governed(owner) => Some(owner.cancellation()),

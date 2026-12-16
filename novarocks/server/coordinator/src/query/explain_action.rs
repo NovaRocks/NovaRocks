@@ -1146,7 +1146,7 @@ fn build_scoped_explain(
         Some((owner, requests)) => (Some(owner), Some(requests)),
         None => (None, None),
     };
-    let stage = StatementStageAdmission::new(scope.clone(), 0);
+    let stage = StatementStageAdmission::new(scope.clone());
     let provider_source =
         crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
     let planning_cpu =
@@ -1227,7 +1227,7 @@ mod tests {
         session_control::StatementActionReady,
     };
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultCapacityHandle, WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultCapacityHandle, WorkloadConfig, WorkloadControl,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1296,9 +1296,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let owner = service
             .begin_queued_governed_query_statement_with_result(

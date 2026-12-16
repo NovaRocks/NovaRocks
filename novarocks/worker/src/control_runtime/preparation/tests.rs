@@ -20,6 +20,7 @@ mod source_storage;
 use super::*;
 use bytes::Bytes;
 use novarocks_control_runtime::transaction::RuntimeLedger;
+use novarocks_control_runtime_core::capacity::ResourceVector;
 use novarocks_control_runtime_core::{
     completion::ConsumerKind,
     identity::{ConsumerId, Generation},
@@ -74,20 +75,16 @@ fn input(drops: Arc<AtomicUsize>) -> TaskCreationInput {
     )
 }
 struct Fixture {
+    usage: Arc<crate::control_runtime::node_metrics::PreparationUsage>,
     ledger: RuntimeLedger,
     scopes: Vec<ScopeHandle>,
 }
 impl Fixture {
     fn new() -> Self {
         Self {
-            ledger: RuntimeLedger::new(
-                ResourceVector::new([
-                    (Dimension::PreparingTasks.id(), 4),
-                    (Dimension::PreparingBytes.id(), 40),
-                ])
-                .unwrap(),
-            ),
+            ledger: RuntimeLedger::new(ResourceVector::default()),
             scopes: Vec::new(),
+            usage: Arc::default(),
         }
     }
     fn scope(&mut self) -> ScopeHandle {
@@ -105,11 +102,7 @@ impl Fixture {
             .reserve_next(
                 generation(),
                 novarocks_control_runtime_core::capacity::ReservationResources::new(
-                    ResourceVector::new([
-                        (Dimension::PreparingTasks.id(), 1),
-                        (Dimension::PreparingBytes.id(), 10),
-                    ])
-                    .unwrap(),
+                    ResourceVector::default(),
                     novarocks_control_runtime_core::owned_storage::OwnedSlotNeed {
                         work_headers: 1,
                         completions: 2,
@@ -142,7 +135,7 @@ impl Fixture {
             .unwrap()
         };
         let reports = [report(), report()];
-        PreparationCustody::from_admitted(
+        let (owner, job) = PreparationCustody::from_admitted(
             PreparationBinding {
                 stop: crate::task_port::TaskStopSignal::initial(identity(n)),
                 pending: Arc::new(Pending),
@@ -152,7 +145,9 @@ impl Fixture {
             capacity,
             reports,
             input,
-        )
+        );
+        job.observe_handoff(self.usage.observe(10));
+        (owner, job)
     }
     fn release(&self, owner: &PreparationCustody) {
         assert!(owner.host_borrowers_exited());
@@ -165,14 +160,7 @@ impl Fixture {
             .take_after_exit()
             .unwrap()
             .expect("whole exited original bundle");
-        assert_eq!(
-            bundle
-                .resources()
-                .unwrap()
-                .quota
-                .get(Dimension::PreparingTasks.id()),
-            0
-        );
+        assert!(bundle.resources().unwrap().quota.is_empty());
         let resources = bundle.resources().unwrap();
         bundle.release_quota(&resources.quota).unwrap();
         bundle.finish().unwrap();
@@ -228,14 +216,14 @@ fn body_slot_reuse_does_not_return_preparation_capacity_before_whole_exit_and_co
         _ => panic!("actual first body"),
     };
     assert!(!owner_a.publish_whole_exit().unwrap());
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 2);
+    assert_eq!(fixture.usage.live.load(Ordering::Relaxed), 2);
     assert!(matches!(
         queue.pop().unwrap().run(|input, _| drop(input)),
         PreparationOutcome::Returned(())
     ));
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     assert!(owner_b.publish_whole_exit().unwrap());
-    assert_eq!(fixture.ledger.used(Dimension::PreparingBytes.id()), 20);
+    assert_eq!(fixture.usage.bytes.load(Ordering::Relaxed), 20);
     child.0.body_exited().unwrap();
     child.0.captures_exited().unwrap();
     let resources = child.1.resources().unwrap();
@@ -247,17 +235,17 @@ fn body_slot_reuse_does_not_return_preparation_capacity_before_whole_exit_and_co
     owner_a.body_report().consume(observer()).unwrap();
     owner_a.exit_report().consume(core()).unwrap();
     assert!(owner_a.take_after_exit().unwrap().is_none());
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 2);
+    assert_eq!(fixture.usage.live.load(Ordering::Relaxed), 2);
     owner_a.exit_report().consume(observer()).unwrap();
     let mut retained = owner_a.take_after_exit().unwrap().unwrap();
     assert_eq!(retained.id(), original);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingBytes.id()), 10);
+    assert_eq!(fixture.usage.live.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.usage.bytes.load(Ordering::Relaxed), 10);
     assert!(retained.resources().unwrap().is_empty());
     assert!(owner_a.take_after_exit().unwrap().is_none());
     fixture.release(&owner_b);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 0);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingBytes.id()), 0);
+    assert_eq!(fixture.usage.live.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.usage.bytes.load(Ordering::Relaxed), 0);
     let resources = retained.resources().unwrap();
     retained.release_quota(&resources.quota).unwrap();
     retained.finish().unwrap();
@@ -305,6 +293,64 @@ impl Drop for ReentrantDrop {
         self.drops.fetch_add(1, Ordering::SeqCst);
     }
 }
+#[test]
+fn loom_dequeue_and_withdraw_transfer_one_original_and_preserve_the_successor() {
+    use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
+
+    loom::model(|| {
+        let mut fixture = Fixture::new();
+        let scope = fixture.scope();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (first, job) = fixture.admitted(&scope, 1, input(drops.clone()));
+        let (next, successor) = fixture.admitted(&scope, 2, input(drops.clone()));
+        let key = job.key();
+        let next_key = successor.key();
+        let queue = PreparationQueue::eligible_fifo(1);
+        assert!(queue.enqueue(job).is_ok());
+        assert!(queue.enqueue(successor).is_ok());
+
+        // Loom orders the two original queue transactions at their mutex.
+        // Neither removal nor dequeue is evidence of actual body exit.
+        let model = ModelArc::new(ModelMutex::new(queue.clone()));
+        let worker = model.clone();
+        let dequeue = loom::thread::spawn(move || worker.lock().unwrap().pop().unwrap());
+        let withdraw = loom::thread::spawn(move || model.lock().unwrap().cancel(key.0, key.1));
+        let running = dequeue.join().unwrap();
+        let cancellation = withdraw.join().unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert!(!first.publish_whole_exit().unwrap());
+        assert!(!next.publish_whole_exit().unwrap());
+        assert!(queue.pop().is_none());
+        let run = |item: RunningPreparation| {
+            assert!(matches!(
+                item.run(|input, _| drop(input)),
+                PreparationOutcome::Returned(())
+            ));
+        };
+        let remaining = match cancellation {
+            Ok(original) => {
+                assert_eq!(original.key(), key);
+                assert!(original.dispose());
+                running
+            }
+            Err(FairQueueError::UnknownWork) => {
+                assert_eq!(running.key, key);
+                run(running);
+                queue.pop().expect("the successor remains eligible")
+            }
+            Err(other) => panic!("unexpected withdrawal error: {other:?}"),
+        };
+        fixture.release(&first);
+        assert_eq!(remaining.key, next_key);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        run(remaining);
+        assert!(queue.is_empty());
+        fixture.release(&next);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        fixture.finish();
+    });
+}
+
 #[test]
 fn queued_cancel_and_refused_start_dispose_the_original_input_outside_queue_locks() {
     let mut fixture = Fixture::new();
@@ -363,7 +409,7 @@ fn lost_job_authority_keeps_its_actual_input_work_and_charges_unresolved() {
     drop(job);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.ledger.unresolved_work(), vec![owner.key()]);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingBytes.id()), 10);
+    assert_eq!(fixture.usage.bytes.load(Ordering::Relaxed), 10);
     assert!(!owner.publish_whole_exit().unwrap());
     assert!(owner.take_after_exit().unwrap().is_none());
     assert!(scope.close_external().is_ok());
@@ -434,8 +480,8 @@ fn input_destructor_panic_retains_unknown_work_and_payload_while_other_context_p
         PreparationOutcome::Returned(())
     ));
     fixture.release(&good);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(fixture.ledger.used(Dimension::PreparingBytes.id()), 10);
+    assert_eq!(fixture.usage.live.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.usage.bytes.load(Ordering::Relaxed), 10);
     assert!(bad.0.state.lock().unwrap().body_exited);
     assert!(!bad.0.state.lock().unwrap().captures_exited);
     assert_eq!(payload_drops.load(Ordering::SeqCst), 0);

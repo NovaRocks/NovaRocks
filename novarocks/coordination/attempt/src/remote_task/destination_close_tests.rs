@@ -124,13 +124,9 @@ fn rejected_create_keeps_custody_and_consumes_the_in_flight_operation_once() {
             OperationOutcome::IdentityMismatch,
             AckPayload::None,
         );
-        task.on_create_ack(&ack, MonotonicInstant::ORIGIN, established)
-            .unwrap();
+        task.on_create_ack(&ack, established).unwrap();
         assert_eq!(task.create_ownership_proven(), owned);
-        assert!(
-            task.on_create_ack(&ack, MonotonicInstant::ORIGIN, true,)
-                .is_err()
-        );
+        assert!(task.on_create_ack(&ack, true,).is_err());
     }
 }
 
@@ -189,7 +185,6 @@ fn owner_failed_create_stops_replay_without_synthesizing_terminal_status() {
                     OperationOutcome::OwnerFailed,
                     AckPayload::None
                 ),
-                MonotonicInstant::ORIGIN,
                 true,
             )
             .unwrap(),
@@ -198,12 +193,7 @@ fn owner_failed_create_stops_replay_without_synthesizing_terminal_status() {
     assert!(!producer.is_terminal());
     assert!(producer.terminal_report().is_none());
     assert!(!producer.create_pending());
-    assert!(
-        producer
-            .create_candidate(MonotonicInstant::ORIGIN)
-            .unwrap()
-            .is_none()
-    );
+    assert!(producer.create_candidate().unwrap().is_none());
     assert!(producer.awaiting_terminal_status);
 }
 

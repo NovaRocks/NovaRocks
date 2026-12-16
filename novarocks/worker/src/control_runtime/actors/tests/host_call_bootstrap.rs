@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 #[test]
 fn original_host_reports_retire_independently_before_the_same_task_returns_its_payment() {
-    let mut f = Fixture::with_policy_byte_limits(100);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let original = f.scope.snapshot().unwrap();
@@ -61,7 +61,6 @@ fn original_host_reports_retire_independently_before_the_same_task_returns_its_p
             participation: f.identity,
             task_source: ActorId::new(2).unwrap(),
             protocol_generation: generation(),
-            max_cuts: 1,
             pending: Arc::new(CausalPending),
             health: Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),

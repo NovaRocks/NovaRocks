@@ -121,13 +121,12 @@ impl ControlRequestReady {
             return Err(ControlRequestError::UnknownReadySlot);
         }
         let owner = registered.owner.clone();
-        let limit = self.shared.limit.get();
         let row = state
             .capacity
             .entry(owner.actor())
             .or_insert_with(|| CapacityWaiters {
                 original: owner.clone(),
-                fifo: FairWorkQueue::new(limit, 1),
+                fifo: FairWorkQueue::with_per_group_limit(1),
                 before: BTreeMap::new(),
                 revision: before,
                 remaining: 0,

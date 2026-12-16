@@ -49,8 +49,6 @@ impl ObservationBudget {
         self.byte_windows(NonZeroUsize::MIN)
     }
 
-    /// The process maximum follows the original FE scope inventory. Opening
-    /// a scope and admitting one actual Source still require their own owners.
     pub(crate) fn byte_windows(self, scopes: NonZeroUsize) -> Result<ResourceVector, RuntimeError> {
         let bytes = u64::try_from(self.total_bytes)
             .ok()

@@ -49,13 +49,11 @@ fn gated_apply(input: &mut ApplyInput, _: &ConnectorSourceCloseResult<'_>) -> Op
 }
 #[tokio::test]
 async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
-        bind, drive, finish, fixture,
-    };
+    use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 
     let mut dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let (control, mut driver, capacity) = fixture();
+    let (control, capacity) = fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -63,17 +61,9 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
     let window = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    bind(&scope, &mut driver);
-    assert!(matches!(scope.child_inherited(), Err(WorkError::NotReady)));
-    let mut admission =
-        ConnectorBlockingIoResponsibility::request(&scope, &window.retain_alias()).unwrap();
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    let responsibility = loop {
-        match admission.poll_ready(&mut cx) {
-            Poll::Pending => drive(&mut driver),
-            Poll::Ready(result) => break result.unwrap(),
-        }
-    };
+    let responsibility =
+        ConnectorBlockingIoResponsibility::admit(&scope, &window.retain_alias()).unwrap();
     let drops = Arc::new(AtomicUsize::new(0));
     let (entered, seen) = mpsc::sync_channel(1);
     let (_release, released) = mpsc::sync_channel(1);
@@ -169,7 +159,7 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
     drop(cancelled);
     drop(responsibility);
     drop(window);
-    finish(control, root, driver);
+    finish(control, root);
     dispatcher
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
@@ -301,7 +291,6 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     root.owner.complete();
     root.business.release();
     drop(window);
-    super::super::tests::settle_control(&control);
     let held = control.snapshot();
     assert_eq!(held.root_responsibilities, 1);
     assert_eq!(held.result_windows.held_positions, [0, 0, 1, 0]);
@@ -322,10 +311,7 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     assert!(job.actual_exited);
     assert_eq!(drops.load(Ordering::Acquire), 1);
     drop(job);
-    super::super::tests::until(|| {
-        super::super::tests::settle_control(&control);
-        control.snapshot().scopes.is_empty()
-    });
+    super::super::tests::until(|| control.snapshot().scopes.is_empty());
     control.close_admission();
     assert!(control.shutdown().is_ok());
     supervisor
@@ -658,7 +644,7 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
 }
 
 #[test]
-fn admitted_provider_work_refuses_foreign_window_and_scope_record_saturation() {
+fn provider_children_share_their_original_window_and_refuse_foreign_windows() {
     let (first, first_root, first_window) = super::super::tests::admitted();
     let (second, second_root, second_window) = super::super::tests::admitted();
     assert!(matches!(
@@ -679,18 +665,11 @@ fn admitted_provider_work_refuses_foreign_window_and_scope_record_saturation() {
         assert!(control.shutdown().is_ok());
     }
     let control = novarocks_workload_control::WorkloadControl::try_new_counted(
-        novarocks_workload_control::WorkloadConfig {
-            scope_records_limit: 1,
-            root_limit: 1,
-            business_limit: 1,
-            ..Default::default()
-        },
+        novarocks_workload_control::WorkloadConfig::default(),
     )
     .unwrap()
     .owner;
-    control
-        .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     let (root, window) = control
         .root_admission()
@@ -701,10 +680,15 @@ fn admitted_provider_work_refuses_foreign_window_and_scope_record_saturation() {
             novarocks_workload_control::ResultWindowClass::Local,
         )
         .unwrap();
-    assert!(matches!(
-        ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias(),),
-        Err(WorkError::Capacity(_))
-    ));
+    let children: Vec<_> = (0..32)
+        .map(|_| {
+            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(control.snapshot().scopes.len(), 33);
+    drop(children);
+    assert_eq!(control.snapshot().scopes.len(), 1);
     root.owner.complete();
     root.business.release();
     drop(window);

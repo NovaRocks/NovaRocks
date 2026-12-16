@@ -4457,10 +4457,6 @@ mod tests {
             CoordinatorControlRuntimeConfig {
                 pollers: std::num::NonZeroUsize::new(handle.metrics().num_workers()).unwrap(),
                 clock: Arc::new(TestClock(Instant::now())),
-                workload_scope_limit: std::num::NonZeroUsize::new(
-                    novarocks_workload_control::WorkloadConfig::default().scope_records_limit,
-                )
-                .unwrap(),
                 history: None,
             },
             &data,
@@ -4503,10 +4499,6 @@ mod tests {
             CoordinatorControlRuntimeConfig {
                 pollers: std::num::NonZeroUsize::new(handle.metrics().num_workers()).unwrap(),
                 clock,
-                workload_scope_limit: std::num::NonZeroUsize::new(
-                    novarocks_workload_control::WorkloadConfig::default().scope_records_limit,
-                )
-                .unwrap(),
                 history: None,
             },
             &data,

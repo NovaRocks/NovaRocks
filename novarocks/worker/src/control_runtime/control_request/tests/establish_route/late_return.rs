@@ -100,7 +100,7 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     // Filled. This must retain R and both paid Replies, not guess Core exit.
     let before_return_reaped = f.f.root.reap_ready_requests(32).unwrap();
     let pending_before_return = f.f.root.resources().requests.contains_key(&input);
-    let fees_before_return = f.f.ledger.used(Dimension::Requests.id());
+    let fees_before_return = f.f.root.request_ready().registered() as u64;
     let filled_before_return = runtime
         .input_custody(actor(), return_input)
         .unwrap()
@@ -135,7 +135,7 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
         0
     };
     let request_retired = !f.f.root.resources().requests.contains_key(&input);
-    let fees_after_return = f.f.ledger.used(Dimension::Requests.id());
+    let fees_after_return = f.f.root.request_ready().registered() as u64;
     let actual_getters = getters.load(Ordering::SeqCst);
     let actual_drops = drops.load(Ordering::SeqCst);
     f.finish_model_refusal();

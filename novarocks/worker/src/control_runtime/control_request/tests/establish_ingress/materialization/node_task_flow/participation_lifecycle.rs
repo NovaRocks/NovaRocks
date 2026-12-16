@@ -120,8 +120,9 @@ fn hold_output_across_local_expiry(
     let _close_release = ReleaseTaskCloseGate(bundle.close.clone());
     bundle.close.arm(task);
     submit_compiled_root_create(scene, participation, task)?;
-    if !wait_until(|| bundle.prepare.entered() && scene.ledger.used(Dimension::Requests.id()) == 0)
-    {
+    if !wait_until(|| {
+        bundle.prepare.entered() && scene.node.registered_requests_for_test() as u64 == 0
+    }) {
         return Err(Box::new("the admitted Task's real preparation is not held"));
     }
 
@@ -237,7 +238,7 @@ fn hold_output_across_local_expiry(
             "the original execution Scope did not retire with a full observer",
         ));
     }
-    assert_eq!(scene.ledger.used(Dimension::PreparingTasks.id()), 0);
+    assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 0);
     assert!(
         resources
             .host
@@ -295,7 +296,7 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
                     scene.node.status_and_fence_waiting_for_test(participation)
                         == Some((true, false, None))
                         && bundle.prepare.entered()
-                        && scene.ledger.used(Dimension::PreparingTasks.id()) == 1
+                        && scene.node.metrics_snapshot().preparing_tasks == 1
                 }) {
                     return Err(Box::new(
                         "the first Task status did not reach its deferred source commit with the original preparation still paid",
@@ -316,7 +317,7 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
                         && scene
                             .node
                             .ordinary_participation_admission_closed_for_test(participation)
-                        && scene.ledger.used(Dimension::PreparingTasks.id()) == 1
+                        && scene.node.metrics_snapshot().preparing_tasks == 1
                 });
                 let reply_already_sent = reply.is_finished();
                 original_quiesce = Some(reply);

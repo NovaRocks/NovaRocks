@@ -19,10 +19,7 @@
 //! evidence; neither this guard nor the host chooses a retry or protocol exit.
 use super::{queue_input::SendKey, send_reports::SendReports};
 use crate::{
-    rpc::{
-        apply_send_owner::OriginalReplyPublisher,
-        task_transport::wire::{self, AckAddress, SentOperation},
-    },
+    rpc::task_transport::wire::{self, AckAddress, SentOperation},
     task_execution::{
         host::failure_lifecycle::LifecycleStarts,
         intent::{AckPayload, OperationAcknowledgement},
@@ -40,31 +37,12 @@ pub(crate) struct PendingReceipt {
 }
 pub(crate) struct AcceptedReceipts {
     pending: VecDeque<PendingReceipt>,
-    publisher: Option<OriginalReplyPublisher>,
     reports: SendReports,
 }
 impl AcceptedReceipts {
-    /// All canonical Source cells were funded before the original operations
-    /// became visible. The publisher is this same accepted WC action's author.
-    pub(crate) fn new(
-        sent: Vec<PendingReceipt>,
-        publisher: OriginalReplyPublisher,
-        reports: SendReports,
-    ) -> Self {
-        assert!(
-            !sent.is_empty(),
-            "one original backend batch owns its receipt cells"
-        );
+    pub(super) fn new(sent: Vec<PendingReceipt>, reports: SendReports) -> Self {
         Self {
             pending: sent.into(),
-            publisher: Some(publisher),
-            reports,
-        }
-    }
-    pub(super) fn control(sent: Vec<PendingReceipt>, reports: SendReports) -> Self {
-        Self {
-            pending: sent.into(),
-            publisher: None,
             reports,
         }
     }
@@ -88,11 +66,7 @@ impl AcceptedReceipts {
             }
         }
     }
-    pub(super) fn dispatch_rejected(&self) -> bool {
-        self.publisher
-            .as_ref()
-            .is_some_and(|publisher| publisher.dispatch_rejected())
-    }
+
     fn next(&mut self, ack: OperationAcknowledgement) {
         let item = self
             .pending
@@ -103,11 +77,7 @@ impl AcceptedReceipts {
             ack.operation_id(),
             "canonical request order is unchanged"
         );
-        let original = match &self.publisher {
-            Some(publisher) => publisher.canonicalize(ack),
-            None => ack,
-        };
-        self.reports.record_ack(item.key, original);
+        self.reports.record_ack(item.key, ack);
     }
     pub(crate) fn uniform(&mut self, dispatch: OperationDispatchResult) {
         while let Some(item) = self.pending.front() {
@@ -162,18 +132,7 @@ impl Drop for AcceptedReceipts {
         if self.pending.is_empty() {
             return;
         }
-        // A remote NO_ERROR GOAWAY is already classified by P05. A dropped
-        // accepted future is Unknown unless this same original dispatch cut
-        // durably recorded that no RPC was dispatched.
-        let result = if self
-            .publisher
-            .as_ref()
-            .is_some_and(OriginalReplyPublisher::dispatch_rejected)
-        {
-            OperationDispatchResult::NonWorkerRejected
-        } else {
-            OperationDispatchResult::TransportUnknown
-        };
-        self.uniform(result);
+        // An unobserved outcome cannot prove the Worker did not receive it.
+        self.uniform(OperationDispatchResult::TransportUnknown);
     }
 }

@@ -61,9 +61,6 @@ pub(super) async fn assert_before_attempt(
     // preparation and installation. This dedicated process has no other Host.
     // The installer publishes the ports before inserting its real Host entry.
     while original.process.host.is_empty() {
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-            &mut original.joint,
-        );
         assert!(
             Instant::now() < deadline,
             "same observed request did not install its original logical Host"
@@ -93,9 +90,6 @@ pub(super) async fn assert_before_attempt(
     // Host until its controlled Bootstrap job really fills the original input.
     // No Core poll or backend activation can occur during this preparation.
     loop {
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(
-            &mut original.joint,
-        );
         original
             .fixture
             .progress(

@@ -84,8 +84,7 @@ fn explicit_maintenance_keeps_metric_schema_without_rows() {
 fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
     use novarocks_result_types::ClientPresentationFamily;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     let control = WorkloadControl::try_new(
@@ -97,9 +96,7 @@ fn maximum_cleanup_shape_refunds_unused_backing_when_no_snapshot_exists() {
         },
     )
     .unwrap();
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     let (root, grant) = control
         .root_admission()

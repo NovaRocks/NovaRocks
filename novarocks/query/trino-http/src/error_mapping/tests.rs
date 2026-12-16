@@ -110,6 +110,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
         131072,
         "INSUFFICIENT_RESOURCES",
     ),
+    ("QUERY_QUEUE_FULL", 131074, "INSUFFICIENT_RESOURCES"),
     ("EXCEEDED_TIME_LIMIT", 131075, "INSUFFICIENT_RESOURCES"),
     (
         "EXCEEDED_LOCAL_MEMORY_LIMIT",
@@ -309,6 +310,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
+        "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",
         "query.execution.deadline_exceeded" => "EXCEEDED_TIME_LIMIT",
         "query.execution.exceeded_local_memory_limit" => "EXCEEDED_LOCAL_MEMORY_LIMIT",
         "query.execution.resource_exhausted" | "query.execution.representation" => {
@@ -2164,4 +2166,21 @@ fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
         );
         assert_eq!(projected.message, message);
     }
+}
+
+#[test]
+fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
+    use novarocks_query::session_control::GovernedQueryStatementBeginError;
+    use novarocks_workload_control::{ResourceGroup, WorkError};
+    let error = novarocks_query::session_outcome::governed_statement_begin_error(
+        GovernedQueryStatementBeginError::Admission(WorkError::QueryQueueFull(
+            ResourceGroup::Global,
+        )),
+    );
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SELECT 1",
+    });
+    assert_wire(&wire, "QUERY_QUEUE_FULL");
+    assert!(wire.message.contains("global"), "{:?}", wire.message);
 }

@@ -29,7 +29,6 @@ use crate::fixtures::recipe::{
     PreparedOriginalRecipeProcess, install_original_recipe, prepare_original_recipe_process,
 };
 use crate::query_execution::{
-    backend_execution_adapter::source_cohort::BackendSourceCohort,
     internal_consumer::{
         decoded::{
             DecodedConsumerRuntime, ReadyStatisticsComputation, StatisticsComputationOutput,
@@ -58,9 +57,7 @@ use novarocks_query::{
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
 };
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_workload_control::{
-    ResultCapacityConfig, ResultCapacityHandle, WorkloadControl, joint_admission as joint,
-};
+use novarocks_workload_control::{ResultCapacityHandle, WorkloadControl};
 use std::{
     num::NonZeroU64,
     sync::{Arc, Mutex, OnceLock},
@@ -143,93 +140,16 @@ pub(crate) fn original_statistics_body() -> Vec<u8> {
     body
 }
 
-pub(crate) fn drive_typed(driver: &mut joint::JointProgressDriver) {
-    for _ in 0..10000 {
-        if matches!(driver.step(), joint::JointProgress::Idle(_)) {
-            return;
-        }
-    }
-    panic!("original finite Joint driver did not reach idle");
-}
-
-pub(crate) fn typed_statistics_batch(
-    root: &novarocks_workload_control::RootWork,
-    payload: &joint::RetainedPayloadGrant,
-    stage: &novarocks_workload_control::WorkOwner,
-    driver: &mut joint::JointProgressDriver,
-) -> joint::InternalComputationGrant {
-    let mut proposal = payload
-        .root_stage_source(&root.owner.scope(), stage)
-        .unwrap()
-        .begin(0, joint::JointLane::Foreground)
-        .unwrap();
-    proposal.end_payload().unwrap();
-    proposal.end_stage().unwrap();
-    let mut admission = proposal.submit().unwrap();
-    drive_typed(driver);
-    let mut ready = match std::pin::Pin::new(&mut admission)
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => ready,
-        _ => panic!("the original cap-one compute position must be available"),
-    };
-    let mut computation = None;
-    ready
-        .install_in(&root.owner.scope(), payload, stage, &mut computation)
-        .unwrap()
-        .notify();
-    drop(ready);
-    drop(admission);
-    drive_typed(driver);
-    computation.unwrap()
-}
-
-pub(crate) fn typed_statistics_child(
-    root: &novarocks_workload_control::RootWork,
-    driver: &mut joint::JointProgressDriver,
-) -> novarocks_workload_control::WorkOwner {
-    let scope = root.owner.scope();
-    let mut pending = scope.request_joint_child().unwrap();
-    drive_typed(driver);
-    let mut ready = match std::pin::Pin::new(&mut pending)
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => ready,
-        _ => panic!("original paid child reply must complete"),
-    };
-    let mut target = None;
-    ready
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_child_in(&scope, &mut target)
-        .unwrap()
-        .notify();
-    drop(ready);
-    drop(pending);
-    drive_typed(driver);
-    target.unwrap()
-}
-
-// The actual original Root/result owner and closed CPU factory. Source
-// identity grants no bytes; real collector admission uses the Result budget.
 pub(crate) struct TypedStatisticsCustody {
     pub(crate) root: novarocks_workload_control::RootWork,
-    pub(crate) payload: joint::RetainedPayloadGrant,
-    pub(crate) computation: Option<joint::InternalComputationGrant>,
     pub(crate) retired: novarocks_workload_control::WorkRetirementObserver,
-    pub(crate) driver: joint::JointProgressDriver,
-    pub(crate) progress: novarocks_workload_control::DeadlineExpiryHandle,
 }
 
 pub(crate) fn admit_statistics_originals(
     control: &novarocks_workload_control::WorkloadControl,
-    driver: &mut joint::JointProgressDriver,
 ) -> (
     novarocks_workload_control::RootWork,
-    joint::RetainedPayloadGrant,
     novarocks_workload_control::WorkOwner,
-    joint::InternalComputationGrant,
     novarocks_workload_control::WorkRetirementObserver,
 ) {
     use novarocks_workload_control::{WorkClass, WorkRequest};
@@ -237,45 +157,9 @@ pub(crate) fn admit_statistics_originals(
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    // The real initial source installs LocalHost and the original payload pin
-    // together. No raw New claim or test-only paid-incarnation shortcut.
-    let domains = scope.prepare_root_domains().unwrap();
-    let source = domains
-        .initial_payload_source(&scope, joint::JointLane::Custody)
-        .unwrap();
-    let mut proposal = match source
-        .try_begin(
-            NonZeroU64::new(std::mem::size_of::<TypedStatisticsCustody>() as u64).unwrap(),
-            NonZeroU64::new(original_statistics_body().len() as u64).unwrap(),
-        )
-        .unwrap()
-    {
-        joint::JointTryBegin::Started(proposal) => proposal,
-        joint::JointTryBegin::Full(_) => {
-            panic!("fresh original Root source cannot have an outstanding constructor")
-        }
-    };
-    proposal
-        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
-        .unwrap();
-    let mut initial = proposal.submit().unwrap();
-    drive_typed(driver);
-    let mut payload = None;
-    match initial.poll_install_in(
-        &mut std::task::Context::from_waker(std::task::Waker::noop()),
-        &scope,
-        &mut payload,
-    ) {
-        Poll::Ready(Ok(notice)) => notice.notify(),
-        _ => panic!("the original initial Root source must install"),
-    }
-    drop(initial);
-    drive_typed(driver);
-    let payload = payload.unwrap();
-    let stage = typed_statistics_child(&root, driver);
+    let stage = scope.child_inherited().unwrap();
     let retired = stage.retirement_observer().unwrap();
-    let computation = typed_statistics_batch(&root, &payload, &stage, driver);
-    (root, payload, stage, computation, retired)
+    (root, stage, retired)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,11 +226,9 @@ struct ActualStatisticsRun {
     process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedStatisticsCustody>,
-    final_driver: Option<joint::JointProgressDriver>,
     workload: Option<WorkloadControl>,
     supervisor: Option<LogicalExecutionSupervisor>,
     capacity: ResultCapacityHandle,
-    cohort: Option<BackendSourceCohort>,
     output: Option<StatisticsComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -400,11 +282,7 @@ impl ActualStatisticsRun {
             self.fixture
                 .as_mut()
                 .unwrap()
-                .activate_attempt(
-                    self.logical.as_ref().unwrap(),
-                    &mut self.typed.as_mut().unwrap().driver,
-                    false,
-                )
+                .activate_attempt(self.logical.as_ref().unwrap(), (), false)
                 .await,
         );
         let logical = self.logical.as_ref().unwrap();
@@ -454,7 +332,6 @@ impl ActualStatisticsRun {
         let output = self.output.as_ref().unwrap();
         let checked_end = drive_until_with_original_clock(
             &process,
-            &mut self.typed.as_mut().unwrap().driver,
             async {
                 while output.decoded_end_for_fixture() != Some(end) {
                     tokio::task::yield_now().await;
@@ -514,11 +391,7 @@ impl ActualStatisticsRun {
             .is_pending(),
             "End alone cannot publish Ready before the original full-Task proof"
         );
-        assert_eq!(
-            self.capacity.snapshot().held_positions,
-            [0, 0, 1, 0],
-            "the same computation remains held for the second original proof receipt"
-        );
+        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         let expected_failure = case.is_task_failure().then(|| {
             let selected = novarocks_coordination_types::SelectedTaskTermination::new(
                 root_task,
@@ -588,7 +461,6 @@ impl ActualStatisticsRun {
             .unwrap();
         let result = drive_until_with_original_clock(
             &process,
-            &mut self.typed.as_mut().unwrap().driver,
             self.logical
                 .as_mut()
                 .unwrap()
@@ -645,14 +517,6 @@ impl ActualStatisticsRun {
                     .window_alias()
                     .is_for_scope(&self.typed.as_ref().unwrap().root.owner.scope())
             );
-            assert!(
-                ready
-                    ._binding
-                    .window_alias()
-                    .internal_manifest_binding()
-                    .unwrap()
-                    .is_none()
-            );
             if case == StatisticsRecipeCase::Success {
                 drop(self.ready.take());
             }
@@ -686,7 +550,6 @@ impl ActualStatisticsRun {
         // independent. A typed domain/Task error is not process-health failure.
         drive_until_with_original_clock(
             &process,
-            &mut self.typed.as_mut().unwrap().driver,
             self.custody.as_ref().unwrap().join_closed(),
             Instant::now() + wait,
             None,
@@ -694,7 +557,12 @@ impl ActualStatisticsRun {
         .await
         .expect("actual statistics CPU custody did not close")
         .unwrap();
-        assert_eq!(self.capacity.snapshot().held_positions, [0; 4]);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.binding.as_ref().unwrap().result_activities_exited(),
+        )
+        .await
+        .unwrap();
         drop(self.receiving.take());
         // This is the SAME five-second physical-exit budget. A borrowed
         // first-stop wait must not renew that budget or advance time before
@@ -706,7 +574,6 @@ impl ActualStatisticsRun {
             let peer = self.peer.as_ref().unwrap();
             let stopped_or_exited = drive_until_with_original_clock(
                 &process,
-                &mut self.typed.as_mut().unwrap().driver,
                 async {
                     loop {
                         if *ap_exit.observe_actual_exit().borrow()
@@ -741,7 +608,7 @@ impl ActualStatisticsRun {
         let exit = self.logical.as_mut().unwrap().exit.as_mut().unwrap();
         let receipt = drive_until_with_original_clock(
             &process,
-            &mut self.typed.as_mut().unwrap().driver,
+
             std::future::poll_fn(|cx| exit.poll_exit(cx)),
             exit_until,
             if case.is_success() { None } else { Some(self.clock.as_ref()) },
@@ -824,14 +691,10 @@ impl ActualStatisticsRun {
         drop(self.output.take());
         drop(self.custody.take());
         drop(self.binding.take());
-        drop(self.cohort.take());
         let typed = self.typed.as_mut().unwrap();
         let retired = &typed.retired;
-        // An idle driver only observes the current queue. The host may still
-        // hold the final stage reference after publishing its exit receipt.
         drive_until_with_original_clock(
             &process,
-            &mut typed.driver,
             async {
                 while !retired.is_reclaimed().unwrap() {
                     tokio::task::yield_now().await;
@@ -850,16 +713,17 @@ impl ActualStatisticsRun {
         }
         if case == StatisticsRecipeCase::TypedRootSuccess {
             let typed = self.typed.as_mut().unwrap();
-            let next = typed_statistics_child(&typed.root, &mut typed.driver);
+            let next = typed.root.owner.scope().child_inherited().unwrap();
             let next_retired = next.retirement_observer().unwrap();
-            let computation =
-                typed_statistics_batch(&typed.root, &typed.payload, &next, &mut typed.driver);
-            assert_eq!(self.capacity.snapshot().held_positions, [0, 0, 1, 0]);
-            drop(computation);
-            drive_typed(&mut typed.driver);
-            assert_eq!(self.capacity.snapshot().held_positions, [0; 4]);
+            let next_binding = QueryResultCapacityBinding::from_internal_computation(
+                &typed.root.owner.scope(),
+                &next,
+            )
+            .unwrap();
+            let activity = next_binding.begin_result_activity().unwrap();
+            assert!(!next_retired.is_reclaimed().unwrap());
+            drop((activity, next_binding));
             next.complete();
-            drive_typed(&mut typed.driver);
             assert!(next_retired.is_reclaimed().unwrap());
             assert_eq!(
                 self.ready.as_ref().unwrap().artifacts[0].body().as_ref(),
@@ -877,7 +741,6 @@ impl ActualStatisticsRun {
             .unwrap();
         drive_until_with_original_clock(
             &process,
-            &mut self.typed.as_mut().unwrap().driver,
             self.supervisor
                 .as_mut()
                 .unwrap()
@@ -892,40 +755,15 @@ impl ActualStatisticsRun {
         process.host.close_registration();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
-        let TypedStatisticsCustody {
-            root,
-            payload,
-            driver,
-            progress,
-            ..
-        } = self.typed.take().unwrap();
-        self.final_driver = Some(driver);
-        drop(payload);
+        let TypedStatisticsCustody { root, .. } = self.typed.take().unwrap();
         let scope = root.owner.scope();
         root.owner.complete();
         root.business.release();
-        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
-        tokio::time::timeout(wait, async {
-            let released = scope.wait_released();
-            tokio::pin!(released);
-            loop {
-                match self.final_driver.as_mut().unwrap().step() {
-                    joint::JointProgress::More => tokio::select! {
-                        result = released.as_mut() => break result,
-                        _ = tokio::task::yield_now() => {}
-                    },
-                    joint::JointProgress::Idle(revision) => tokio::select! {
-                        result = released.as_mut() => break result,
-                        _ = progress.wait_state_change(revision) => {}
-                    },
-                }
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(wait, scope.wait_released())
+            .await
+            .unwrap();
         drop(scope);
         self.workload.as_ref().unwrap().close_admission();
-        crate::fixtures::recipe::drive_typed(self.final_driver.as_mut().unwrap());
         if let Err(failure) = self.workload.take().unwrap().shutdown() {
             let (error, owner) = failure.into_parts();
             self.workload = Some(owner);
@@ -956,46 +794,24 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let mut cpu_owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
-    let mut result = ResultCapacityConfig::V1;
-    result.positions[2] = 1;
-    result.all_objects_bytes[2] = 1024 * 1024;
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         supervisor,
         client,
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(
-        &data,
-        descriptor,
-        history.clone(),
-        result,
-        Some(&mut cpu_owner),
-    );
-    let (root, payload, stage, computation, retired) =
-        crate::fixtures::recipe::admit_statistics_originals(&workload, &mut joint);
-    let mut typed = crate::fixtures::recipe::TypedStatisticsCustody {
-        root,
-        payload,
-        computation: Some(computation),
-        retired,
-        driver: joint,
-        progress: workload.deadline_expiry_handle(),
-    };
-    let binding = QueryResultCapacityBinding::from_internal_payload(
-        &typed.root.owner.scope(),
-        &stage.scope(),
-        &typed.payload,
-    )
-    .unwrap();
+    } = prepare_original_recipe_process(&data, descriptor, history.clone(), Some(&mut cpu_owner));
+    let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
+    let typed = crate::fixtures::recipe::TypedStatisticsCustody { root, retired };
+    let binding =
+        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
+            .unwrap();
     let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
         novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
     );
@@ -1010,7 +826,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         DecodedConsumerRuntime {
             #[cfg(novarocks_dev_controls)]
             observation: None,
-            computation: typed.computation.take(),
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
             runtime: data.clone(),
@@ -1022,11 +837,9 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     )
     .unwrap();
     let custody = output.cpu_custody();
-    assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
-    let (logical, cohort, output) = install_original_recipe(
+    let (logical, output) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut typed.driver,
             process: &process,
             data: &data,
             clock: &clock,
@@ -1051,11 +864,9 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         process,
         clock,
         typed: Some(typed),
-        final_driver: None,
         workload: Some(workload),
         supervisor: Some(supervisor),
         capacity,
-        cohort: Some(cohort),
         output: Some(output),
         custody: Some(custody),
         binding: Some(binding),

@@ -258,7 +258,7 @@ SQL client
   保留原领域的 Counted/NoCount；Query Application 从原 AST 冻结静态完成形状，Trino 只投影
   `columns`、`data`、`updateType` 与 `updateCount`。普通/MOR 取同 Session 完整冻结的 Root
   计数，CTAS 等取最终 CREATE；无真实计数时为 NULL，不能填零。
-  计数数据页之后仍须请求终页确认；完成数据不替代原 visibility、取消与实际退出。见 ADR-0217。
+  计数行发布且业务完成后即可归还许可。客户端继续请求终页取得统计，重放不改变原结论。见 ADR-0217、ADR-0335。
   Iceberg 的根记录由 `novarocks/server/coordinator/src/query_execution/write_result.rs` 组装，
   `novarocks/server/coordinator/src/query_execution/write_session/computation.rs` 在原 CPU 范围内逐记录
   解码并交给 Provider。完整写集仍须通过根 EOF、参与方成功与取消/期限检查才交给原发布方。
@@ -275,25 +275,20 @@ SQL client
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
 
-- `novarocks/resource/workload-control/src/result_window.rs` 与
-  `novarocks/resource/workload-control/src/result_window/retained_bytes.rs`、
-  `novarocks/query/statements/src/cpu.rs` 与
-  `novarocks/query/statements/src/cpu/bounded_worker.rs`、
-  `novarocks/server/coordinator/src/rpc/transport_capacity.rs`
-  分别拥有结果数据预算、实际 worker/队列和 FE 控制账本的传输 bytes/items 布局。
-  普通发送按进程和准确 BackendProcessId 计量，WC 负责联合准入及载荷保管。
-  FE 控制及观察发送免于逐次预付。按 `attempt/effect.rs::requires_control_progress` 判定操作，
-  只有非空且全为关闭目的地的 Update 才走控制。普通本地拒绝交给原查询，按参与历史中止。
-  `rpc/data_runtime.rs` 与 `rpc/transport/dispatch.rs` 按目标和代次拨号，长订阅与短读分用物理连接。
-  保留 BE 入口、Worker 预付和原期限，见 [ADR-0328](docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)。
-  scope、完整 D 与
-  factory 身份不能自行授予资源；普通 Full 沿原队列可取消等待，不当作资源失败。
-  出队归还队列位置，已开始工作及结果析构仍按实际退出归还原运行资源。
-  Client 复用原结果窗口，Internal 计算位置与保留数据分开，不与 worker 数绑定。
-  复制前按实际 buffer 的 old+new 并存峰取得同一预算回执，最后实际 alias 退出才退款；
-  额外 schema lifetime 不授予 byte author。same Root 自持数据导致预算不足时 typed 拒绝，
-  不等待自己、不建立递归 SDK invoice。当前实现沿上述 owner 接线；分布式与最终全工作区的验证范围、
-  失败处置与验收资格分别核对。
+- `novarocks/resource/workload-control/src/admission.rs` 与 Query Application 的
+  `session_control.rs::queue_original_query` 负责原语句按 global 组排队。首次 GET 后先解析并确定期限，
+  获准后再查表和规划。会话命令、SQL kill_query 与普通读写同组，子计算和发布沿用原许可。
+  管理 PUT /v1/query/:id/killed 与 DELETE /v1/query/:id 按调用者和原 ID 找取消决定。
+  `novarocks/query/trino-http/src/registry.rs::reconcile` 在原成功条件和完整行发布后结算，
+  原数据页、终页、在途响应和实际退出分别观察。结果缓冲、快照、内部数据、重放和响应按真实引用计量。
+  见 [ADR-0335](docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md).
+
+- `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
+  `novarocks/server/coordinator/src/rpc/transport_capacity.rs` 沿进程和准确 BackendProcessId 管理
+  实际发送队列。`attempt/effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
+  普通本地拒绝按原参与历史中止。长订阅和短观察分用物理连接，保留原期限和代次，见 ADR-0328。
+  Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
+  同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
 - `novarocks/server/coordinator/src/query/{mv_action,mv_read_action}.rs` 与
   `novarocks/server/coordinator/src/mv/service.rs`
@@ -706,7 +701,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `commit/write_stack/control.rs` 冻结成形设置，`commit/data_writer/streaming.rs` 与
   `commit/data_writer/staged_paths.rs` 保管 rolling writer、闲置关闭与每文件成功写出字节。
   `commit/write_stack/execution.rs` 向原 Task 账本预留尚未落盘的 Parquet 编码估计。
-  写集载体与解码对象沿 FE Internal 结果窗口计费。紧凑条目承接解码回执，
+  写集载体与解码对象沿 FE Internal 按实际保留计量。紧凑条目承接解码回执，
   索引键、删除效果与转换并存峰沿同一作者申请。回执随实际保管退出。
   根结果 32 MiB 分帧仍由原载体约束。文件政策与容量作者见
   [ADR-0235](docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)。
@@ -1436,7 +1431,7 @@ the guide differ.
   Common logical execution policy and identity are in `novarocks/query/statements/src/coordination/**`.
   Preserve cumulative effects through `novarocks/query/statements/src/api/result.rs`
   and Trino success/error projection; consult ADR-0198 and ADR-0217 before changing these boundaries.
-  资源修改沿原 worker、Transport 与结果预算 owner；保留 typed Source、完整 D 和实际退出证据。
+  资源修改沿原 worker、Transport 与实际结果持有者；保留 typed Source、完整 D 和实际退出证据。
   局部组件通过不证明真实 FE/BE 调用面或最终全工作区验证完成。
 - **Iceberg 数据文件成形与写集容量**见
   [ADR-0235](docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)。
@@ -1507,7 +1502,7 @@ the guide differ.
   `novarocks/native-adapter/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict；
   不能恢复桥、第二 owner 或 standalone direct-call。共享运行时不承载领域决定，宿主 failure cut
-  冻结一次且不续远端预算；见 ADR-0198、ADR-0230 与
+  冻结一次且不续远端预算；见 ADR-0198、ADR-0335 与
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。

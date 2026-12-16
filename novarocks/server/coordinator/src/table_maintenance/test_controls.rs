@@ -538,8 +538,8 @@ mod tests {
     };
     use novarocks_workload_control::{
         CancellationReason, PendingQueryRoot, QueryConcurrencyPermit, ResourceConfig,
-        ResultCapacityConfig, ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest, WorkloadConfig,
+        WorkloadControl,
     };
 
     struct TestSession {
@@ -703,9 +703,7 @@ mod tests {
             },
         )
         .unwrap();
-        workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         workload.mark_ready().unwrap();
         workload
     }

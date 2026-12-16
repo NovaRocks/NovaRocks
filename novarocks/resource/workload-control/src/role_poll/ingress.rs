@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Synchronous handoff into the original fixed role cells.
+//! Synchronous handoff into the original role.
 //! Both outcomes retain their real sender tail until the caller unlocks.
 
 use super::*;
@@ -32,15 +32,15 @@ pub(super) struct MountedInput<I, C = ()> {
 pub(super) struct SharedIngress<I, C = ()> {
     pub(super) inner: Arc<Inner>,
     pub(super) role: usize,
-    pub(super) generation: u64,
+    pub(super) stopped: AtomicBool,
     pub(super) ready: Arc<ReadyQueue>,
-    pub(super) inputs: Mutex<Vec<Option<MountedInput<I, C>>>>,
+    pub(super) inputs: Mutex<BTreeMap<WorkId, MountedInput<I, C>>>,
     // Every accepted input and original sender exits before late registration.
     pub(super) _registration: BankRegistration,
 }
 
 pub struct RoleIngress<I, C = ()> {
-    shared: Weak<SharedIngress<I, C>>,
+    pub(super) shared: Weak<SharedIngress<I, C>>,
 }
 impl<I, C> Clone for RoleIngress<I, C> {
     fn clone(&self) -> Self {
@@ -122,47 +122,6 @@ impl<I, C> RoleIngress<I, C> {
 }
 
 impl<I, C> SharedIngress<I, C> {
-    pub(super) fn export(self: &Arc<Self>) -> Result<RoleIngress<I, C>, WorkError> {
-        let mut state = self.inner.state.lock().unwrap();
-        for slot in &state.cancellations.slots {
-            let role = &slot.polls[self.role];
-            if role.registration != RegistrationPhase::Installed
-                || role.registration_generation != self.generation
-            {
-                return Err(WorkError::NotReady);
-            }
-        }
-        if state
-            .cancellations
-            .slots
-            .iter()
-            .any(|slot| !slot.polls[self.role].ingress_exported)
-        {
-            for slot in &mut state.cancellations.slots {
-                slot.polls[self.role].ingress_exported = true;
-            }
-            state.advance_progress_revision();
-        }
-        Ok(RoleIngress {
-            shared: Arc::downgrade(self),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn attempt(
-        self: &Arc<Self>,
-        owner: &mut Option<WorkOwner>,
-        input: &mut Option<I>,
-        context: &mut Option<C>,
-    ) -> MountAttempt<I, C> {
-        let result = self.commit(owner, input, context);
-        MountAttempt {
-            notification_pending: result.is_ok(),
-            result,
-            shared: Some(Arc::clone(self)),
-        }
-    }
-
     fn commit(
         &self,
         owner: &mut Option<WorkOwner>,
@@ -183,82 +142,51 @@ impl<I, C> SharedIngress<I, C> {
         if !state.ready {
             return Err(WorkError::NotReady);
         }
-        let node = state.nodes.get(&scope.id).ok_or(WorkError::Released)?;
-        let slot_id = node.cancellation;
-        let slot = &mut state.cancellations.slots[slot_id.0];
-        let generation = slot.generation;
-        if slot.phase != SlotPhase::Node(scope.id) {
-            return Err(WorkError::Conflict);
-        }
-        let backing = &mut slot.polls[self.role];
-        if backing.registration != RegistrationPhase::Installed
-            || backing.registration_generation != self.generation
-        {
-            return Err(WorkError::NotReady);
-        }
-        if backing.phase != PollPhase::Free || Arc::get_mut(&mut backing.wake).is_none() {
-            return Err(WorkError::Capacity("role backing has not actually exited"));
-        }
-        // This is the sole lock order: original State -> input -> ready ring.
         let mut inputs = self.inputs.lock().unwrap();
-        let target = &mut inputs[slot_id.0];
-        if target.is_some() {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(WorkError::Closed);
+        }
+        let node = state.nodes.get_mut(&scope.id).ok_or(WorkError::Released)?;
+        if inputs.contains_key(&scope.id) || node.mounted {
             return Err(WorkError::Conflict);
         }
+        let wake = Arc::new(PollWake {
+            queued: AtomicBool::new(false),
+            work: scope.id,
+            changed: Arc::downgrade(&self.ready),
+        });
         let footer = Footer {
-            wake: Arc::clone(&backing.wake),
+            wake: wake.clone(),
             _pin: MountPin {
-                inner: Arc::clone(&self.inner),
-                slot: slot_id,
-                generation,
+                inner: self.inner.clone(),
                 work: scope.id,
                 role: self.role,
+                registration: self._registration.live.clone(),
             },
         };
-        *target = Some(MountedInput {
-            owner: owner.take().unwrap(),
-            input: input.take().unwrap(),
-            context: context.take().unwrap(),
-            footer,
-        });
-        backing.phase = PollPhase::Mounted;
-        assert!(
-            self.ready.publish(&backing.wake),
-            "unique mount has no old ready hint"
+        node.mounted = true;
+        inputs.insert(
+            scope.id,
+            MountedInput {
+                owner: owner.take().unwrap(),
+                input: input.take().unwrap(),
+                context: context.take().unwrap(),
+                footer,
+            },
         );
+        assert!(self.ready.publish(&wake));
         state.advance_progress_revision();
         Ok(())
     }
-
-    pub(super) fn take_input(&self, slot: SlotId) -> Option<MountedInput<I, C>> {
-        // Move the SAME footer with its input. No business destructor or frame
-        // construction runs under either lock, including during stopping drain.
-        let _state = self.inner.state.lock().unwrap();
-        self.inputs.lock().unwrap()[slot.0].take()
+    pub(super) fn take_input(&self, id: WorkId) -> Option<MountedInput<I, C>> {
+        self.inputs.lock().unwrap().remove(&id)
     }
-
     pub(super) fn stop(&self) {
-        let mut state = self.inner.state.lock().unwrap();
-        let mut changed = false;
-        for slot in &mut state.cancellations.slots {
-            let role = &mut slot.polls[self.role];
-            assert_eq!(role.registration_generation, self.generation);
-            match role.registration {
-                RegistrationPhase::Installed => {
-                    role.registration = RegistrationPhase::Stopping;
-                    changed = true;
-                }
-                RegistrationPhase::Stopping => {}
-                RegistrationPhase::Absent => unreachable!("live ingress retains registration"),
-            }
-        }
-        if state.ready {
-            state.ready = false;
-            state.closed = true;
-            changed = true;
-        }
+        let guard = self.inputs.lock().unwrap();
+        let changed = !self.stopped.swap(true, Ordering::AcqRel);
+        drop(guard);
         if changed {
-            state.advance_progress_revision();
+            self.ready.notify();
         }
     }
 }

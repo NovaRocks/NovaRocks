@@ -236,7 +236,6 @@ fn catalog_backend(
         "deployment",
         "build",
         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        4,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();

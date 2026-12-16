@@ -36,7 +36,7 @@ use super::*;
 use crate::generated::nova_rocks_grpc_server::NovaRocksGrpc;
 use crate::rpc_ingress::RpcIngressService;
 use crate::rpc_server::{RpcIngressConfig, RpcListener};
-use crate::rpc_transport_admission::{AdmissionDimensions, TransportRole};
+use crate::rpc_transport_admission::TransportRole;
 
 const WATCHDOG: Duration = Duration::from_secs(8);
 
@@ -67,12 +67,6 @@ impl Recorder {
 }
 
 impl RpcTransportObserver for Recorder {
-    fn refused(&self, class: TransportClass) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("refused:{}", class.label()));
-    }
     fn lane_connections(&self, lane: RpcLane, delta: i64) {
         self.0
             .lock()
@@ -164,20 +158,21 @@ async fn next_frame(body: &mut BoxBody) -> Option<Result<Frame<Bytes>, tonic::St
     .await
 }
 
-fn held(admission: &RpcTransportAdmission, lane: RpcLane) -> usize {
-    let gate = admission.incoming_streams(lane);
-    gate.limit() - gate.available()
+fn held(recorder: &Recorder, lane: RpcLane) -> i64 {
+    let prefix = format!("streams:{}:incoming:", lane.label());
+    recorder
+        .events()
+        .iter()
+        .filter_map(|e| e.strip_prefix(&prefix))
+        .map(|s| s.parse::<i64>().unwrap())
+        .sum()
 }
 
 #[tokio::test]
 async fn served_stream_position_outlives_the_handler_and_returns_at_body_eof() {
     let recorder = Arc::new(Recorder::default());
-    let admission = RpcTransportAdmission::with_parts(
-        TransportRole::Worker,
-        AdmissionDimensions::frozen().unwrap(),
-        Some(recorder.clone()),
-    )
-    .unwrap();
+    let admission =
+        RpcTransportAdmission::with_parts(TransportRole::Worker, Some(recorder.clone())).unwrap();
     for (method, lane) in [
         (RpcMethod::ApplyTaskOperations, RpcLane::Submission),
         (RpcMethod::FetchRootResult, RpcLane::ResultData),
@@ -189,19 +184,19 @@ async fn served_stream_position_outlives_the_handler_and_returns_at_body_eof() {
         let response = bounded(service.oneshot(request(method))).await.unwrap();
         let frames = senders.recv().await.unwrap();
         assert_eq!(
-            held(&admission, lane),
+            held(&recorder, lane),
             1,
             "{lane:?} returned at handler exit"
         );
         let mut body = response.into_body();
         frames.send(Ok(Bytes::from_static(b"payload"))).unwrap();
         assert!(next_frame(&mut body).await.unwrap().is_ok());
-        assert_eq!(held(&admission, lane), 1, "{lane:?} returned before EOF");
+        assert_eq!(held(&recorder, lane), 1, "{lane:?} returned before EOF");
         drop(frames);
         assert!(next_frame(&mut body).await.is_none());
-        assert_eq!(held(&admission, lane), 0, "{lane:?} kept after EOF");
+        assert_eq!(held(&recorder, lane), 0, "{lane:?} kept after EOF");
         drop(body);
-        assert_eq!(held(&admission, lane), 0);
+        assert_eq!(held(&recorder, lane), 0);
     }
     let events = recorder.events();
     for lane in ["submission", "result_data", "observation", "exchange"] {
@@ -212,7 +207,8 @@ async fn served_stream_position_outlives_the_handler_and_returns_at_body_eof() {
 
 #[tokio::test]
 async fn served_stream_position_returns_on_reset_or_error_and_on_early_body_drop() {
-    let admission = RpcTransportAdmission::new().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let admission = RpcTransportAdmission::backend(Some(recorder.clone())).unwrap();
     for method in [RpcMethod::FetchRootResult, RpcMethod::SubscribeTaskStatus] {
         let lane = RpcLane::of(method.contract().traffic).unwrap();
         // A reset surfaces to the body as an error frame.
@@ -222,60 +218,45 @@ async fn served_stream_position_returns_on_reset_or_error_and_on_early_body_drop
         let mut body = response.into_body();
         frames.send(Err(tonic::Status::cancelled("reset"))).unwrap();
         assert!(next_frame(&mut body).await.unwrap().is_err());
-        assert_eq!(held(&admission, lane), 0, "{lane:?} kept after reset");
+        assert_eq!(held(&recorder, lane), 0, "{lane:?} kept after reset");
         drop((body, frames));
 
         // The connection or client went away before the body ended.
         let (service, mut senders) = ingress(&admission);
         let response = bounded(service.oneshot(request(method))).await.unwrap();
         let _frames = senders.recv().await.unwrap();
-        assert_eq!(held(&admission, lane), 1);
+        assert_eq!(held(&recorder, lane), 1);
         drop(response);
-        assert_eq!(held(&admission, lane), 0, "{lane:?} kept after drop");
+        assert_eq!(held(&recorder, lane), 0, "{lane:?} kept after drop");
 
         // A call whose future is cancelled returns the position it took.
         let (mut service, _senders) = ingress(&admission);
         bounded(service.ready()).await.unwrap();
         let pending = service.call(request(method));
-        assert_eq!(held(&admission, lane), 1);
+        assert_eq!(held(&recorder, lane), 1);
         drop(pending);
-        assert_eq!(held(&admission, lane), 0, "{lane:?} kept after cancel");
+        assert_eq!(held(&recorder, lane), 0, "{lane:?} kept after cancel");
     }
 }
 
 #[tokio::test]
-async fn exhausted_lane_refuses_before_execution_gates_without_borrowing_another_lane() {
-    let admission = RpcTransportAdmission::new().unwrap();
-    let gate = admission.incoming_streams(RpcLane::Submission);
-    let taken: Vec<_> = (0..gate.limit())
-        .map(|_| gate.try_acquire().unwrap())
+async fn incoming_subscriptions_do_not_cap_unary_response_holders() {
+    use RpcMethod::*;
+    let recorder = Arc::new(Recorder::default());
+    let admission = RpcTransportAdmission::backend(Some(recorder.clone())).unwrap();
+    let held_subscriptions: Vec<_> = (0..2048)
+        .map(|_| admission.incoming_stream(SubscribeTaskStatus).unwrap())
         .collect();
-    assert!(gate.try_acquire().is_none());
     let (service, mut senders) = ingress(&admission);
-    let refused = bounded(
-        service
-            .clone()
-            .oneshot(request(RpcMethod::ApplyTaskOperations)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(refused.headers()["grpc-status"], "8");
-    assert_eq!(
-        refused.headers()["x-novarocks-ingress-rejection"],
-        "lane_streams"
-    );
-    assert!(
-        senders.try_recv().is_err(),
-        "a refused stream never reaches the handler"
-    );
-    // ResultData has its own positions.
-    let response = bounded(service.clone().oneshot(request(RpcMethod::FetchRootResult)))
+    let response = bounded(service.oneshot(request(GetFinalTaskInfo)))
         .await
         .unwrap();
-    assert_eq!(held(&admission, RpcLane::ResultData), 1);
+    let _frames = senders.recv().await.unwrap();
+    assert_eq!(held(&recorder, RpcLane::Observation), 2049);
+    drop(held_subscriptions);
+    assert_eq!(held(&recorder, RpcLane::Observation), 1);
     drop(response);
-    drop(taken);
-    assert_eq!(held(&admission, RpcLane::Submission), 0);
+    assert_eq!(held(&recorder, RpcLane::Observation), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -679,16 +660,11 @@ async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_
     let trust = coordinator_trust();
     let mut listener = data_listener(&admission, &trust);
     let class = TransportClass::Data;
-    let (positions, handshakes) = (
-        admission.positions(class),
-        admission.handshake_positions(class),
-    );
-
     // A connection that completes H2 but never sends a request keeps its
     // handshake position until the bootstrap deadline closes it.
     let silent = H2Client::connect(listener.bound_addr()).await;
     eventually(
-        || admission.available_handshakes(class) == handshakes - 1,
+        || admission.handshakes(class) == 1,
         "the silent connection holds a handshake position",
     )
     .await;
@@ -701,31 +677,29 @@ async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_
     let response = bounded(response).await.unwrap();
     assert_eq!(response.status(), 200);
     drain(response.into_body()).await;
-    assert_eq!(admission.available_handshakes(class), handshakes - 1);
-    assert_eq!(admission.available_positions(class), positions - 2);
+    assert_eq!(admission.handshakes(class), 1);
+    assert_eq!(admission.connections(class), 2);
 
     // The server closes the silent connection at the deadline.
     let closed = bounded(silent.connection).await.unwrap();
     let elapsed = opened.elapsed();
     assert!(
         elapsed
-            >= Duration::from_millis(ResultSupportGeometry::V1.transport_handshake_deadline_ms)
+            >= Duration::from_millis(HANDSHAKE_DEADLINE_MS)
                 .saturating_sub(Duration::from_millis(500)),
         "closed after {elapsed:?}: {closed:?}"
     );
     let returned = tokio::time::timeout(WATCHDOG, async {
-        while admission.available_handshakes(class) != handshakes
-            || admission.available_positions(class) != positions - 1
-        {
+        while admission.handshakes(class) != 0 || admission.connections(class) != 1 {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await;
     assert!(
         returned.is_ok(),
-        "silent connection positions did not return: handshakes {}/{handshakes}, positions {}/{positions}",
-        admission.available_handshakes(class),
-        admission.available_positions(class)
+        "silent connection positions did not return: handshakes {}, positions {}",
+        admission.handshakes(class),
+        admission.connections(class)
     );
 
     // The authenticated connection outlives the bootstrap deadline.
@@ -733,13 +707,13 @@ async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_
     let response = bounded(response).await.unwrap();
     assert_eq!(response.status(), 200);
     drain(response.into_body()).await;
-    assert_eq!(admission.available_positions(class), positions - 1);
+    assert_eq!(admission.connections(class), 1);
 
     // Dropping the live connection returns its physical position.
     drop(live.sender);
     let _ = bounded(live.connection).await;
     eventually(
-        || admission.available_positions(class) == positions,
+        || admission.connections(class) == 0,
         "the live connection's physical position returns",
     )
     .await;
@@ -752,7 +726,8 @@ async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn served_subscription_holds_its_position_until_the_client_resets_the_stream() {
-    let admission = RpcTransportAdmission::new().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let admission = RpcTransportAdmission::backend(Some(recorder.clone())).unwrap();
     let trust = coordinator_trust();
     let mut listener = data_listener(&admission, &trust);
     let mut client = H2Client::connect(listener.bound_addr()).await;
@@ -763,13 +738,13 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
     let first = bounded(body.data()).await.unwrap().unwrap();
     body.flow_control().release_capacity(first.len()).unwrap();
     // The subscription is established and its handler long returned.
-    assert_eq!(held(&admission, RpcLane::Observation), 1);
+    assert_eq!(held(&recorder, RpcLane::Observation), 1);
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(held(&admission, RpcLane::Observation), 1);
+    assert_eq!(held(&recorder, RpcLane::Observation), 1);
     // Dropping every handle of an open stream resets it (RST_STREAM CANCEL).
     drop(body);
     eventually(
-        || held(&admission, RpcLane::Observation) == 0,
+        || held(&recorder, RpcLane::Observation) == 0,
         "the reset subscription returns its position",
     )
     .await;
@@ -779,7 +754,7 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
     let response = unary.send(&trust, RpcMethod::ApplyTaskOperations).await;
     drain(bounded(response).await.unwrap().into_body()).await;
     eventually(
-        || held(&admission, RpcLane::Submission) == 0,
+        || held(&recorder, RpcLane::Submission) == 0,
         "the unary position returns at EOF",
     )
     .await;
@@ -796,19 +771,11 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_coordinator_dial_takes_admission_and_refusal_opens_no_socket() {
+async fn coordinator_reconnect_can_overlap_live_io() {
     let recorder = Arc::new(Recorder::default());
-    let admission = RpcTransportAdmission::with_parts(
-        TransportRole::Coordinator,
-        AdmissionDimensions {
-            data_positions: 1,
-            control_positions: 1,
-            data_handshakes: 1,
-            control_handshakes: 1,
-        },
-        Some(recorder.clone()),
-    )
-    .unwrap();
+    let admission =
+        RpcTransportAdmission::with_parts(TransportRole::Coordinator, Some(recorder.clone()))
+            .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
@@ -822,29 +789,22 @@ async fn every_coordinator_dial_takes_admission_and_refusal_opens_no_socket() {
         .await
         .unwrap();
     let (_accepted, _) = bounded(listener.accept()).await.unwrap();
-    assert_eq!(admission.available_positions(TransportClass::Data), 0);
-    assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
-    // A second attempt, as Tonic's reconnect would make, is refused before
-    // any IO: no socket reaches the listener.
-    let Err(refused) = bounded(connector.clone().oneshot(uri.clone())).await else {
-        panic!("a dial without a position must be refused");
-    };
-    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
-    assert!(
-        listener
-            .poll_accept(&mut Context::from_waker(std::task::Waker::noop()))
-            .is_pending()
-    );
-    assert_eq!(admission.refused_connections(TransportClass::Data), 1);
-    // Lifecycle control uses its own class.
-    assert_eq!(admission.available_positions(TransportClass::Control), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 1);
+    let second = bounded(connector.oneshot(uri)).await.unwrap();
+    let (_accepted2, _) = bounded(listener.accept()).await.unwrap();
+    assert_eq!(admission.connections(TransportClass::Data), 2);
+    assert_eq!(admission.handshakes(TransportClass::Data), 0);
+    assert_eq!(admission.connections(TransportClass::Control), 0);
     drop(first);
-    assert_eq!(admission.available_positions(TransportClass::Data), 1);
+    assert_eq!(admission.connections(TransportClass::Data), 1);
+    drop(second);
+    assert_eq!(admission.connections(TransportClass::Data), 0);
     assert_eq!(
         recorder.events(),
         vec![
             "connections:result_data:1".to_owned(),
-            "refused:data".to_owned(),
+            "connections:result_data:1".to_owned(),
+            "connections:result_data:-1".to_owned(),
             "connections:result_data:-1".to_owned(),
         ]
     );
@@ -888,24 +848,5 @@ fn lane_manifest_mapping_and_classes_are_exact() {
     assert_eq!(
         coordinator_lane_connections(CoordinatorRpcLane::LifecycleControl),
         1
-    );
-    let g = ResultSupportGeometry::V1;
-    assert_eq!(
-        crate::rpc_transport_admission::incoming_lane_stream_limit(
-            TransportRole::Worker,
-            RpcLane::ResultData,
-            &g
-        )
-        .unwrap(),
-        2 * 4 * 128
-    );
-    assert_eq!(
-        crate::rpc_transport_admission::incoming_lane_stream_limit(
-            TransportRole::Coordinator,
-            RpcLane::ResultData,
-            &g
-        )
-        .unwrap(),
-        0
     );
 }

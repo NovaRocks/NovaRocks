@@ -22,7 +22,6 @@ use super::*;
 use novarocks_query::cpu::{
     DispatchExecutor, ElasticExecutor, ElasticPreparedJob, ExecutorJobReceipt,
 };
-use novarocks_workload_control::joint_admission::JointClaimView;
 use std::task::{Context, Poll};
 
 trait OriginalCall<T>: Send {
@@ -117,7 +116,7 @@ fn make_work<T: Send + 'static>(header: Arc<Header<T>>) -> impl FnOnce() + Send 
 pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     header: Option<Arc<Header<T>>>,
     executor: ElasticExecutor,
-    direct_source: Option<PaidDispatchSource>,
+    direct_source: Option<DispatchSource>,
     prepared: Option<ElasticPreparedJob>,
     receipt: Option<ExecutorJobReceipt<()>>,
     published: bool,
@@ -128,20 +127,19 @@ pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     secondary: [Option<ConnectorBlockingIoError>; 2],
 }
 
-struct PaidDispatchSource {
-    paid_child: ConnectorBlockingIoBacking,
-    control: JointClaimView,
+struct DispatchSource {
+    backing: ConnectorBlockingIoBacking,
 }
 
-impl PaidDispatchSource {
+impl DispatchSource {
     fn check(&self) -> Result<(), WorkError> {
-        let parent = &self.paid_child.0;
+        let parent = &self.backing.0;
         let child = parent.owner.as_ref().ok_or(WorkError::Released)?;
         let window = parent._window.as_ref().ok_or(WorkError::Released)?;
         if !window.is_for_scope(&child.scope()) {
             return Err(WorkError::Conflict);
         }
-        child.validate_local_action_control(&self.control)
+        child.scope().check()
     }
 }
 
@@ -220,7 +218,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         Self::new(executor.submitter().clone(), Vec::new(), input, apply)
     }
 
-    /// The exact paid child supplies both the original authority check and its
+    /// The original child supplies both the original authority check and its
     /// join pin. An unpublished refusal leaves custody with that same child.
     pub(crate) fn prepare_metadata_delete_in<I: Send + 'static>(
         executor: &DispatchExecutor,
@@ -232,15 +230,8 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         if input.is_none() || destination.is_some() {
             return Err(WorkError::Conflict);
         }
-        let control = responsibility
-            .0
-            .owner
-            .as_ref()
-            .ok_or(WorkError::Released)?
-            .control_claim_view()?;
-        let source = PaidDispatchSource {
-            paid_child: responsibility.retain_backing(),
-            control,
+        let source = DispatchSource {
+            backing: responsibility.retain_backing(),
         };
         source.check()?;
         let mut job = Self::new(

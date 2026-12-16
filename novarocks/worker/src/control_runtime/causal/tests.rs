@@ -159,16 +159,12 @@ impl Harness {
         fixture.runtime.poll_one(Tick(1)).unwrap();
         fixture.drain(loaded);
         let health = Arc::new(ExecutionHealth::default());
-        let ingress = Arc::new(
-            TaskProposalIngress::from_admitted(
-                task,
-                1,
-                std::array::from_fn(|_| model_source_slot(&fixture.scope, parent)),
-                Arc::new(Pending),
-                health.clone(),
-            )
-            .unwrap_or_else(|_| panic!("four original source roles")),
-        );
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
+            task,
+            std::array::from_fn(|_| model_source_slot(&fixture.scope, parent)),
+            Arc::new(Pending),
+            health.clone(),
+        ));
         let inbox = Arc::new(Mutex::new(TaskCausalInbox::new(
             fixture.runtime.clone(),
             fixture.registration.clone(),

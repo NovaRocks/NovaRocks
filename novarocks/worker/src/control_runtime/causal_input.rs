@@ -466,7 +466,7 @@ mod tests {
     mod generic_negative;
     mod terminal_observation;
     use super::*;
-    use crate::control_admission::{AdmissionStorage, Dimension};
+    use crate::control_admission::AdmissionStorage;
     use crate::control_runtime::actors::*;
     use crate::control_runtime::causal::{CausalSourceRetirement, TaskCausalInbox};
     use crate::control_runtime::completion_action::CompletionActionCustody;
@@ -550,22 +550,8 @@ mod tests {
     }
     impl RuntimeFixture {
         fn new() -> Self {
-            Self::with_byte_limits(100)
-        }
-        fn with_byte_limits(bytes: u64) -> Self {
-            Self::with_actor_turn_budget(
-                bytes,
-                crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-            )
-        }
-        fn with_actor_turn_budget(bytes: u64, turn_budget: usize) -> Self {
-            let ledger = RuntimeLedger::new(
-                ResourceVector::new([
-                    (Dimension::PreparingTasks.id(), 1),
-                    (Dimension::PreparingBytes.id(), bytes),
-                ])
-                .unwrap(),
-            );
+            let turn_budget = crate::control_runtime::actors::ParticipationActor::TURN_BUDGET;
+            let ledger = RuntimeLedger::new(ResourceVector::default());
             let scope = ledger.open_scope_next(None, generation()).unwrap();
             let mut obligation_pairs = Vec::new();
             for (index, kind) in [WorkKind::Cleanup, WorkKind::Step, WorkKind::Step]
@@ -588,10 +574,6 @@ mod tests {
                 generation(),
                 crate::control_runtime::actors::tests::initial_establishment(),
                 ParticipationConfig {
-                    max_creation_waiters: 4,
-                    max_pending_requests: 16,
-                    max_preparing: 1,
-                    max_task_bytes: bytes,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),
@@ -608,8 +590,6 @@ mod tests {
                         crate::control_runtime_policy::IngressPositionLimits {
                             ordinary_running: 1,
                             ordinary_waiting: 0,
-                            control_running: 1,
-                            control_waiting: 0,
                             max_batch_items: 1,
                             root_read_holders: 1,
                         },
@@ -622,8 +602,6 @@ mod tests {
                         crate::control_runtime_policy::IngressPositionLimits {
                             ordinary_running: 1,
                             ordinary_waiting: 0,
-                            control_running: 1,
-                            control_waiting: 0,
                             max_batch_items: 1,
                             root_read_holders: 1,
                         },
@@ -1010,16 +988,12 @@ mod tests {
         .unwrap();
         let health = Arc::new(ExecutionHealth::default());
         let pending = Arc::new(Pending(AtomicUsize::new(0)));
-        let ingress = Arc::new(
-            TaskProposalIngress::from_admitted(
-                task,
-                1,
-                source_roles(&runtime.scope, parent),
-                pending.clone(),
-                health.clone(),
-            )
-            .unwrap_or_else(|_| panic!("the four actual base Source roles fit")),
-        );
+        let ingress = Arc::new(TaskProposalIngress::from_admitted(
+            task,
+            source_roles(&runtime.scope, parent),
+            pending.clone(),
+            health.clone(),
+        ));
         let mut inbox = TaskCausalInbox::new(
             runtime.runtime.clone(),
             runtime.registration.clone(),

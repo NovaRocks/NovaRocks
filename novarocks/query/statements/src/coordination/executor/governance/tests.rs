@@ -49,7 +49,7 @@ fn executor(control: &WorkloadControl) -> GovernanceExecutor {
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let stage = root.owner.scope().try_acquire(Stage::Execution).unwrap();
+    let stage = root.owner.scope().track_stage(Stage::Execution).unwrap();
     root.business.release();
     GovernanceExecutor::new(activation(), root.owner, stage).unwrap()
 }
@@ -80,7 +80,7 @@ fn constructor_returns_original_owner_and_foreign_stage() {
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let original = first.owner.scope();
-    let stage = second.owner.scope().try_acquire(Stage::Execution).unwrap();
+    let stage = second.owner.scope().track_stage(Stage::Execution).unwrap();
     let refusal = GovernanceExecutor::new(activation(), first.owner, stage)
         .err()
         .unwrap();
@@ -215,7 +215,7 @@ fn cancellation_during_install_returns_both_original_objects() {
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    let stage = scope.try_acquire(Stage::Execution).unwrap();
+    let stage = scope.track_stage(Stage::Execution).unwrap();
     root.owner.cancel(CancellationReason::Requested);
     let refusal = GovernanceExecutor::new(activation(), root.owner, stage)
         .err()

@@ -19,35 +19,28 @@
 
 use super::*;
 use crate::control_runtime::actor::CoordinatorEffect;
-use crate::{
-    query_execution::backend_execution_adapter::source_cohort,
-    rpc::task_transport::tests::Loopback, task_execution::clock::ManualClock,
-};
+use crate::{rpc::task_transport::tests::Loopback, task_execution::clock::ManualClock};
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_workload_control::joint_admission::JointProgressDriver;
 use std::{future::Future, task::Poll, time::Duration};
 
 // The original finite queue turns are driven even while the external backend
 // future is pending. No Core input, source callback or exit fact is synthesized.
 async fn drive_until<F: Future>(
     process: &CoordinatorAttemptRuntime,
-    joint: &mut JointProgressDriver,
     future: F,
     until: Instant,
 ) -> Option<F::Output> {
-    drive_until_with_original_clock(process, joint, future, until, None).await
+    drive_until_with_original_clock(process, future, until, None).await
 }
 
 async fn drive_until_with_original_clock<F: Future>(
     process: &CoordinatorAttemptRuntime,
-    joint: &mut JointProgressDriver,
     future: F,
     until: Instant,
     clock: Option<&ManualClock>,
 ) -> Option<F::Output> {
     let mut future = Box::pin(future);
     loop {
-        source_cohort::tests::drive(joint);
         let now = process.clock.now();
         process.runtime.advance_time(now, 64).unwrap();
         let mut runnable = false;
@@ -141,22 +134,19 @@ async fn run_original_recipe_shape(
     let wait = Duration::from_secs(5);
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let OriginalFixture {
         mut fixture,
         mut logical,
         process,
         clock,
-        mut joint,
         workload,
         mut supervisor,
         scope,
         business,
         capacity,
         window,
-        cohort,
         requester,
         mut output,
     } = install_original_fixture_shape(&data, descriptor, history.clone(), three_tasks);
@@ -177,9 +167,7 @@ async fn run_original_recipe_shape(
     let read_close_gate = held_read_close.then(|| Arc::new(ReadCloseGate::default()));
     let _release_on_unwind = read_close_gate.as_ref().map(|gate| gate.release_guard());
     *logical.probe.read_close_gate.lock().unwrap() = read_close_gate.clone();
-    let installed = fixture
-        .activate_attempt(&logical, &mut joint, unstarted)
-        .await;
+    let installed = fixture.activate_attempt(&logical, (), unstarted).await;
     let (actor_id, subscription_source) = installed.fixture_sources;
     let root_task = logical.probe.root.lock().unwrap().unwrap();
     let original_participations = logical.probe.participations.lock().unwrap().clone();
@@ -271,7 +259,6 @@ async fn run_original_recipe_shape(
         // Stop Core before handing off its first real Open. No phase or
         // input is assigned: the Host and original transport still progress.
         while Instant::now() < deadline {
-            source_cohort::tests::drive(&mut joint);
             process
                 .runtime
                 .advance_time(process.clock.now(), 64)
@@ -321,7 +308,6 @@ async fn run_original_recipe_shape(
         peer.release_single_root_first_subscription();
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
-            source_cohort::tests::drive(&mut joint);
             if let Some(turn) = process.runtime.claim_host_actor() {
                 process.host.drive(process.clock.now(), turn);
             }
@@ -357,7 +343,6 @@ async fn run_original_recipe_shape(
         let deadline = Instant::now() + wait;
         let mut advanced_retry = false;
         while Instant::now() < deadline {
-            source_cohort::tests::drive(&mut joint);
             process
                 .runtime
                 .advance_time(process.clock.now(), 64)
@@ -423,13 +408,7 @@ async fn run_original_recipe_shape(
     let normal_first = if early_normal.is_some() {
         early_normal
     } else {
-        drive_until(
-            &process,
-            &mut joint,
-            normal_future.as_mut(),
-            Instant::now() + wait,
-        )
-        .await
+        drive_until(&process, normal_future.as_mut(), Instant::now() + wait).await
     };
     let normal_within_watchdog = normal_first.is_some();
     let normal = if normal_first.is_some() {
@@ -438,13 +417,7 @@ async fn run_original_recipe_shape(
         // Keep this exact run/consumer/seal future pinned. Cancellation is
         // submitted to its original Work owner; no seal or run is recreated.
         let _ = requester.request(novarocks_workload_control::CancellationReason::Requested);
-        drive_until(
-            &process,
-            &mut joint,
-            normal_future.as_mut(),
-            Instant::now() + wait,
-        )
-        .await
+        drive_until(&process, normal_future.as_mut(), Instant::now() + wait).await
     };
     drop(normal_future);
     let mut ready_receiving = None;
@@ -482,7 +455,6 @@ async fn run_original_recipe_shape(
         assert!(ready_ok, "original Ready precedes the held cleanup");
         let entered = drive_until(
             &process,
-            &mut joint,
             async {
                 while !gate.entered() {
                     tokio::task::yield_now().await;
@@ -515,7 +487,6 @@ async fn run_original_recipe_shape(
             assert!(futures::poll!(shutdown_wait.as_mut()).is_pending());
             let shutdown_observed = drive_until(
                 &process,
-                &mut joint,
                 async {
                     loop {
                         assert!(futures::poll!(shutdown_wait.as_mut()).is_pending());
@@ -560,7 +531,7 @@ async fn run_original_recipe_shape(
                 )
                 .await;
             let work = logical.binding.inject_original_core_fault_for_fixture();
-            let failed_owner_started = drive_until(&process, &mut joint, async {
+            let failed_owner_started = drive_until(&process, async {
             loop {
                 captured_history.extend(history.drain(4096).entries);
                 let started = captured_history.iter().any(|entry| matches!(entry.fact, HistoryFact::Started { scope, work: id } if scope == work.scope && id == work.work));
@@ -609,7 +580,7 @@ async fn run_original_recipe_shape(
                 .await;
             gate.release();
             let ap_scope = original_endpoint.as_ref().unwrap().attempt().scope_id();
-            let stopped_without_clock = drive_until(&process, &mut joint, async {
+            let stopped_without_clock = drive_until(&process, async {
             loop {
                 captured_history.extend(history.drain(4096).entries);
                 if peer.single_root_abort_observed() && captured_history.iter().any(|entry| matches!(entry.fact, HistoryFact::ScopeStopped {scope} if scope == ap_scope)) { break; }
@@ -629,7 +600,6 @@ async fn run_original_recipe_shape(
     let mut exit = logical.exit.take().expect("same original observed exit");
     let closure = drive_until_with_original_clock(
         &process,
-        &mut joint,
         std::future::poll_fn(|cx| {
             // The same original shutdown sweep must keep progressing while
             // the independent original physical-exit observer is polled.
@@ -694,7 +664,6 @@ async fn run_original_recipe_shape(
         // for the same AP witness and both actual runtime Scope removals.
         let physical_exit = drive_until_with_original_clock(
             &process,
-            &mut joint,
             async {
                 while !*installed.fixture_exit.observe_actual_exit().borrow()
                     || !process.runtime.is_empty()
@@ -755,14 +724,12 @@ async fn run_original_recipe_shape(
     );
     drop(original_endpoint);
     drop((
-        closure, exit, installed, logical, output, cohort, window, requester, capacity,
+        closure, exit, installed, logical, output, window, requester, capacity,
     ));
     let waited = {
         let waiting = original_shutdown_wait.take();
         match waiting {
-            Some(waiting) => {
-                drive_until(&process, &mut joint, waiting, Instant::now() + wait).await
-            }
+            Some(waiting) => drive_until(&process, waiting, Instant::now() + wait).await,
             None => None,
         }
     };
@@ -775,7 +742,6 @@ async fn run_original_recipe_shape(
     } else {
         drive_until(
             &process,
-            &mut joint,
             supervisor.shutdown_until(Instant::now() + wait),
             Instant::now() + wait,
         )
@@ -799,7 +765,6 @@ async fn run_original_recipe_shape(
     process.host.close_registration();
     let host_exit = drive_until(
         &process,
-        &mut joint,
         async {
             while !process.host.is_empty() {
                 tokio::task::yield_now().await;
@@ -811,7 +776,6 @@ async fn run_original_recipe_shape(
     fixture.finish().await;
     drop(fixture);
     business.release();
-    source_cohort::tests::drive(&mut joint);
     let scope_released = tokio::time::timeout(wait, scope.wait_released()).await;
     drop(scope);
     if !unstarted && !failure_during_read_close && !shutdown_during_read_close {
@@ -825,7 +789,6 @@ async fn run_original_recipe_shape(
     // grants no Work authority. Its final alias must exit before WC drain.
     drop(original_cancellation);
     workload.close_admission();
-    source_cohort::tests::drive(&mut joint);
     let workload_exit = workload.shutdown();
     let apply_exit = data.drain_original_apply_until(Instant::now() + wait).await;
     let outgoing_exit = data.drain_rpc_outgoing_until(Instant::now() + wait).await;
@@ -1130,8 +1093,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
         tokio::runtime::Handle::current(),
     ));
     let peer = std::mem::ManuallyDrop::new(Loopback::start().await);
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // Keep this WHOLE same original fixture, including the original Work and
     // joins. Neither a test assertion nor Source exit retires its Backend UNKNOWN.
@@ -1144,7 +1106,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
     *original.logical.probe.read_close_gate.lock().unwrap() = Some(gate.clone());
     let installed = original
         .fixture
-        .activate_attempt(&original.logical, &mut original.joint, false)
+        .activate_attempt(&original.logical, (), false)
         .await;
     let root = original.logical.probe.root.lock().unwrap().unwrap();
     let activation = original.logical.probe.activation.lock().unwrap().unwrap();
@@ -1152,7 +1114,6 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
     original.logical.probe.release_activation();
     let reached = drive_until_with_original_clock(
         &original.process,
-        &mut original.joint,
         async {
             while !gate.entered() {
                 tokio::task::yield_now().await;
@@ -1186,7 +1147,6 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
     let probe = &original.logical.probe;
     let exited = drive_until_with_original_clock(
         &original.process,
-        &mut original.joint,
         async {
             loop {
                 let backend_returned = logical_exit.view().unwrap().pending_backend_returns() == 0;

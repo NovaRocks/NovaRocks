@@ -133,8 +133,7 @@ fn original_root() -> (
     ResultWindowAlias,
 ) {
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
     let control = WorkloadControl::try_new(
         WorkloadConfig::default(),
@@ -145,9 +144,7 @@ fn original_root() -> (
         },
     )
     .unwrap();
-    control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+
     control.mark_ready().unwrap();
     let (root, window) = control
         .root_admission()
@@ -176,22 +173,15 @@ fn planned_add_files_does_not_send_until_the_second_edge() {
 fn add_files_receipts_use_the_same_root_and_release_when_backing_exits() {
     let (_control, _root, window) = original_root();
     let author = registration_byte_author(window.clone());
-    let full = author
-        .reserve_owned_bytes(window.payload_capacity_bytes() as usize)
-        .unwrap();
-    assert_eq!(
-        window.retained_payload_bytes(),
-        window.payload_capacity_bytes()
-    );
-    let denied = author.reserve_owned_bytes(1).unwrap_err();
-    assert_eq!(denied.kind(), ConnectorErrorKind::ResourceExhausted);
+    let full = author.reserve_owned_bytes((1usize << 30) + 1).unwrap();
+    assert_eq!(window.retained_payload_bytes(), (1u64 << 30) + 1);
+    let second = author.reserve_owned_bytes(1).unwrap();
+    assert_eq!(window.retained_payload_bytes(), (1 << 30) + 2);
+    drop(second);
     let last = full.clone();
     drop(full);
     drop(author);
-    assert_eq!(
-        window.retained_payload_bytes(),
-        window.payload_capacity_bytes()
-    );
+    assert_eq!(window.retained_payload_bytes(), (1u64 << 30) + 1);
     drop(last);
     assert_eq!(window.retained_payload_bytes(), 0);
 }

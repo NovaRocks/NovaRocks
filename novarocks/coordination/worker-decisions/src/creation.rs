@@ -43,7 +43,6 @@ pub enum AdmissionNeed {
         participation: ParticipationRef,
         task: TaskIdentity,
         generation: Generation,
-        preparing_in_participation: usize,
         bytes: u64,
     },
     Participation {

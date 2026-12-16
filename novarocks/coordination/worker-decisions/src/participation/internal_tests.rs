@@ -101,10 +101,6 @@ impl Model {
                     },
                 },
                 ParticipationConfig {
-                    max_creation_waiters: 8,
-                    max_pending_requests: 32,
-                    max_preparing: 4,
-                    max_task_bytes: 100,
                     step_budget: ParticipationCore::MAX_STEP_WORK,
                     lease_bounds: LeaseBounds::DEFAULT,
                     metric_publish_interval: Duration::from_millis(100),
@@ -883,4 +879,35 @@ fn the_original_pending_reply_map_always_selects_its_lowest_ready_token() {
         m.core.replies.pending_replies.first_key_value().unwrap().0,
         &later
     );
+}
+
+#[test]
+fn abort_during_release_does_not_issue_a_second_root_seal() {
+    let mut model = Model::new();
+    model.command(ParticipationCommand::Quiesce);
+    model.fact(ParticipationInput::ContinueQuiesce);
+    let (_, release) = model.command(ParticipationCommand::Release);
+    assert_eq!(
+        release
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, ParticipationEffect::SealRoot { .. }))
+            .count(),
+        1
+    );
+    let (_, abort) = model.command(ParticipationCommand::Abort {
+        cause: AbortCause::QueryFailed,
+    });
+    assert!(
+        abort
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+    );
+    assert!(!abort.effects.iter().any(|effect| matches!(
+        effect,
+        ParticipationEffect::SealRoot { .. } | ParticipationEffect::ReleaseHost { .. }
+    )));
+    model.fact(ParticipationInput::HostReleased);
+    assert_eq!(model.core.state, ParticipationState::TerminalRetained);
 }

@@ -17,14 +17,8 @@
 
 //! Credentialed RPC transport execution for the pure Attempt owner.
 //!
-//! Queue, encoding, WC input, action, reply, actual future and result-input
-//! responsibilities remain the same original objects. Full returns a complete
-//! PreparedEffectJob; protocol retries and terminal decisions stay in AP.
-//!
-//! Each physical send consumes a fresh original WC queued-input grant while
-//! retaining its immutable operation/request/payload. The original Source owns
-//! every result, Join, physical-return and financial retirement boundary; this
-//! kernel neither creates a second transport window nor certifies those exits.
+//! The actor retains frozen requests and reports. The send releases its queue
+//! reservation after the actual Join. Protocol retries stay in the attempt.
 
 mod actor_adapter;
 mod admission_source;
@@ -43,12 +37,9 @@ mod original_refusal_tests;
 mod port_jobs;
 mod prepare;
 mod process_observation;
-mod proposal_wait;
 mod queue_input;
 mod queued_job;
-mod quote;
 mod receipt_input;
-mod release_wake;
 mod releases;
 mod send;
 mod send_binding;
@@ -59,14 +50,12 @@ mod source_ports;
 
 // Only these controlled original-object entry points are exposed to the host.
 pub(crate) use actor_adapter::{
-    ActorTransportExecutor, ActorTransportWork, BoundActorTransport, actor_transport_layouts,
-    handoff_actor_transport, prepare_actor_pump, prepare_actor_transport,
+    ActorTransportExecutor, ActorTransportWork, BoundActorTransport, handoff_actor_transport,
+    prepare_actor_pump, prepare_actor_transport,
 };
 pub(crate) use admission_source::AdmissionSource;
 pub(crate) use call_source::{AttemptCallOwner, AttemptCallSource};
-#[cfg(test)]
-pub(crate) use capacity::EncodingCustody;
-pub(crate) use capacity::{EncodingWindow, QueueCustody, QueueWindow, ReturnedQuota};
+pub(crate) use capacity::{QueueCustody, QueueWindow};
 pub(crate) use covered::{
     AttemptSubscriptions, FrozenSubscriptionStageInputs, StagedSubscriptionEndpoints,
     SubscriptionEndpointError, SubscriptionEndpoints, retire_unpublished_endpoints,
@@ -87,21 +76,14 @@ pub(crate) use granted_inputs::GrantedInputs;
 #[cfg(test)]
 pub(crate) use prepare::PreparationFailure;
 pub(crate) use process_observation::AttemptProcessObserver;
-#[cfg(test)]
-pub(crate) use queue_input::tests::Governed as GovernedQueuedInputFixture;
-pub(crate) use queue_input::{OriginalQueuedInput, ReturnedQueuedInput, SendInputLoan, SendKey};
+pub(crate) use queue_input::{OriginalQueuedInput, SendKey};
 pub(crate) use queued_job::BoundQueue;
-#[cfg(test)]
-pub(crate) use quote::original_run_for_factory;
-pub(crate) use quote::{SourceLayouts, original_run, queued_input as queued_input_quote};
 pub(crate) use receipt_input::BackendReceiptInput;
 pub(in crate::task_execution::host) use releases::TransportReleases;
 pub(crate) use send::BoundSend;
 pub(crate) use send_binding::{
     FrozenSendRequests, PreparedSendBatch, ResolvedBatch, SendBindingError, SendBindingRefusal,
 };
-#[cfg(test)]
-pub(crate) use send_reports::actor_send_report_layouts;
 pub(crate) use send_reports::{
     ActorSendReports, BackendProgressInput, SendMemberReport, SendReportRetirement,
     SendReportRetirementStep, SendReportReturn, SendReportRows,

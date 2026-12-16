@@ -18,7 +18,6 @@
 //! These tests drive the actual common runtime and synchronous capacity port.
 //! The host records neutral effects; they do not claim Execution wiring.
 use super::*;
-use crate::control_admission::Dimension;
 use crate::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, StorageNeed};
 use novarocks_control_runtime::{
     actor::ActorConfig,
@@ -203,7 +202,7 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     let port = crate::task_port::TaskRuntimePort::from_admitted(
         task,
         &f.registration,
-        paid_ingress(&f, task, source_parent, 4),
+        paid_ingress(&f, task, source_parent),
         Arc::new(Pending),
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
     );
@@ -229,7 +228,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     f.runtime.effect_completed(ticket).unwrap();
     f.runtime.effect_completed(publication).unwrap();
     f.drain(loaded);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     assert!(matches!(
         queue.pop().unwrap().run(|input, _| {
             let (_, assignment) = input.into_parts();
@@ -244,7 +242,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     assert!(custody.publish_whole_exit().unwrap());
     f.run(
         ParticipationInput::Physical {
@@ -259,7 +256,6 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     }
     let mut retained = custody.take_after_exit().unwrap().unwrap();
     assert_eq!(retained.id(), reservation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
 
     let resources = retained.resources().unwrap();
     retained.release_quota(&resources.quota).unwrap();
@@ -343,19 +339,16 @@ fn paid_ingress(
     fixture: &Fixture,
     task: TaskIdentity,
     parent: ReservationId,
-    cuts: usize,
 ) -> std::sync::Arc<crate::task_proposal_ingress::TaskProposalIngress> {
     std::sync::Arc::new(
         crate::task_proposal_ingress::TaskProposalIngress::from_admitted(
             task,
-            cuts,
             std::array::from_fn(|_| admitted_source_slot(&fixture.scope, parent)),
             std::sync::Arc::new(CausalPending),
             std::sync::Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
             ),
-        )
-        .unwrap_or_else(|_| panic!("the original Task lifetime funded its four source positions")),
+        ),
     )
 }
 pub(in crate::control_runtime) fn dispose_retired_pair(
@@ -479,35 +472,24 @@ pub(in crate::control_runtime) struct Fixture {
 }
 impl Fixture {
     pub(in crate::control_runtime) fn new() -> Self {
-        Self::with_byte_limits(100)
+        Self::with_admission_storage(None)
     }
-    pub(in crate::control_runtime) fn with_byte_limits(bytes: u64) -> Self {
-        Self::with_admission_storage(bytes, None)
-    }
-    pub(in crate::control_runtime) fn with_policy_byte_limits(bytes: u64) -> Self {
+    pub(in crate::control_runtime) fn with_policy() -> Self {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            control_running: 1,
-            control_waiting: 0,
             max_batch_items: 1,
             root_read_holders: 1,
         })
         .unwrap();
-        Self::with_admission_storage(bytes, Some(policy))
+        Self::with_admission_storage(Some(policy))
     }
-    fn with_admission_storage(bytes: u64, policy: Option<ControlRuntimePolicy>) -> Self {
-        let limits = ResourceVector::new([
-            (Dimension::PreparingTasks.id(), 1),
-            (Dimension::PreparingBytes.id(), bytes),
-        ])
-        .unwrap();
+    fn with_admission_storage(policy: Option<ControlRuntimePolicy>) -> Self {
+        let limits = ResourceVector::default();
         let effective_policy = policy.unwrap_or_else(|| {
             ControlRuntimePolicy::try_new(IngressPositionLimits {
                 ordinary_running: 1,
                 ordinary_waiting: 0,
-                control_running: 1,
-                control_waiting: 0,
                 max_batch_items: 1,
                 root_read_holders: 1,
             })
@@ -559,10 +541,6 @@ impl Fixture {
             generation(),
             initial_establishment(),
             ParticipationConfig {
-                max_creation_waiters: 4,
-                max_pending_requests: 16,
-                max_preparing: 1,
-                max_task_bytes: bytes,
                 step_budget: ParticipationCore::MAX_STEP_WORK,
                 lease_bounds: LeaseBounds::DEFAULT,
                 metric_publish_interval: Duration::from_millis(100),
@@ -584,7 +562,20 @@ impl Fixture {
                 scope.clone(),
                 WorkerActor::Participation(Box::new(bound)),
                 match policy {
-                    Some(policy) => policy.participation_actor().unwrap(),
+                    Some(policy) => {
+                        // This fixture adopts the Task directly, bypassing the
+                        // Participation host's grant_member_inputs call.
+                        let mut config = policy.participation_actor().unwrap();
+                        for (limit, extra) in config
+                            .mailbox
+                            .iter_mut()
+                            .zip(policy.task_input_positions().unwrap())
+                        {
+                            *limit += extra;
+                            config.max_batches += extra;
+                        }
+                        config
+                    }
                     None => ActorConfig {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
@@ -630,7 +621,6 @@ impl Fixture {
     pub(in crate::control_runtime) fn adopt_task_host(
         &mut self,
         task: TaskIdentity,
-        max_cuts: usize,
     ) -> crate::control_runtime::task::TaskHostRecord {
         use crate::control_runtime::task::{TaskHostBinding, TaskHostRecord};
         let create = self.send(
@@ -653,7 +643,6 @@ impl Fixture {
                 participation: self.identity,
                 task_source: ActorId::new(2).unwrap(),
                 protocol_generation: generation(),
-                max_cuts,
                 pending: std::sync::Arc::new(CausalPending),
                 health: std::sync::Arc::new(
                     novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -910,7 +899,7 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
     use crate::control_runtime::task::{TaskHostBinding, TaskHostRecord};
     use std::sync::Arc;
 
-    let mut f = Fixture::with_policy_byte_limits(100);
+    let mut f = Fixture::with_policy();
     let _policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let original = f.scope.snapshot().unwrap();
@@ -944,7 +933,6 @@ fn source_bootstrap_keeps_the_original_paid_task_until_actual_unused_holders_exi
             participation: f.identity,
             task_source: ActorId::new(2).unwrap(),
             protocol_generation: generation(),
-            max_cuts: 1,
             pending: Arc::new(CausalPending),
             health: Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -1072,11 +1060,11 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
         }
     }
 
-    let mut f = Fixture::with_policy_byte_limits(4096);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
     let participation_headers = f.scope.snapshot().unwrap().work;
-    let mut host = f.adopt_task_host(task, 2);
+    let mut host = f.adopt_task_host(task);
     let elected = f.scope.snapshot().unwrap();
     assert_eq!(elected.storage, 8);
     assert_eq!(elected.work, participation_headers + 8);
@@ -1273,8 +1261,8 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
 }
 
 #[test]
-fn request_fixture_holds_three_current_loading_tasks_with_one_preparation_position() {
-    let mut fixture = Fixture::with_policy_byte_limits(100);
+fn request_fixture_holds_three_current_loading_tasks() {
+    let mut fixture = Fixture::with_policy();
     let identities = [
         task(fixture.identity, 1),
         task(fixture.identity, 2),
@@ -1300,7 +1288,6 @@ fn request_fixture_holds_three_current_loading_tasks_with_one_preparation_positi
         let reservation = fixture.loading_reservation(task);
         assert_eq!(fixture.jobs[&reservation].1.id(), reservation);
     }
-    assert_eq!(fixture.ledger.used(Dimension::PreparingTasks.id()), 0);
     fixture.finish();
 }
 
@@ -1373,7 +1360,7 @@ fn actual_fair_delivery_uses_each_envelope_token_even_when_issuance_order_differ
     assert_eq!(replied[1].request.token, second);
     assert_eq!(
         replied[1].result,
-        RequestResult::Outcome(OperationOutcome::PreparationBusy)
+        RequestResult::Outcome(OperationOutcome::Accepted)
     );
     f.finish();
 }
@@ -1400,8 +1387,6 @@ fn accepted_preparation_keeps_its_original_bundle_after_the_body_fact() {
         None,
     );
     assert!(outputs.iter().any(|action| matches!(action, WorkerAction::Reply(reply) if reply.result == RequestResult::Outcome(OperationOutcome::Accepted))));
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
 
     f.run(
         ParticipationInput::Physical {
@@ -1417,8 +1402,6 @@ fn accepted_preparation_keeps_its_original_bundle_after_the_body_fact() {
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
 
     f.finish();
 }
@@ -1601,7 +1584,6 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
     );
     assert!(!f.runtime.snapshot(actor()).unwrap().failed);
     // The host still owns all accepted physical work after logical shutdown.
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     f.finish();
 }
 
@@ -1637,7 +1619,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         },
         None,
     );
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     let control_scope = f.ledger.open_scope_next(None, generation()).unwrap();
     let mut roles = Vec::new();
     for kind in [WorkKind::Cleanup, WorkKind::Step, WorkKind::Step] {
@@ -1672,7 +1653,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     let core = ControlCore::new(
         f.identity.worker_process_id(),
         ControlConfig {
-            max_pending_requests: 8,
             step_budget: ControlCore::MAX_STEP_WORK,
         },
         AdmissionTicketConfig::DEFAULT,
@@ -1802,7 +1782,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     assert_eq!(control_scope.snapshot().unwrap().work, work_before_grant);
     assert_eq!(f.jobs.len(), jobs_before_grant);
 
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
     let semantics = EstablishSemanticFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
@@ -1869,7 +1848,6 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     );
     assert!(f.runtime.snapshot(actor()).unwrap().failed);
     assert!(!f.runtime.snapshot(target).unwrap().failed);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     let healthy_participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7403, 7404), AttemptId::new(1).unwrap()).unwrap(),
         c.coordinator_process_id(),
@@ -2229,7 +2207,7 @@ fn exercise_fragment_roles_with_preparation(
             self
         }
     }
-    let mut f = Fixture::with_policy_byte_limits(4096);
+    let mut f = Fixture::with_policy();
     let policy = f.policy.expect("actual fixed Task aggregate policy");
     assert_eq!(
         policy.loading.checked_add(policy.accepted).unwrap(),
@@ -2265,7 +2243,6 @@ fn exercise_fragment_roles_with_preparation(
             participation: f.identity,
             task_source: ActorId::new(2).unwrap(),
             protocol_generation: generation(),
-            max_cuts: 4,
             pending: Arc::new(Pending),
             health: Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -2674,8 +2651,6 @@ fn exercise_fragment_roles_with_preparation(
         report.consume(ConsumerId::new(2).unwrap()).unwrap();
     }
     assert!(host.collect_preparation_remainder().unwrap());
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 0);
 
     let completion = host.completion().unwrap().clone();
     assert!(
@@ -3066,22 +3041,8 @@ fn exercise_fragment_roles_with_preparation(
         "the Task remainder excludes Source4, both original loader holders, host calls and disposal"
     );
 
-    assert_eq!(
-        retained
-            .resources()
-            .unwrap()
-            .quota
-            .get(Dimension::PreparingTasks.id()),
-        0
-    );
-    assert_eq!(
-        retained
-            .resources()
-            .unwrap()
-            .quota
-            .get(Dimension::PreparingBytes.id()),
-        0
-    );
+    assert!(retained.resources().unwrap().quota.is_empty());
+    assert!(retained.resources().unwrap().quota.is_empty());
 
     crate::control_runtime::task::retire_unused_host_calls_for_test(&host_calls, &f.ledger);
     let mut disposal_retired = false;
@@ -3195,7 +3156,7 @@ impl crate::task_port::TaskPendingNotice for CausalPending {
     fn pending(&self) {}
 }
 impl CausalHarness {
-    fn new(cuts: usize) -> Self {
+    fn new() -> Self {
         let mut fixture = Fixture::new();
         let task = task(fixture.identity, 1);
         let loading = fixture.run(
@@ -3221,7 +3182,7 @@ impl CausalHarness {
             },
             None,
         );
-        let ingress = paid_ingress(&fixture, task, source_parent, cuts);
+        let ingress = paid_ingress(&fixture, task, source_parent);
         let inbox = crate::control_runtime::causal::TaskCausalInbox::new(
             fixture.runtime.clone(),
             fixture.registration.clone(),
@@ -3394,7 +3355,7 @@ fn lifecycle_event_report_cannot_use_its_prefix_as_its_own_core_receipt() {
             Tick(1)
         }
     }
-    let mut h = CausalHarness::new(1);
+    let mut h = CausalHarness::new();
     let work = h.work();
     let admission = h.admission();
     let (cut, sender) = h
@@ -3452,7 +3413,7 @@ fn actual_causal_registration_order_seals_each_prefix_and_does_not_wait_for_host
     use novarocks_execution_types::{
         CancelReason, TaskConclusion, TaskConclusionProposal, TerminationDetail,
     };
-    let mut h = CausalHarness::new(2);
+    let mut h = CausalHarness::new();
     let (first, first_sender) = h.settlement();
     let (second, second_sender) = h.settlement();
     assert!(first < second);
@@ -3503,7 +3464,7 @@ fn actual_causal_registration_order_seals_each_prefix_and_does_not_wait_for_host
 fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fifo() {
     use novarocks_control_runtime_core::completion::Consumption;
     use novarocks_execution_types::{AbortCause, CancelReason, TaskConclusionProposal};
-    let mut h = CausalHarness::new(2);
+    let mut h = CausalHarness::new();
     // Close and settlement are already admitted responsibilities. The actual
     // Participation stop commit must not be bypassed by fresh external admission.
     let work = h.work();
@@ -3602,92 +3563,36 @@ fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fif
 }
 
 #[test]
-fn actual_causal_role_refusal_rolls_back_only_unused_positions_and_unused_holder_waits_for_exit() {
-    use crate::control_runtime::causal::CausalError;
-    use novarocks_worker_decisions::proposal_summary::CutError;
-    let mut h = CausalHarness::new(1);
-    let (cut, sender) = h.settlement();
-    assert_eq!(
+fn overlapping_settlement_holders_keep_separate_inputs_until_actual_exit() {
+    use crate::control_runtime::causal::CausalSourceRetirement;
+    let mut h = CausalHarness::new();
+    let (first, first_sender) = h.settlement();
+    let (second, second_sender) = h.settlement();
+    assert_ne!(first, second);
+    let inputs = |h: &CausalHarness| {
         h.fixture
             .runtime
             .standing_input_inventory(actor(), None, 32)
             .unwrap()
-            .len(),
-        2
-    );
-    let admission = h.admission();
-    let crate::task_proposal_ingress::CutSourceAdmission::Fresh(ref roles) = admission else {
-        unreachable!();
+            .len()
     };
-    let original_work = roles.each_ref().map(|role| role.reported().work().id());
-    let producer = h.work();
-    let refusal = h
-        .inbox
-        .admit_settlement(
-            &h.fixture
-                .obligation_pairs
-                .iter()
-                .find(|(original, _)| original.id() == producer)
-                .unwrap()
-                .0,
-            1,
-            std::sync::Arc::new(CausalPending),
-            admission,
-        )
-        .err()
-        .expect("the one real cut is already reserved");
-    assert_eq!(refusal.error, CausalError::Cut(CutError::Full));
-    let crate::task_proposal_ingress::CutSourceAdmission::Fresh(ref roles) = refusal.admission
-    else {
-        panic!("refusal preserves the original paid roles");
-    };
-    assert_eq!(
-        roles.each_ref().map(|role| role.reported().work().id()),
-        original_work
-    );
-    dispose_unused_admission(&h.fixture, h.task, refusal.admission);
-    assert_eq!(
-        h.fixture
-            .runtime
-            .standing_input_inventory(actor(), None, 32)
-            .unwrap()
-            .len(),
-        2,
-        "a failed cut admission returns both unbound input positions"
-    );
-    sender.unused();
-    assert!(
-        h.inbox
-            .retire_after_exit(
-                cut,
-                crate::control_runtime::causal::CausalSourceRetirement::Unclaimed
-            )
-            .is_err()
-    );
-    assert_eq!(
-        h.fixture
-            .runtime
-            .standing_input_inventory(actor(), None, 32)
-            .unwrap()
-            .len(),
-        2
-    );
-    h.ingress.observe_cut_exit(cut, true, true).unwrap();
-    let retired = h
-        .inbox
-        .retire_after_exit(
-            cut,
-            crate::control_runtime::causal::CausalSourceRetirement::Unclaimed,
-        )
-        .unwrap();
-    dispose_retired_pair(&h.fixture, &h.ingress, retired);
-    assert!(
-        h.fixture
-            .runtime
-            .standing_input_inventory(actor(), None, 32)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(inputs(&h), 4);
+    for (cut, sender, remaining) in [(second, second_sender, 2), (first, first_sender, 0)] {
+        sender.unused();
+        assert!(
+            h.inbox
+                .retire_after_exit(cut, CausalSourceRetirement::Unclaimed)
+                .is_err()
+        );
+        assert_eq!(inputs(&h), remaining + 2);
+        h.ingress.observe_cut_exit(cut, true, true).unwrap();
+        let retired = h
+            .inbox
+            .retire_after_exit(cut, CausalSourceRetirement::Unclaimed)
+            .unwrap();
+        dispose_retired_pair(&h.fixture, &h.ingress, retired);
+        assert_eq!(inputs(&h), remaining);
+    }
     h.finish();
 }
 
@@ -3695,7 +3600,7 @@ fn actual_causal_role_refusal_rolls_back_only_unused_positions_and_unused_holder
 fn missing_actual_input_observation_cannot_be_reconstructed_from_a_retired_queue() {
     use crate::control_runtime::causal::CausalError;
     use novarocks_control_runtime::actor_turn::InputPhase;
-    let mut h = CausalHarness::new(1);
+    let mut h = CausalHarness::new();
     let (cut, sender) = h.settlement();
     sender.registered();
     let delivery = h.inbox.deliver_next().unwrap().unwrap();
@@ -3737,7 +3642,7 @@ fn missing_actual_input_observation_cannot_be_reconstructed_from_a_retired_queue
 #[test]
 fn a_runtime_input_refusal_returns_the_same_two_paid_source_roles() {
     use crate::task_proposal_ingress::CutSourceAdmission;
-    let mut h = CausalHarness::new(1);
+    let mut h = CausalHarness::new();
     let mut occupied = Vec::new();
     for _ in 0..16 {
         occupied.push(
@@ -3857,7 +3762,7 @@ fn source_core_receipt_names_its_real_prefix_and_retirement_returns_both_reap_wi
         }
     }
 
-    let mut h = CausalHarness::new(1);
+    let mut h = CausalHarness::new();
     let (cut, sender) = h.settlement();
     let drops = Arc::new(AtomicUsize::new(0));
     let handoff = h.ingress.submit(TaskConclusionProposal::Failed {

@@ -149,7 +149,7 @@ pub(super) fn governor(
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
-    let stage = root.owner.scope().try_acquire(Stage::Execution).unwrap();
+    let stage = root.owner.scope().track_stage(Stage::Execution).unwrap();
     let cancellation = root.owner.cancellation_requester();
     root.business.release();
     (

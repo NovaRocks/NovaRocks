@@ -20,8 +20,8 @@ use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 
 /// A live process that becomes unreachable is not a process exit.
 ///
-/// The target is selected from the task protocol's own CreateTask marker, so
-/// the partition always applies to a backend the old attempt really uses.
+/// Observe both the original Task creation and its active Root request.
+/// A Create marker alone can precede authentication of the data connection.
 /// Pausing its advertised RPC endpoint must revoke it for *future*
 /// admission without replacing its process identity. The old read is kept
 /// unread and must remain nonterminal until its path is restored; a new read
@@ -112,7 +112,10 @@ impl Scenario for LiveWorkerPartition {
             let mut paused = None;
             let phase = (|| -> Result<_> {
                 await_resource_activity(context, &baseline)?;
-                let target = await_fresh_task_create(context, &create_counts)?;
+                let target = await_original_root_read(context, &create_counts, &done)?;
+                context.action(format!(
+                    "observed original Task and active Root read on BE[{target}]"
+                ));
                 let process_before = context.process_ids().backends[target];
                 let proxy = context.handle().rpc_fault_proxy(target)?;
                 await_proxy_connection(context, &proxy, target)?;
@@ -220,6 +223,48 @@ fn assert_partition_read_pending(
         Err(mpsc::TryRecvError::Disconnected) => {
             bail!("old read actor disconnected while BE[{target}] remained partitioned")
         }
+    }
+}
+
+// The isolated cluster runs only the first read until this partition starts.
+// A proxy socket can be a Control connection or an unfinished TLS handshake.
+fn await_original_root_read(
+    context: &mut ScenarioContext,
+    create_counts: &[usize],
+    done: &mpsc::Receiver<std::result::Result<StatementResult, StatementFailure>>,
+) -> Result<usize> {
+    loop {
+        for (index, &initial) in create_counts.iter().enumerate() {
+            if context
+                .handle()
+                .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)?
+                <= initial
+            {
+                continue;
+            }
+            let rows = crate::scenarios::rpc_ingress::read_worker_metrics(context, index)?;
+            if crate::scenarios::result_delivery_support::metric(
+                &rows,
+                "novarocks_rpc_ingress_slots",
+                &[
+                    ("class", "root_result"),
+                    ("phase", "running"),
+                    ("dimension", "used"),
+                ],
+            )? > 0
+            {
+                return Ok(index);
+            }
+        }
+        match done.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => bail!("read actor exited before partition"),
+            Ok(outcome) => {
+                bail!("read finished before its active Root request was observed: {outcome:?}")
+            }
+        }
+        let remaining = context.remaining("observe original Root RPC before partition")?;
+        thread::sleep(remaining.min(RESOURCE_POLL_INTERVAL));
     }
 }
 

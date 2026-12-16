@@ -39,12 +39,8 @@ pub(crate) fn register_collectors(registry: &Registry) -> Result<(), String> {
 struct CoordinatorRpcTransportMetrics;
 
 impl RpcTransportObserver for CoordinatorRpcTransportMetrics {
-    fn positions(&self, class: TransportClass, kind: PositionKind, used: usize, limit: usize) {
-        RPC_TRANSPORT.positions(class, kind, used, limit);
-    }
-
-    fn refused(&self, class: TransportClass) {
-        RPC_TRANSPORT.refused(class);
+    fn positions(&self, class: TransportClass, kind: PositionKind, used: usize) {
+        RPC_TRANSPORT.positions(class, kind, used);
     }
 
     fn lane_connections(&self, lane: RpcLane, delta: i64) {
@@ -76,7 +72,7 @@ mod tests {
         observer.lane_streams(RpcLane::Observation, StreamDirection::Outgoing, 1);
         observer.lane_streams(RpcLane::Observation, StreamDirection::Incoming, 1);
         observer.lane_stream_limit(RpcLane::Observation, StreamDirection::Outgoing, 32);
-        observer.positions(TransportClass::Control, PositionKind::Handshake, 3, 32);
+        observer.positions(TransportClass::Control, PositionKind::Handshake, 3);
         let families = registry.gather();
         let streams = families
             .iter()
@@ -93,7 +89,6 @@ mod tests {
         }
         for name in [
             "novarocks_rpc_transport_positions",
-            "novarocks_rpc_transport_refused_connections_total",
             "novarocks_rpc_lane_connections",
         ] {
             assert!(
