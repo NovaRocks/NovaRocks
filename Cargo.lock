@@ -3991,7 +3991,6 @@ dependencies = [
 name = "novarocks-mv"
 version = "0.1.0"
 dependencies = [
- "apache-avro",
  "arrow-schema",
  "bytes",
  "hex",
@@ -4009,7 +4008,6 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "tokio",
  "uuid",
@@ -4378,7 +4376,6 @@ dependencies = [
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
- "tokio-util",
  "toml",
  "tracing",
  "tracing-subscriber",
