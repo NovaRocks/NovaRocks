@@ -205,7 +205,7 @@ fn context() -> RequestContext {
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),
-        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+        crate::connector::test_statement_settings(),
         Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
             novarocks_result_types::TrinoJsonFacts {
                 parametric_datetime: true,

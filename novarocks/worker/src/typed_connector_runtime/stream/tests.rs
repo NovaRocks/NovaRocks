@@ -33,6 +33,13 @@ fn runtime_stream_requires_the_actual_task_source_before_construction() {
         ConnectorStopOwner::new().view(),
         1 << 20,
         1 << 22,
+        novarocks_connector_types::OperationIdentity::Statement(
+            novarocks_connector_types::ConnectorIdentity::new(
+                "alice",
+                vec!["sales".into(), "staff".into()],
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     let failure = match require_scan_binding(&request) {
@@ -461,6 +468,13 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             ConnectorStopOwner::new().view(),
             1 << 20,
             1 << 22,
+            novarocks_connector_types::OperationIdentity::Statement(
+                novarocks_connector_types::ConnectorIdentity::new(
+                    "alice",
+                    vec!["sales".into(), "staff".into()],
+                )
+                .unwrap(),
+            ),
         )
         .unwrap()
         .with_execution_source(

@@ -26,7 +26,7 @@ import socket
 from tempfile import NamedTemporaryFile
 
 LOCAL_RANGES = {
-    "trino": 8640, "fe_http": 8240,
+    "fe_http": 8240,
     "be_grpc": 9280, "be_control_grpc": 9480, "be_http": 8440,
     "be1_grpc": 9680, "be1_control_grpc": 9880, "be1_http": 10080,
     "be2_grpc": 10280, "be2_control_grpc": 10480, "be2_http": 10680,
@@ -91,9 +91,7 @@ def fixture_role_endpoints(env_id, ports):
         port_prefix = "be" if slot == "be0" else slot
         facts = {"installation_id": f"{environment}-{slot}",
                  "http_port": ports[port_prefix + "_http"]}
-        if instance == "coordinator":
-            facts.update(local_sql_port=ports["trino"], local_sql_user="root")
-        else:
+        if instance != "coordinator":
             facts["native_port"] = ports[port_prefix + "_grpc"]
             facts["control_port"] = ports[port_prefix + "_control_grpc"]
         endpoints[instance] = facts
@@ -151,8 +149,6 @@ def render_roles(role_paths: dict[str, Path], data_paths: dict[str, Path], env_i
                 "novarocks.runtime.query-control-task-update-retry-max-backoff-ms": 1000,
                 "novarocks.state-store.path": state_store_path,
                 "novarocks.state-store.cluster-id": env_id,
-                "novarocks.local-client.port": endpoint["local_sql_port"],
-                "novarocks.local-client.user": endpoint["local_sql_user"],
             })
         else:
             sidecar.update({

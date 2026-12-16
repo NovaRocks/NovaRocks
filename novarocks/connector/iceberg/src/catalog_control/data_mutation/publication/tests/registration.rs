@@ -27,8 +27,8 @@ use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::{
-    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRequestInitiation,
-    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorStopOwner,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_connector_types::ConnectorTableIdentity;
@@ -87,9 +87,9 @@ fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
         stop.view(),
         64 * 1024,
         256 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
-    .with_initiation(ConnectorRequestInitiation::Statement)
 }
 
 fn read_table(provider: &IcebergMetadata) -> crate::iceberg::table::Table {

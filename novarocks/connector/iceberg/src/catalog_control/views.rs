@@ -961,6 +961,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
@@ -1552,6 +1553,7 @@ mod tests {
                     stop.view(),
                     65536,
                     262144,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 let mut request = listing_request(&provider, context);
@@ -2125,6 +2127,7 @@ mod tests {
             stop.view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         stop.request_stop();
@@ -2141,6 +2144,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         // Use the existing deadline projection rather than changing a live clock.
@@ -2185,6 +2189,7 @@ mod tests {
                 stop.view(),
                 65536,
                 262144,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
         );
@@ -2211,6 +2216,7 @@ mod tests {
                 stop.view(),
                 65536,
                 262144,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
         );

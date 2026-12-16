@@ -45,6 +45,8 @@ impl RoleFile {
         Ok(match self {
             Self::Node => "node.properties".into(),
             Self::Config => "config.properties".into(),
+            Self::PasswordAuthenticator => "password-authenticator.properties".into(),
+            Self::GroupProvider => "group-provider.properties".into(),
             Self::Log => "log.properties".into(),
             Self::Sidecar => "novarocks.properties".into(),
             Self::Secrets => "secrets.toml".into(),
@@ -88,8 +90,7 @@ pub(crate) fn validate_overlay(
                 "http-server.http.port" | "discovery.uri" | "internal-communication.shared-secret"
             ),
             RoleFile::Sidecar => {
-                item.key == "novarocks.local-client.port"
-                    || item.key.starts_with("novarocks.internal-communication.")
+                item.key.starts_with("novarocks.internal-communication.")
                     || item.key.starts_with("novarocks.state-store.")
             }
             _ => false,
@@ -154,7 +155,16 @@ impl RoleDirectoryInput<'_> {
             "internal-communication.shared-secret",
             Some(&format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
         )?;
-        let direct_discovery_uri = format!("http://127.0.0.1:{}", self.runtime.fe_http_port);
+        let profile = &self.rpc_trust.fixture.primary;
+        let scheme = if profile.https_only() {
+            "https"
+        } else {
+            "http"
+        };
+        let direct_discovery_uri = format!("{scheme}://127.0.0.1:{}", self.runtime.fe_trino_port);
+        if coordinator && profile.external_clients() {
+            set(&root, &RoleFile::Node, "node.bind-ip", Some("0.0.0.0"))?;
+        }
         let discovery_uri = self.discovery_uri.unwrap_or(&direct_discovery_uri);
         set(
             &root,
@@ -178,15 +188,10 @@ impl RoleDirectoryInput<'_> {
             );
             sidecar(
                 &root,
-                "novarocks.local-client.port",
-                self.runtime.fe_trino_port,
-            )?;
-            sidecar(
-                &root,
                 "novarocks.state-store.path",
                 path_value(&self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME))?,
             )?;
-            self.runtime.fe_http_port
+            self.runtime.fe_trino_port
         } else {
             let be = &self.runtime.be[index];
             sidecar(
@@ -216,7 +221,11 @@ impl RoleDirectoryInput<'_> {
         set(
             &root,
             &RoleFile::Config,
-            "http-server.http.port",
+            if profile.https_only() {
+                "http-server.https.port"
+            } else {
+                "http-server.http.port"
+            },
             Some(&http.to_string()),
         )?;
 
@@ -565,7 +574,7 @@ mod tests {
         );
         validate_overlay(&overlay, 2).unwrap();
         let runtime = CrossProcessRuntime {
-            fe_trino_port: 11,
+            fe_trino_port: 12,
             fe_http_port: 12,
             be: vec![
                 BePorts {
@@ -602,8 +611,8 @@ mod tests {
             .unwrap();
         let config = |path, file, key| read_setting(path, &file, key).unwrap();
         assert_eq!(
-            config(&fe, RoleFile::Sidecar, "novarocks.local-client.port").as_deref(),
-            Some("11")
+            config(&fe, RoleFile::Config, "http-server.http.port").as_deref(),
+            Some("12")
         );
         assert_eq!(
             config(

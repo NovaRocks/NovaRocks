@@ -158,6 +158,7 @@ fn request(
                 }),
             ),
             LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+            novarocks_execution_types::OperationIdentity::Background,
         ),
         getters,
         drops,
@@ -728,6 +729,7 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
             }),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     let (input, mut external) = admit(&mut f);
     let job = f

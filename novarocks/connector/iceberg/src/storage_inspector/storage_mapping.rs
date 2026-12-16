@@ -392,6 +392,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             65_536,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let nominal = TableNominalDocument::from_metadata(table).unwrap();
@@ -479,6 +480,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             65_536,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let nominal = TableNominalDocument::from_metadata(&table).unwrap();

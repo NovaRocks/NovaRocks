@@ -259,6 +259,14 @@ mod tests {
             }),
         )
         .unwrap();
+        let forced = SessionTimeZone::parse("UTC").unwrap();
+        let forced_registry = SessionPropertyRegistry::new()
+            .unwrap()
+            .with_forced_time_zone(Some(forced));
+        let mut forced_state =
+            SessionSqlState::from_session_value(value.clone(), &forced_registry, &NoCatalogAccess)
+                .unwrap();
+        assert_eq!(forced_state.statement_time(admitted).zone, forced);
         let mut state =
             SessionSqlState::from_session_value(value, &registry, &NoCatalogAccess).unwrap();
         let projected = state.statement_time(admitted);
@@ -277,6 +285,8 @@ mod tests {
             clear.reset_properties().collect::<Vec<_>>(),
             ["time_zone_id"]
         );
+        forced_state.apply_effects(&clear).unwrap();
+        assert_eq!(forced_state.statement_time(admitted).zone, forced);
         state.apply_effects(&clear).unwrap();
         let projected = state.statement_time(admitted);
         assert_eq!(projected.start, admitted.start);
@@ -328,7 +338,6 @@ mod tests {
         use crate::session_effects::SessionEffects;
         use crate::sql::session::{SessionSqlState, registry::SessionPropertyRegistry};
         use novarocks_catalog_types::naming::DEFAULT_DATABASE;
-        use std::sync::Arc;
 
         let registry = SessionPropertyRegistry::new().unwrap();
         let presentation =
@@ -348,7 +357,9 @@ mod tests {
             let value = SessionValue::try_new(catalog, schema, vec![], None, presentation).unwrap();
             let mut state = SessionSqlState::from_session_value(value, &registry, &NoCatalogAccess)
                 .unwrap()
-                .with_client_principal(Arc::from("Caller"));
+                .with_client_identity(
+                    novarocks_connector_types::ConnectorIdentity::new("Caller", vec![]).unwrap(),
+                );
             let (lookup_catalog, lookup_db, _, _, semantics, _) =
                 state.clone().into_query_attempt_inputs();
             assert_eq!(

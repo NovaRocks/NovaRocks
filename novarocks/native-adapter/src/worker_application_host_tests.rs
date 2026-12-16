@@ -53,12 +53,10 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
-        metrics_http_port: unused_port(),
-        metrics_bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+        primary_http: crate::management_http::listeners::test_http(unused_port()),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             novarocks_http_access::ForwardedPolicy::Reject,
-            true,
         ),
         installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
             .unwrap(),

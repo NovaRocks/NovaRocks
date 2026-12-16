@@ -51,7 +51,7 @@ NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- all-in-o
   --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 ```
 
-FE 的 Trino SQL 本机入口监听 `127.0.0.1`。在 READY 行读取实际的 `trino_port` 后连接。将下方命令的端口替换为该值。
+本例通过 FE 的主 HTTP 监听提交 SQL。将下方命令的端口替换为 coordinator 就绪行中的 `http_port`，并显式指定用户名。
 
 ## 2. 连接
 

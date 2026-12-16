@@ -1422,6 +1422,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             total_payload_bytes,
             total_payload_bytes,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector request context")
     }

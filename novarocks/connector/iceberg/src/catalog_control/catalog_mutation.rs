@@ -3828,11 +3828,18 @@ mod tests {
     }
 
     fn context() -> ConnectorRequestContext {
+        context_with_identity(novarocks_connector_types::testkit::statement_operation_identity())
+    }
+
+    fn context_with_identity(
+        identity: novarocks_connector_types::OperationIdentity,
+    ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             256 * 1024,
+            identity,
         )
         .expect("context")
     }
@@ -3937,7 +3944,6 @@ mod tests {
 
     #[test]
     fn hms_catalog_mutation_variants_refuse_before_catalog_or_file_io() {
-        use novarocks_connector_api::connector::ConnectorRequestInitiation;
         use novarocks_connector_types::ConnectorNamespaceIdentity;
         use novarocks_connector_types::{
             ConnectorRefKind, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
@@ -4134,9 +4140,9 @@ mod tests {
             ));
         }
         for (operation, expected) in operations {
-            for initiation in [
-                ConnectorRequestInitiation::Statement,
-                ConnectorRequestInitiation::Background,
+            for identity in [
+                novarocks_connector_types::testkit::statement_operation_identity(),
+                novarocks_connector_types::OperationIdentity::Background,
             ] {
                 let request = ConnectorCatalogMutationRequest {
                     operation_id,
@@ -4145,7 +4151,7 @@ mod tests {
                         incarnation: provider.incarnation(),
                     },
                     operation: operation.clone(),
-                    context: context().with_initiation(initiation),
+                    context: context_with_identity(identity),
                 };
                 let admission = catalog_admission_request(&request);
                 assert_eq!(admission.operation, expected);
@@ -4596,6 +4602,7 @@ mod tests {
                 stop.view(),
                 65536,
                 262144,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let outcome = std::thread::scope(|scope| {
@@ -5498,6 +5505,7 @@ mod tests {
                 stop.view(),
                 65536,
                 262144,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             std::thread::scope(|scope| {
@@ -5633,6 +5641,7 @@ mod tests {
                     stop.view(),
                     65536,
                     262144,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 let (method, path) = match phase {
@@ -6154,6 +6163,7 @@ mod tests {
                 stop.view(),
                 65536,
                 131072,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let started = Instant::now();
@@ -6474,6 +6484,7 @@ mod tests {
                     stop.view(),
                     65536,
                     131072,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 if !expired {
@@ -6508,6 +6519,7 @@ mod tests {
                 stop.view(),
                 65536,
                 131072,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let reads = server.count("GET", PATH);
@@ -6655,6 +6667,7 @@ mod tests {
                 stop.view(),
                 65536,
                 131072,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             assert!(matches!(
@@ -6779,6 +6792,7 @@ mod tests {
                     stop.view(),
                     65536,
                     131072,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 let started = Instant::now();
@@ -7964,6 +7978,7 @@ mod tests {
                     stop.view(),
                     64 * 1024,
                     256 * 1024,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 std::thread::scope(|threads| {
@@ -8210,6 +8225,7 @@ mod tests {
             stop.view(),
             64 * 1024,
             256 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         KeyedFinalizationFixture {
@@ -9381,6 +9397,7 @@ mod tests {
             stopped.view(),
             64 * 1024,
             256 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         assert_definition_refused(
@@ -9395,6 +9412,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             256 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         assert_definition_refused(
@@ -12745,6 +12763,7 @@ mod tests {
             stop.view(),
             65536,
             131072,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let (request, cpu) = with_actual_create_cpu(&provider, request);

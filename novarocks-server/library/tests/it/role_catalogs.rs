@@ -47,7 +47,7 @@ fn write_role(etc: &Path, data: &Path, role: &str, config: &str, private: &str) 
     )
     .unwrap();
     let role_settings = match role {
-        "fe" => "novarocks.local-client.port=0\n",
+        "fe" => "",
         "be" => "novarocks.internal-communication.control-port=19082\n",
         _ => panic!("unknown test role"),
     };

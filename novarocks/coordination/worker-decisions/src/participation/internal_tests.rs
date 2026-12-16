@@ -88,6 +88,9 @@ impl Model {
                         shared_filter: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [2; 16],
                         ),
+                        identity: novarocks_execution_types::operation_identity_fingerprint(
+                            &novarocks_execution_types::OperationIdentity::Background,
+                        ),
                         query_options: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [3; 16],
                         ),

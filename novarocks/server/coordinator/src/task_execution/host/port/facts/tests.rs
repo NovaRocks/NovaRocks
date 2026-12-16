@@ -144,7 +144,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         let registration = control
             .register_client_query(
                 control.mint_client_query_id(),
-                "root".into(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
                 None,
                 None,
                 time,
@@ -156,7 +156,10 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         };
         let session = control
             .register_claimed_session(
-                SessionIdentity::client_statement(registration.id().clone(), "root"),
+                SessionIdentity::client_statement(
+                    registration.id().clone(),
+                    novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+                ),
                 claim,
             )
             .unwrap();

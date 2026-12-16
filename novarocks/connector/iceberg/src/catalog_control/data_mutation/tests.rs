@@ -257,6 +257,7 @@ fn test_context() -> ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
 }
@@ -267,6 +268,7 @@ pub(super) fn table_context() -> ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         64 * 1024,
         256 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("table context")
 }
@@ -893,6 +895,7 @@ fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation()
         original_cancellation.view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("original context");
     let ExternalMutationOutcome::CommitUnknown { evidence, .. } = adapter
@@ -1068,19 +1071,15 @@ fn admission_runtime(
     (executor, warehouse, runtime, listener)
 }
 
-fn admission_context(catalog_type: &str) -> ConnectorRequestContext {
+fn admission_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
-    .with_initiation(if catalog_type == "hive" {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
-    } else {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
-    })
 }
 
 fn admission_table(
@@ -1136,7 +1135,7 @@ fn planning_refuses_hms_before_backend_io() {
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             adapter.key.clone(),
             operation,
-            admission_context("hive"),
+            admission_context(),
         )
         .expect("request");
         let error = adapter
@@ -1217,9 +1216,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
                 None,
                 ConnectorAddFilesRecursion::Fail,
             ),
-            admission_context("rest").with_initiation(
-                novarocks_connector_api::connector::ConnectorRequestInitiation::Statement,
-            ),
+            admission_context(),
         )
         .unwrap();
         let error = adapter.plan_mutation(request).unwrap_err();

@@ -33,7 +33,7 @@ Server 直接读取版本化的 `trino_484_keys.json`。常规构建、测试和
 
 `profiles.json` 是独立观察输入。它只包含角色、上游选项和使用真实模块所需的合成属性。Server 使用发行版 Server 的 `getAdditionalModules()`，Iceberg 由生产类加载器运行实际 `createConnector`。两个观察模块只注册 Airlift binding listener，它报告实际的 Guice key、类和完整前缀。配置哨兵令 Bootstrap 在校验后退出。观察在注册期发生，不依赖应用成功启动。
 
-已核对的 Server profile 包含 coordinator 和 worker 的静态、动态 catalog 装配，以及 HTTP PASSWORD 和启用 Web UI 表单认证的对照。Iceberg profile 覆盖 REST/NONE、REST/OAUTH2 和 HMS，分别核对两种角色及 S3 开关的绑定。每个 profile 的完整性只适用于该输入及其实际启用的模块。其它 Trino 模块组合需要自己的参考装配。`node` 域收录该文件的节点配置和 Launcher 直读项。Launcher 还会把节点条目传给 JVM 系统属性层，这不将所有 JVM 参数列为 NovaRocks 的节点配置键。
+已核对的 Server profile 包含 coordinator 和 worker 的静态、动态 catalog 装配，以及双协议 PASSWORD 和启用 Web UI 表单认证的对照。PASSWORD profile 启用 HTTPS 以观察 Airlift HttpsConfig 的绑定，合成路径仅用于到达配置哨兵，不作为证书或握手通过的证据。Iceberg profile 覆盖 REST/NONE、REST/OAUTH2 和 HMS，分别核对两种角色及 S3 开关的绑定。每个 profile 的完整性只适用于该输入及其实际启用的模块。其它 Trino 模块组合需要自己的参考装配。`node` 域收录该文件的节点配置和 Launcher 直读项。Launcher 还会把节点条目传给 JVM 系统属性层，这不将所有 JVM 参数列为 NovaRocks 的节点配置键。
 
 键的身份包含域、绑定类、完整前缀、Guice key、拼写和正式名。正式名、旧名、独立旧 setter、废弃以及敏感标记来自实际发行包的 Airlift 元数据。Iceberg 的元数据在同一生产插件类加载器内读取。清单保留同一拼写在多个配置类中的来源，以及同一旧名映射到多个正式名的关系。只有有独立源码依据的参考缺省会写入清单。其他缺省由对应声明或领域 owner 提供，不能用探针 JVM 的派生值填充。
 

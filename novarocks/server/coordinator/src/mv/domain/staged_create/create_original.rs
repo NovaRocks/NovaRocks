@@ -2375,6 +2375,7 @@ mod original_stage_tests {
             stop.view(),
             4096,
             64 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
@@ -2565,6 +2566,7 @@ mod original_stage_tests {
             stop.view(),
             4096,
             64 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let (mut offsets, offset_seed) = plan_from_statement_with_id_carrier(
@@ -2683,6 +2685,7 @@ mod original_stage_tests {
             stop.view(),
             4096,
             64 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let (plan, seed) = plan_from_statement(&context, &statement, "iceberg", "session_db");
@@ -2813,6 +2816,7 @@ mod original_stage_tests {
                 ConnectorStopOwner::new().view(),
                 4096,
                 65536,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
             .with_io_admission(io.clone());

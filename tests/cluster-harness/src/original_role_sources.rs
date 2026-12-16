@@ -94,8 +94,9 @@ impl CrossProcessCluster {
             "original root descriptor clock expired before query"
         );
         let rows = query_coordinator_worker_topology(
+            Some(&self.rpc_trust_fixture),
             &self.target_host,
-            self.runtime.fe_http_port,
+            self.runtime.fe_trino_port,
             timeout,
         )?;
         ensure!(

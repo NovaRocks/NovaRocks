@@ -284,6 +284,7 @@ impl Fixture {
                     novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                     4096,
                     64 * 1024,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
             })

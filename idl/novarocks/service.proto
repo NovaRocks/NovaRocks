@@ -1094,6 +1094,16 @@ message UpdateTaskRequest {
   repeated TaskDomainUpdate domains = 2;  // 1..=256
 }
 
+// A statement carries the effective user and a canonical set of groups.
+// Credentials and authentication methods stay at the coordinator.
+message ParticipationStatementIdentity {
+  string user = 1;
+  repeated string groups = 2;
+}
+
+// Background work must be explicit. An absent identity is invalid.
+message ParticipationBackgroundIdentity {}
+
 // Create one query context and install its shared facts atomically. This is
 // the only message that may create one.
 //
@@ -1115,6 +1125,10 @@ message EstablishParticipationRequest {
   novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
   // Mutable transport budget, separate from the immutable query options.
   optional fixed64 query_deadline_remaining_ms = 10;
+  oneof identity {
+    ParticipationStatementIdentity statement = 11;
+    ParticipationBackgroundIdentity background = 12;
+  }
 }
 
 // Advance one shared domain of an existing query context. It cannot create

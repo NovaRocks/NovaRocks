@@ -504,6 +504,7 @@ mod tests {
             stop.view(),
             1024,
             2048,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         stop.request_stop();

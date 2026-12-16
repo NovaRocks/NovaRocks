@@ -27,6 +27,7 @@ fn operation_for_test(
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .map_err(|error| {
         crate::iceberg::Error::new(crate::iceberg::ErrorKind::DataInvalid, error.message())
@@ -410,6 +411,7 @@ mod keyed_publication_trace_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             2 * 1024 * 1024,
             4 * 1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
     }

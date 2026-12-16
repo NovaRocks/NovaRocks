@@ -133,7 +133,14 @@ mod tests {
     fn connector_compile_projection_observes_the_same_stop_and_deadline() {
         let stop = ConnectorStopOwner::new();
         let deadline = Instant::now() + Duration::from_secs(60);
-        let context = ConnectorRequestContext::try_new(deadline, stop.view(), 1, 1).unwrap();
+        let context = ConnectorRequestContext::try_new(
+            deadline,
+            stop.view(),
+            1,
+            1,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
         let control = sql_compile_control_from_connector_request(&context);
         assert_eq!(control.deadline(), Some(deadline));
         assert_eq!(control.checkpoint(CompilePhase::Validate, 0), Ok(()));
@@ -145,9 +152,14 @@ mod tests {
         );
 
         let expired = Instant::now() - Duration::from_secs(1);
-        let context =
-            ConnectorRequestContext::try_new(expired, ConnectorStopOwner::new().view(), 1, 1)
-                .unwrap();
+        let context = ConnectorRequestContext::try_new(
+            expired,
+            ConnectorStopOwner::new().view(),
+            1,
+            1,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
         let control = sql_compile_control_from_connector_request(&context);
         assert_eq!(control.deadline(), Some(expired));
         assert_eq!(

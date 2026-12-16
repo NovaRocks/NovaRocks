@@ -1897,6 +1897,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("connector request");
         let missing = binding
@@ -2059,6 +2060,7 @@ mod tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 1024,
                 2048,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
             .with_storage_resolver(Arc::new(ExpiredSeedResolver {
@@ -2122,6 +2124,7 @@ mod tests {
                     novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                     1024,
                     2048,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap()
                 .with_storage_resolver(resolver.clone()),
@@ -2159,6 +2162,7 @@ mod tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 1024,
                 2048,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
             .with_storage_resolver(resolver.clone()),
@@ -2673,6 +2677,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             2048,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
         .with_storage_resolver(resolver.clone());

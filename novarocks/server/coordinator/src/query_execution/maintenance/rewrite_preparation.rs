@@ -464,7 +464,7 @@ pub(crate) async fn prepare_original_cohort_in(
         provider,
         completion,
         scope,
-        crate::query_execution::compiler::typed_connector_session()?,
+        crate::query_execution::compiler::typed_connector_session(&engine.connector_context)?,
         Arc::clone(engine.execution.session_property_inputs()),
     )?;
     custody.sink = Some(ReadAccessSink::new());

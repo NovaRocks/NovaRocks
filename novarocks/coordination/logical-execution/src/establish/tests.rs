@@ -124,6 +124,7 @@ fn establish(
             Arc::new(Secret),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     AttemptAuthorization::Establish {
         participation,

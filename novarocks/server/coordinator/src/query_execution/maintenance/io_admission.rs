@@ -2391,6 +2391,7 @@ mod original_governor_tests {
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(source.clone());
@@ -2675,6 +2676,7 @@ mod original_governor_tests {
             business_stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(source.clone());
@@ -2689,9 +2691,14 @@ mod original_governor_tests {
             "positive bytes alone do not assert a publication obligation"
         );
         source.publication_obligation_started();
-        let foreign_context =
-            ConnectorRequestContext::try_new(context.deadline(), business_stop.view(), 1024, 4096)
-                .unwrap();
+        let foreign_context = ConnectorRequestContext::try_new(
+            context.deadline(),
+            business_stop.view(),
+            1024,
+            4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
         assert!(matches!(
             source.existing_metadata_obligation(binding.scope(), &foreign_context),
             Err(error) if matches!(error.downcast_ref::<WorkError>(), Some(WorkError::Conflict))
@@ -2830,6 +2837,7 @@ mod original_governor_tests {
                 stopped.view(),
                 novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
             .with_io_admission(Arc::clone(&source) as Arc<dyn ConnectorIoAdmissionPort>)
@@ -3714,6 +3722,7 @@ mod original_governor_tests {
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(source.clone());

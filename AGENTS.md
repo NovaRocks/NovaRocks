@@ -931,9 +931,7 @@ and [role deployment](docs/guides/deployment/standalone.md).
   `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
-- `http-server.http.port` selects each role's primary listener. FE SQL binds
-  `127.0.0.1` at its explicit `novarocks.local-client.port`. HTTP supports 0 for
-  OS allocation. GRPC uses fixed addressable ports.
+- Primary HTTP and HTTPS listeners serve FE SQL, health and management. Port 0 requests OS allocation. Worker RPC uses fixed ports. See ADR-0334.
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,
   units, defaults and original validation of each runtime leaf.
@@ -957,9 +955,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
   示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
 
 - `query.client.timeout` defaults to 5 minutes and `query.max-length` defaults
-  to 1,000,000 UTF-16 code units. The loopback SQL principal defaults to `root`.
-  Loopback Host checks accept `localhost`, `127.0.0.1` and `[::1]` with an optional
-  numeric port. The primary listener serves public probes and classified management reads.
+  to 1,000,000 UTF-16 code units. The coordinator serves SQL on its enabled
+  primary HTTP and HTTPS listeners. The client supplies the username. The original
+  statement owns the effective user, groups and public URI through delivery.
+  Both roles classify public probes, management reads and internal calls separately.
   Each role installs its own catalog and credentials. Paimon read remains paused.
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
@@ -1023,7 +1022,7 @@ fi
 ```
 
 coordinator 绑定 Trino 客户端监听后，在 stdout 发出
-`NOVAROCKS_READY`，其中 `role=coordinator`、`pid`、`process_id` 和 `trino_port` 来自本次实际进程。
+`NOVAROCKS_READY`，其中 `role=coordinator`、`pid`、`process_id` 和已启用的 `http_port`、`https_port` 来自本次实际进程。
 后台启动的编排必须等到这一行再连接，端口取本次实际 marker；不能只探测一个可能已被其他进程占用的端口。
 `NOVA_ENV_TRINO_PORT` 是本地 fixture 导出的 Trino 端口。
 

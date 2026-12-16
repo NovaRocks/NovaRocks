@@ -299,6 +299,43 @@ impl AutomaticTlsMaterial {
         seed: &[u8; 32],
         endpoint: &RpcEndpoint,
     ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), RpcTrustFailureKind> {
+        Self::certificate_for_names(seed, vec![endpoint.host().to_string()])
+    }
+
+    /// Issue only the declared node identity. The HTTP service chooses its
+    /// own protocols but cannot read or distribute the deployment signing seed.
+    pub fn http_certificate(
+        domain: &crate::DeploymentId,
+        secret: &crate::ValidatedSharedSecret,
+        host: &novarocks_cluster_types::ReferenceHost,
+    ) -> Result<rustls::sign::CertifiedKey, RpcTrustFailureKind> {
+        use novarocks_cluster_types::ReferenceHost;
+        let ip = match host {
+            ReferenceHost::Ip(ip) => Some(*ip),
+            ReferenceHost::Dns(name) => crate::decode_ip_hostname(name.as_str()),
+        };
+        let mut names = vec![host.to_string()];
+        if let Some(ip) = ip {
+            for name in [ip.to_string(), crate::encode_ip_as_hostname(ip)] {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        let (leaf, key) =
+            Self::certificate_for_names(&crate::auth::deployment_tls_seed(domain, secret), names)?;
+        rustls::sign::CertifiedKey::from_der(
+            vec![leaf],
+            key,
+            &rustls::crypto::ring::default_provider(),
+        )
+        .map_err(|_| RpcTrustFailureKind::TransportConfiguration)
+    }
+
+    fn certificate_for_names(
+        seed: &[u8; 32],
+        names: Vec<String>,
+    ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), RpcTrustFailureKind> {
         let signing_key = SigningKey::from_bytes(seed);
         let key_der = signing_key
             .to_pkcs8_der()
@@ -308,7 +345,7 @@ impl AutomaticTlsMaterial {
             &PKCS_ED25519,
         )
         .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        let mut parameters = CertificateParams::new(vec![endpoint.host().to_string()])
+        let mut parameters = CertificateParams::new(names)
             .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         parameters.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];

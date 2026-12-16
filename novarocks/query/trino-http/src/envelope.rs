@@ -24,21 +24,97 @@ use crate::{
     },
 };
 use bytes::Bytes;
+use hmac::{Hmac, Mac};
 use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
     StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
 };
 use novarocks_workload_control::ResultReplayBudget;
+use rand::RngCore;
 use serde::Serialize;
+use sha2::Sha256;
 use std::sync::Arc;
+
+/// The public base is selected once at POST. Keep the encoded URI string
+/// tokens apart from the bounded diagnostic and stats fields. A long prefix
+/// can never make that fixed writer overflow or be shortened on an error page.
+pub(crate) struct PageUris {
+    slug_key: [u8; 16],
+    pub(crate) info: Bytes,
+    next_prefix: Bytes,
+    pub(crate) continuing_bytes: u64,
+}
+
+impl PageUris {
+    pub(crate) fn info(base: &str, id: &str) -> Bytes {
+        encoded_uri(format!("{base}/v1/query/{id}"))
+    }
+
+    pub(crate) fn new(base: &str, id: &str) -> Self {
+        let mut slug_key = [0; 16];
+        rand::rngs::OsRng.fill_bytes(&mut slug_key);
+        let info = Self::info(base, id);
+        let mut next_prefix = encoded_uri(format!("{base}/v1/statement/executing/{id}/"));
+        // Append the fixed-width hexadecimal slug, separator and decimal token
+        // just before the closing quote. The logical wire budget includes it.
+        let continuing_bytes = (PAGE_ENVELOPE_RESERVE_BYTES as u64)
+            .saturating_add(info.len() as u64)
+            .saturating_add(next_prefix.len() as u64)
+            .saturating_add(2 * Self::TAG_BYTES as u64 + 1)
+            .saturating_add(u64::from(u64::MAX.ilog10()) + 1);
+        next_prefix.truncate(next_prefix.len() - 1);
+        Self {
+            slug_key,
+            info,
+            next_prefix,
+            continuing_bytes,
+        }
+    }
+
+    // Bind a slug to the original query and token, as in Trino 484. Keep
+    // NovaRocks' existing 128-bit, lowercase hexadecimal wire representation.
+    const TAG_BYTES: usize = 16;
+
+    fn signature(&self, token: u64) -> Hmac<Sha256> {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.slug_key).expect("HMAC accepts a 128-bit key");
+        mac.update(b"executing");
+        mac.update(&token.to_le_bytes());
+        mac
+    }
+
+    pub(crate) fn slug(&self, token: u64) -> String {
+        hex::encode(&self.signature(token).finalize().into_bytes()[..Self::TAG_BYTES])
+    }
+
+    pub(crate) fn matches(&self, slug: &str, token: u64) -> bool {
+        let mut tag = [0; Self::TAG_BYTES];
+        slug.len() == 2 * Self::TAG_BYTES
+            && !slug.bytes().any(|b| b.is_ascii_uppercase())
+            && hex::decode_to_slice(slug, &mut tag).is_ok()
+            && self.signature(token).verify_truncated_left(&tag).is_ok()
+    }
+
+    pub(crate) fn terminal_bytes(&self) -> u64 {
+        (PAGE_ENVELOPE_RESERVE_BYTES as u64).saturating_add(self.info.len() as u64)
+    }
+}
+
+fn encoded_uri(uri: String) -> Bytes {
+    // Use the same string encoder as the rest of the envelope, including
+    // JSON escaping. Keep only the final extent, shared by all body aliases.
+    let encoded = serde_json::Value::String(uri).to_string();
+    Bytes::from(encoded.into_bytes().into_boxed_slice())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Envelope<'a> {
     id: &'a str,
-    info_uri: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_uri: Option<String>,
+    #[serde(skip)]
+    info_uri: &'a Bytes,
+    #[serde(skip)]
+    next_uri: Option<(&'a PageUris, u64)>,
     warnings: [(); 0],
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a TrinoQueryError>,
@@ -186,17 +262,15 @@ pub(crate) fn encode_root_stage(
 }
 pub(crate) fn envelope<'a>(
     id: &'a str,
-    base: &str,
-    slug: &str,
-    next: Option<u64>,
+    info_uri: &'a Bytes,
+    next_uri: Option<(&'a PageUris, u64)>,
     state: &'a str,
     error: Option<&'a TrinoQueryError>,
     update_type: Option<&'a str>,
 ) -> Envelope<'a> {
-    let next_uri = next.map(|token| format!("{base}/v1/statement/executing/{id}/{slug}/{token}"));
     Envelope {
         id,
-        info_uri: format!("{base}/v1/query/{id}"),
+        info_uri,
         next_uri,
         stats: Stats {
             state,
@@ -239,7 +313,7 @@ pub(crate) fn page_chunks(
     };
     let exact_prefix = || {
         let mut prefix = exact_json_bytes(&envelope, PAGE_ENVELOPE_RESERVE_BYTES)
-            .expect("minimal running envelope fits its admitted bound");
+            .expect("fixed protocol fields and bounded diagnostics fit without URI bytes");
         assert_eq!(prefix.pop(), Some(b'}'));
         Bytes::from(finish_prefix(prefix))
     };
@@ -247,7 +321,7 @@ pub(crate) fn page_chunks(
         PageEnvelopeStorage::Terminal(mut prepared) => {
             prepared
                 .begin_object(&envelope)
-                .expect("minimal terminal envelope fits its reserved backing");
+                .expect("terminal metadata excludes the separately encoded info URI");
             Bytes::from(finish_prefix(prepared.finish()).into_boxed_slice())
         }
         PageEnvelopeStorage::Data(EnvelopeFunding::Local {
@@ -256,7 +330,7 @@ pub(crate) fn page_chunks(
         }) => {
             storage
                 .begin_object(&envelope)
-                .expect("minimal running envelope fits its admitted backing");
+                .expect("running metadata excludes the separately encoded URI tokens");
             retain_bytes(Bytes::from(finish_prefix(storage.finish())), receipt)
         }
         PageEnvelopeStorage::Data(EnvelopeFunding::Root(receipt)) => {
@@ -269,6 +343,13 @@ pub(crate) fn page_chunks(
         chunks.push(Bytes::from_static(b",\"rootStage\":"));
         chunks.push(tree);
         chunks.push(Bytes::from_static(b"}"));
+    }
+    chunks.push(Bytes::from_static(b",\"infoUri\":"));
+    chunks.push(envelope.info_uri.clone());
+    if let Some((uris, token)) = envelope.next_uri {
+        chunks.push(Bytes::from_static(b",\"nextUri\":"));
+        chunks.push(uris.next_prefix.clone());
+        chunks.push(Bytes::from(format!("{}/{token}\"", uris.slug(token))));
     }
     if let Some(columns) = columns {
         chunks.push(Bytes::from_static(b",\"columns\":"));

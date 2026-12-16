@@ -105,6 +105,20 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
             "{filter} changed the candidate type signatures"
         );
     }
+    let (_, rows) = query(actor, "SHOW FUNCTIONS LIKE 'current_groups'")?;
+    let matches = rows
+        .iter()
+        .filter(|row| row[0] == "current_groups")
+        .collect::<Vec<_>>();
+    ensure!(
+        matches.len() == 1,
+        "Unexpected current_groups overloads: {rows:?}"
+    );
+    let row = matches[0];
+    ensure!(
+        row[1] == "array(varchar)" && row[2] == "" && row[3] == "scalar" && row[4] == true,
+        "Invalid current_groups signature: {row:?}"
+    );
     let (columns, rows) = query(
         actor,
         "SHOW FUNCTIONS FROM missing_trc7_catalog.some_schema",

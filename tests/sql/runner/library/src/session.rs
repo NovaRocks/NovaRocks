@@ -510,7 +510,7 @@ fn emit_control_failure_trace(pending: &PendingStatement, error: &anyhow::Error)
     let trace = pending.submission_observation();
     let event = serde_json::json!({
         "query_id": trace.query_id,
-        "initial_next_uri": trace.initial_next_uri,
+        "initial_continuation": trace.initial_continuation,
         "pages": trace.pages,
         "update_type": trace.update_type,
         "update_count": trace.update_count,

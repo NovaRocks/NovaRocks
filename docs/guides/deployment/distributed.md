@@ -41,7 +41,7 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 
 | 角色 | 作用 | 对外端口 |
 | --- | --- | --- |
-| `coordinator` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino 本机 HTTP `novarocks.local-client.port`，主 HTTP `http-server.http.port` |
+| `coordinator` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | 主 HTTP 或 HTTPS，同时接收 SQL 和公告 |
 | `worker` | 执行 coordinator 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Data gRPC：`novarocks.internal-communication.port`；Control gRPC：`novarocks.internal-communication.control-port`；worker 主 HTTP：`http-server.http.port` |
 
 ## 前提条件
@@ -219,11 +219,9 @@ catalog.management=static
 `coordinator/node.properties` 使用与各 worker 相同的 `node.environment`、独立的 `node.id`，
 并按 coordinator 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 
-`coordinator/novarocks.properties` 指定本机客户端和本地状态库。
+`coordinator/novarocks.properties` 指定本地状态库。
 
 ```properties
-novarocks.local-client.port=8080
-novarocks.local-client.user=root
 novarocks.state-store.cluster-id=production-cluster
 novarocks.state-store.path=meta/fe-state-store.sqlite
 novarocks.runtime.internal-communication-ingress.worker-threads=8
@@ -251,25 +249,55 @@ bin/launcher run --etc-dir ./coordinator
 启动成功后会输出：
 
 ```text
-NOVAROCKS_READY role=coordinator trino_port=8080 pid=<pid> http_port=8040 node_id=analytics-coordinator environment=analytics_prod process_id=<uuidv7>
+NOVAROCKS_READY role=coordinator pid=<pid> http_port=8040 node_id=analytics-coordinator environment=analytics_prod process_id=<uuidv7>
 ```
 
 coordinator 的 Trino 客户端入口固定绑定 `127.0.0.1`。
-`novarocks.local-client.port=0` 由 OS 分配端口，以本次 READY 的值为准。
-`novarocks.local-client.user` 缺省为 `root`。 `query.client.timeout` 缺省五分钟，
+`query.client.timeout` 缺省五分钟，
 约束同一查询两次客户端请求的间隔。 `HEAD nextUri` 也刷新间隔。单次响应有 30 秒写出期限，
 超时后客户端可重试原页。 `query.max-length` 缺省 1,000,000 UTF-16 code units，
 允许值为 0 至 1,000,000,000，超限返回 `QUERY_TEXT_TOO_LARGE`。
 
-Trino 请求的 Host 必须是 `localhost`、`127.0.0.1` 或 `[::1]`（可带数字端口），否则返回 403；语句请求的 `X-Trino-User`
-必须等于配置用户，否则返回 401。生成 `nextUri` 时保留本机名称及显式端口，并将数字端口规范化。
-该入口没有客户端 TLS 或非空认证；内部通信认证仅适用于进程间 RPC。如果从其他主机使用客户端，可通过 SSH tunnel 连接 coordinator 本机入口：
+## 客户端身份与主监听
 
-```bash
-ssh -L 18080:127.0.0.1:8080 user@fe-host
+FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。删除原来的 `novarocks.local-client.port`、`.user`、`.default-time-zone` 和对应的公开来源声明。
+
+### 选择客户端入口
+
+以下各行列出需在角色 `config.properties` 中设置的键。保留原有部署共享秘密和节点配置。
+
+| 部署 | 配置 | 客户端 |
+|---|---|---|
+| 可信网络 HTTP 自报 | 使用缺省方法，设置 `http-server.http.port=8040` | 发送 `X-Trino-User`，可达者都能声明用户名，明文不保护查询和结果 |
+| HTTPS 自报 | `http-server.http.enabled=false`、`http-server.https.enabled=true`、`http-server.https.keystore.path=/etc/novarocks/public.pem` | HTTPS 保护传输，用户名仍由客户端声明 |
+| HTTPS 密码 | 在 HTTPS 自报示例上增加 `http-server.authentication.type=PASSWORD`，安装下述文件 | JDBC 连接 `jdbc:trino://sql.example:8443?SSL=true`，单独传用户名和密码 |
+| 双协议混合 | 在 HTTPS 密码示例上启用 `http-server.http.enabled=true` 并设置 `http-server.authentication.allow-insecure-over-http=true` | HTTPS 要求密码，HTTP 只允许自报。须限制能访问 HTTP 的来源 |
+
+双开时即使仅使用缺省 INSECURE，明文自报也需显式开启。禁用明文自报时，HTTP 语句请求得到 403。允许自报却缺少用户名，或凭据验证失败时返回 401。裸 `HEAD /v1/statement` 也要求身份。JDBC 的 `validateConnection=true` 只传用户名时可能因 HEAD 没有用户头而失败。自报模式下先用普通提交验证可用性。任何模式都应限制对查询的访问范围，当前默认策略允许已登录用户查看和取消其他用户的查询。
+
+在要求密码的角色目录安装 `password-authenticator.properties`，其中引用仅该角色可读的密码文件。按行存放用户名、冒号和受支持的 bcrypt 或 PBKDF2 编码。请勿提交真实密码文件。
+
+```properties
+password-authenticator.name=file
+file.password-file=/etc/novarocks/password.db
+file.refresh-period=5s
 ```
 
-随后客户端连接 `http://127.0.0.1:18080`，请求 Host 仍为允许的本机名称；远端身份与通道保护由 SSH 提供。
+可选的 `group-provider.properties` 如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
+
+```properties
+group-provider.name=file
+file.group-file=/etc/novarocks/groups.txt
+file.refresh-period=5s
+```
+
+`/v1/info` 和 FE 健康探针公开。管理读按本角色的认证方法取用户。配置 `management.user` 后，HTTP 管理读优先用固定身份。HTTPS 还须 `management.user.https-enabled=true`。固定用户不授予 SQL 权限。开发诊断只在明确授权的本地测试会话中经私有 Unix socket 提供。
+
+### 证书、公告和转发
+
+公开 PEM 包含证书链和未加密私钥，客户端校验公开 DNS 名。启用 `internal-communication.https.required=true` 和 HTTPS 后，同部署节点可使用自动证书，worker 的 `discovery.uri` 指向可达的 FE HTTPS 名称和端口。双证书模式为公开 JDBC 分配独立 DNS 名，SNI 为该名称时选择 PEM。节点名或无 SNI 时选择自动证书。自动证书覆盖节点 IP 及对应编码名。不同用途的名称不能重叠。只使用公开 PEM 或外部代理时，给 worker 配置相应的原生信任根。公告始终要求部署 JWT。
+
+只在可信代理和内部节点能直连主监听的网络启用 `http-server.process-forwarded=ACCEPT`。边缘先清除外部转发头，再写入实际公开协议、主机、端口和可选的 `X-Forwarded-Prefix`，并把带前缀的续页和取消转发到 FE。缺省 REJECT 遇到 `X-Forwarded-*` 返回 406，IGNORE 使用直接连接。转发不改变节点公布的 URI。双开时内部 HTTPS 必需则节点公布 HTTPS，否则公布 HTTP。
 
 ## 内部通信握手资格与文件描述符基线
 
@@ -439,7 +467,7 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 在 coordinator 主机上使用 Trino CLI 连接，SQL 仍采用 NovaRocks 当前方言：
 
 ```bash
-trino --server http://127.0.0.1:8080 --user root --execute 'SELECT 1'
+trino --server http://127.0.0.1:8040 --user root --execute 'SELECT 1'
 ```
 
 `--catalog lake --schema sales` 可把 catalog/schema 名称带入每条语句；服务端只在实际使用名称时解析存在性。
@@ -450,7 +478,7 @@ HTTP 入口观察可使用以下两项；它们不证明 worker 已经获得调�
 
 ```bash
 curl --noproxy '*' -fsS http://127.0.0.1:8040/v1/info
-curl --noproxy '*' -fsSI -H 'X-Trino-User: root' http://127.0.0.1:8080/v1/statement
+curl --noproxy '*' -fsSI -H 'X-Trino-User: root' http://127.0.0.1:8040/v1/statement
 ```
 
 采用 Trino 客户端协议不扩展 SQL 方言、时间语义、元数据查询、预编译语句或多语句事务。
@@ -500,9 +528,9 @@ worker 以 `config.properties` 的 `discovery.uri` 指定一个或多个逗号�
 discovery.uri=https://coordinator-gateway.example/analytics
 ```
 
-代理将 `/analytics/novarocks/v1/announce` 转发到 coordinator 主 HTTP 的 `/novarocks/v1/announce`，保留请求方法、`text/plain` 正文和 `X-NovaRocks-Internal-Bearer`。代理附加 `X-Forwarded-*` 时，在 coordinator 的 `config.properties` 设置 `http-server.process-forwarded=IGNORE`。私有代理 CA 可通过 worker 进程的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 配置，具体校验规则见 [内部通信](internal-communication.md#worker-公告入口和-https-信任)。
+代理将 `/analytics/novarocks/v1/announce` 转发到 coordinator 主 HTTP 的 `/novarocks/v1/announce`，保留请求方法、`text/plain` 正文和 `X-NovaRocks-Internal-Bearer`。代理附加 `X-Forwarded-*` 时，在 coordinator 的 `config.properties` 根据部署选择 `http-server.process-forwarded=IGNORE` 或上述受信的 ACCEPT。私有代理 CA 可通过 worker 进程的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 配置，具体校验规则见 [内部通信](internal-communication.md#worker-公告入口和-https-信任)。
 
-coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后，既有 worker RPC 即使仍健康也会失去新放置资格。确保代理随 coordinator 同步启动和恢复。多入口均可登记，部署者负责将 SQL 调度流量交给唯一的 active coordinator。
+中断公告满 30 秒后，既有 worker RPC 即使仍健康也会失去新放置资格。确保代理随 coordinator 同步启动和恢复。多入口均可登记，部署者负责将 SQL 调度流量交给唯一的 active coordinator。
 
 升级时用目标版本的 `--print-config` 检查每份目录。将旧 `novarocks.internal-communication.frontend-endpoint` 迁到 worker 的 `discovery.uri`，删除旧 `novarocks.cluster.backend-announce-*` 键和 coordinator 的 RPC 监听键。成组替换所有角色二进制、目录、fixture 与管理读取器。
 
@@ -526,7 +554,7 @@ coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后�
 推荐启动顺序：
 
 1. 启动对象存储、catalog、HDFS 等外部依赖。
-2. 启动 coordinator 节点，等待 `NOVAROCKS_READY role=coordinator trino_port=...`。
+2. 启动 coordinator 节点，等待 `NOVAROCKS_READY role=coordinator ...`。
 3. 启动所有 worker 节点，等待 `NOVAROCKS_READY role=worker` 及管理 API 中 `eligible=true`。
 4. 访问 coordinator 管理 API `GET /novarocks/v1/workers`，核对全部预期 worker。
 5. 执行最小查询和一条真实数据查询。
@@ -550,12 +578,12 @@ coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后�
 | worker 一直不 Eligible | 确认 coordinator 能访问 worker 的两个 advertised endpoint，特别是 Heartbeat 的 Control 端口；核对登记控制地址、最近心跳及 catalog、进程与发布版本诊断。 |
 | `Unauthenticated` 或内部通信配置导致启动失败 | 核对每个 coordinator/worker 的 `node.environment`、解析后的共享秘密与传输模式。 |
 | TLS handshake / certificate failure | 所有 role 必须使用同一 TLS mode；检查 advertised IP/DNS reference 与 certificate SAN，PEM mode 还要检查显式 trust roots。 |
-| Trino 返回 HTTP 403/401 | 使用允许的本机 Host，核对 CLI `--user` 与 coordinator 配置用户；远程访问通过本机客户端或 SSH tunnel。 |
+| Trino 返回 HTTP 403/401 | 核对有效协议、自报开关、CLI 用户名与选定的认证方式。 |
 | Trino 返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有拉取或心跳；这与查询执行超时不同。 |
 | 查询报 `NO_NODES_AVAILABLE` | 当前 coordinator 没有可调度的 live worker；先恢复或注册 worker。 |
 | coordinator 启动时拒绝 catalog | 运行 `bin/launcher run --etc-dir DIR --print-config --format json` 核对角色中的 catalog 文件和引用。动态模式需要开发构建和 coordinator 的 `catalog.store=memory`。 |
 | worker 启动时配置校验失败 | 核对 `discovery.uri`、角色专用键及两条 RPC 监听的非零独立端口。 |
-| RPC 或 management endpoint 冲突 | 让 coordinator 本机 SQL、coordinator 主 HTTP、worker Data gRPC、worker Control gRPC、worker management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
+| RPC 或 management endpoint 冲突 | 让 coordinator 主监听、worker Data gRPC、worker Control gRPC、worker management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
 | 启动拒绝 RPC 文件描述符基线 | 检查 worker soft `RLIMIT_NOFILE` 至少 1024、coordinator 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 coordinator/worker 混合。 |
 

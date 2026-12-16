@@ -186,6 +186,7 @@ impl EffectiveRole {
                         PluginState::NotApplicable => "not-applicable",
                         PluginState::Replaced => "replaced",
                         PluginState::Absent => "absent",
+                        PluginState::Active => "active",
                         PluginState::ActiveNoEffect => "active-no-effect",
                         PluginState::Rejected => "rejected",
                     },

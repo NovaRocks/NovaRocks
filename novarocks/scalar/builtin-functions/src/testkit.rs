@@ -33,7 +33,7 @@ pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFu
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     let metadata = crate::builtin_engine_function_catalog();
     let control = novarocks_functions::testkit::CompileRecorder::new(None);
-    let mut builder = EngineFunctionCatalogBuilder::new();
+    let mut builder = EngineFunctionCatalogBuilder::with_session_scalars(metadata);
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();

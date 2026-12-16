@@ -67,6 +67,7 @@ impl TaskParticipationFacts for ClosedPreparationFacts {
                 pipeline_dop: 1,
                 ..Default::default()
             }),
+            crate::typed_connector_test_support::test_support::operation_identity(),
         ))
     }
 

@@ -2004,6 +2004,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let error = lease
@@ -2616,6 +2617,7 @@ mod tests {
                 crate::connector::ConnectorStopOwner::new().view(),
                 1024,
                 4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
         }

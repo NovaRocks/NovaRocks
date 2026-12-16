@@ -364,6 +364,12 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         self.admit_bound_lifecycle_observed(binding, lifecycle, control)
     }
 
+    /// Scalars bound to a caller are evaluated by the analyzer from this
+    /// statement's environment before producing a plan constant.
+    fn session_scalar(&self, _name: &str) -> Option<&novarocks_functions::SessionScalar> {
+        None
+    }
+
     /// Exact time dependencies of the selected scalar, if its declaration
     /// belongs to this SQL catalogue.
     fn scalar_time_dependencies(

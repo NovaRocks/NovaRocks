@@ -444,6 +444,7 @@ mod controlled_wipe_tests {
             stop.view(),
             1,
             1,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

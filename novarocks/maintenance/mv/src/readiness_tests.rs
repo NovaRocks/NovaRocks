@@ -57,6 +57,7 @@ fn request(version: u8, cancellation: Arc<Cancellation>) -> MvCurrentProjectionR
             cancellation.view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
     )
@@ -329,6 +330,7 @@ async fn one_target_object_is_projected_once_however_many_attachments_see_it() {
             ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
     )

@@ -643,16 +643,16 @@
 | `http-server.auth.users-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `http-server.authentication.allow-forwarded-https` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `http-server.authentication.allow-insecure-over-http` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Whether HTTP self-identification is permitted |
-| `http-server.authentication.insecure.user-mapping.file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.authentication.insecure.user-mapping.pattern` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.authentication.password.user-mapping.file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Authentication, authorization, or internal trust |
-| `http-server.authentication.password.user-mapping.pattern` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Authentication, authorization, or internal trust |
-| `http-server.authentication.type` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Explicit HTTP authentication policy |
+| `http-server.authentication.insecure.user-mapping.file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | INSECURE identity mapping rules |
+| `http-server.authentication.insecure.user-mapping.pattern` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | INSECURE identity mapping pattern |
+| `http-server.authentication.password.user-mapping.file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | PASSWORD identity mapping rules |
+| `http-server.authentication.password.user-mapping.pattern` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | PASSWORD identity mapping pattern |
+| `http-server.authentication.type` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Ordered authentication methods for effective HTTPS |
 | `http-server.buffer-pool-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `http-server.compression.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.http.accept-queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.http.acceptor-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.http.enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Required HTTP listener |
+| `http-server.http.enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Enable the primary HTTP listener |
 | `http-server.http.port` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Role HTTP port, with zero selecting an ephemeral port |
 | `http-server.http.selector-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.http2.input-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -660,8 +660,26 @@
 | `http-server.http2.session-receive-window-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.http2.stream-idle-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.http2.stream-receive-window-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.https.enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Whether public HTTPS was requested |
+| `http-server.https.accept-queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.acceptor-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.automatic-shared-secret` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Enable the primary HTTPS listener |
+| `http-server.https.excluded-cipher` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.included-cipher` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.keymanager.password` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.keystore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.https.keystore.password` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `http-server.https.keystore.path` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | PEM certificate chain and matching unencrypted PKCS#1 or PKCS#8 private key |
+| `http-server.https.keystore.type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.port` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Role HTTPS port, with zero selecting an ephemeral port |
+| `http-server.https.secure-random-algorithm` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.selector-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.ssl-context.refresh-time` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | HTTPS PEM refresh interval |
+| `http-server.https.ssl-session-cache-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.ssl-session-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.truststore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.truststore.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.https.truststore.type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.ip` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `http-server.log.compression.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.log.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -675,7 +693,7 @@
 | `http-server.max-heap-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.max-request-header-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.max-response-header-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.net.max-idle-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.net.max-idle-time` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | HTTP and HTTPS connection idle timeout |
 | `http-server.notify-remote-async-errors` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.output-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.process-forwarded` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Policy for forwarded request headers |
@@ -689,11 +707,11 @@
 | `http.server.authentication.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `incremental-hash-array-load-factor.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `internal-communication.http2.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Authentication, authorization, or internal trust |
-| `internal-communication.https.keystore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support TLS on the public HTTP endpoint |
-| `internal-communication.https.keystore.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support TLS on the public HTTP endpoint |
+| `internal-communication.https.keystore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support internal TLS stores beyond automatic certificates |
+| `internal-communication.https.keystore.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support internal TLS stores beyond automatic certificates |
 | `internal-communication.https.required` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Whether public HTTPS is required for internal communication |
-| `internal-communication.https.truststore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support TLS on the public HTTP endpoint |
-| `internal-communication.https.truststore.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support TLS on the public HTTP endpoint |
+| `internal-communication.https.truststore.key` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support internal TLS stores beyond automatic certificates |
+| `internal-communication.https.truststore.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support internal TLS stores beyond automatic certificates |
 | `internal-communication.jwt.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `internal-communication.kerberos.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `internal-communication.kerberos.use-canonical-hostname` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -734,8 +752,8 @@
 | `log.max-total-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Total log size including retained files |
 | `log.output-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `log.path` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
-| `management.user` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support authenticated management impersonation |
-| `management.user.https-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support authenticated management impersonation |
+| `management.user` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Fixed management read identity |
+| `management.user.https-enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Apply the fixed management identity to HTTPS |
 | `max-memory-per-partition-writer` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `max-recursion-depth` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum permitted recursive query depth |
 | `max-spill-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -964,7 +982,7 @@
 | `otel.tracing.sampling-ratio` | `config.properties` | coordinator, worker | accepted-no-effect | observability | novarocks-server-application | Trino instrumentation |
 | `pages-index.eager-compaction-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `parse-decimal-literals-as-double` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `password-authenticator.config-files` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support Trino-compatible password authentication |
+| `password-authenticator.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Ordered password authenticator files |
 | `plugin.config-dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `plugin.dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Use the providers registered by NovaRocks |
 | `preferred-write-partitioning-min-number-of-partitions` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1131,7 +1149,7 @@
 | `sql.default-function-catalog` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `sql.default-function-schema` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `sql.default-schema` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
-| `sql.forced-session-time-zone` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
+| `sql.forced-session-time-zone` | `config.properties` | coordinator | supported |  | novarocks-server-application | Forced time zone for SQL sessions |
 | `sql.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `statistics-precalculation-for-pushdown.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `task-retry-attempts-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1295,10 +1313,8 @@
 | `novarocks.internal-communication.tls.private-key-path` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Worker RPC listener private key path, required in PEM mode |
 | `novarocks.internal-communication.tls.trust-roots-path` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | RPC client trust roots path, required in PEM mode |
 | `novarocks.internal-communication.transport` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | RPC transport |
-| `novarocks.local-client.default-time-zone` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Default SQL time zone |
-| `novarocks.local-client.port` | `novarocks.properties` | coordinator | required |  | novarocks-server-application | Loopback SQL port |
-| `novarocks.local-client.user` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Loopback SQL user |
 | `novarocks.public-source.http-server.http.port` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
+| `novarocks.public-source.http-server.https.port` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.node.bind-ip` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.node.environment` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.node.id` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
@@ -1306,7 +1322,6 @@
 | `novarocks.public-source.novarocks.internal-communication.bind-ip` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.control-port` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.port` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
-| `novarocks.public-source.novarocks.local-client.port` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.runtime.cache.page-cache-capacity` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.cache.page-cache-enable` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Boolean |
 | `novarocks.runtime.cache.page-cache-evict-probability` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Percentage |
@@ -1477,3 +1492,10 @@
 | `s3.storage-protocol` | `novarocks/catalog-extensions/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Literal S3 or native OSS storage protocol shared by all roles |
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `file.auth-token-cache.max-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-application | Cached results per password file generation (0 disables) |
+| `file.group-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-application | Group membership file |
+| `file.password-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-application | Password hash file |
+| `file.refresh-period` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-application | Password or group file refresh interval (minimum 1ms) |
+| `group-provider.group-case` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-application | Group name normalization |
+| `group-provider.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-application | Group provider implementation |
+| `password-authenticator.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-application | PASSWORD authenticator implementation |

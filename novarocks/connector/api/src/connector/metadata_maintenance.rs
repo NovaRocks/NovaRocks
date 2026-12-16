@@ -1348,6 +1348,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             64,
             128,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

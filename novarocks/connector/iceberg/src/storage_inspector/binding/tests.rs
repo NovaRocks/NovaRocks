@@ -74,6 +74,7 @@ fn observe(
         stop.view(),
         4096,
         65_536,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context");
     project_source_binding(

@@ -1153,15 +1153,16 @@ impl CoordinatorQueryService {
         request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
         let admission = request.admission();
-        let (query_id, principal, value, claim) = request.into_parts_with_client_query_claim();
+        let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
+        let principal = Arc::clone(statement.user());
         let prepared_statements = value.prepared_statements().clone();
         let state = SessionSqlState::from_session_value(
             value,
             &self.session_properties,
             self.session_catalog_resolver.as_ref(),
         )?
-        .with_client_principal(Arc::clone(&principal));
-        let identity = SessionIdentity::client_statement(query_id.clone(), Arc::clone(&principal));
+        .with_client_identity(statement.effective.clone());
+        let identity = SessionIdentity::client_statement(query_id.clone(), statement);
         let lease = self
             .serving_admission
             .register_session(|| match claim {
@@ -1189,6 +1190,13 @@ impl CoordinatorQueryService {
 }
 
 impl QuerySessionFactory for CoordinatorQueryService {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        match self.serving_admission.admission_error() {
+            Some(error) => Err(query_service_admission_error(error)),
+            None => Ok(()),
+        }
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,
@@ -1220,8 +1228,7 @@ pub(crate) struct CoordinatorQuerySession {
     state: Arc<Mutex<SessionSqlState>>,
     prepared_statements: Mutex<PreparedStatementSnapshot>,
     statement_ready: statement_action::StatementReadyReceiver,
-    /// Who the server authenticated on this connection. A command that records
-    /// what someone did takes this, never an argument that claims an identity.
+    /// The original effective user, independent of connection or SQL arguments.
     principal: Arc<str>,
     admission: novarocks_query::session::StatementAdmissionPublisher,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
@@ -1387,15 +1394,20 @@ impl CoordinatorQuerySession {
                 })?,
             )
             .map_err(|error| internal_error(error.to_string()))?;
-        let current_catalog = self
-            .state
-            .lock()
-            .map_err(poisoned_state)?
-            .explicit_catalog()
-            .map(ToOwned::to_owned);
+        let (current_catalog, caller) = {
+            let state = self.state.lock().map_err(poisoned_state)?;
+            let caller = state
+                .connector_identity()
+                .ok_or_else(|| internal_error("Missing database lookup statement identity"))?;
+            (
+                state.explicit_catalog().map(ToOwned::to_owned),
+                caller.clone(),
+            )
+        };
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             self.service.query_compiler.connector_runtime(),
             cancellation.clone(),
+            novarocks_connector_types::OperationIdentity::Statement(caller),
         )
         .map_err(internal_error)?;
         let context = resolve_database_context(
@@ -2523,7 +2535,7 @@ mod tests {
             None,
             cancellation.clone(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
             None,
         ));
         let command = CommandContext::new(
@@ -2531,6 +2543,7 @@ mod tests {
             crate::connector::connector_request_context_for_query_on_runtime(
                 &tokio::runtime::Handle::current(),
                 cancellation,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
             StatementToken::new(SessionToken::new(ClientSessionKey::new(71).unwrap()), 1),

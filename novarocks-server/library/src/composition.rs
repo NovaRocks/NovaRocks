@@ -463,10 +463,12 @@ pub(crate) fn compose_worker_server_config(
         host: worker_trust.advertised_endpoint().host().to_string(),
         port: worker_trust.advertised_endpoint().port(),
     };
-    let announce = novarocks_native_adapter::worker_announce::WorkerAnnounceConfig::prepare(
-        discovery_announce_urls,
-    )
-    .map_err(|error| anyhow!("{error}"))?;
+    let announce =
+        novarocks_native_adapter::worker_announce::WorkerAnnounceConfig::prepare_with_root(
+            discovery_announce_urls,
+            http.tls.as_ref().and_then(|tls| tls.automatic_root()),
+        )
+        .map_err(|error| anyhow!("{error}"))?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
     let catalog_deployment = match config
@@ -498,12 +500,10 @@ pub(crate) fn compose_worker_server_config(
         bind_host: listeners.bind_ip.to_string(),
         grpc_port: listeners.data_port,
         control_grpc_port: listeners.control_port,
-        metrics_http_port: config.server.http_port,
-        metrics_bind_ip: http.bind_ip,
+        primary_http: http.primary(Some(local_memory.create_service_observation())),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             http.forwarded,
-            http.management_read_enabled,
         ),
         installation_id: http.installation_id.clone(),
         environment: http.environment.clone(),
@@ -651,12 +651,8 @@ pub(crate) fn compose_coordinator_role_config(
         novarocks_dev_controls::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<CoordinatorRoleConfig> {
-    let trino_settings = config
-        .standalone_server
-        .as_ref()
-        .cloned()
-        .unwrap_or_default();
-    let default_time_zone = trino_settings.validated_trino_time_zone()?;
+    let trino_settings = &config.query_settings;
+    let default_time_zone = trino_settings.process_time_zone.clone();
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| {
@@ -701,11 +697,13 @@ pub(crate) fn compose_coordinator_role_config(
         static_plan.coordinator_carrier(),
         std::sync::Arc::new(static_plan.coordinator_required_constant_interpreter()),
         std::sync::Arc::new(
-            provider_manifest.compose_configured_session_property_registry(
-                config.prepared_session_defaults.clone().context(
-                    "coordinator session defaults were not prepared by the role directory",
-                )?,
-            )?,
+            provider_manifest
+                .compose_configured_session_property_registry(
+                    config.prepared_session_defaults.clone().context(
+                        "coordinator session defaults were not prepared by the role directory",
+                    )?,
+                )?
+                .with_forced_time_zone(trino_settings.forced_time_zone.clone()),
         ),
     )
     .with_default_statement_time_zone(default_time_zone)
@@ -759,11 +757,9 @@ pub(crate) fn compose_coordinator_role_config(
     )
     .map_err(|error| anyhow::anyhow!("open coordinator backend cluster configuration: {error}"))?;
     let backend_open = backend_open.with_required_catalog_manifest(deployment.mode());
-    let trino_listener = novarocks_trino_http::TrinoListenerSettings {
-        port: trino_settings.trino_port,
-        user: trino_settings.user,
-        client_timeout: Duration::from_millis(trino_settings.trino_client_timeout_ms),
-        query_max_length: trino_settings.trino_query_max_length,
+    let trino_service = novarocks_trino_http::TrinoServiceSettings {
+        client_timeout: trino_settings.client_timeout,
+        query_max_length: trino_settings.query_max_length,
     };
     let state_store_provider_registry = state_store_provider_registry(config)?;
     let state_store_input = state_store_input(config)?;
@@ -801,15 +797,14 @@ pub(crate) fn compose_coordinator_role_config(
                 .clone(),
         },
         management: CoordinatorManagementConfig {
-            bind_ip: http.bind_ip,
+            primary_http: http.primary(None),
             reference_host: http.reference_host.clone(),
             installation_id: http.installation_id.as_str().to_owned(),
             environment: http.environment.clone(),
             node_version: node_version.clone(),
             started_at,
             forwarded: http.forwarded,
-            management_read_enabled: http.management_read_enabled,
-            http_port: config.server.http_port,
+            internal_https: http.internal_https,
             local_memory: std::sync::Arc::new(
                 novarocks_memory::LocalMemoryManager::for_coordinator(
                     runtime_config.effective_process_mem_limit_bytes()?,
@@ -825,7 +820,7 @@ pub(crate) fn compose_coordinator_role_config(
             coordinator_cleanup_timeout: Duration::from_millis(
                 config.server.coordinator_cleanup_timeout_ms,
             ),
-            trino_listener,
+            trino_service,
             client_query_history: Some(runtime_config.coordinator_workload.query_history),
             #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),
@@ -1399,5 +1394,22 @@ mod coordinator_runtime_policy_tests {
         assert_eq!(inputs.policy().scope_limit(), 5000);
         runtime.coordinator_workload.scope_records_limit = 0;
         assert!(compose_coordinator_workload_runtime(&runtime).is_err());
+    }
+}
+
+impl crate::launch::RoleHttpConfig {
+    fn primary(
+        &self,
+        observation: Option<novarocks_memory::LaneShards>,
+    ) -> novarocks_native_adapter::management_http::PrimaryHttpConfig {
+        novarocks_native_adapter::management_http::PrimaryHttpConfig {
+            bind_ip: self.bind_ip,
+            observation,
+            http_port: self.http_port,
+            https_port: self.https_port,
+            tls: self.tls.clone(),
+            authentication: self.authentication.clone(),
+            max_idle: self.max_idle,
+        }
     }
 }

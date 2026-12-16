@@ -70,6 +70,14 @@ impl RequestSessionContext {
         &self.current_database
     }
 
+    /// Unbound requests have no caller. Only a background operation may
+    /// explicitly choose a background identity.
+    pub fn connector_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
+        self.sql_semantics
+            .statement_session()
+            .map(|session| session.connector_identity())
+    }
+
     pub fn sql_semantics(&self) -> &novarocks_sql::sql_mode::SqlSemanticSettings {
         &self.sql_semantics
     }

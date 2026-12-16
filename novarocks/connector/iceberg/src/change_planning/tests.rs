@@ -265,6 +265,7 @@ fn request_context() -> ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         256 * 1024,
         1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }
@@ -1026,6 +1027,7 @@ fn partition_deduplication_and_budget_do_not_change_difference_volume_or_validat
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         16,
         24,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     assert_eq!(

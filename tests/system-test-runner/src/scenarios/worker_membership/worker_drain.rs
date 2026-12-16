@@ -147,7 +147,11 @@ impl Scenario for WorkerDrainShutdown {
 
         let management = membership_http_actor(context, "worker-drain")?;
         let fe = require_nodes(context, &management, "worker-drain-before", &initial_ids)?;
-        let initial = backend_info(context, ready.http_port, "before")?;
+        let initial = backend_info(
+            context,
+            ready.http_port.context("worker HTTP is not enabled")?,
+            "before",
+        )?;
         ensure!(
             initial["nodeId"] == ready.installation_node_id
                 && initial["environment"] == ready.environment
@@ -282,7 +286,11 @@ impl Scenario for WorkerDrainShutdown {
 
             context.handle().begin_be_drain(BACKEND)?;
             let worker_closed = drain.accept(deadline)?;
-            let during = backend_info(context, ready.http_port, "worker-closed")?;
+            let during = backend_info(
+                context,
+                ready.http_port.context("worker HTTP is not enabled")?,
+                "worker-closed",
+            )?;
             ensure!(
                 during["nodeId"] == initial["nodeId"]
                     && during["nodeVersion"] == initial["nodeVersion"]
@@ -430,8 +438,13 @@ impl Scenario for WorkerDrainShutdown {
                 .ready
                 .as_ref()
                 .context("replacement has no role directory evidence")?;
-            let replacement_info =
-                backend_info(context, replacement_ready.http_port, "replacement")?;
+            let replacement_info = backend_info(
+                context,
+                replacement_ready
+                    .http_port
+                    .context("worker HTTP is not enabled")?,
+                "replacement",
+            )?;
             ensure!(
                 replacement_info["nodeId"] == initial["nodeId"]
                     && replacement_info["state"] == "ACTIVE"

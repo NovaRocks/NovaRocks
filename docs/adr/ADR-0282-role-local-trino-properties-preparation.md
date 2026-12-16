@@ -5,6 +5,8 @@ domain: [configuration]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - {id: ADR-0334, link: "ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md", scope: "Listener separation and local client properties"}
 partially-supersedes:
   - id: ADR-0107
     scope: "Environment-reference grammar for the Trino Properties platform"

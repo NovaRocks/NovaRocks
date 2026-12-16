@@ -401,6 +401,11 @@ fn establish(
             proto::UpdateParticipationRequest {
                 command: Some(proto::update_participation_request::Command::Establish(
                     proto::EstablishParticipationRequest {
+                        identity: Some(
+                            proto::establish_participation_request::Identity::Background(
+                                proto::ParticipationBackgroundIdentity {},
+                            ),
+                        ),
                         participation: Some(encode_participation_ref(participation)),
                         catalog_assignment: Some(
                             novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(

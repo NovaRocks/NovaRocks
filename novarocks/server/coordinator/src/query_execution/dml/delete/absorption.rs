@@ -139,7 +139,7 @@ async fn prove_delete_path(
     .map_err(|error| error.to_string())?
     .with_query_local_overlays(vec![overlay])
     .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone());
-    let session = compiler::typed_connector_session()?;
+    let session = compiler::typed_connector_session(connector)?;
     install_coordinator_fact_source(
         facts,
         state.completion_fact_owners()?,

@@ -610,6 +610,20 @@ pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
         )?,
     )
 }
+/// The complete oneof field in Establish, including its tag and length.
+pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
+    match identity {
+        OperationIdentity::Background => message(12, 0),
+        OperationIdentity::Statement(subject) => {
+            let mut len = bytes(1, subject.user().len())?;
+            for group in subject.groups() {
+                len = add(len, message(2, group.len())?)?;
+            }
+            message(11, len)
+        }
+    }
+}
+
 pub fn establish(value: &EstablishParticipation) -> SizeResult {
     let catalog =
         stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
@@ -623,6 +637,7 @@ pub fn establish(value: &EstablishParticipation) -> SizeResult {
     let lease = uint(1, value.initial_lease_sequence().get())
         + uint(2, value.initial_lease_valid_for().get().as_millis() as u64);
     let body = sum([
+        operation_identity(value.identity())?,
         message(1, participation(value.participation())?)?,
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,

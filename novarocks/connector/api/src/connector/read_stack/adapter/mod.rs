@@ -3133,6 +3133,7 @@ mod tests {
                 crate::connector::ConnectorStopOwner::new().view(),
                 crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("attempt request context"),
         );
@@ -3212,6 +3213,7 @@ mod tests {
                 crate::connector::ConnectorStopOwner::new().view(),
                 crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("attempt request context"),
         );

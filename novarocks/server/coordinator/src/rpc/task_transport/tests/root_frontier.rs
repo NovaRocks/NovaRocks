@@ -119,6 +119,7 @@ impl RootWireFixture {
                 ),
             ),
             LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
         );
         Self::send(
             &original,

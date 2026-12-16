@@ -21,20 +21,18 @@ use std::net::IpAddr;
 use anyhow::Result;
 use novarocks_cluster_types::InstallationNodeId;
 use novarocks_cluster_types::{ClusterRole, ReferenceHost, RpcEndpoint};
-use novarocks_config_value::{parse_boolean, parse_list};
+use novarocks_config_value::parse_boolean;
 use novarocks_http_access::{ForwardedPolicy, WORKER_ANNOUNCE_PATH};
 use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
 
 use super::WorkerRpcListeners;
 use crate::app_config::{
-    NovaRocksConfig, RpcTrustConfig, RpcTrustTransportConfig, StandaloneServerConfig,
-    role_settings::{
-        apply_query_settings, invalid, public_bool, public_default, public_record, scalar,
-    },
+    NovaRocksConfig, RpcTrustConfig, RpcTrustTransportConfig,
+    role_settings::{apply_query_settings, invalid, public_record, scalar},
 };
 use crate::deployment_config::{
-    DISCOVERY_URI, DefaultPolicy, DefaultSource, DiagnosticKind, FilePurpose, Impact,
-    RoleDirectory, RoleValue, RuntimeState, declared, public_declaration,
+    DISCOVERY_URI, DefaultPolicy, DefaultSource, DiagnosticKind, FilePurpose, RoleDirectory,
+    RoleValue, RuntimeState, declared, public_declaration,
 };
 use crate::rpc_trust::address::{
     NodeAddressOrigin, NodeAddressSelection, NodeAddressSource, select_node_address,
@@ -48,7 +46,12 @@ pub(crate) struct RoleHttpConfig {
     pub reference_host: ReferenceHost,
     pub bind_ip: IpAddr,
     pub forwarded: ForwardedPolicy,
-    pub management_read_enabled: bool,
+    pub authentication: novarocks_http_security::PreparedAuthentication,
+    pub http_port: Option<u16>,
+    pub https_port: Option<u16>,
+    pub tls: Option<novarocks_http_security::tls::HttpTls>,
+    pub internal_https: bool,
+    pub max_idle: std::time::Duration,
 }
 
 pub(super) struct RoleEndpoints {
@@ -116,85 +119,14 @@ pub(super) fn apply_endpoints(
         DefaultSource::DerivedByOwner,
         "Deployment JWT, RPC key derivation and membership domain",
     );
-    let address = select_address(input)?;
-    let public_port = input.take_public(public_declaration("http-server.http.port"))?;
-    config.server.http_port = match public_port {
-        Some(value) => {
-            let port: u16 = scalar(input, &value, "Expected an HTTP port between 0 and 65535")?;
-            public_record(
-                input,
-                "http-server.http.port",
-                &value,
-                port,
-                "Primary HTTP port, or 0 for OS allocation",
-            );
-            port
-        }
-        None => {
-            public_default(input, "http-server.http.port", 8080, "Primary HTTP port");
-            8080
-        }
-    };
+    let policy = crate::deployment_config::http::http_policy(input)?;
+    let address = select_address(input, policy.internal_https)?;
     let worker_rpc = worker_rpc_endpoints(input, &address)?;
-    let (forwarded, management_read_enabled) = http_policy(input)?;
-    let port = sidecar(input, "novarocks.local-client.port", "Loopback SQL port")?;
-    let user = input.take_sidecar(declared(
-        FilePurpose::Sidecar,
-        "novarocks.local-client.user",
-    ))?;
-    let time_zone = input.take_sidecar(declared(
-        FilePurpose::Sidecar,
-        "novarocks.local-client.default-time-zone",
-    ))?;
+    coordinator_scheduling(input)?;
     if role == ClusterRole::Coordinator {
-        let mut local = StandaloneServerConfig {
-            trino_port: port.ok_or_else(|| missing(input, "novarocks.local-client.port", false))?,
-            ..Default::default()
-        };
-        if let Some(value) = user {
-            if value.as_str().trim().is_empty() {
-                return Err(invalid(input, &value, "The loopback user must not be empty").into());
-            }
-            public_record(
-                input,
-                "novarocks.local-client.user",
-                &value,
-                value.as_str(),
-                "Loopback SQL user",
-            );
-            local.user = value.as_str().to_owned();
-        } else {
-            fixed(
-                input,
-                "novarocks.local-client.user",
-                &local.user,
-                "Loopback SQL user",
-            );
-        }
-        if let Some(value) = time_zone {
-            local.trino_default_time_zone = value.as_str().to_owned();
-            local
-                .validated_trino_time_zone()
-                .map_err(|_| invalid(input, &value, "Invalid SQL time zone"))?;
-            public_record(
-                input,
-                "novarocks.local-client.default-time-zone",
-                &value,
-                value.as_str(),
-                "SQL time zone",
-            );
-        } else {
-            fixed(
-                input,
-                "novarocks.local-client.default-time-zone",
-                &local.trino_default_time_zone,
-                "SQL time zone",
-            );
-        }
-        config.prepared_session_defaults = Some(apply_query_settings(input, &mut local)?);
-        config.standalone_server = Some(local);
+        config.prepared_session_defaults =
+            Some(apply_query_settings(input, &mut config.query_settings)?);
     }
-
     let shared_secret = required_public(input, "internal-communication.shared-secret")?;
     if shared_secret.as_str().len() < 32 {
         return Err(invalid(
@@ -281,9 +213,11 @@ pub(super) fn apply_endpoints(
                 .into());
         }
     }
+    let secret = novarocks_secret::SecretValue::new(shared_secret.as_str().to_owned());
+    let tls = policy.prepare_tls(input, &domain, &secret, &address.reference_host)?;
     config.native_trust = Some(RpcTrustConfig {
         deployment_id: domain.as_str().to_owned(),
-        shared_secret: novarocks_secret::SecretValue::new(shared_secret.as_str().to_owned()),
+        shared_secret: secret,
         transport: material,
     });
     Ok(RoleEndpoints {
@@ -292,8 +226,13 @@ pub(super) fn apply_endpoints(
             installation_id,
             reference_host: address.reference_host,
             bind_ip: address.http_bind_ip,
-            forwarded,
-            management_read_enabled,
+            forwarded: policy.forwarded,
+            authentication: policy.authentication,
+            http_port: policy.http_port,
+            https_port: policy.https_port,
+            internal_https: policy.internal_https,
+            max_idle: policy.max_idle,
+            tls,
         },
         worker_rpc,
         discovery_announce_urls,
@@ -489,7 +428,10 @@ fn parse_discovery_announce_url(base: &str) -> Option<url::Url> {
     Some(endpoint)
 }
 
-fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
+fn select_address(
+    input: &mut RoleDirectory,
+    automatic_https: bool,
+) -> Result<NodeAddressSelection> {
     let host = input.take_public(public_declaration("node.internal-address"))?;
     let source = input.take_public(public_declaration("node.internal-address-source"))?;
     let prefer_ipv6 = input.take_public(public_declaration("node.prefer-ipv6-address"))?;
@@ -502,6 +444,25 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
         .as_ref()
         .map(|value| scalar::<NodeAddressSource>(input, value, "Invalid node address source"))
         .transpose()?;
+    let source_setting = if host.is_none() && source_setting.is_none() {
+        input.record_default(
+            FilePurpose::Server,
+            "node.internal-address-source",
+            RuntimeState::Effective(
+                if automatic_https {
+                    "IP_ENCODED_AS_HOSTNAME"
+                } else {
+                    "IP"
+                }
+                .to_owned(),
+            ),
+            DefaultSource::DerivedByOwner,
+            "Node address selection",
+        );
+        automatic_https.then_some(NodeAddressSource::IpEncodedAsHostname)
+    } else {
+        source_setting
+    };
     let prefer = prefer_ipv6
         .as_ref()
         .map(|value| {
@@ -596,142 +557,7 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
     Ok(selected)
 }
 
-fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
-    if !public_bool(
-        input,
-        "http-server.http.enabled",
-        true,
-        "Primary HTTP listener",
-    )? {
-        return Err(unsupported(
-            input,
-            "http-server.http.enabled",
-            "Primary HTTP is required in this deployment mode",
-        ));
-    }
-    let https = public_bool(
-        input,
-        "http-server.https.enabled",
-        false,
-        "Primary HTTPS listener",
-    )?;
-    let internal_https = public_bool(
-        input,
-        "internal-communication.https.required",
-        false,
-        "Trino internal HTTPS",
-    )?;
-    if internal_https && !https {
-        return Err(unsupported(
-            input,
-            "internal-communication.https.required",
-            "Trino internal HTTPS requires primary HTTPS",
-        ));
-    }
-    if https {
-        return Err(unsupported(
-            input,
-            "http-server.https.enabled",
-            "Primary HTTPS requires support for the Trino SQL listener authentication and TLS",
-        ));
-    }
-    for key in [
-        "internal-communication.https.keystore.path",
-        "internal-communication.https.keystore.key",
-        "internal-communication.https.truststore.path",
-        "internal-communication.https.truststore.key",
-        "management.user",
-    ] {
-        if input.contains_public(key) {
-            return Err(unsupported(
-                input,
-                key,
-                "This setting requires authentication support on the Trino SQL listener",
-            ));
-        }
-    }
-    if let Some(value) = input.take_public(public_declaration("http-server.authentication.type"))? {
-        let methods = parse_list(value.as_str());
-        if !matches!(methods.as_slice(), [method] if method.eq_ignore_ascii_case("insecure")) {
-            return Err(invalid(
-                input,
-                &value,
-                "This authentication method is unavailable on the Trino SQL listener",
-            )
-            .into());
-        }
-        input.record_value(
-            "http-server.authentication.type",
-            &value,
-            RuntimeState::AcceptedNoEffect,
-            "HTTP admission follows the selected listener's access policy",
-        );
-    }
-    let insecure = "http-server.authentication.allow-insecure-over-http";
-    let management_read_enabled = if let Some(value) =
-        input.take_public(public_declaration(insecure))?
-    {
-        let allow = parse_boolean(value.as_str())
-            .map_err(|_| invalid(input, &value, "Expected true or false"))?;
-        if allow || input.role() == ClusterRole::Coordinator {
-            return Err(unsupported(
-                input,
-                insecure,
-                "Explicit insecure HTTP authentication conflicts with the supported listener policy",
-            ));
-        }
-        public_record(
-            input,
-            insecure,
-            &value,
-            false,
-            "HTTP self-reported management identity disabled",
-        );
-        false
-    } else {
-        input.record_default(
-            FilePurpose::Server,
-            insecure,
-            RuntimeState::AcceptedNoEffect,
-            DefaultSource::FixedByOwner,
-            "The primary listener permits self-reported identity for management reads only",
-        );
-        true
-    };
-    let forwards = "http-server.process-forwarded";
-    let forwarded = match input.take_public(public_declaration(forwards))? {
-        Some(value) => {
-            let selected = match value.as_str().to_ascii_uppercase().as_str() {
-                "REJECT" => ForwardedPolicy::Reject,
-                "IGNORE" => ForwardedPolicy::Ignore,
-                _ => {
-                    return Err(invalid(
-                        input,
-                        &value,
-                        "Expected REJECT or IGNORE; accepting forwarded headers requires a trusted ingress boundary",
-                    )
-                    .into());
-                }
-            };
-            public_record(
-                input,
-                forwards,
-                &value,
-                value.as_str(),
-                "Forwarded request header handling",
-            );
-            selected
-        }
-        None => {
-            public_default(
-                input,
-                forwards,
-                "REJECT",
-                "Forwarded request header handling",
-            );
-            ForwardedPolicy::Reject
-        }
-    };
+fn coordinator_scheduling(input: &mut RoleDirectory) -> Result<()> {
     if let Some(value) =
         input.take_public(public_declaration("node-scheduler.include-coordinator"))?
     {
@@ -749,7 +575,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             "The coordinator does not execute fragments",
         );
     }
-    Ok((forwarded, management_read_enabled))
+    Ok(())
 }
 
 fn sidecar(input: &mut RoleDirectory, key: &str, description: &'static str) -> Result<Option<u16>> {
@@ -795,18 +621,6 @@ fn missing(input: &RoleDirectory, key: &str, public: bool) -> anyhow::Error {
             ),
             DiagnosticKind::MissingValue,
             Some("The selected role requires this setting"),
-        )
-        .into()
-}
-
-fn unsupported(input: &RoleDirectory, key: &str, reason: &'static str) -> anyhow::Error {
-    input
-        .error(
-            input
-                .observed_public_source(key)
-                .unwrap_or(&input.source(FilePurpose::Server, key)),
-            DiagnosticKind::Unsupported(Impact::Security),
-            Some(reason),
         )
         .into()
 }

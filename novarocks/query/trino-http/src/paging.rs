@@ -37,6 +37,7 @@ pub(crate) const PAGE_TARGET: usize = 1024 * 1024;
 pub(crate) const PAGE_ENVELOPE_METADATA_BYTES: usize = crate::diagnostics::MAX_METADATA_JSON_BYTES;
 pub(crate) const PAGE_ENVELOPE_RESERVE_BYTES: usize =
     crate::diagnostics::MAX_MESSAGE_JSON_BYTES + PAGE_ENVELOPE_METADATA_BYTES;
+#[cfg(test)]
 pub(crate) const PIPELINE_ENVELOPE_HEADROOM: u64 = (2 * PAGE_ENVELOPE_RESERVE_BYTES) as u64;
 
 /// Each graph index is local to the selected output attempt. The flat fields
@@ -284,6 +285,7 @@ fn page_reserve_error(error: WorkError) -> PageAppendError {
 }
 
 struct LocalPages {
+    envelope_bytes: u64,
     buffer: Vec<u8>,
     row_backing: Option<ResultPayloadBytes>,
     data_envelope: Option<(BoundedJsonBytes, ResultPayloadBytes)>,
@@ -296,8 +298,9 @@ struct LocalPages {
 }
 
 impl LocalPages {
-    fn new(window: ResultWindowAlias, published: Arc<PublishedPages>) -> Self {
+    fn new(window: ResultWindowAlias, published: Arc<PublishedPages>, envelope_bytes: u64) -> Self {
         Self {
+            envelope_bytes,
             buffer: Vec::new(),
             row_backing: None,
             data_envelope: None,
@@ -326,8 +329,7 @@ impl LocalPages {
     pub(crate) fn stage_tree_headroom(&self) -> u64 {
         // A tree already emitted may hold its receipt until the actual last
         // body alias exits. Do not let a new tree consume a known next row.
-        self.pending_row_bytes
-            .saturating_add(PAGE_ENVELOPE_RESERVE_BYTES as u64)
+        self.pending_row_bytes.saturating_add(self.envelope_bytes)
     }
 
     fn reserve_row(&mut self, required: usize) -> Result<(), PageAppendError> {
@@ -339,14 +341,11 @@ impl LocalPages {
             drop(std::mem::take(&mut self.buffer));
             drop(self.row_backing.take());
         }
-        let control_headroom = PAGE_ENVELOPE_RESERVE_BYTES as u64;
+        let control_headroom = self.envelope_bytes;
         let envelope = if self.data_envelope.is_none() {
             let receipt = self
                 .window
-                .reserve_payload_bytes_with_headroom(
-                    PAGE_ENVELOPE_RESERVE_BYTES as u64,
-                    control_headroom,
-                )
+                .reserve_payload_bytes_with_headroom(self.envelope_bytes, control_headroom)
                 .map_err(page_reserve_error)?;
             Some(receipt)
         } else {
@@ -401,7 +400,7 @@ impl LocalPages {
         published != 0
             && permanent
                 .checked_add(required)
-                .and_then(|bytes| bytes.checked_add(PAGE_ENVELOPE_RESERVE_BYTES as u64))
+                .and_then(|bytes| bytes.checked_add(self.envelope_bytes))
                 .is_some_and(|bytes| bytes <= self.window.payload_capacity_bytes())
     }
 
@@ -427,7 +426,7 @@ impl LocalPages {
                 Ok(()) => self.pending_row_bytes = 0,
                 Err(PageAppendError::Capacity) if self.complete_rows != 0 => {
                     self.pending_row_bytes = (length as u64)
-                        .checked_add(PAGE_ENVELOPE_RESERVE_BYTES as u64)
+                        .checked_add(self.envelope_bytes)
                         .ok_or(PageAppendError::Capacity)?;
                     self.publish_prefix = true;
                     return Ok(AppendOutcome::PublishPrefix);
@@ -436,7 +435,7 @@ impl LocalPages {
                     let envelope = if self.data_envelope.is_some() {
                         0
                     } else {
-                        PAGE_ENVELOPE_RESERVE_BYTES as u64
+                        self.envelope_bytes
                     };
                     self.pending_row_bytes = (length as u64)
                         .checked_add(envelope)
@@ -524,8 +523,12 @@ struct RootPages {
     window: ResultWindowAlias,
 }
 impl RootPages {
-    fn new(window: ResultWindowAlias) -> Result<Self, String> {
-        let reserved = 2 * RootProfileV1::SEGMENT_BYTES + PIPELINE_ENVELOPE_HEADROOM as usize;
+    fn new(window: ResultWindowAlias, envelope_bytes: u64) -> Result<Self, String> {
+        let reserved = usize::try_from(envelope_bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_mul(2))
+            .and_then(|bytes| bytes.checked_add(2 * RootProfileV1::SEGMENT_BYTES))
+            .ok_or("the original result window cannot hold the page envelope")?;
         let available = window
             .payload_capacity_bytes()
             .checked_sub(window.retained_payload_bytes())
@@ -538,7 +541,7 @@ impl RootPages {
         window
             .check_backing_total(total as u64)
             .map_err(|e| e.to_string())?;
-        // Leave the same two fixed envelope slots and source bounds funded
+        // Keep both URI-bearing envelope slots and source bounds funded
         // before rows grow or an optional tree is offered.
         let source_and_framing = window
             .reserve_payload_bytes_with_headroom(reserved as u64, 1)
@@ -734,16 +737,21 @@ impl PagePipeline {
         window: ResultWindowAlias,
         source: ResultSourceBacking,
         progress: Arc<Notify>,
+        envelope_bytes: u64,
     ) -> Result<Self, String> {
         let published = Arc::new(PublishedPages {
             held: AtomicU64::new(0),
             progress,
         });
         let source = match source {
-            ResultSourceBacking::RootSegments => PageSource::Root(RootPages::new(window.clone())?),
-            ResultSourceBacking::Local => {
-                PageSource::Local(LocalPages::new(window.clone(), Arc::clone(&published)))
+            ResultSourceBacking::RootSegments => {
+                PageSource::Root(RootPages::new(window.clone(), envelope_bytes)?)
             }
+            ResultSourceBacking::Local => PageSource::Local(LocalPages::new(
+                window.clone(),
+                Arc::clone(&published),
+                envelope_bytes,
+            )),
         };
         Ok(Self {
             source,

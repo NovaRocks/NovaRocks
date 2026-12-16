@@ -156,6 +156,7 @@ async fn with_gate(
         stop.view(),
         4096,
         64 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_io_admission(admission.clone());

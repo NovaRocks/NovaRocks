@@ -35,6 +35,9 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(novarocks_dev_controls)]
+use novarocks_dev_controls::{ROLE_AFTER_ANNOUNCEMENT, scope::SessionScope};
+
 const PERIOD: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_secs(4);
 const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(30);
@@ -45,8 +48,18 @@ pub struct WorkerAnnounceConfig {
 
 impl WorkerAnnounceConfig {
     pub fn prepare(urls: &[Url]) -> Result<Self, String> {
+        Self::prepare_with_root(urls, None)
+    }
+
+    pub fn prepare_with_root(urls: &[Url], automatic_root: Option<&[u8]>) -> Result<Self, String> {
         let https = urls.iter().any(|url| url.scheme() == "https");
-        let tls = if https {
+        let tls = if https && let Some(root) = automatic_root {
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(root.to_vec().into())
+                .map_err(|e| format!("automatic worker announcement trust root: {e}"))?;
+            Some(announce_tls(roots)?)
+        } else if https {
             match load_announce_tls() {
                 Ok(config) => Some(config),
                 Err(error) if urls.iter().any(|url| url.scheme() == "http") => {
@@ -116,6 +129,10 @@ fn announce_tls_from_roots(
             "no usable worker announcement TLS roots in {source}"
         ));
     }
+    announce_tls(roots)
+}
+
+fn announce_tls(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, String> {
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -210,12 +227,15 @@ impl AnnounceDestination {
         trust: Arc<RpcTrust>,
         endpoint: Arc<str>,
         cancel: CancellationToken,
+        #[cfg(novarocks_dev_controls)] pause: Option<SessionScope>,
     ) {
         let mut last_warning = None;
         let mut last_dns_skip = None;
         run_ticks(
             first_tick,
             &cancel,
+            #[cfg(novarocks_dev_controls)]
+            pause,
             || self.resolver.is_busy(),
             || self.send(&trust, &endpoint),
             |result| match result {
@@ -270,6 +290,7 @@ enum TickFailure {
 async fn run_ticks<F>(
     first_tick: Instant,
     cancel: &CancellationToken,
+    #[cfg(novarocks_dev_controls)] mut pause: Option<SessionScope>,
     is_dns_busy: impl Fn() -> bool,
     mut send: impl FnMut() -> F,
     mut report: impl FnMut(Result<StatusCode, TickFailure>),
@@ -302,6 +323,21 @@ async fn run_ticks<F>(
             }
         };
         report(result);
+        #[cfg(novarocks_dev_controls)]
+        if matches!(result, Ok(StatusCode::NO_CONTENT))
+            && let Some(scope) = pause.take()
+        {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                outcome = crate::role_test_control::hold(&scope, ROLE_AFTER_ANNOUNCEMENT) => {
+                    if let Err(error) = outcome {
+                        tracing::error!(%error,"Worker announcement observation failed");
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -320,8 +356,30 @@ impl WorkerAnnounceSupervisor {
         config: WorkerAnnounceConfig,
         endpoint: Arc<str>,
         trust: Arc<RpcTrust>,
-        #[cfg(novarocks_dev_controls)] observe_startup: bool,
+        #[cfg(novarocks_dev_controls)] scope: Option<SessionScope>,
     ) -> std::io::Result<Self> {
+        #[cfg(novarocks_dev_controls)]
+        let has_point = |point: &str| {
+            scope.as_ref().is_some_and(|s| {
+                s.grants_for(crate::role_test_control::DOMAIN)
+                    .iter()
+                    .any(|g| g.parameters()["point"].as_str() == Some(point))
+            })
+        };
+        #[cfg(novarocks_dev_controls)]
+        let observe_startup = has_point(crate::role_test_control::BEFORE_READY);
+        #[cfg(novarocks_dev_controls)]
+        let pause = if has_point(ROLE_AFTER_ANNOUNCEMENT) {
+            if config.destinations.len() != 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Announcement pause requires exactly one destination",
+                ));
+            }
+            scope
+        } else {
+            None
+        };
         let ready = Arc::new(Notify::new());
         let cancel = CancellationToken::new();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -355,6 +413,8 @@ impl WorkerAnnounceSupervisor {
                             Arc::clone(&trust),
                             Arc::clone(&endpoint),
                             thread_cancel.clone(),
+                            #[cfg(novarocks_dev_controls)]
+                            pause.clone(),
                         ));
                     }
                     while let Some(result) = tasks.join_next().await {
@@ -413,6 +473,8 @@ mod tests {
                 run_ticks(
                     origin,
                     &stop,
+                    #[cfg(novarocks_dev_controls)]
+                    None,
                     || false,
                     || {
                         sent.send(Instant::now() - origin).unwrap();
@@ -483,6 +545,8 @@ mod tests {
                     run_ticks(
                         origin,
                         &stop,
+                        #[cfg(novarocks_dev_controls)]
+                        None,
                         || resolver.is_busy(),
                         || async { Ok(StatusCode::NO_CONTENT) },
                         |result| stalled.send((Instant::now() - origin, result)).unwrap(),
@@ -490,6 +554,8 @@ mod tests {
                     run_ticks(
                         origin,
                         &stop,
+                        #[cfg(novarocks_dev_controls)]
+                        None,
                         || false,
                         || async { Ok(StatusCode::NO_CONTENT) },
                         |result| healthy.send((Instant::now() - origin, result)).unwrap(),

@@ -506,6 +506,7 @@ mod tests {
             stop.view(),
             4096,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let result = command.execute(&context);

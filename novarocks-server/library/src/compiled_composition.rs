@@ -127,7 +127,7 @@ pub(crate) fn seal_pure_installations(
     metadata: &EngineFunctionCatalog,
     installed: impl IntoIterator<Item = CheckedPureInstallation>,
 ) -> anyhow::Result<PureCatalogSeal> {
-    let mut builder = EngineFunctionCatalogBuilder::new();
+    let mut builder = EngineFunctionCatalogBuilder::with_session_scalars(metadata);
     let mut installed_definitions = 0;
     let mut excluded = Vec::new();
     for definition in metadata.definitions() {

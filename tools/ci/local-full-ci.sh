@@ -488,6 +488,8 @@ prepare_runtime() {
     require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
     require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
     require_runtime_var NOVA_ENV_TRINO_PORT &&
+    require_runtime_var NOVA_ENV_FE_HTTP_PORT &&
+    [ "$NOVA_ENV_TRINO_PORT" = "$NOVA_ENV_FE_HTTP_PORT" ] &&
     require_runtime_var NOVAROCKS_ICEBERG_REST_URI &&
     require_runtime_var NOVAROCKS_ICEBERG_REST_MV_URI &&
     require_runtime_var NOVA_ENV_REST_ENV_FILE &&
@@ -499,6 +501,7 @@ prepare_runtime() {
       echo "NOVAROCKS_WORKER_ETC_DIR=$NOVAROCKS_WORKER_ETC_DIR"
       echo "NOVAROCKS_SQL_TEST_CONFIG=$NOVAROCKS_SQL_TEST_CONFIG"
       echo "NOVA_ENV_RUNTIME_DIR=$NOVA_ENV_RUNTIME_DIR"
+      echo "NOVA_ENV_FE_HTTP_PORT=$NOVA_ENV_FE_HTTP_PORT"
       echo "NOVA_ENV_TRINO_PORT=$NOVA_ENV_TRINO_PORT"
       echo "NOVAROCKS_ICEBERG_REST_URI=$NOVAROCKS_ICEBERG_REST_URI"
       echo "NOVAROCKS_SPARK_DEFAULTS=${NOVAROCKS_SPARK_DEFAULTS:-}"

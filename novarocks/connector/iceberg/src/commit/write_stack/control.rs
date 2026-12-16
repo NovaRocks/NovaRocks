@@ -123,6 +123,7 @@ fn emit_iceberg_write_phase_marker(
     let Some(slot) = slot else {
         return;
     };
+    slot.operation_identity(phase, context);
     slot.writer(session_id.to_bytes(), Some(context), || {
         println!(
             "{}",
@@ -969,6 +970,10 @@ impl IcebergWriteSessionControl {
             ConnectorError,
         >,
     ) {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = &self.observation_slot {
+            slot.operation_identity("publication_cleanup", context);
+        }
         if let Err(error) = journal
             .settle_committed_cleanup_in(operation, context)
             .await
@@ -1080,6 +1085,10 @@ impl IcebergWriteSessionControl {
         snapshot_id: i64,
         context: &ConnectorRequestContext,
     ) -> Result<Option<u64>, ConnectorError> {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = &self.observation_slot {
+            slot.operation_identity("publication_finalization", context);
+        }
         if handle.document_publication().is_none() {
             return Ok(None);
         }
@@ -4698,6 +4707,7 @@ mod eager_attempt_io_tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             self.commit_with_context(&context).await
@@ -5134,6 +5144,7 @@ mod eager_attempt_io_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("expired context");
 
@@ -5328,6 +5339,7 @@ mod terminal_finalization_tests {
             business_stop.view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let runtime = tokio::runtime::Handle::current();
@@ -5594,6 +5606,7 @@ mod terminal_finalization_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let evidence = ExternalMutationEvidence::try_new(

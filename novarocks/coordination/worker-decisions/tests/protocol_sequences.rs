@@ -2810,6 +2810,9 @@ fn semantics() -> novarocks_worker_decisions::control::EstablishSemanticFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
+        identity: novarocks_execution_types::operation_identity_fingerprint(
+            &novarocks_execution_types::OperationIdentity::Background,
+        ),
         query_options: ContentFingerprint::from_bytes([3; 16]),
         credential_domain_id: CredentialDomainId::new(1),
         credential_epoch: CredentialEpoch::new(1).unwrap(),
@@ -3657,6 +3660,9 @@ fn materialize_preserves_the_complete_original_establishment_for_the_participati
             requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([41; 16]),
             shared_filter: ContentFingerprint::from_bytes([42; 16]),
+            identity: novarocks_execution_types::operation_identity_fingerprint(
+                &novarocks_execution_types::OperationIdentity::Background,
+            ),
             query_options: ContentFingerprint::from_bytes([43; 16]),
             credential_domain_id: CredentialDomainId::new(44),
             credential_epoch: CredentialEpoch::new(45).unwrap(),

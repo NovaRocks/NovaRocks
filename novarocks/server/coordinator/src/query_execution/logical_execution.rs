@@ -172,6 +172,7 @@ pub(crate) struct OriginalComputationStart {
     pub(crate) ready: Option<QueryExecutionFuture>,
     pub(crate) exit: Option<novarocks_query::api::LogicalExecutionExitObserver>,
     statement_execution: Option<StatementExecutionProjection>,
+    pub(super) operation_identity: Option<novarocks_connector_types::OperationIdentity>,
     auxiliary: bool,
 }
 
@@ -187,6 +188,12 @@ impl OriginalComputationStart {
         &mut self,
         owner: &novarocks_query::session_control::GovernedActionContext<'_>,
     ) {
+        // The optional diagnostic writer does not establish a caller identity.
+        if self.operation_identity.is_none() {
+            self.operation_identity = owner
+                .statement_connector_identity()
+                .map(novarocks_connector_types::OperationIdentity::Statement);
+        }
         if self.statement_execution.is_none()
             && let Some(writer) = owner.statement_execution_writer()
         {
@@ -670,6 +677,7 @@ mod initial_reservation_tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

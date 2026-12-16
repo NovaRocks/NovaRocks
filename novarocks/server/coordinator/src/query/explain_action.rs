@@ -1284,7 +1284,7 @@ mod tests {
         let session = service
             .register_session(SessionIdentity::client_statement(
                 service.mint_client_query_id(),
-                "root",
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
         let workload = WorkloadControl::try_new(

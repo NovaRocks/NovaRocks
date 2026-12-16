@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::{
+    envelope::PageUris,
     error_mapping::TrinoQueryError,
     json_bytes::BoundedJsonBytes,
     paging::{PAGE_ENVELOPE_RESERVE_BYTES, PagePipeline},
@@ -86,8 +87,7 @@ pub(crate) struct RegisteredQueryRequest {
 
 pub(crate) struct QueryEntry {
     pub(crate) id: novarocks_query::session_control::ClientQueryId,
-    pub(crate) slug: String,
-    pub(crate) base: String,
+    pub(crate) uris: PageUris,
     pub(crate) request: Mutex<Option<RegisteredQueryRequest>>,
     pub(crate) registration: Option<ClientQueryRegistration>,
     // The full request moves to the driver. This alias alone survives until
@@ -122,7 +122,8 @@ impl QueryEntry {
     }
 
     /// Establish the fixed minimum response before the original settlement
-    /// can win. Optional stage bytes use a separate reservation.
+    /// can win. The info URI backing already belongs to this registration.
+    /// Optional stage bytes use a separate reservation.
     pub(crate) fn prepare_terminal_envelope(&self) {
         let mut envelope = self.terminal_envelope.lock().expect("terminal envelope");
         envelope.get_or_insert_with(|| {

@@ -116,13 +116,15 @@
     "properties": {
       "discovery.uri": "http://127.0.0.1:8080",
       "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties",
       "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
     },
     "role": "coordinator",
     "selectors": {
       "catalog.management": "static",
       "coordinator": "true",
-      "http-server.authentication.type": "PASSWORD"
+      "http-server.authentication.type": "PASSWORD",
+      "http-server.https.enabled": "true"
     }
   },
   {
@@ -157,13 +159,15 @@
     "properties": {
       "discovery.uri": "http://127.0.0.1:8080",
       "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties",
       "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
     },
     "role": "worker",
     "selectors": {
       "catalog.management": "static",
       "coordinator": "false",
-      "http-server.authentication.type": "PASSWORD"
+      "http-server.authentication.type": "PASSWORD",
+      "http-server.https.enabled": "true"
     }
   },
   {

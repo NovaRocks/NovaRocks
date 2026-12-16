@@ -460,9 +460,8 @@ impl fmt::Debug for ResolvedVendedS3Access {
 }
 
 /// The host-owned origin of this connector operation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorRequestInitiation {
-    #[default]
     Statement,
     Background,
 }
@@ -491,7 +490,7 @@ pub struct ConnectorRequestContext {
     io_weak_phase: Option<super::ConnectorIoWeakPhase>,
     reuse_original_table_preparation: bool,
     fresh_catalog_observation_required: bool,
-    initiation: ConnectorRequestInitiation,
+    identity: novarocks_connector_types::OperationIdentity,
 }
 
 /// The original Task scope and memory entrypoints for a single scan.
@@ -590,6 +589,7 @@ impl ConnectorRequestContext {
         stop: ConnectorStopView,
         max_handle_payload_bytes: usize,
         max_total_payload_bytes: usize,
+        identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
         if max_handle_payload_bytes == 0
             || max_total_payload_bytes == 0
@@ -620,7 +620,7 @@ impl ConnectorRequestContext {
             io_weak_phase: None,
             reuse_original_table_preparation: false,
             fresh_catalog_observation_required: false,
-            initiation: ConnectorRequestInitiation::Statement,
+            identity,
         })
     }
 
@@ -629,12 +629,14 @@ impl ConnectorRequestContext {
         stop: ConnectorStopView,
         max_handle_payload_bytes: usize,
         max_total_payload_bytes: usize,
+        identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
         let mut request = Self::try_new(
             original.current(),
             stop,
             max_handle_payload_bytes,
             max_total_payload_bytes,
+            identity,
         )?;
         request.deadline.query = Some(original.clone());
         Ok(request)
@@ -725,14 +727,20 @@ impl ConnectorRequestContext {
         self
     }
 
-    /// Preserve the host's operation origin through request projections.
-    pub fn with_initiation(mut self, initiation: ConnectorRequestInitiation) -> Self {
-        self.initiation = initiation;
-        self
+    /// The operation identity is independent of storage access and credentials.
+    pub const fn identity(&self) -> &novarocks_connector_types::OperationIdentity {
+        &self.identity
     }
 
     pub const fn initiation(&self) -> ConnectorRequestInitiation {
-        self.initiation
+        match &self.identity {
+            novarocks_connector_types::OperationIdentity::Statement(_) => {
+                ConnectorRequestInitiation::Statement
+            }
+            novarocks_connector_types::OperationIdentity::Background => {
+                ConnectorRequestInitiation::Background
+            }
+        }
     }
 
     /// Bind this context to the reservation-owned attempt sidecar. A retry
@@ -967,6 +975,7 @@ mod tests {
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_earlier_deadline(now + Duration::from_secs(30));
@@ -1001,11 +1010,11 @@ mod tests {
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::OperationIdentity::Background,
         )
         .unwrap()
         .with_storage_resolver(Arc::new(RejectingResolver))
-        .with_vended_credential_lease_sink(Arc::new(RejectingSink))
-        .with_initiation(ConnectorRequestInitiation::Background);
+        .with_vended_credential_lease_sink(Arc::new(RejectingSink));
         let scope =
             original.request_scope_extension_or_insert_with(|| String::from("original scope"));
         let earlier = Instant::now() + Duration::from_secs(3);
@@ -1046,20 +1055,34 @@ mod tests {
     }
 
     #[test]
-    fn request_initiation_defaults_to_statement_and_survives_projections() {
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        )
-        .expect("request");
-        assert_eq!(request.initiation(), ConnectorRequestInitiation::Statement);
-        for initiation in [
-            ConnectorRequestInitiation::Statement,
-            ConnectorRequestInitiation::Background,
+    fn request_identity_and_initiation_survive_projections() {
+        for (identity, initiation) in [
+            (
+                novarocks_connector_types::testkit::statement_operation_identity(),
+                ConnectorRequestInitiation::Statement,
+            ),
+            (
+                novarocks_connector_types::OperationIdentity::Background,
+                ConnectorRequestInitiation::Background,
+            ),
         ] {
-            let request = request.clone().with_initiation(initiation);
+            let request = ConnectorRequestContext::try_new(
+                Instant::now() + Duration::from_secs(30),
+                ConnectorStopOwner::new().view(),
+                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                identity.clone(),
+            )
+            .expect("request");
+            assert_eq!(request.initiation(), initiation);
+            assert_eq!(request.identity(), &identity);
+            let obligation =
+                request.for_existing_obligation(Instant::now(), ConnectorStopOwner::new().view());
+            assert_eq!(obligation.identity(), &identity);
+            assert_eq!(
+                request.clone().after_external_effect().identity(),
+                &identity
+            );
             assert_eq!(
                 request.clone().after_external_effect().initiation(),
                 initiation
@@ -1073,6 +1096,7 @@ mod tests {
             let planning =
                 ConnectorPlanningContext::try_from_request(projected).expect("planning projection");
             assert_eq!(planning.request().initiation(), initiation);
+            assert_eq!(planning.request().identity(), &identity);
         }
     }
 
@@ -1085,6 +1109,7 @@ mod tests {
             owner.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let clone = request.clone();
@@ -1112,6 +1137,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
         .with_stop_lifetime(Arc::new(RelayLifetime(Arc::clone(&released))));
@@ -1164,6 +1190,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
         .with_execution_source(ConnectorScanBinding::for_test(scope));
@@ -1228,6 +1255,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let before = context.request_scope_extension_or_insert_with(|| ProviderMarker);
@@ -1246,6 +1274,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         assert!(ConnectorPlanningContext::try_from_request(base.clone()).is_ok());
@@ -1272,6 +1301,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_storage_resolver(Arc::new(RejectingResolver))
@@ -1313,6 +1343,7 @@ mod tests {
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         assert!(original.metadata_cpu().is_none());

@@ -60,6 +60,7 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
                 Arc::new(Secret),
             ),
             lease,
+            novarocks_execution_types::OperationIdentity::Background,
         ),
         deadline(&fixture.control),
     ))

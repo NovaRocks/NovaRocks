@@ -63,7 +63,7 @@ const PUBLISHED_FIELDS: &[(&str, Roles)] = &[
         "novarocks.internal-communication.advertise-control-port",
         Roles::Be,
     ),
-    ("novarocks.local-client.port", Roles::Fe),
+    ("http-server.https.port", Roles::Both),
 ];
 
 pub(crate) struct RoleObservation {
@@ -501,6 +501,7 @@ impl RoleDirectory {
         self.mode
     }
 
+    #[cfg(test)]
     pub(crate) fn contains_public(&self, canonical: &str) -> bool {
         self.public_source(canonical).is_some()
     }
@@ -653,6 +654,23 @@ impl RoleDirectory {
             ));
         }
         self.resolve(declaration.key, entry, literal).map(Some)
+    }
+
+    pub(super) fn resolve_plugin(
+        &mut self,
+        key: &str,
+        source: Source,
+        raw: RawProperty,
+    ) -> Result<RoleValue, Diagnostic> {
+        self.resolve(
+            key,
+            RoleEntry {
+                source,
+                raw,
+                metadata: None,
+            },
+            false,
+        )
     }
 
     fn resolve(

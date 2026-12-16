@@ -1291,6 +1291,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
@@ -1358,6 +1359,7 @@ mod tests {
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         assert_eq!(

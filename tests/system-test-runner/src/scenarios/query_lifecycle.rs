@@ -671,21 +671,26 @@ impl AbandonmentRun {
             .and_then(|path| path.split_once('/'))
             .context("continuation does not identify the original coordinator and query")?;
         ensure!(
-            !slug.is_empty() && slug.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            slug.len() == 32
+                && slug
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
             "continuation does not carry an original query slug"
         );
         let token: u64 = token
             .parse()
             .context("continuation has an invalid page token")?;
         if let Some(previous) = live_uri.as_deref() {
-            let (previous_query, previous_token) = previous
-                .rsplit_once('/')
-                .context("invalid previous continuation")?;
-            let (next_query, _) = next.rsplit_once('/').context("invalid next continuation")?;
+            // The endpoint and query are stable. The slug authenticates one
+            // token, so it must change when the client advances a page.
+            let (previous_slug, previous_token) = previous
+                .strip_prefix(&prefix)
+                .and_then(|path| path.split_once('/'))
+                .context("previous continuation belongs to another endpoint or query")?;
             ensure!(
-                previous_query == next_query
+                previous_slug != slug
                     && previous_token.parse::<u64>()?.checked_add(1) == Some(token),
-                "original continuation did not advance"
+                "continuation did not advance to a separately signed token"
             );
         }
         *live_uri = Some(next.to_owned());

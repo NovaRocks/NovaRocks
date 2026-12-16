@@ -115,6 +115,7 @@ pub(crate) fn publication_admission(
         ConnectorStopOwner::new().view(),
         4096,
         64 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("test request context");
     lease

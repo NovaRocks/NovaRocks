@@ -2738,6 +2738,7 @@ mod tests {
                     stop.view(),
                     64 * 1024,
                     1024 * 1024,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
                 crate::resources::IcebergCatalogRuntime::new(runtime),
@@ -3008,6 +3009,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             64,
             128,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         journal

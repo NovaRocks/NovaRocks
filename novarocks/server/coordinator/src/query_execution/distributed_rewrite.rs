@@ -442,6 +442,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

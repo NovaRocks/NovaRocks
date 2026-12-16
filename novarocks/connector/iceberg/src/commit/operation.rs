@@ -790,8 +790,9 @@ impl IcebergCommitOperation {
             stop.view(),
             self.inner.request.max_handle_payload_bytes(),
             self.inner.request.max_total_payload_bytes(),
+            self.inner.request.identity().clone(),
         ) {
-            Ok(request) => request.with_initiation(self.inner.request.initiation()),
+            Ok(request) => request,
             Err(_) => return IcebergCleanupReport::NotAttempted,
         };
         if let Some(resolver) = self.inner.request.storage_resolver() {

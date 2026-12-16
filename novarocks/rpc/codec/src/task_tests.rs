@@ -1546,6 +1546,7 @@ fn an_establish_must_carry_lease_sequence_zero() {
                     novarocks::UpdateParticipationRequest {
                         command: Some(novarocks::update_participation_request::Command::Establish(
                             novarocks::EstablishParticipationRequest {
+                        identity: Some(novarocks::establish_participation_request::Identity::Background(novarocks::ParticipationBackgroundIdentity {})),
                                 participation: Some(encode_participation_ref(participation(
                                     process,
                                 ))),

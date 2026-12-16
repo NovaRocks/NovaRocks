@@ -552,7 +552,7 @@ async fn run_description(
         job.compiler.completion_fact_owners(),
         StatementFactScope::governed_read_io_in(
             Arc::clone(&bindings),
-            connector,
+            connector.clone(),
             sql_session.current_catalog.as_deref(),
             capacity.scope(),
             capacity.clone(),
@@ -561,7 +561,8 @@ async fn run_description(
         .map_err(statement_work_error)?
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())
         .with_query_local_overlays(overlays),
-        crate::query_execution::compiler::typed_connector_session().map_err(internal_error)?,
+        crate::query_execution::compiler::typed_connector_session(&connector)
+            .map_err(internal_error)?,
         property_inputs,
     )
     .map_err(internal_error)?;

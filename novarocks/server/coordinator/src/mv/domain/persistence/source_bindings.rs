@@ -691,6 +691,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             16 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")
     }

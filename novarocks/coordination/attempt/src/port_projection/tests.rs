@@ -485,6 +485,7 @@ fn establish_projection_requires_the_same_original_full_immutable_request_facts(
             Arc::new(Secret),
         ),
         LeaseValidFor::new(Duration::from_secs(1)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     let facts = EstablishAuthorizationFacts {
         participation: p,

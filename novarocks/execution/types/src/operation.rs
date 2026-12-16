@@ -28,6 +28,7 @@
 //! Endpoint retry, dispatch, admission, and resource policy belongs to the
 //! query application, Worker, or RPC adapter rather than this contract.
 
+pub use novarocks_connector_types::OperationIdentity;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -958,12 +959,36 @@ impl AcquireParticipationAdmissionTicket {
     }
 }
 
+/// Both ends project the canonical operation identity independently. Length
+/// prefixes preserve user and group boundaries, including embedded punctuation.
+pub fn operation_identity_fingerprint(identity: &OperationIdentity) -> ContentFingerprint {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"novarocks.task_execution.establish.identity.v1");
+    match identity {
+        OperationIdentity::Background => digest.update([0]),
+        OperationIdentity::Statement(subject) => {
+            digest.update([1]);
+            for name in std::iter::once(subject.user().as_ref())
+                .chain(subject.groups().iter().map(String::as_str))
+            {
+                digest.update((name.len() as u64).to_be_bytes());
+                digest.update(name.as_bytes());
+            }
+        }
+    }
+    let mut result = [0; 16];
+    result.copy_from_slice(&digest.finalize()[..16]);
+    ContentFingerprint::from_bytes(result)
+}
+
 /// Secret-free, typed equality projection for the semantic content of one
 /// establish request.
 ///
 /// Operation, participation, and admission ticket remain separate identities. Credential material is deliberately absent.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct EstablishSemanticIdentity {
+    identity: ContentFingerprint,
     catalog_binding: ContentFingerprint,
     requires_task_catalogs: bool,
     initial_runtime_filter: ContentFingerprint,
@@ -983,8 +1008,10 @@ impl EstablishSemanticIdentity {
         credential_domain_id: CredentialDomainId,
         credential_epoch: CredentialEpoch,
         initial_lease_valid_for: LeaseValidFor,
+        identity: ContentFingerprint,
     ) -> Self {
         Self {
+            identity,
             catalog_binding,
             requires_task_catalogs: false,
             initial_runtime_filter,
@@ -1002,6 +1029,10 @@ impl EstablishSemanticIdentity {
 
     pub const fn requires_task_catalogs(self) -> bool {
         self.requires_task_catalogs
+    }
+
+    pub const fn identity(self) -> ContentFingerprint {
+        self.identity
     }
 
     pub const fn catalog_binding(self) -> ContentFingerprint {
@@ -1035,6 +1066,7 @@ impl EstablishSemanticIdentity {
 /// sequence is always zero, so an establish cannot carry any other.
 #[derive(Clone, Debug)]
 pub struct EstablishParticipation {
+    identity: OperationIdentity,
     envelope: OperationEnvelope,
     participation: ParticipationRef,
     admission_ticket_id: AdmissionTicketId,
@@ -1052,6 +1084,7 @@ pub struct EstablishParticipation {
 /// carrier itself grants no admission, execution or retirement authority.
 /// Consumers must supervise each external field independently during disposal.
 pub struct EstablishParticipationParts {
+    pub identity: OperationIdentity,
     pub envelope: OperationEnvelope,
     pub participation: ParticipationRef,
     pub admission_ticket_id: AdmissionTicketId,
@@ -1067,6 +1100,7 @@ pub struct EstablishParticipationParts {
 impl EstablishParticipation {
     pub fn into_owned_parts(self) -> EstablishParticipationParts {
         let Self {
+            identity,
             envelope,
             participation,
             admission_ticket_id,
@@ -1079,6 +1113,7 @@ impl EstablishParticipation {
             query_deadline,
         } = self;
         EstablishParticipationParts {
+            identity,
             envelope,
             participation,
             admission_ticket_id,
@@ -1100,8 +1135,10 @@ impl EstablishParticipation {
         query_options: Arc<dyn CodecOwnedContent>,
         initial_credential: CredentialUpdate,
         initial_lease_valid_for: LeaseValidFor,
+        identity: OperationIdentity,
     ) -> Self {
         Self {
+            identity,
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
                 OperationKind::UpdateParticipation,
@@ -1144,6 +1181,10 @@ impl EstablishParticipation {
         self.admission_ticket_id
     }
 
+    pub fn identity(&self) -> &OperationIdentity {
+        &self.identity
+    }
+
     pub fn catalog_binding(&self) -> &Arc<dyn CodecOwnedContent> {
         &self.catalog_binding
     }
@@ -1178,6 +1219,7 @@ impl EstablishParticipation {
     /// Credential material is confidential and therefore cannot participate.
     pub fn semantic_identity(&self) -> EstablishSemanticIdentity {
         EstablishSemanticIdentity {
+            identity: operation_identity_fingerprint(&self.identity),
             catalog_binding: self.catalog_binding.fingerprint(),
             requires_task_catalogs: self.requires_task_catalogs,
             initial_runtime_filter: self.initial_runtime_filter.fingerprint(),
@@ -1859,6 +1901,7 @@ mod request_tests {
             content(),
             credential(),
             valid_for(),
+            crate::OperationIdentity::Background,
         ));
         let advance = UpdateParticipation::AdvanceDomain(AdvanceParticipationDomain::new(
             crate::testkit::task_operation_id(),
@@ -1903,6 +1946,7 @@ mod request_tests {
             content(),
             credential(),
             valid_for(),
+            crate::OperationIdentity::Background,
         );
         assert_eq!(establish.initial_lease_sequence(), LeaseSequence::INITIAL);
         assert!(establish.initial_lease_sequence().is_initial());
@@ -1943,6 +1987,7 @@ mod request_tests {
                 ),
                 LeaseValidFor::new(Duration::from_secs(lease_seconds))
                     .expect("a legal lease duration"),
+                crate::OperationIdentity::Background,
             )
         };
         let baseline = establish(
@@ -2067,6 +2112,7 @@ mod request_tests {
                 Arc::new(FakeSecret("different secret")),
             ),
             LeaseValidFor::new(Duration::from_secs(30)).expect("a legal lease duration"),
+            crate::OperationIdentity::Background,
         );
         assert_eq!(baseline, different_routing_identity.semantic_identity());
 

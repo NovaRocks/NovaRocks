@@ -269,6 +269,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
                 .unwrap(),
             None,
         ),
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     run.publication_future = Some(run.publication.as_ref().unwrap().start(context.clone()));

@@ -224,7 +224,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let session = service
         .register_session(SessionIdentity::client_statement(
             service.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let (mut fixture, client) =
@@ -316,6 +316,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(

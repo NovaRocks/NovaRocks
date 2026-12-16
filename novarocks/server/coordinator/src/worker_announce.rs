@@ -153,7 +153,7 @@ mod tests {
             .unwrap();
         let token = worker.worker_announce_token().unwrap();
 
-        let ignore = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Ignore, false);
+        let ignore = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Ignore);
         let app = ignore.finish(routes(ignore, Arc::clone(&coordinator), register.clone()));
         let polls = Arc::new(AtomicUsize::new(0));
         let unread = {
@@ -186,7 +186,7 @@ mod tests {
             401
         );
 
-        let reject = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
+        let reject = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
         let rejecting = reject.finish(routes(reject, Arc::clone(&coordinator), register.clone()));
         let forwarded = || {
             let mut request = with_token(request(Body::from("WORKER.example:9081")), &token);
@@ -219,10 +219,10 @@ mod tests {
             .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
         assert_eq!(app.oneshot(wrong_media).await.unwrap().status(), 415);
 
-        for access in [
-            HttpAccess::local_client(ForwardedPolicy::Ignore),
-            HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Ignore, true),
-        ] {
+        for access in [HttpAccess::primary(
+            HttpRole::Worker,
+            ForwardedPolicy::Ignore,
+        )] {
             let router = access.finish(routes(access, Arc::clone(&coordinator), register.clone()));
             let mut valid = forwarded();
             valid

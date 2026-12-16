@@ -940,6 +940,14 @@ impl QueryExecutionContext {
         self.node_query_memory_limit_bytes
     }
 
+    /// Unbound requests have no caller. Only a background operation may
+    /// explicitly choose a background identity.
+    pub fn connector_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
+        self.sql_semantics
+            .statement_session()
+            .map(|session| session.connector_identity())
+    }
+
     /// Settings frozen with the request so DML and coordinator-adjacent plan
     /// construction never consult process- or thread-local session state.
     pub fn sql_semantics(&self) -> &novarocks_sql::sql_mode::SqlSemanticSettings {
@@ -964,6 +972,10 @@ pub struct RequestContext {
     reason = "Retained for target-specific coordinator integration and regression coverage."
 )]
 impl RequestContext {
+    pub fn connector_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
+        self.session().connector_identity()
+    }
+
     /// Preserve admitted session overrides on the immutable statement context.
     pub fn with_session_property_inputs(
         mut self,

@@ -263,6 +263,7 @@ pub enum ClientQueryCancellation {
 pub struct ClientQueryRegistration(Arc<ClientRegistration>);
 
 struct ClientRegistration {
+    statement: Arc<crate::identity::StatementIdentity>,
     brand: Weak<()>,
     id: ClientQueryId,
     cancellation: OnceLock<ClientQueryCancellation>,
@@ -273,9 +274,14 @@ struct ClientRegistration {
 }
 
 impl ClientQueryRegistration {
-    fn new(brand: &Arc<()>, id: ClientQueryId) -> Self {
+    fn new(
+        brand: &Arc<()>,
+        id: ClientQueryId,
+        statement: Arc<crate::identity::StatementIdentity>,
+    ) -> Self {
         let execution = Arc::<StatementExecutionInfo>::default();
         Self(Arc::new(ClientRegistration {
+            statement,
             brand: Arc::downgrade(brand),
             id,
             cancellation: OnceLock::new(),
@@ -284,6 +290,10 @@ impl ClientQueryRegistration {
             execution: Arc::downgrade(&execution),
             delivery_execution: Mutex::new(Some(execution)),
         }))
+    }
+
+    pub fn statement(&self) -> &Arc<crate::identity::StatementIdentity> {
+        &self.0.statement
     }
 
     pub fn id(&self) -> &ClientQueryId {
@@ -492,7 +502,7 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     fn register_client_query(
         &self,
         id: ClientQueryId,
-        principal: Arc<str>,
+        statement: Arc<crate::identity::StatementIdentity>,
         source: Option<Arc<str>>,
         text: Option<&ClientQueryText>,
         time: ClientQueryTime,
@@ -508,6 +518,10 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         identity: SessionIdentity,
         claim: ClientQueryClaim,
     ) -> Result<SessionToken, QueryControlError>;
+    fn statement_connector_identity(
+        &self,
+        statement: StatementToken,
+    ) -> Option<novarocks_connector_types::ConnectorIdentity>;
     fn statement_execution_writer(
         &self,
         statement: StatementToken,
@@ -706,7 +720,26 @@ impl LiveQuery {
     }
 }
 
+/// Evaluated while observing the original registration under the control lock.
+/// Decisions depend only on the supplied effective users and immutable policy.
+trait QueryAccess: Send + Sync {
+    fn can_view(&self, requester: &str, owner: &str) -> bool;
+    fn can_kill(&self, requester: &str, owner: &str) -> bool;
+}
+
+struct DefaultQueryAccess;
+
+impl QueryAccess for DefaultQueryAccess {
+    fn can_view(&self, _: &str, _: &str) -> bool {
+        true
+    }
+    fn can_kill(&self, _: &str, _: &str) -> bool {
+        true
+    }
+}
+
 pub(super) struct ClientQueries {
+    access: Box<dyn QueryAccess>,
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
@@ -721,6 +754,7 @@ impl Default for ClientQueries {
 impl ClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
+            access: Box::new(DefaultQueryAccess),
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
@@ -747,7 +781,7 @@ impl ClientQueries {
             .live_for(&claim.0)
             .ok_or(QueryControlError::StaleSession)?;
         if claim.0.id() != query
-            || live.user.as_str() != identity.principal()
+            || live.registration.statement() != identity.statement()
             || live.session.is_some()
             || live.claimed.is_none()
         {
@@ -819,7 +853,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
     fn register_client_query(
         &self,
         id: ClientQueryId,
-        principal: Arc<str>,
+        statement: Arc<crate::identity::StatementIdentity>,
         source: Option<Arc<str>>,
         text: Option<&ClientQueryText>,
         time: ClientQueryTime,
@@ -831,11 +865,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return Err(QueryControlError::ClientQueryIdInUse);
         }
         let queries = &mut state.client_queries;
-        let registration = ClientQueryRegistration::new(&queries.brand, id.clone());
+        let registration =
+            ClientQueryRegistration::new(&queries.brand, id.clone(), Arc::clone(&statement));
         let live = LiveQuery {
             registration: registration.clone(),
             id: ClientQueryText::new(id.as_str().to_owned()),
-            user: ClientQueryText::new(principal.to_string()),
+            user: ClientQueryText::new(statement.user().to_string()),
             source: source.map(|source| ClientQueryText::new(source.to_string())),
             text: text.map(|text| Arc::downgrade(&text.0)),
             created: time,
@@ -888,6 +923,16 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         claim: ClientQueryClaim,
     ) -> Result<SessionToken, QueryControlError> {
         self.register_client_session(identity, Some(claim))
+    }
+
+    fn statement_connector_identity(
+        &self,
+        statement: StatementToken,
+    ) -> Option<novarocks_connector_types::ConnectorIdentity> {
+        let state = self.lock();
+        let session = state.sessions.get(&statement.session().key())?;
+        let active = session.active.as_ref()?;
+        (active.generation == statement.generation()).then(|| session.identity.effective.clone())
     }
 
     fn statement_execution_writer(
@@ -1039,20 +1084,20 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if requester_entry.unregister_pending || requester_entry.active.is_none() {
             return Err(KillClientQueryError::UnknownRequester);
         }
-        let user = Arc::clone(&requester_entry.principal);
+        let user = Arc::clone(requester_entry.identity.user());
         let queries = &state.client_queries;
         let Some(live) = queries.active.get(target) else {
             let historical = queries
                 .history
                 .get_live(target, now.monotonic)
                 .ok_or(KillClientQueryError::NotFound)?;
-            return if historical.user.as_str() == user.as_ref() {
+            return if queries.access.can_kill(&user, historical.user.as_str()) {
                 Err(KillClientQueryError::NotRunning)
             } else {
                 Err(KillClientQueryError::PermissionDenied)
             };
         };
-        if live.user.as_str() != user.as_ref() {
+        if !queries.access.can_kill(&user, live.user.as_str()) {
             return Err(KillClientQueryError::PermissionDenied);
         }
         if live.success_sealed || live.registration.0.cancellation.get().is_some() {
@@ -1110,13 +1155,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         let state = self.lock();
         let queries = &state.client_queries;
         if let Some(live) = queries.active.get(id) {
-            return (live.created.monotonic <= now.monotonic && live.user.as_str() == principal)
-                .then(|| live.observe(columns, now));
+            return (live.created.monotonic <= now.monotonic
+                && queries.access.can_view(principal, live.user.as_str()))
+            .then(|| live.observe(columns, now));
         }
         queries
             .history
             .get_live(id, now.monotonic)
-            .filter(|row| row.user.as_str() == principal)
+            .filter(|row| queries.access.can_view(principal, row.user.as_str()))
             .map(|row| row.observe(columns))
     }
 
@@ -1134,9 +1180,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             Bound::Unbounded,
         );
         let live = queries.active.range::<str, _>(range).find(|(_, query)| {
-            query.created.monotonic <= now.monotonic && query.user.as_str() == principal
+            query.created.monotonic <= now.monotonic
+                && queries.access.can_view(principal, query.user.as_str())
         });
-        let recent = queries.history.next(principal, after, now.monotonic);
+        let recent = queries.history.next(
+            |owner| queries.access.can_view(principal, owner),
+            after,
+            now.monotonic,
+        );
         match (live, recent) {
             (Some((key, live)), Some(row)) if key.as_str() < row.id.as_str() => {
                 Some(live.observe(columns, now))
@@ -1165,7 +1216,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             if live.created.monotonic > now.monotonic {
                 return ClientQueryDetailLookup::Missing;
             }
-            if live.user.as_str() != principal {
+            if !queries.access.can_view(principal, live.user.as_str()) {
                 return ClientQueryDetailLookup::Forbidden;
             }
             let execution = live.registration.0.execution.upgrade();
@@ -1192,7 +1243,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         let Some(row) = queries.history.get_live(id, now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
         };
-        if row.user.as_str() != principal {
+        if !queries.access.can_view(principal, row.user.as_str()) {
             return ClientQueryDetailLookup::Forbidden;
         }
         ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))

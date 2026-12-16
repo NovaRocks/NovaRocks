@@ -569,7 +569,7 @@ mod execution_handoff_tests {
             let session = service
                 .register_session(SessionIdentity::client_statement(
                     service.mint_client_query_id(),
-                    "root",
+                    crate::identity::StatementIdentity::declared("root").unwrap(),
                 ))
                 .unwrap();
             let workload = WorkloadControl::try_new(
@@ -641,7 +641,7 @@ mod execution_handoff_tests {
             let session = service
                 .register_session(SessionIdentity::client_statement(
                     service.mint_client_query_id(),
-                    "root",
+                    crate::identity::StatementIdentity::declared("root").unwrap(),
                 ))
                 .unwrap();
             let workload = WorkloadControl::try_new(

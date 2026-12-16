@@ -52,13 +52,14 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
         option_bytes > 0,
         "the original query options have a real encoded body"
     );
-    // The independent expected value comes from the four original fields,
+    // The independent expected value comes from the original fields,
     // before the preparation publishes an opaque quote for AP.
     let expected = [
         original.catalog_binding.encoded_len(),
         original.initial_runtime_filter.encoded_len(),
         option_bytes,
         original.initial_credential.material().encoded_len(),
+        novarocks_rpc_codec::operation::wire_size::operation_identity(&original.identity).unwrap(),
     ]
     .into_iter()
     .try_fold(OPERATION_FIXED_BYTES, usize::checked_add)
@@ -94,6 +95,17 @@ fn original_establish_quote_counts_nonempty_query_options_and_all_original_field
             },
         )
         .unwrap();
+    assert_eq!(request.identity(), &original.identity);
+    let replay = material
+        .for_authorization(
+            &intent,
+            AttemptAuthorization::ReauthorizeEstablish {
+                participation,
+                operation_id,
+            },
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&replay, &request));
     assert_eq!(request.envelope(), intent.envelope());
     assert_eq!(request.participation(), participation);
     assert!(Arc::ptr_eq(

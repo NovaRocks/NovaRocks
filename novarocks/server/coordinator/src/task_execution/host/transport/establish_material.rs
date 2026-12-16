@@ -42,7 +42,7 @@ use std::{
 struct EstablishRow {
     quote: FrozenEstablish,
     facts: ParticipationEstablishFacts,
-    content: [ContentFingerprint; 3],
+    content: [ContentFingerprint; 4],
     credential_domain: CredentialDomainId,
     credential_epoch: CredentialEpoch,
     original: OnceLock<Arc<EstablishParticipation>>,
@@ -68,7 +68,7 @@ pub(crate) struct EstablishMaterialPreparation {
 struct FrozenEstablishRow {
     facts: ParticipationEstablishFacts,
     queued_bytes: usize,
-    content: [ContentFingerprint; 3],
+    content: [ContentFingerprint; 4],
     credential_domain: CredentialDomainId,
     credential_epoch: CredentialEpoch,
 }
@@ -111,6 +111,10 @@ impl EstablishMaterialPreparation {
                 facts.initial_runtime_filter.encoded_len(),
                 facts.query_options.encoded_len(),
                 facts.initial_credential.material().encoded_len(),
+                novarocks_rpc_codec::operation::wire_size::operation_identity(&facts.identity)
+                    .map_err(|_| {
+                        TaskExecutionError::Schedule("Establish identity quote overflow".into())
+                    })?,
             ]
             .into_iter()
             .try_fold(OPERATION_FIXED_BYTES, usize::checked_add)
@@ -119,6 +123,9 @@ impl EstablishMaterialPreparation {
                 facts.catalog_binding.fingerprint(),
                 facts.initial_runtime_filter.fingerprint(),
                 facts.query_options.fingerprint(),
+                novarocks_execution_types::operation::operation_identity_fingerprint(
+                    &facts.identity,
+                ),
             ];
             let credential_domain = facts.initial_credential.credential_domain_id();
             let credential_epoch = facts.initial_credential.epoch();
@@ -218,6 +225,7 @@ impl AttemptEstablishMaterial {
                     row.credential_domain,
                     row.credential_epoch,
                     original.initial_lease_valid_for(),
+                    row.content[3],
                 )
                 .with_required_task_catalogs(row.facts.requires_task_catalogs),
             },
@@ -309,6 +317,7 @@ impl AttemptEstablishMaterial {
                         row.facts.query_options.clone(),
                         row.facts.initial_credential.clone(),
                         *initial_lease_valid_for,
+                        row.facts.identity.clone(),
                     )
                     .with_required_task_catalogs(row.facts.requires_task_catalogs)
                     .with_query_deadline(row.facts.query_deadline),

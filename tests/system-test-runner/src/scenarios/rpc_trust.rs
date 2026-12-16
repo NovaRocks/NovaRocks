@@ -804,6 +804,11 @@ fn assert_credential_domain_task_ingress(
                 proto::UpdateParticipationRequest {
                     command: Some(proto::update_participation_request::Command::Establish(
                         proto::EstablishParticipationRequest {
+                            identity: Some(
+                                proto::establish_participation_request::Identity::Background(
+                                    proto::ParticipationBackgroundIdentity {},
+                                ),
+                            ),
                             catalog_assignment: None,
                             initial_credential: Some(proto::ParticipationCredentialDomain {
                                 credential_domain_id: 1,

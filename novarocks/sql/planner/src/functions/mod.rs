@@ -139,6 +139,10 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         Arc::new(self.clone())
     }
 
+    fn session_scalar(&self, name: &str) -> Option<&novarocks_functions::SessionScalar> {
+        EngineFunctionCatalog::session_scalar(self, name)
+    }
+
     fn scalar_time_dependencies(
         &self,
         binding: &ResolvedFunctionBinding,
@@ -212,6 +216,12 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
             novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )?;
         let result = (|| {
+            if let Some(scalar) = self.session_scalar(name) {
+                return Ok(ResolvedScalarFunction {
+                    return_type: scalar.bind(arg_types.len())?.data_type().clone(),
+                    argument_types: vec![],
+                });
+            }
             if arg_types.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
                 return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
             }
@@ -293,7 +303,8 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
             control,
             novarocks_scalar_types::CompilePhase::FunctionSpecialization,
         )?;
-        let known = self.definition(name, FunctionKind::Scalar).is_some();
+        let known = self.session_scalar(name).is_some()
+            || self.definition(name, FunctionKind::Scalar).is_some();
         work.step()?;
         work.finish()?;
         Ok(known)
@@ -609,6 +620,9 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
     }
 
     fn volatility(&self, name: &str) -> FunctionVolatility {
+        if self.session_scalar(name).is_some() {
+            return FunctionVolatility::Stable;
+        }
         self.definition(name, FunctionKind::Scalar)
             .or_else(|| self.definition(name, FunctionKind::Window))
             .map(FunctionDefinition::volatility)

@@ -1125,6 +1125,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             _participation: ParticipationRef,
         ) -> Result<ParticipationEstablishFacts, TaskExecutionError> {
             Ok(ParticipationEstablishFacts {
+                identity: novarocks_connector_types::testkit::statement_operation_identity(),
                 query_deadline: None,
                 requires_task_catalogs: false,
                 catalog_binding: Arc::new(novarocks_rpc_codec::domain::WireContent::new(

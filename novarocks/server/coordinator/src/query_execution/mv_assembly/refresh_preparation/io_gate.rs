@@ -938,7 +938,7 @@ impl MvRefreshPreparationIo {
                             Err(error) => return Response::SourceRead(Err(error)),
                         };
                         let metadata = read.metadata();
-                        let session = match crate::query_execution::compiler::typed_connector_session() {
+                        let session = match crate::query_execution::compiler::typed_connector_session(planning.request()) {
                             Ok(session) => session,
                             Err(error) => return Response::SourceRead(Err(ConnectorError::new(
                                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest, error))),

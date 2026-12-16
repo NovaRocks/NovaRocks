@@ -456,7 +456,7 @@ impl PreparedTaskInstallation {
 /// The shared facts one establish installs, handed over as a single unit.
 ///
 /// They are passed together because they become observable together: the
-/// participation reaches `Active` only once all four are materialized, so a host
+/// participation reaches `Active` only once all shared facts are materialized, so a host
 /// never publishes a catalog binding a query's credential cannot yet read.
 pub struct SharedFactsRequest<'a> {
     participation: ParticipationRef,
@@ -464,6 +464,7 @@ pub struct SharedFactsRequest<'a> {
     initial_runtime_filter: &'a Arc<dyn CodecOwnedContent>,
     query_options: &'a Arc<dyn CodecOwnedContent>,
     initial_credential: &'a CredentialUpdate,
+    identity: &'a novarocks_connector_types::OperationIdentity,
     query_deadline: Option<std::time::Instant>,
 }
 
@@ -474,6 +475,7 @@ impl<'a> SharedFactsRequest<'a> {
         initial_runtime_filter: &'a Arc<dyn CodecOwnedContent>,
         query_options: &'a Arc<dyn CodecOwnedContent>,
         initial_credential: &'a CredentialUpdate,
+        identity: &'a novarocks_connector_types::OperationIdentity,
     ) -> Self {
         Self {
             participation,
@@ -481,8 +483,13 @@ impl<'a> SharedFactsRequest<'a> {
             initial_runtime_filter,
             query_options,
             initial_credential,
+            identity,
             query_deadline: None,
         }
+    }
+
+    pub const fn identity(&self) -> &'a novarocks_connector_types::OperationIdentity {
+        self.identity
     }
 
     pub const fn participation(&self) -> ParticipationRef {

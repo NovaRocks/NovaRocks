@@ -43,6 +43,7 @@ use std::{
 pub(crate) struct TrinoClient {
     client: Client,
     base: String,
+    forwarded_tls: bool,
     deadline: Instant,
     user: String,
     session: Vec<(String, String)>,
@@ -230,7 +231,7 @@ fn original_body_reader(
     let mut response = match request.send() {
         Ok(response) => response,
         Err(error) => {
-            let error = format!("open original held HTTP response: {error}");
+            let error = format!("open original held HTTP response: {}", error.without_url());
             state.failures.push(error.clone());
             let _ = header.send(Err(error));
             return state;
@@ -298,16 +299,16 @@ fn original_body_reader(
                             .read_bytes
                             .checked_add(count as u64)
                             .ok_or("held HTTP byte observation overflow")?;
-                        // Each original chunk is retained on disk; the reader
-                        // owns only this bounded chunk, never the full result.
-                        fs::write(
-                            evidence.with_extension(format!(
-                                "read-{:06}.body",
+                        // A continuation may span two reads. Keep each original
+                        // chunk's size and digest, never a replayable fragment.
+                        use sha2::{Digest, Sha256};
+                        write_body_json(
+                            &evidence.with_extension(format!(
+                                "read-{:06}.json",
                                 state.observation.read_calls
                             )),
-                            &bytes,
-                        )
-                        .map_err(|error| format!("record original body chunk: {error}"))?;
+                            &serde_json::json!({"bytes":count, "sha256":format!("{:x}", Sha256::digest(&bytes))}),
+                        )?;
                         Ok(BodyRead {
                             bytes,
                             eof: count == 0,
@@ -440,8 +441,72 @@ impl Drop for HeldHttpResponse {
     }
 }
 
+pub(crate) fn redact_continuation(uri: &str) -> String {
+    // Stock Trino also returns queued cursors before the first execution page.
+    for path in ["/v1/statement/queued/", "/v1/statement/executing/"] {
+        if let Some((base, tail)) = uri.split_once(path) {
+            let id = tail.split('/').next().unwrap_or_default();
+            return format!("{base}{path}{id}/[redacted]");
+        }
+    }
+    uri.to_owned()
+}
+
+pub(crate) fn evidence_body(raw: &[u8]) -> Result<Vec<u8>> {
+    if let Ok(mut page) = serde_json::from_slice::<Value>(raw) {
+        for field in ["nextUri", "partialCancelUri"] {
+            if let Some(link) = page[field].as_str() {
+                page[field] = Value::String(redact_continuation(link));
+            }
+        }
+        if page.get("nextUri").is_some() || page.get("partialCancelUri").is_some() {
+            return Ok(serde_json::to_vec(&page)?);
+        }
+    }
+    Ok(raw.to_vec())
+}
+
 impl TrinoClient {
     pub(crate) fn new(port: u16, user: &str, deadline: Instant, root: &Path) -> Result<Self> {
+        Self::at_origin(
+            &format!("http://127.0.0.1:{port}"),
+            user,
+            deadline,
+            root,
+            None,
+        )
+    }
+
+    /// Bind continuation checks to the independently configured public endpoint.
+    pub(crate) fn at_origin(
+        base: &str,
+        user: &str,
+        deadline: Instant,
+        root: &Path,
+        trust: Option<(&[u8], std::net::SocketAddr)>,
+    ) -> Result<Self> {
+        let origin = reqwest::Url::parse(base)?;
+        ensure!(
+            !user.is_empty()
+                && origin.username().is_empty()
+                && origin.password().is_none()
+                && origin.query().is_none()
+                && origin.fragment().is_none(),
+            "invalid Trino client origin or user"
+        );
+        let mut builder = Client::builder();
+        if let Some((pem, addr)) = trust {
+            ensure!(origin.scheme() == "https");
+            builder = builder
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(reqwest::Certificate::from_pem(pem)?)
+                .resolve(
+                    origin.host_str().context("missing expected TLS name")?,
+                    addr,
+                );
+        } else {
+            ensure!(origin.scheme() == "http");
+        }
         fs::create_dir_all(root).context("create Trino HTTP evidence directory")?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
@@ -449,13 +514,14 @@ impl TrinoClient {
             "Trino actor original deadline expired"
         );
         Ok(Self {
-            client: Client::builder()
+            client: builder
                 .connect_timeout(remaining)
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .build()?,
-            base: format!("http://127.0.0.1:{port}"),
+            base: base.to_owned(),
+            forwarded_tls: false,
             deadline,
             user: user.into(),
             session: Vec::new(),
@@ -463,6 +529,14 @@ impl TrinoClient {
             sequence: Arc::new(AtomicU64::new(0)),
             status_only_evidence: false,
         })
+    }
+    /// Exercise the trusted edge-to-FE hop. Validate the externally published
+    /// URI before projecting its path onto the direct loopback connection.
+    pub(crate) fn as_trusted_edge(mut self) -> Result<Self> {
+        ensure!(self.base.starts_with("http://127.0.0.1:"));
+        self.base = self.base.replacen("http://", "https://", 1);
+        self.forwarded_tls = true;
+        Ok(self.with_session(&[("x-forwarded-proto", "https")]))
     }
     pub(crate) fn with_status_only_evidence(mut self) -> Self {
         self.status_only_evidence = true;
@@ -519,7 +593,7 @@ impl TrinoClient {
         let evidence = self.root.join(format!("held-response-{sequence:06}"));
         write_body_json(
             &evidence.with_extension("request.json"),
-            &serde_json::json!({"method":"GET","uri":uri,"body_read":false}),
+            &serde_json::json!({"method":"GET","uri":redact_continuation(uri),"body_read":false}),
         )
         .map_err(anyhow::Error::msg)?;
         let (commands, command_receiver) = std::sync::mpsc::channel();
@@ -611,10 +685,14 @@ impl TrinoClient {
             !remaining.is_zero(),
             "Trino actor original deadline expired before {method}"
         );
-        let target = reqwest::Url::parse(uri).context("parse returned Trino URI")?;
+        let mut target = reqwest::Url::parse(uri).context("parse returned Trino URI")?;
         let expected = reqwest::Url::parse(&self.base)?;
         ensure!(
-            target.scheme() == "http"
+            target.scheme() == expected.scheme()
+                && target
+                    .path()
+                    .strip_prefix(expected.path().trim_end_matches('/'))
+                    .is_some_and(|suffix| suffix.starts_with('/'))
                 && target.host_str() == expected.host_str()
                 && target.port_or_known_default() == expected.port_or_known_default()
                 && target.username().is_empty()
@@ -622,6 +700,11 @@ impl TrinoClient {
                 && target.fragment().is_none(),
             "Trino actor refuses a foreign continuation URI"
         );
+        if self.forwarded_tls {
+            target
+                .set_scheme("http")
+                .map_err(|_| anyhow::anyhow!("invalid direct FE hop"))?;
+        }
         let mut headers = HeaderMap::new();
         headers.insert("x-trino-user", HeaderValue::from_str(&self.user)?);
         headers.insert("accept-encoding", HeaderValue::from_static("identity"));
@@ -762,7 +845,9 @@ impl TrinoClient {
             return Ok(());
         }
         let body = format!("{stem}.body");
-        fs::write(self.root.join(&body), &response.body)?;
+        let stored = evidence_body(&response.body)?;
+        fs::write(self.root.join(&body), stored)?;
+        let uri = &redact_continuation(uri);
         let headers = response
             .headers
             .iter()
@@ -788,6 +873,38 @@ impl TrinoClient {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn stored_page_and_request_omit_replay_capabilities() {
+        let root = tempfile::tempdir().unwrap();
+        let actor = TrinoClient::new(
+            8080,
+            "alice",
+            Instant::now() + std::time::Duration::from_secs(10),
+            root.path(),
+        )
+        .unwrap();
+        for uri in [
+            "http://127.0.0.1:8080/v1/statement/queued/query/opaque-secret/0",
+            "http://127.0.0.1:8080/v1/statement/executing/query/opaque-secret/1",
+        ] {
+            let raw = RawResponse {
+                status: 200,
+                headers: HeaderMap::new(),
+                body: serde_json::to_vec(
+                    &serde_json::json!({"nextUri":uri,"partialCancelUri":uri,"data":[["row"]]}),
+                )
+                .unwrap(),
+            };
+            actor.record("GET", uri, None, &raw, false).unwrap();
+            assert_eq!(raw.next_uri().unwrap().as_deref(), Some(uri));
+        }
+        for file in fs::read_dir(root.path()).unwrap() {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!text.contains("opaque-secret"));
+            assert!(text.contains("[redacted]"));
+        }
+    }
 
     #[test]
     fn status_only_evidence_keeps_continuations_in_memory() {

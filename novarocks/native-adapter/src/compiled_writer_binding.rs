@@ -68,6 +68,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) runtime: &'a TypedScanRuntime,
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
+    pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
     pub(crate) stop: ConnectorStopView,
     pub(crate) physical_written_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
 }
@@ -425,7 +426,7 @@ pub(crate) fn bind_compiled_writer(
     );
     let request_context = task
         .query_options
-        .connector_request_context(task.stop.clone())
+        .connector_request_context(task.stop.clone(), task.identity.clone())
         .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
         .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let execution = ObservedConnectorWriteExecution::new(

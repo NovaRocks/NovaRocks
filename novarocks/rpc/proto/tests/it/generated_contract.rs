@@ -1836,6 +1836,8 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
         .expect("EstablishParticipationRequest descriptor");
     for required in [
         "participation",
+        "statement",
+        "background",
         "catalog_assignment",
         "initial_runtime_filter",
         "initial_credential",

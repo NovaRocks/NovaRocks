@@ -15,84 +15,61 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::TrinoListenerSettings;
+use crate::TrinoServiceSettings;
 use axum::Router;
 use futures::FutureExt;
 use novarocks_http_access::HttpAccess;
-use std::{
-    io,
-    net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
-};
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+use std::{io, sync::Arc};
+use tokio::{sync::watch, task::JoinHandle};
 
-/// FE owns this listener's readiness, drain, failure observation and actual exit.
-pub struct TrinoListener {
-    bound: SocketAddr,
+// Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
+/// One FE service owns the registry and expiry across all HTTP listeners.
+pub struct TrinoService {
+    router: Router,
     registry: Arc<crate::registry::TrinoQueryRegistry>,
     shutdown: watch::Sender<bool>,
     join: Option<JoinHandle<io::Result<()>>>,
 }
-impl TrinoListener {
-    pub async fn bind_with_access(
-        settings: &TrinoListenerSettings,
+impl TrinoService {
+    pub fn start(
+        runtime: tokio::runtime::Handle,
+        settings: &TrinoServiceSettings,
         sessions: Arc<dyn novarocks_query::session::QuerySessionFactory>,
         control: novarocks_query::session_control::QueryControlService,
-        local_access: HttpAccess,
-        additional_routes: Router,
-    ) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port)).await?;
-        let bound = listener.local_addr()?;
+        access: HttpAccess,
+    ) -> Self {
         let registry = crate::registry::TrinoQueryRegistry::new(
+            runtime.clone(),
             sessions,
             control,
-            settings.user.clone(),
             settings.client_timeout,
         );
-        let router = local_access.finish(additional_routes.merge(crate::routes::routes(
-            Arc::clone(&registry),
-            settings.query_max_length,
-            local_access,
-        )));
+        let router = crate::transport::observe_responses(
+            crate::routes::routes(Arc::clone(&registry), settings.query_max_length, access),
+            registry.observation.clone(),
+        );
         let (shutdown, mut receiver) = watch::channel(false);
         let task_registry = Arc::clone(&registry);
-        let join = tokio::spawn(async move {
-            let serving = crate::transport::serve(
-                listener,
-                router,
-                receiver.clone(),
-                task_registry.observation.clone(),
-            );
-            tokio::pin!(serving);
-            // Expiry borrows the same FE-owned listener lifecycle. Either
-            // listener exit or shutdown drops this wake future before join.
-            let expiry = task_registry.expire_query_history();
-            tokio::pin!(expiry);
+        let join = runtime.spawn(async move {
             tokio::select! {
-                _ = &mut expiry => unreachable!("query history wake is listener-scoped"),
-                result = &mut serving => { task_registry.finalize().await; result }
-                _ = async {
-                    while !*receiver.borrow() {
-                        if receiver.changed().await.is_err() { break; }
-                    }
-                } => {
-                    task_registry.finalize().await;
-                    serving.await
-                }
+                _ = task_registry.expire_query_history() => return Err(io::Error::other("query history maintenance exited")),
+                _ = receiver.changed() => {}
             }
+            task_registry.finalize().await;
+            Ok(())
         });
-        Ok(Self {
-            bound,
+        Self {
+            router,
             registry,
             shutdown,
             join: Some(join),
-        })
+        }
     }
     pub fn observation(&self) -> crate::observation::TrinoProtocolObservation {
         self.registry.observation.clone()
     }
-    pub fn bound_addr(&self) -> SocketAddr {
-        self.bound
+    pub fn router(&self) -> Router {
+        self.router.clone()
     }
     pub fn begin_drain(&self) {
         self.registry.begin_drain();
@@ -108,13 +85,13 @@ impl TrinoListener {
         let result = self
             .join
             .take()
-            .expect("finished listener")
+            .expect("finished service")
             .now_or_never()
             .expect("finished join");
         Some(match result {
-            Ok(Ok(())) => "Trino listener exited unexpectedly".into(),
-            Ok(Err(error)) => format!("Trino listener failed: {error}"),
-            Err(error) => format!("Trino listener task failed: {error}"),
+            Ok(Ok(())) => "Trino service exited unexpectedly".into(),
+            Ok(Err(error)) => format!("Trino service failed: {error}"),
+            Err(error) => format!("Trino service task failed: {error}"),
         })
     }
     pub async fn wait_stopped(&mut self) -> io::Result<()> {
@@ -124,7 +101,7 @@ impl TrinoListener {
         }
     }
 }
-impl Drop for TrinoListener {
+impl Drop for TrinoService {
     fn drop(&mut self) {
         let _ = self.shutdown.send(true);
     }

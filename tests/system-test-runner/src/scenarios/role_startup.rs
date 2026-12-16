@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
 use novarocks_dev_controls::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
@@ -40,7 +40,7 @@ use novarocks_observation_markers::{
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort, capture_command_until};
 use serde_json::{Value, json};
 
-use crate::actors::sql::{SqlSession, StatementFailure};
+use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
 
 const STARTUP_SQL_USER: &str = "role-startup-test";
@@ -95,9 +95,7 @@ fn refuse_unrepresentable_root_pool(context: &mut ScenarioContext) -> Result<()>
     let rpc = ReservedTcpPort::new()?;
     let status = ReservedTcpPort::new()?;
     let discovery = ReservedTcpPort::new()?;
-    let coordinator_sql = ReservedTcpPort::new()?;
     let discovery_port = discovery.port();
-    let sql_port = coordinator_sql.port();
     let deadline = context.deadline();
     let secret = ClusterTestSessionPlan::new(deadline)?.fresh_domain_secret()?;
     let coordinator_etc = private.path().join("coordinator-etc");
@@ -113,12 +111,6 @@ fn refuse_unrepresentable_root_pool(context: &mut ScenarioContext) -> Result<()>
         coordinator_etc.join("config.properties"),
         format!(
             "coordinator=true\nhttp-server.http.port={discovery_port}\ninternal-communication.shared-secret={secret}\n",
-        ),
-    )?;
-    fs::write(
-        coordinator_etc.join("novarocks.properties"),
-        format!(
-            "novarocks.local-client.port={sql_port}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n"
         ),
     )?;
     fs::write(
@@ -161,7 +153,6 @@ fn refuse_unrepresentable_root_pool(context: &mut ScenarioContext) -> Result<()>
         build_novarocks_command(context.primary_binary(), &coordinator_etc);
     coordinator_command.current_dir(&root);
     discovery.release();
-    coordinator_sql.release();
     let mut coordinator = ManagedProcess::spawn(
         "root-pool-observer".to_owned(),
         coordinator_command,
@@ -296,20 +287,30 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
         .json()?)
 }
 
-fn coordinator_starting_refusal(local_port: u16, deadline: Instant) -> Result<Value> {
-    let mut sql = SqlSession::new(STARTUP_SQL_USER, local_port, deadline)?;
-    let error = match sql.execute("SELECT 1") {
-        Err(StatementFailure::Trino(error)) => error,
-        Err(error) => return Err(error.into()),
-        Ok(result) => bail!("FE admitted a statement before final startup publication: {result:?}"),
-    };
+fn coordinator_starting_refusal(
+    port: u16,
+    deadline: Instant,
+    root: &std::path::Path,
+) -> Result<Value> {
+    let client = TrinoClient::new(port, STARTUP_SQL_USER, deadline, root)?;
+    let post = client.submit("SELECT 1")?;
     ensure!(
-        error.error_code == 65548
-            && error.error_name == "SERVER_STARTING_UP"
-            && error.error_type == "INTERNAL_ERROR",
+        post.status == 200 && post.next_uri()?.is_none(),
+        "starting FE must refuse the POST before issuing a cursor"
+    );
+    let error = post.json()?["error"].clone();
+    ensure!(
+        error["errorCode"] == 65548
+            && error["errorName"] == "SERVER_STARTING_UP"
+            && error["errorType"] == "INTERNAL_ERROR",
         "unexpected starting FE statement refusal: {error:?}"
     );
-    Ok(serde_json::to_value(error)?)
+    let detail = client.bind_query_details(&post)?;
+    ensure!(
+        detail.read(None)?.status == 410,
+        "starting FE published a query"
+    );
+    Ok(error)
 }
 
 fn exercise_role(
@@ -331,12 +332,16 @@ fn exercise_role(
     let root = root.canonicalize()?;
     let fe = role == SessionRole::Coordinator;
     let http = ReservedTcpPort::new()?;
-    let secondary = ReservedTcpPort::new()?;
     let worker_ports = (!fe)
-        .then(|| Ok::<_, anyhow::Error>((ReservedTcpPort::new()?, ReservedTcpPort::new()?)))
+        .then(|| {
+            Ok::<_, anyhow::Error>((
+                ReservedTcpPort::new()?,
+                ReservedTcpPort::new()?,
+                ReservedTcpPort::new()?,
+            ))
+        })
         .transpose()?;
     let port = http.port();
-    let local_port = secondary.port();
     let installation_id = format!("{label}-startup-test");
     let secrets = ClusterTestSessionPlan::new(deadline)?;
     let token = secrets.fresh_domain_secret()?;
@@ -365,7 +370,7 @@ fn exercise_role(
     let declaration_path = private.path().join("session.json");
     declaration.write_private(&declaration_path)?;
     let mut session = RunnerSession::start(declaration)?;
-    let (sidecar, discovery) = if let Some((rpc, absent_fe)) = &worker_ports {
+    let (sidecar, discovery) = if let Some((rpc, absent_fe, secondary)) = &worker_ports {
         (
             format!(
                 "novarocks.internal-communication.port={}\nnovarocks.internal-communication.control-port={}\n",
@@ -375,13 +380,7 @@ fn exercise_role(
             format!("discovery.uri=http://127.0.0.1:{}\n", absent_fe.port()),
         )
     } else {
-        (
-            format!(
-                "novarocks.local-client.port={}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n",
-                secondary.port()
-            ),
-            String::new(),
-        )
+        (String::new(), String::new())
     };
     // All roles use a fresh state root, dedicated ports and one run-only trust value.
     let etc = private.path().join("etc");
@@ -415,10 +414,10 @@ internal-communication.shared-secret={}
         .arg(&declaration_path)
         .current_dir(&root);
     http.release();
-    if let Some((rpc, _)) = worker_ports {
+    if let Some((rpc, _, secondary)) = worker_ports {
+        secondary.release();
         rpc.release();
     }
-    secondary.release();
     let mut process = ManagedProcess::spawn(
         format!("{label}-{ordering}"),
         command,
@@ -438,7 +437,7 @@ internal-communication.shared-secret={}
         ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
         ensure!(before["starting"] == true && before["state"] == "ACTIVE");
         let starting_refusal = fe
-            .then(|| coordinator_starting_refusal(local_port, deadline))
+            .then(|| coordinator_starting_refusal(port, deadline, &root.join("starting")))
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
@@ -462,7 +461,11 @@ internal-communication.shared-secret={}
                 deadline.saturating_duration_since(Instant::now()),
             )?;
             if fe {
-                stopping_refusal = Some(coordinator_starting_refusal(local_port, deadline)?);
+                stopping_refusal = Some(coordinator_starting_refusal(
+                    port,
+                    deadline,
+                    &root.join("stopping"),
+                )?);
             }
             drop(held);
             None

@@ -41,10 +41,7 @@ fn write_role(root: &Path, public: &str, sidecar: &str) -> anyhow::Result<()> {
         ),
     )?;
     fs::write(root.join("config.properties"), public)?;
-    fs::write(
-        root.join("novarocks.properties"),
-        format!("novarocks.local-client.port=0\n{sidecar}"),
-    )?;
+    fs::write(root.join("novarocks.properties"), sidecar)?;
     Ok(())
 }
 

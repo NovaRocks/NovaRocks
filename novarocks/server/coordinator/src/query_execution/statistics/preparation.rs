@@ -190,7 +190,7 @@ pub(crate) async fn prepare_statistics_computation_in(
         .map_err(contract_violation)?;
     let scope = StatementFactScope::governed_read_io(
         bindings,
-        context,
+        context.clone(),
         Some(&identity.catalog),
         stage,
         capacity.try_clone().map_err(work_failure)?,
@@ -200,7 +200,8 @@ pub(crate) async fn prepare_statistics_computation_in(
         provider,
         services.completion,
         scope,
-        crate::query_execution::compiler::typed_connector_session().map_err(contract_violation)?,
+        crate::query_execution::compiler::typed_connector_session(&context)
+            .map_err(contract_violation)?,
         Arc::clone(execution.session_property_inputs()),
     )
     .map_err(contract_violation)?;

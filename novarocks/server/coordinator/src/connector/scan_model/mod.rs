@@ -1479,6 +1479,7 @@ mod tests {
             stop.view(),
             live.max_handle_payload_bytes(),
             live.max_total_payload_bytes(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("cancelled connector request context");
         let mut request = snapshot_request(Vec::new());

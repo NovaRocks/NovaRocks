@@ -1359,6 +1359,7 @@ async fn run_arrival_order_with_summary_source(
         publication_stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(

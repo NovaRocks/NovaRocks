@@ -1410,6 +1410,7 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
 }
@@ -3447,6 +3448,7 @@ fn cancellation_after_publication_ready_does_not_erase_the_commit() {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let mut call = fixture.session.prepare_finish_call(context).unwrap();
@@ -3507,6 +3509,7 @@ fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once(
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     // This is the real precheck/claim interval, not a timer race or a
