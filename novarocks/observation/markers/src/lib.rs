@@ -135,6 +135,7 @@ marker_registry! {
     CONNECTOR_READER_CLOSE_HELD => ("NOVAROCKS_CONNECTOR_READER_CLOSE_HELD", Reader, FaultInjection, ["backend", "execution_id", "plan_node", "split_sequence", "stage", "task", "token"]),
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
+    CLUSTER_MEMORY_ROUND => ("NOVAROCKS_CLUSTER_MEMORY_ROUND", Coordinator, Unconditional, ["evidence_hex"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Coordinator, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),
     WRITER_SEALED_FRAGMENT => ("NOVAROCKS_WRITER_SEALED_FRAGMENT", Writer, Observation(ExchangeSnapshot), ["digest", "execution_id", "path_digest", "task"]),
     WRITER_RESULTS_UNIT => ("NOVAROCKS_WRITER_RESULTS_UNIT", Exchange, Observation(ExchangeSnapshot), ["backend", "destination", "digest", "encoded_bytes", "execution_id", "fragment_bytes", "limit", "status", "task"]),

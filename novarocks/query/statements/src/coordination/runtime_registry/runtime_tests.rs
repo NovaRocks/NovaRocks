@@ -1253,6 +1253,11 @@ async fn bounded_shutdown_wakes_when_an_outstanding_reservation_is_dropped() {
 
 #[tokio::test]
 async fn cluster_memory_withdrawal_precedes_ready_and_stale_calls_cannot_reach_a_successor() {
+    check_memory_target_retirement(true).await;
+    check_memory_target_retirement(false).await;
+}
+
+async fn check_memory_target_retirement(business_failure: bool) {
     use crate::session_control::GovernedActionContext;
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
@@ -1341,14 +1346,20 @@ async fn cluster_memory_withdrawal_precedes_ready_and_stale_calls_cannot_reach_a
             let error = QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(
                 Failure::Pressure,
             ));
-            end.finish(Some(&error));
+            if business_failure {
+                end.finish(Some(&error));
+            } else {
+                end.supervised();
+                assert_eq!(receipt.get(), Some(MemoryEnd::Supervised));
+                end.finish(Some(&error));
+            }
             let first = receipt.get();
             end.supervised();
             assert_eq!(receipt.get(), first);
             assert_eq!(
                 handle.memory_failure_totals(),
                 MemoryFailureTotals {
-                    pressure: 1,
+                    pressure: u64::from(business_failure),
                     ..Default::default()
                 }
             );
@@ -1370,6 +1381,10 @@ async fn cluster_memory_withdrawal_precedes_ready_and_stale_calls_cannot_reach_a
         .unwrap()
         .complete_after_terminal_cancel_settled();
     root.business.release();
+    if !business_failure {
+        assert_eq!(observed.unwrap().get(), Some(MemoryEnd::Supervised));
+        return;
+    }
     assert!(matches!(
         observed.unwrap().get(),
         Some(MemoryEnd::Business {
