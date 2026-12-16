@@ -596,8 +596,8 @@ mod required_value_source_properties {
     ) -> Box<dyn crate::exec::pipeline::operator::InputConstructionOwner> {
         use arrow::datatypes::{Field, Schema};
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("checked assignment materializer");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+            crate::runtime::layout_probe::LayoutProbe::new("checked assignment materializer");
+        tracker.reject_above(64 * 1024 * 1024);
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -1175,8 +1175,8 @@ mod runtime_projection_tests {
 
     use crate::exec::chunk::Chunk;
     use crate::exec::pipeline::operator::ConstructionFailure;
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailure;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use arrow::array::{Array, ArrayRef, BooleanArray, LargeBinaryArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
@@ -1184,7 +1184,9 @@ mod runtime_projection_tests {
 
     #[test]
     fn typed_writer_projection_keeps_nominal_input_through_freeze_and_last_output_exit() {
-        let tracker = MemTracker::new_root("typed compiled writer projection output");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new(
+            "typed compiled writer projection output",
+        );
         let errors = Arc::new(RuntimeErrorState::default());
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),errors.clone(),
@@ -1207,7 +1209,7 @@ mod runtime_projection_tests {
                 errors.clone(),
             );
         let mut runtime = projection.create();
-        runtime.set_mem_tracker(tracker.clone());
+
         runtime.prepare(Some(&factory)).unwrap();
         let source_schema = factory.create_compiled_chunk_schema(&input_layout).unwrap();
         assert!(source_schema.is_typed());
@@ -1293,14 +1295,14 @@ mod runtime_projection_tests {
                 provider_schema,
                 sibling,
             );
-        let tracker = MemTracker::new_root("writer projection runtime fixture");
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("writer projection runtime fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),Arc::new(RuntimeErrorState::default()),
         ).unwrap();
         let mut projection = projection.create();
         let mut sibling_projection = sibling_projection.create();
-        projection.set_mem_tracker(tracker.clone());
-        sibling_projection.set_mem_tracker(tracker);
+
         projection.prepare(Some(&factory)).unwrap();
         sibling_projection.prepare(Some(&factory)).unwrap();
         let batch = arrow::record_batch::RecordBatch::try_new(

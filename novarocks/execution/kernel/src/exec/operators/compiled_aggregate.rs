@@ -42,6 +42,8 @@ use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
 use crate::exec::pipeline::operator::OperatorLifecycle;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::alloc::Layout;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -79,7 +81,6 @@ use crate::exec::pipeline::{
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter::{
@@ -638,6 +639,21 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
     }
 
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
+        self.build(
+            dop,
+            driver_id,
+            RuntimeKernelControl::new(Arc::clone(&self.error)),
+        )
+    }
+}
+impl CompiledAggregateProcessorFactory {
+    #[cfg(test)]
+    pub(crate) fn observed(&self, probe: Arc<LayoutProbe>) -> Box<dyn Operator> {
+        let mut control = RuntimeKernelControl::new(self.error.clone());
+        control.observe_allocations(probe);
+        self.build(1, 0, control)
+    }
+    fn build(&self, dop: i32, driver_id: i32, control: RuntimeKernelControl) -> Box<dyn Operator> {
         let prepared = if self.owns_ordered_endpoint && self.topn.is_none() {
             Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
                 "compiled aggregate ordered producer endpoint is not installed",
@@ -666,9 +682,8 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
             direct_intermediate: self.direct_intermediate,
             direct_input: None,
             construction: None,
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
-                .at_expression_node(self.node),
-            tracker: None,
+            control: control.at_expression_node(self.node),
+
             instances: None,
             key_table: None,
             states: None,
@@ -694,7 +709,7 @@ struct CompiledAggregateProcessor {
     direct_input: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     instances: Option<Vec<CompiledExpressionInstance>>,
     /// Present exactly when the aggregate has group keys.
     key_table: Option<KeyIndex>,
@@ -757,25 +772,6 @@ impl CompiledAggregateProcessor {
         }
     }
 
-    fn tracker(&self) -> ExecutionResult<Arc<MemTracker>> {
-        if let Some(tracker) = self.tracker.as_ref() {
-            return Ok(Arc::clone(tracker));
-        }
-        #[cfg(test)]
-        {
-            Ok(MemTracker::new_child(
-                "CompiledAggregateTest",
-                &crate::runtime::mem_tracker::process_mem_tracker(),
-            ))
-        }
-        #[cfg(not(test))]
-        {
-            Err(crate::runtime::runtime_state::RuntimeBindingFailure::MissingOperatorMemoryTracker {
-                operator: novarocks_failure_types::BoundedDetail::truncating("compiled aggregate"),
-            }.into())
-        }
-    }
-
     fn state_allocator(&self) -> ExecutionResult<Arc<TrackedStateAllocator>> {
         if let Some(binding) = self.control.query_memory()
             && binding.memory_scope().is_some()
@@ -787,7 +783,17 @@ impl CompiledAggregateProcessor {
             })?;
             return Ok(Arc::new(TrackedStateAllocator::for_aggregate(memory)?));
         }
-        Ok(Arc::new(TrackedStateAllocator::new(self.tracker()?)))
+        #[cfg(any(test, novarocks_dev_controls))]
+        {
+            Ok(self.control.state_host())
+        }
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        {
+            Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                "compiled aggregate requires a Task memory binding",
+            ))
+            .into())
+        }
     }
 
     /// Create the key table and the state columns on first use.
@@ -1144,7 +1150,7 @@ impl CompiledAggregateProcessor {
         // its capacity never becomes part of a late output schema's lifetime.
         let index_allocator = match &self.key_table {
             Some(table) => table.backing_allocator().clone(),
-            None => AggregateAllocator::Instance(self.state_allocator()?),
+            None => AggregateAllocator(self.state_allocator()?),
         };
         let mut indices =
             crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator.clone());
@@ -1266,10 +1272,7 @@ impl OperatorLifecycle for CompiledAggregateProcessor {
     fn name(&self) -> &str {
         &self.name
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         let result = self.topn.as_mut().map_or(Ok(()), |topn| {
             topn.fail(RuntimeFilterProducerFailure::ExecutionFailed)
@@ -1554,7 +1557,7 @@ mod schema_prepare_tests {
     fn compiled_aggregate_prepare_preserves_first_real_memory_refusal() {
         let program = program("count", int64(false));
         let factory = factory(&program);
-        let tracker = MemTracker::new_root("aggregate first schema refusal");
+        let tracker = LayoutProbe::new("aggregate first schema refusal");
         let mut operator = factory.create(1, 0);
         operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
@@ -1562,7 +1565,7 @@ mod schema_prepare_tests {
         ));
         let installed_bytes = tracker.current();
         assert!(installed_bytes > 0);
-        tracker.install_limit_once(installed_bytes + 1).unwrap();
+        tracker.reject_above(installed_bytes + 1);
         let first = operator.prepare().unwrap_err();
         assert!(matches!(
             first.cause(),
@@ -1593,13 +1596,13 @@ mod schema_prepare_tests {
         let program = program("count", int64(false));
         let weak = Arc::downgrade(&program);
         let factory = factory(&program);
-        let tracker = MemTracker::new_root("aggregate schema independent last slot");
+        let tracker = LayoutProbe::new("aggregate schema independent last slot");
         let mut operator = factory.create(1, 0);
         operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             factory.error.clone(),
         ));
-        operator.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         operator.finish_for_test(&RuntimeState::default()).unwrap();
         let output = crate::exec::pipeline::test_driver::TestDriver::new(
@@ -1635,13 +1638,13 @@ mod schema_prepare_tests {
         let program = program("array_agg", json);
         let (partial, final_stage) = factory(&program).into_local_update_stages().unwrap();
         let expected = partial.calls[0].contract.intermediate_type().clone();
-        let tracker = MemTracker::new_root("aggregate complete intermediate declaration");
+        let tracker = LayoutProbe::new("aggregate complete intermediate declaration");
         let mut partial_operator = partial.create(2, 0);
         partial_operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             partial.error.clone(),
         ));
-        partial_operator.set_mem_tracker(tracker.clone());
+
         partial_operator.prepare().unwrap();
         partial_operator
             .finish_for_test(&RuntimeState::default())
@@ -1674,7 +1677,7 @@ mod schema_prepare_tests {
             tracker.clone(),
             final_stage.error.clone(),
         ));
-        final_operator.set_mem_tracker(tracker.clone());
+
         final_operator.prepare().unwrap();
         crate::exec::pipeline::test_driver::TestDriver::new(
             final_operator.as_mut(),

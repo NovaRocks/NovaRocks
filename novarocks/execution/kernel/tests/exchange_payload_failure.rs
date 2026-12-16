@@ -30,7 +30,7 @@ use novarocks_execution::{
         },
     },
     runtime::{
-        exchange::encode_chunks_bounded_with_creation, mem_tracker::MemTracker,
+        exchange::encode_chunks_bounded_with_creation, layout_probe::LayoutProbe,
         runtime_state::RuntimeErrorState,
     },
 };
@@ -59,7 +59,7 @@ fn packet_refusal_keeps_exact_facts_across_direct_and_arrow_writes() {
     )
     .unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
-    let tracker = MemTracker::new_root("exchange packet test");
+    let tracker = LayoutProbe::new("exchange packet test");
     let factory = try_runtime_input_construction_factory(
         InputConstructionProfile {
             max_request_bytes: 4 * 1024 * 1024,

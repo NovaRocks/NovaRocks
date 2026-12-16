@@ -23,7 +23,8 @@
 //! Execution maintains this short affected-change lane beside the consumer.
 
 use super::*;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{Int64Array, StringArray};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,8 +52,8 @@ fn shape() -> ArrowOperationShape {
 
 #[test]
 fn public_work_refuses_overflow_and_real_host_limit_without_leaving_a_charge() {
-    let tracker = MemTracker::new_root("grouped-key-work-refusal");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("grouped-key-work-refusal");
+    tracker.reject_above(1);
     let host = expression_allocation_host(Arc::clone(&tracker));
     let refusal = ArrowOperationBudget::admit(host.clone(), shape())
         .err()
@@ -80,7 +81,7 @@ fn public_work_refuses_overflow_and_real_host_limit_without_leaving_a_charge() {
 
 #[test]
 fn returned_key_stock_survives_the_last_buffer_alias_on_another_thread() {
-    let tracker = MemTracker::new_root("grouped-key-last-buffer");
+    let tracker = LayoutProbe::new("grouped-key-last-buffer");
     let host = expression_allocation_host(Arc::clone(&tracker));
     let work = ArrowOperationBudget::admit(host, shape()).unwrap();
     let array: ArrayRef = Arc::new(Int64Array::from(vec![Some(7), None, Some(9)]));
@@ -102,7 +103,7 @@ fn returned_key_stock_survives_the_last_buffer_alias_on_another_thread() {
 
 #[test]
 fn variable_key_array_alias_keeps_stock_after_the_processor_work_returns() {
-    let tracker = MemTracker::new_root("grouped-key-last-array");
+    let tracker = LayoutProbe::new("grouped-key-last-array");
     let work =
         ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
     let array: ArrayRef = Arc::new(StringArray::from(vec![Some(""), None, Some("海港")]));
@@ -122,7 +123,7 @@ fn original_control_refusals_destroy_unpublished_stock_and_preserve_the_cause() 
     // Deadline here is an injected owner control verdict, not a claim that
     // RuntimeKernelControl acquired an independent deadline timer.
     for cause in [KernelFailure::Cancelled, KernelFailure::DeadlineExceeded] {
-        let tracker = MemTracker::new_root("grouped-key-control-refusal");
+        let tracker = LayoutProbe::new("grouped-key-control-refusal");
         let work =
             ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape())
                 .unwrap();
@@ -157,7 +158,7 @@ fn a_late_completion_refusal_drops_the_built_source_and_unpublished_output() {
             panic!("key custody never waits")
         }
     }
-    let tracker = MemTracker::new_root("grouped-key-completion-refusal");
+    let tracker = LayoutProbe::new("grouped-key-completion-refusal");
     let work =
         ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
     let completed = CompletionControl {

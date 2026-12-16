@@ -1492,9 +1492,20 @@ impl RpcParticipationHost {
                         return Err(sealed_participant());
                     }
                 }
+                let context = installed
+                    .query_context
+                    .lock()
+                    .expect("original query resources")
+                    .clone()
+                    .ok_or_else(|| {
+                        participation_facts_rejection(ParticipationFactsFailure::Unavailable(
+                            participation,
+                        ))
+                    })?;
                 let sender = issuer
                     .runtime_filter_sender()
-                    .map_err(participation_work_rejection)?;
+                    .map_err(participation_work_rejection)?
+                    .with_memory_scope(context.memory_binding().memory_scope());
                 let participant = (self.runtime_filter_installer)(
                     participation.query_execution_id(),
                     decoded,

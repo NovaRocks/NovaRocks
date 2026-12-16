@@ -21,7 +21,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::{
     ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
 };
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_execution::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverRegistration, UnavailableExchangeReceiverPort,
 };
@@ -248,13 +248,6 @@ impl ExchangeReceiverPort for TestPort {
         // This subscription script has no actual consuming input and therefore
         // cannot author a close disposition from its observation-only states.
         UnavailableExchangeReceiverPort.stream_close_facts(key, streams)
-    }
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeReceiverKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        UnavailableExchangeReceiverPort.ensure_mem_tracker(key, root)
     }
 
     fn snapshot(&self, _: ExchangeReceiverKey) -> Option<ExchangeReceiverSnapshot> {
@@ -1505,7 +1498,7 @@ fn receiver_with_limit(
     let failure = Arc::new(RuntimeErrorState::for_task(owner.clone()));
     let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("real receiver decoder"), failure.clone(),
+        LayoutProbe::new("real receiver decoder"), failure.clone(),
     ).unwrap();
     let port = Arc::new(ExecutionRuntimeExchangeReceiverPort::new(execution.clone()));
     let key = ExchangeReceiverKey {

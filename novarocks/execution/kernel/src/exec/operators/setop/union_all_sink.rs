@@ -38,7 +38,6 @@ use crate::exec::pipeline::{
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
     step::{AdmissionNext, NextStep, WaitFact, WaitReason},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use std::sync::Arc;
 
 use super::union_all_shared::UnionAllSharedState;
@@ -70,7 +69,7 @@ impl OperatorFactory for UnionAllSinkFactory {
         Box::new(Transform::hydrating(UnionAllSinkOperator {
             name: self.name.clone(),
             state: self.state.clone(),
-            memory: None,
+            runtime_bound: false,
             producer_finished: false,
         }))
     }
@@ -83,11 +82,8 @@ impl OperatorFactory for UnionAllSinkFactory {
 struct UnionAllSinkOperator {
     name: String,
     state: UnionAllSharedState,
-    memory: Option<QueueInputMemory>,
+    runtime_bound: bool,
     producer_finished: bool,
-}
-struct QueueInputMemory {
-    tracker: Option<Arc<MemTracker>>,
 }
 
 impl UnionAllSinkOperator {
@@ -116,9 +112,7 @@ impl OperatorLifecycle for UnionAllSinkOperator {
     }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.state.bind_runtime(state)?;
-        self.memory = Some(QueueInputMemory {
-            tracker: self.state.queue_mem_tracker(state),
-        });
+        self.runtime_bound = true;
         Ok(())
     }
 }
@@ -161,7 +155,7 @@ impl SinkKernel for UnionAllSinkOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let memory = self.memory.as_ref().ok_or_else(|| {
+        self.runtime_bound.then_some(()).ok_or_else(|| {
             novarocks_functions::KernelFailure::InvalidProgram(
                 novarocks_functions::KernelDiagnostic::new(
                     "union input runtime binding is missing",
@@ -171,8 +165,7 @@ impl SinkKernel for UnionAllSinkOperator {
         let chunk = input.into_uncovered_chunk()?;
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
-            self.state
-                .publish_chunk(memory.tracker.as_ref(), chunk, Some(ctx))?;
+            self.state.publish_chunk(chunk, Some(ctx))?;
         }
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }

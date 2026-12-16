@@ -16,7 +16,8 @@
 // under the License.
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -495,7 +496,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
         sink.set_construction_factory(
             try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                MemTracker::new_root("driver conversion operation"),
+                LayoutProbe::new("driver conversion operation"),
                 runtime.error_state(),
             )
             .unwrap(),
@@ -624,7 +625,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     let runtime = Arc::new(RuntimeState::default());
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("real reader conversion"),
+        crate::runtime::layout_probe::LayoutProbe::new("real reader conversion"),
         runtime.error_state(),
     )
     .unwrap();

@@ -26,22 +26,10 @@ use novarocks_functions::allocation_failure::{
 };
 use novarocks_functions::{AggregateStateAllocator, KernelFailure};
 
-use crate::runtime::mem_tracker::MemTracker;
-
 use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
-
-/// Cloneable allocator shared by heap containers owned by an execution state.
-/// It only clones the already-owned tracker and therefore creates no separate
-/// per-state accounting allocation. Every successful allocation is charged by
-/// its exact `Layout`. A grow
-/// reserves the complete replacement allocation before the underlying
-/// allocator is invoked, then releases the old layout only after success. This
-/// intentionally accounts the conservative `old + new` reallocation peak.
+/// A container and its backing state share the original allocation host.
 #[derive(Clone)]
-pub(crate) enum AggregateAllocator {
-    Tracker(Arc<MemTracker>),
-    Instance(Arc<TrackedStateAllocator>),
-}
+pub(crate) struct AggregateAllocator(pub(crate) Arc<TrackedStateAllocator>);
 
 impl std::fmt::Debug for AggregateAllocator {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -113,39 +101,22 @@ impl novarocks_failure_types::FailureProjection for AggregateRequestExtent {
 impl novarocks_failure_types::OuterFailureProjection for AggregateRequestExtent {}
 
 impl AggregateAllocator {
-    pub(crate) fn new(tracker: Arc<MemTracker>) -> Self {
-        Self::Tracker(tracker)
+    #[cfg(test)]
+    pub(crate) fn new(probe: Arc<crate::runtime::layout_probe::LayoutProbe>) -> Self {
+        Self(crate::runtime::tracked_state_allocator::expression_allocation_host(probe))
     }
-
-    /// Use the original tracker author without allocating a refusal message.
-    /// Containers still pay their actual Layout, including old + new growth.
-    pub(crate) fn new_nominal(tracker: Arc<MemTracker>) -> Self {
-        Self::Tracker(tracker)
-    }
-
     pub(crate) fn reserve_operation<T, E: AllocationRefusalSource>(
         &self,
         operation: &str,
         reserve: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, KernelFailure> {
         let project_container = |source| self.allocation_error(operation, source);
-        match self {
-            Self::Instance(host) => reserve_with_receipt(
-                AllocationOperationOwner::of(host.as_ref()),
-                reserve,
-                project_container,
-            ),
-            Self::Tracker(_) => reserve().map_err(project_container),
-        }
+        reserve_with_receipt(
+            AllocationOperationOwner::of(self.0.as_ref()),
+            reserve,
+            project_container,
+        )
     }
-
-    fn tracker(&self) -> &MemTracker {
-        let Self::Tracker(tracker) = self else {
-            unreachable!("the governed allocator uses the original instance host")
-        };
-        tracker
-    }
-
     fn allocate_instance(
         host: &TrackedStateAllocator,
         layout: Layout,
@@ -214,49 +185,22 @@ impl AggregateAllocator {
         let signed = i64::try_from(bytes).map_err(|_| {
             novarocks_functions::KernelFailure::from_domain(AggregateRequestExtent { bytes })
         })?;
-        if let Err(source) = self.tracker().consume_and_check_limit_nominal(signed) {
-            self.tracker().release(signed);
-            use novarocks_failure_types::FailureProjection;
-            return Err(novarocks_functions::KernelFailure::Capacity(
-                novarocks_functions::KernelCapacityRefusal::new(
-                    source.failure_fact().reason(),
-                    source.requested,
-                    source.limit,
-                    source.committed,
-                ),
-            ));
-        }
+        novarocks_functions::opaque_memory::OpaqueAllocationHost::reserve_opaque(
+            self.0.as_ref(),
+            signed as usize,
+        )?;
         Ok(AggregateTransientReservation {
             allocator: self.clone(),
             bytes,
         })
     }
 
-    fn try_charge(&self, bytes: usize) -> Result<(), AllocError> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let Ok(bytes) = i64::try_from(bytes) else {
-            return Err(AllocError);
-        };
-        match self.tracker().consume_and_check_limit_nominal(bytes) {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                self.tracker().release(bytes);
-                Err(AllocError)
-            }
-        }
-    }
-
+    #[cfg(test)]
     fn release_charge(&self, bytes: usize) {
-        if bytes == 0 {
-            return;
-        }
-        self.tracker().release(bytes_to_i64(bytes));
-    }
-
-    fn allocation_failed(&self, bytes: usize) {
-        self.release_charge(bytes);
+        novarocks_functions::opaque_memory::OpaqueAllocationHost::release_opaque(
+            self.0.as_ref(),
+            bytes,
+        );
     }
 }
 
@@ -326,106 +270,40 @@ pub(crate) type AggregateVec<T> = AllocVec<T, AggregateAllocator>;
 
 unsafe impl Allocator for AggregateAllocator {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        if let Self::Instance(host) = self {
-            return Self::allocate_instance(host, layout);
-        }
-        self.try_charge(layout.size())?;
-        match Global.allocate(layout) {
-            Ok(block) => Ok(block),
-            Err(error) => {
-                self.allocation_failed(layout.size());
-                Err(error)
-            }
-        }
+        Self::allocate_instance(&self.0, layout)
     }
-
     unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
-        if let Self::Instance(host) = self {
-            // SAFETY: the same host produced this block.
-            if layout.size() == 0 {
-                unsafe { Global.deallocate(pointer, layout) };
-            } else {
-                unsafe { host.release(pointer, layout) };
-            }
-            return;
+        // SAFETY: this allocator owns the block with its original layout.
+        if layout.size() == 0 {
+            unsafe { Global.deallocate(pointer, layout) }
+        } else {
+            unsafe { self.0.release(pointer, layout) }
         }
-        unsafe { Global.deallocate(pointer, layout) };
-        self.release_charge(layout.size());
     }
-
     unsafe fn grow(
         &self,
         pointer: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        if let Self::Instance(_) = self {
-            return unsafe { self.resize_instance(pointer, old_layout, new_layout, false) };
-        }
-        self.try_charge(new_layout.size())?;
-        match unsafe { Global.grow(pointer, old_layout, new_layout) } {
-            Ok(block) => {
-                self.release_charge(old_layout.size());
-                Ok(block)
-            }
-            Err(error) => {
-                self.allocation_failed(new_layout.size());
-                Err(error)
-            }
-        }
+        unsafe { self.resize_instance(pointer, old_layout, new_layout, false) }
     }
-
     unsafe fn grow_zeroed(
         &self,
         pointer: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        if let Self::Instance(_) = self {
-            return unsafe { self.resize_instance(pointer, old_layout, new_layout, true) };
-        }
-        self.try_charge(new_layout.size())?;
-        match unsafe { Global.grow_zeroed(pointer, old_layout, new_layout) } {
-            Ok(block) => {
-                self.release_charge(old_layout.size());
-                Ok(block)
-            }
-            Err(error) => {
-                self.allocation_failed(new_layout.size());
-                Err(error)
-            }
-        }
+        unsafe { self.resize_instance(pointer, old_layout, new_layout, true) }
     }
-
     unsafe fn shrink(
         &self,
         pointer: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
-        if let Self::Instance(_) = self {
-            return unsafe { self.resize_instance(pointer, old_layout, new_layout, false) };
-        }
-        // `realloc` is permitted to allocate the replacement before releasing
-        // the old block even when the requested layout is smaller. Reserve
-        // that complete replacement peak for the same reason as `grow`.
-        self.try_charge(new_layout.size())?;
-        match unsafe { Global.shrink(pointer, old_layout, new_layout) } {
-            Ok(block) => {
-                self.release_charge(old_layout.size());
-                Ok(block)
-            }
-            Err(error) => {
-                self.allocation_failed(new_layout.size());
-                Err(error)
-            }
-        }
+        unsafe { self.resize_instance(pointer, old_layout, new_layout, false) }
     }
 }
-
-fn bytes_to_i64(bytes: usize) -> i64 {
-    i64::try_from(bytes).unwrap_or(i64::MAX)
-}
-
 #[cfg(test)]
 mod tests;

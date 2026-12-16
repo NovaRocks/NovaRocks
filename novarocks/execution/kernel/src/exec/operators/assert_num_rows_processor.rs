@@ -28,6 +28,8 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 use crate::exec::pipeline::operator::OperatorLifecycle;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 use novarocks_failure_types::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts,
@@ -160,7 +162,6 @@ use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
 use allocator_api2::boxed::Box as AllocBox;
 use arrow::array::{ArrayRef, BooleanArray};
@@ -254,7 +255,7 @@ impl OperatorFactory for AssertNumRowsProcessorFactory {
             name: self.name.clone(),
             applicability: self.applicability,
             key_types: self.key_types.clone(),
-            tracker: None,
+
             construction: None,
             control: None,
             mode: RuntimeAssertNumRowsMode::from_plan(&self.mode)
@@ -268,7 +269,7 @@ struct AssertNumRowsProcessorKernel {
     mode: RuntimeAssertNumRowsMode,
     applicability: Option<SlotId>,
     key_types: Option<Arc<[FunctionValueType]>>,
-    tracker: Option<Arc<MemTracker>>,
+
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: Option<RuntimeKernelControl>,
 }
@@ -640,11 +641,8 @@ impl AssertNumRowsProcessorKernel {
             .ok_or(ConstructionFailure::MissingOwner)?;
         let original_owner = factory.begin_input_construction(chunk)?;
         let owner = source_key_owner(chunk, original_owner.as_ref())?;
-        let tracker = self
-            .tracker
-            .clone()
-            .ok_or_else(|| assert_contract("keyed assertion tracker is not installed"))?;
-        let allocator = AggregateAllocator::new(tracker.clone());
+        let host = crate::runtime::tracked_state_allocator::ordinary_host();
+        let allocator = AggregateAllocator(host.clone());
         let kernel_control = self
             .control
             .as_ref()
@@ -731,8 +729,12 @@ impl AssertNumRowsProcessorKernel {
                     nulls.push(policy);
                 }
                 let spec = KeySpec::new(&types, &nulls, original_owner.as_ref(), &checkpoint)?;
-                let index =
-                    KeyIndex::new(spec, IndexPurpose::KeyIds, tracker, original_owner.as_ref())?;
+                let index = KeyIndex::new_aggregate(
+                    spec,
+                    IndexPurpose::KeyIds,
+                    host,
+                    original_owner.as_ref(),
+                )?;
                 *seen_keys = Some(
                     AllocBox::try_new_in(TypedKeyState { index }, allocator.clone()).map_err(
                         |source| {
@@ -862,9 +864,7 @@ impl OperatorLifecycle for AssertNumRowsProcessorKernel {
     fn creates_typed_storage(&self) -> bool {
         matches!(self.mode, RuntimeAssertNumRowsMode::PerKeyAtMostOne { .. })
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.tracker = Some(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.construction = Some(factory);
     }
@@ -963,7 +963,7 @@ mod tests {
             name: "test".to_string(),
             applicability: None,
             key_types: None,
-            tracker: None,
+
             construction: None,
             control: None,
             mode: RuntimeAssertNumRowsMode::from_plan(&AssertNumRowsMode::Global {
@@ -1019,7 +1019,7 @@ mod tests {
             name: "test".to_string(),
             applicability: None,
             key_types: None,
-            tracker: None,
+
             construction: None,
             control: None,
             mode: RuntimeAssertNumRowsMode::from_plan(&AssertNumRowsMode::Global {
@@ -1151,8 +1151,8 @@ mod tests {
         .with_key_types(vec![FunctionValueType::new(DataType::Int32, true)])
         .unwrap()
         .create(1, 0);
-        let tracker = MemTracker::new_root("keyed assertion fixture");
-        op.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("keyed assertion fixture");
+
         op.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker, rt.error_state()).unwrap());
         op.prepare().expect("prepare keyed assertion fixture");
@@ -1182,8 +1182,8 @@ mod tests {
         .with_key_types(vec![FunctionValueType::new(DataType::Int32, true)])
         .unwrap()
         .create(1, 0);
-        let tracker = MemTracker::new_root("keyed assertion fixture");
-        op.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("keyed assertion fixture");
+
         op.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker, rt.error_state()).unwrap());
         op.prepare().expect("prepare keyed assertion fixture");
@@ -1218,8 +1218,8 @@ mod tests {
         .with_key_types(vec![FunctionValueType::new(DataType::Int32, true)])
         .unwrap()
         .create(1, 0);
-        let tracker = MemTracker::new_root("keyed assertion fixture");
-        op.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("keyed assertion fixture");
+
         op.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker, rt.error_state()).unwrap());
         op.prepare().expect("prepare keyed assertion fixture");
@@ -1347,7 +1347,7 @@ mod typed_state_tests {
     }
     fn operator(
         rt: &RuntimeState,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         conditional: bool,
     ) -> Box<dyn Operator> {
         operator_typed(
@@ -1359,7 +1359,7 @@ mod typed_state_tests {
     }
     fn operator_typed(
         rt: &RuntimeState,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         conditional: bool,
         key_type: FunctionValueType,
     ) -> Box<dyn Operator> {
@@ -1367,7 +1367,7 @@ mod typed_state_tests {
     }
     fn operator_typed_declared(
         rt: &RuntimeState,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         conditional: bool,
         key_type: FunctionValueType,
         declared_violation: Option<novarocks_failure_types::FailureReason>,
@@ -1385,7 +1385,7 @@ mod typed_state_tests {
         }
         .unwrap();
         let mut op = factory.with_key_types(vec![key_type]).unwrap().create(1, 0);
-        op.set_mem_tracker(tracker.clone());
+
         op.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker, rt.error_state()).unwrap());
         op.prepare().expect("prepare keyed assertion fixture");
@@ -1413,7 +1413,7 @@ mod typed_state_tests {
             vec![Some(false), None],
         ] {
             let rt = RuntimeState::default();
-            let tracker = MemTracker::new_root("applicability");
+            let tracker = LayoutProbe::new("applicability");
             let mut op = operator(&rt, tracker, true);
             let mut calls = TestDriver::new(op.as_mut(), &rt);
             calls
@@ -1421,7 +1421,7 @@ mod typed_state_tests {
                 .unwrap();
         }
         let rt = RuntimeState::default();
-        let tracker = MemTracker::new_root("duplicate applicable");
+        let tracker = LayoutProbe::new("duplicate applicable");
         let mut op = operator(&rt, tracker, true);
         let mut calls = TestDriver::new(op.as_mut(), &rt);
         let error = calls
@@ -1445,7 +1445,7 @@ mod typed_state_tests {
             sql_reason::UPDATE_TARGET_ROW_MULTIPLE_MATCHES,
         ] {
             let rt = RuntimeState::default();
-            let tracker = MemTracker::new_root("declared row match");
+            let tracker = LayoutProbe::new("declared row match");
             let mut op = operator_typed_declared(
                 &rt,
                 tracker,
@@ -1469,7 +1469,7 @@ mod typed_state_tests {
     #[test]
     fn applicable_null_is_contract_failure_and_bypassed_null_allocates_no_state() {
         let rt = RuntimeState::default();
-        let tracker = MemTracker::new_root("null applicability");
+        let tracker = LayoutProbe::new("null applicability");
         let mut op = operator(&rt, tracker.clone(), true);
         let before = tracker.current();
         {
@@ -1502,7 +1502,7 @@ mod typed_state_tests {
             array_value_to_string(array.as_ref(), 1).unwrap()
         );
         let rt = RuntimeState::default();
-        let tracker = MemTracker::new_root("display collision");
+        let tracker = LayoutProbe::new("display collision");
         let frozen = FunctionValueType::new(
             arrow::datatypes::DataType::List(Arc::new(Field::new(
                 "item",
@@ -1522,10 +1522,10 @@ mod typed_state_tests {
         );
     }
     #[test]
-    fn installed_parent_limit_refuses_state_and_cancel_releases_retained_layouts() {
+    fn injected_layout_refusal_stops_state_and_cancel_releases_retained_layouts() {
         let rt = RuntimeState::default();
-        let parent = MemTracker::new_root("keyed state parent");
-        let tracker = MemTracker::new_child("assertion operator", &parent);
+        let parent = LayoutProbe::new("keyed state parent");
+        let tracker = parent.clone();
         let mut op = operator(&rt, tracker.clone(), false);
         let baseline = tracker.current();
         {
@@ -1542,14 +1542,12 @@ mod typed_state_tests {
             assert_eq!(output.len(), 1);
         }
         assert!(tracker.current() > baseline);
-        parent
-            .install_limit_once(
-                parent
-                    .current()
-                    .checked_add(1)
-                    .expect("fixture limit extent"),
-            )
-            .unwrap();
+        parent.reject_above(
+            parent
+                .current()
+                .checked_add(1)
+                .expect("fixture limit extent"),
+        );
         let error = {
             let mut calls = TestDriver::new(op.as_mut(), &rt);
             calls
@@ -1576,7 +1574,7 @@ mod typed_state_tests {
             datatypes::{DataType, Int32Type},
         };
         let rt = RuntimeState::default();
-        let tracker = MemTracker::new_root("frozen string identity");
+        let tracker = LayoutProbe::new("frozen string identity");
         // Utf8View and Utf8 share D(L)=Utf8. The consumer receives L itself;
         // it never guesses that declaration by looking at dictionary values.
         let frozen = FunctionValueType::new(DataType::Utf8View, true);
@@ -1636,7 +1634,7 @@ mod typed_state_tests {
             mode: RuntimeAssertNumRowsMode::from_plan(&mode).unwrap(),
             applicability: None,
             key_types: None,
-            tracker: None,
+
             construction: None,
             control: None,
         };
@@ -1661,7 +1659,7 @@ mod typed_state_tests {
             ),
         ] {
             let rt = RuntimeState::default();
-            let tracker = MemTracker::new_root("bounded duplicate diagnostic");
+            let tracker = LayoutProbe::new("bounded duplicate diagnostic");
             let mut op = operator_typed(&rt, tracker, false, frozen.clone());
             let mut calls = TestDriver::new(op.as_mut(), &rt);
             let error = calls
@@ -1703,8 +1701,8 @@ mod key_index_migration_tests {
             panic!("local key operation never waits")
         }
     }
-    fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-        let tracker = MemTracker::new_root("assert K migration fixture");
+    fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+        let tracker = LayoutProbe::new("assert K migration fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
@@ -1712,7 +1710,7 @@ mod key_index_migration_tests {
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
         (factory.begin_typed_construction(&schema).unwrap(), tracker)
     }
-    fn state(owner: &dyn InputConstructionOwner, tracker: &Arc<MemTracker>) -> TypedKeyState {
+    fn state(owner: &dyn InputConstructionOwner, tracker: &Arc<LayoutProbe>) -> TypedKeyState {
         let spec = KeySpec::new(
             &[FunctionValueType::new(DataType::Utf8, false)],
             &[NullPolicy::Equal],
@@ -1728,7 +1726,7 @@ mod key_index_migration_tests {
         values: &[&str],
         state: &TypedKeyState,
         owner: &dyn InputConstructionOwner,
-        tracker: &Arc<MemTracker>,
+        tracker: &Arc<LayoutProbe>,
     ) -> (KeyInput, crate::exec::hash_table::key_index::LocalHashBatch) {
         let array: ArrayRef = Arc::new(StringArray::from(values.to_vec()));
         let rows = (0..values.len()).collect::<Vec<_>>();
@@ -1910,7 +1908,7 @@ mod applicability_long_key_tests {
     #[test]
     fn false_and_null_applicability_skip_long_key_hashing_and_do_not_create_seen_state() {
         let rt = RuntimeState::default();
-        let tracker = MemTracker::new_root("long bypass K state");
+        let tracker = LayoutProbe::new("long bypass K state");
         let mode = AssertNumRowsMode::PerKeyAtMostOne {
             declared_violation: None,
             key_slots: vec![SlotId::new(1)],
@@ -1922,7 +1920,7 @@ mod applicability_long_key_tests {
             .with_key_types(vec![FunctionValueType::new(DataType::Utf8, true)])
             .unwrap()
             .create(1, 0);
-        op.set_mem_tracker(tracker.clone());
+
         op.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),rt.error_state()).unwrap());
         op.prepare().expect("prepare keyed assertion fixture");

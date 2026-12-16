@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failure_types::{FailureProjection, ResourceScope, domain, memory_reason};
 use novarocks_memory::{
@@ -40,7 +42,7 @@ fn funded_fixture(limit: u64) -> (LocalMemoryManager, QueryContext, AggregateAll
         crate::runtime::query_memory::QueryMemoryBinding::for_worker_scope(id, &manager, scope)
             .unwrap()
             .for_operator(None);
-    let allocator = AggregateAllocator::Instance(Arc::new(
+    let allocator = AggregateAllocator(Arc::new(
         TrackedStateAllocator::for_aggregate(binding.operator_memory().unwrap()).unwrap(),
     ));
     (manager, query, allocator)
@@ -70,9 +72,7 @@ fn funded_aggregate_reserve_preserves_query_pool_and_allocator_refusals() {
             .unwrap();
         values.push(42);
         if reason == underlying {
-            let AggregateAllocator::Instance(host) = &allocator else {
-                unreachable!()
-            };
+            let AggregateAllocator(host) = &allocator;
             host.refuse_next_layout();
         }
         assert_eq!(query.accounted_bytes(), ORIGINAL as i64);
@@ -119,9 +119,7 @@ fn concurrent_reserves_on_one_funded_host_consume_their_own_failure() {
         .unwrap();
     first.push(7);
     second.push(9);
-    let AggregateAllocator::Instance(host) = &allocator else {
-        unreachable!()
-    };
+    let AggregateAllocator(host) = &allocator;
     host.refuse_next_layout();
     let barrier = std::sync::Barrier::new(2);
     let (larger, smaller) = std::thread::scope(|threads| {
@@ -159,10 +157,9 @@ fn concurrent_reserves_on_one_funded_host_consume_their_own_failure() {
 
 #[test]
 fn ordered_topn_owned_nominal_vector_growth_keeps_live_backing_on_refusal() {
-    let tracker = MemTracker::new_root("ordered-topn-nominal-growth");
-    tracker.install_limit_once(16).unwrap();
-    let mut values =
-        AggregateVec::<u64>::new_in(AggregateAllocator::new_nominal(Arc::clone(&tracker)));
+    let tracker = LayoutProbe::new("ordered-topn-nominal-growth");
+    tracker.reject_above(16);
+    let mut values = AggregateVec::<u64>::new_in(AggregateAllocator::new(Arc::clone(&tracker)));
     values.try_reserve_exact(2).unwrap();
     values.extend_from_slice(&[7, 9]);
     assert_eq!(tracker.current(), 16);
@@ -177,9 +174,9 @@ fn ordered_topn_owned_nominal_vector_growth_keeps_live_backing_on_refusal() {
 
 #[test]
 fn ordered_topn_owned_nominal_shrink_reserves_old_and_new_before_replacement() {
-    let tracker = MemTracker::new_root("ordered-topn-nominal-shrink");
-    tracker.install_limit_once(8).unwrap();
-    let allocator = AggregateAllocator::new_nominal(Arc::clone(&tracker));
+    let tracker = LayoutProbe::new("ordered-topn-nominal-shrink");
+    tracker.reject_above(8);
+    let allocator = AggregateAllocator::new(Arc::clone(&tracker));
     let old = Layout::from_size_align(8, 8).unwrap();
     let replacement = Layout::from_size_align(4, 8).unwrap();
     let block = allocator.allocate(old).unwrap();
@@ -195,8 +192,8 @@ fn ordered_topn_owned_nominal_shrink_reserves_old_and_new_before_replacement() {
 #[test]
 fn transient_refusal_keeps_original_limit_facts_and_no_tracker_owner() {
     use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-    let tracker = MemTracker::new_root("transient refusal");
-    tracker.install_limit_once(8).unwrap();
+    let tracker = LayoutProbe::new("transient refusal");
+    tracker.reject_above(8);
     let weak = Arc::downgrade(&tracker);
     let allocator = AggregateAllocator::new(tracker.clone());
     let error = match allocator.reserve_transient(16, "numeric overflow authentication failure") {
@@ -228,8 +225,8 @@ fn transient_refusal_keeps_original_limit_facts_and_no_tracker_owner() {
 
 #[test]
 fn rejects_growth_before_allocation_and_releases_exact_layouts() {
-    let tracker = MemTracker::new_root("aggregate-test");
-    tracker.install_limit_once(8).unwrap();
+    let tracker = LayoutProbe::new("aggregate-test");
+    tracker.reject_above(8);
     let allocator = AggregateAllocator::new(Arc::clone(&tracker));
     let mut values = AggregateVec::<u64>::new_in(allocator.clone());
 
@@ -258,8 +255,8 @@ fn rejects_growth_before_allocation_and_releases_exact_layouts() {
 
 #[test]
 fn rejects_shrink_reallocation_peak_before_calling_global_allocator() {
-    let tracker = MemTracker::new_root("aggregate-shrink-test");
-    tracker.install_limit_once(8).unwrap();
+    let tracker = LayoutProbe::new("aggregate-shrink-test");
+    tracker.reject_above(8);
     let allocator = AggregateAllocator::new(Arc::clone(&tracker));
     let old_layout = Layout::from_size_align(8, 8).unwrap();
     let new_layout = Layout::from_size_align(4, 8).unwrap();
@@ -276,7 +273,7 @@ fn rejects_shrink_reallocation_peak_before_calling_global_allocator() {
 
 #[test]
 fn operation_reservation_transfers_only_retained_growth() {
-    let tracker = MemTracker::new_root("aggregate-manual-charge-test");
+    let tracker = LayoutProbe::new("aggregate-manual-charge-test");
     let allocator = AggregateAllocator::new(Arc::clone(&tracker));
     {
         let mut retained = AggregateRetainedCharge::new(allocator);
@@ -339,7 +336,7 @@ fn aggregate_reserve_returns_the_original_pending_report_once() {
     let task = crate::runtime::query_memory::test_task_memory_scope(100 * 1024);
     let owner = OperatorMemory::new(task.clone(), None);
     let host = TrackedStateAllocator::for_aggregate(&owner).unwrap();
-    let allocator = AggregateAllocator::Instance(Arc::new(host));
+    let allocator = AggregateAllocator(Arc::new(host));
     let mut values = AggregateVec::<u8>::new_in(allocator.clone());
     let mut previous = task.growth();
     previous.set_bytes(90 * 1024).unwrap();

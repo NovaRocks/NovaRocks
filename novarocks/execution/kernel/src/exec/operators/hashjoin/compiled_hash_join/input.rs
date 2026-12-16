@@ -104,7 +104,7 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
             error: Arc::clone(&self.error),
             construction: None,
             schema: None,
-            tracker: None,
+
             prepare_failure: invalid,
             writer: None,
             values: None,
@@ -136,7 +136,7 @@ struct JoinInputSink {
     error: Arc<RuntimeErrorState>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     schema: Option<ChunkSchemaRef>,
-    tracker: Option<Arc<MemTracker>>,
+
     prepare_failure: Option<ExecutionFailure>,
     writer: Option<InputRunWriter>,
     values: Option<Vec<CompiledExpressionInstance>>,
@@ -345,10 +345,7 @@ impl OperatorLifecycle for JoinInputSink {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.control.bind_construction_factory(Arc::clone(&factory));
         self.construction = Some(factory);
@@ -367,13 +364,10 @@ impl OperatorLifecycle for JoinInputSink {
                 .ok_or(ConstructionFailure::MissingOwner)?
                 .create_compiled_chunk_schema(self.declaration.build_layout())?;
             let owner = self.control.construction_owner(&schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
@@ -431,13 +425,10 @@ impl OperatorLifecycle for JoinInputSink {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
@@ -519,17 +510,14 @@ impl SinkKernel for JoinInputSink {
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let owner = self.control.construction_owner(schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let host = self
                 .control
                 .allocator()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host,
                 control: &self.control,
             };
@@ -654,13 +642,10 @@ impl SinkKernel for JoinInputSink {
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let owner = self.control.construction_owner(schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()

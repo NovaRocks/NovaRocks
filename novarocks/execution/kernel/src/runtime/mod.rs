@@ -14,7 +14,7 @@ pub mod kernel_memory;
 pub mod layout_probe;
 #[cfg(test)]
 pub(crate) mod local_completion;
-pub mod mem_tracker;
+
 pub mod node_memory;
 pub mod observable;
 pub mod operator_statistics;

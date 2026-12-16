@@ -487,8 +487,8 @@ fn runtime_scalar_memory_array_slice_compacts_actual_selected_lists() {
     .unwrap();
     let binding = bound();
     let mut control = runtime_control(Some(&binding));
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("array-slice-selected-lists");
-    control.bind_mem_tracker(Arc::clone(&tracker));
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("array-slice-selected-lists");
+    control.observe_allocations(Arc::clone(&tracker));
     let root = root(&program);
     let mut instance = CompiledExpressionInstance::try_new_with_allocator(
         program.unit(root.unit).unwrap().clone(),

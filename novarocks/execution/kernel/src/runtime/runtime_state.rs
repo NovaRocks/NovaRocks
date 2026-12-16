@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::runtime::cache::ExecutionCacheOptions;
-use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker, query_tracker_label};
+
 use crate::runtime::profile::clamp_u128_to_i64;
 use crate::runtime::query_options::QueryOptions;
 #[cfg(test)]
@@ -49,6 +49,9 @@ pub type ContentApplyInsertControl =
 /// It carries the options and capabilities admitted for this query.
 /// More execution-time parameters and state can be migrated here over time.
 pub struct RuntimeState {
+    #[cfg(test)]
+    pub(crate) construction_probe:
+        Option<std::sync::Arc<crate::runtime::layout_probe::LayoutProbe>>,
     query_options: Option<QueryOptions>,
     cache_options: Option<ExecutionCacheOptions>,
     error_state: std::sync::Arc<RuntimeErrorState>,
@@ -56,7 +59,7 @@ pub struct RuntimeState {
     query_id: Option<QueryId>,
     task_key: Option<UniqueId>,
     instance_ordinal: Option<i32>,
-    mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
     runtime_filter_session: Option<RuntimeFilterSessionRef>,
     execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -334,10 +337,12 @@ impl Default for RuntimeState {
             query_id: None,
             task_key: None,
             instance_ordinal: None,
-            mem_tracker: None,
+
             runtime_filter_session: None,
             execution_runtime: None,
             query_memory: None,
+            #[cfg(test)]
+            construction_probe: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -362,10 +367,12 @@ impl Clone for RuntimeState {
             query_id: self.query_id,
             task_key: self.task_key,
             instance_ordinal: self.instance_ordinal,
-            mem_tracker: self.mem_tracker.clone(),
+
             runtime_filter_session: self.runtime_filter_session.clone(),
             execution_runtime: self.execution_runtime.clone(),
             query_memory: self.query_memory.clone(),
+            #[cfg(test)]
+            construction_probe: self.construction_probe.clone(),
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: self.exchange_test_observer.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -430,7 +437,7 @@ impl RuntimeState {
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
         instance_ordinal: Option<i32>,
-        mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
     ) -> Self {
         Self::new(
@@ -439,7 +446,6 @@ impl RuntimeState {
             query_id,
             task_key,
             instance_ordinal,
-            mem_tracker,
             execution_runtime,
             std::sync::Arc::new(RuntimeErrorState::default()),
         )
@@ -451,30 +457,10 @@ impl RuntimeState {
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
         instance_ordinal: Option<i32>,
-        mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
         error_state: std::sync::Arc<RuntimeErrorState>,
     ) -> Self {
-        let mem_tracker = mem_tracker.or_else(|| {
-            // An execution runtime still gates host-owned query accounting, so
-            // a runtime-less RuntimeState stays untracked exactly as before.
-            // Only the parent moves: the query subtree hangs off the single
-            // process root, under the same label the Backend query-context
-            // owner mints, so one query cannot end up as two subtrees whose
-            // charges never meet.
-            if execution_runtime.is_none() || (query_id.is_none() && task_key.is_none()) {
-                return None;
-            }
-            let process = process_mem_tracker();
-            let query_label = query_id
-                .map(|id| query_tracker_label(id.high(), id.low()))
-                .unwrap_or_else(|| "query_unknown".to_string());
-            let query_tracker = MemTracker::new_child(query_label, &process);
-            let fragment_label = task_key
-                .map(|id| format!("task_{:x}_{:x}", id.high(), id.low()))
-                .unwrap_or_else(|| "task_unknown".to_string());
-            Some(MemTracker::new_child(fragment_label, &query_tracker))
-        });
         Self {
             query_options,
             cache_options,
@@ -483,10 +469,12 @@ impl RuntimeState {
             query_id,
             task_key,
             instance_ordinal,
-            mem_tracker,
+
             runtime_filter_session: None,
             execution_runtime,
             query_memory: None,
+            #[cfg(test)]
+            construction_probe: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -552,10 +540,6 @@ impl RuntimeState {
 
     pub fn cache_options(&self) -> Option<&ExecutionCacheOptions> {
         self.cache_options.as_ref()
-    }
-
-    pub(crate) fn mem_tracker(&self) -> Option<std::sync::Arc<MemTracker>> {
-        self.mem_tracker.clone()
     }
 
     pub fn instance_ordinal(&self) -> Option<i32> {
@@ -732,8 +716,7 @@ mod tests {
             )
             .expect("test runtime"),
         );
-        let state =
-            RuntimeState::for_local_execution(None, None, None, None, None, None, Some(runtime));
+        let state = RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime));
         let exec = state.sink_io_executor().expect("sink_io executor");
         let handle = exec
             .spawn(
@@ -759,18 +742,11 @@ mod tests {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeBindingFailure {
     MissingExecutionRuntime,
-    MissingOperatorMemoryTracker {
-        operator: novarocks_failure_types::BoundedDetail,
-    },
 }
 impl std::fmt::Display for RuntimeBindingFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingExecutionRuntime => f.write_str("fragment runtime is unavailable"),
-            Self::MissingOperatorMemoryTracker { operator } => write!(
-                f,
-                "{operator} memory tracker must be bound before its first state"
-            ),
         }
     }
 }
@@ -781,9 +757,6 @@ impl novarocks_failure_types::FailureProjection for RuntimeBindingFailure {
         let reason = match self {
             Self::MissingExecutionRuntime => {
                 crate::runtime::task::ExecutionReason::ExecutionRuntimeMissing
-            }
-            Self::MissingOperatorMemoryTracker { .. } => {
-                crate::runtime::task::ExecutionReason::OperatorMemoryTrackerMissing
             }
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())

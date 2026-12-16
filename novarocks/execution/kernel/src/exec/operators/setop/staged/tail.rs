@@ -38,7 +38,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         profile::{CounterRef, OperatorProfiles},
         runtime_state::{RuntimeErrorState, RuntimeState},
@@ -148,9 +147,7 @@ impl OperatorLifecycle for TailSource {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.ports.set_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.ports.set_factory(factory);
     }

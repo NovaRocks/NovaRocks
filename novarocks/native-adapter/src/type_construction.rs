@@ -143,7 +143,7 @@ impl novarocks_execution_types::failure::FailureProjection for TypeCounterFailur
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
         match self {
-            Self::Width { requested, .. } => novarocks_execution::runtime::mem_tracker::MemoryAccountingFailure::BytesOutOfRange { requested: *requested }.failure_fact(),
+            Self::Width { requested, .. } => novarocks_execution::runtime::task::execution_failure::MemoryAccountingFailure::BytesOutOfRange { requested: *requested }.failure_fact(),
             Self::Total { committed, requested } => FailureFact::new(FailureClass::Resource, FailureReason::new(domain::RPC, std::num::NonZeroU16::new(4).unwrap()))
                 .with_resource(ResourceFacts {
                     dimension: ResourceDimension::Bytes, request_scope: Some(ResourceScope::Request), constraint_scope: None,

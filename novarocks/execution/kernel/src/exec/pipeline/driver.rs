@@ -29,6 +29,8 @@
 
 #[path = "driver_progress.rs"]
 mod progress;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use progress::ProgressEndpoint;
 
 #[cfg(test)]
@@ -58,7 +60,6 @@ use super::{
 };
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::node_memory::{
     MemoryActivityObservation, MemoryActivityState, MemoryDrainProgress, MemoryWaitHolder,
     MemoryWaitPhase, MemoryWaitRegistration, ReleaseDependency,
@@ -407,7 +408,6 @@ pub struct PipelineDriver {
     /// Data-retired prefix; operator positions and physical exit owners remain
     /// stable until the complete driver retires.
     retired_prefix_len: usize,
-    edge_mem_trackers: Vec<Option<Arc<MemTracker>>>,
 }
 
 /// The execution facts that survive transfer through the original retirement.
@@ -497,7 +497,6 @@ struct OperatorCounters {
     push_row_num: CounterRef,
     pull_row_num: CounterRef,
     mem_peak: CounterRef,
-    mem_allocated: CounterRef,
     io_task_exec_time: Option<CounterRef>,
     wait_time: Option<CounterRef>,
     receiver_process_total_time: Option<CounterRef>,
@@ -543,25 +542,15 @@ impl PipelineDriver {
     ) -> Self {
         let query_memory = runtime_state.query_memory().cloned();
         let event_sink: Arc<dyn TaskEventSink> = Arc::new(NoopTaskEventSink);
-        let mem_root = runtime_state.mem_tracker();
         let operators = operators
             .into_iter()
             .enumerate()
             .map(|(ordinal, mut operator)| {
-                let tracker = mem_root.as_ref().map(|root| {
-                    MemTracker::new_child(
-                        format!("operator {}: {}", ordinal, operator.name()),
-                        root,
-                    )
-                });
-                if let Some(tracker) = &tracker {
-                    operator.set_mem_tracker(tracker.clone());
-                }
                 operator.set_task_event_sink(event_sink.clone());
                 if let Some(profiles) = operator_profiles.get(ordinal) {
                     operator.set_profiles(profiles.clone());
                 }
-                OperatorInstance::new(ordinal, operator, tracker, runtime_state.error_state())
+                OperatorInstance::new(ordinal, operator, runtime_state.error_state())
             })
             .collect();
         Self::from_prepared(
@@ -657,9 +646,6 @@ impl PipelineDriver {
                         mem_peak: p
                             .common
                             .add_counter("OperatorPeakMemoryUsage", ProfileUnit::Bytes),
-                        mem_allocated: p
-                            .common
-                            .add_counter("OperatorAllocatedMemoryUsage", ProfileUnit::Bytes),
                         io_task_exec_time,
                         wait_time,
                         receiver_process_total_time,
@@ -669,22 +655,6 @@ impl PipelineDriver {
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
-        };
-        let mem_root = runtime_state.mem_tracker();
-        let edge_mem_trackers = if let Some(root) = mem_root.as_ref() {
-            (0..edge_count)
-                .map(|idx| {
-                    let label = format!(
-                        "edge {}: {} -> {}",
-                        idx,
-                        operators[idx].name(),
-                        operators[idx + 1].name()
-                    );
-                    Some(MemTracker::new_child(label, root))
-                })
-                .collect()
-        } else {
-            vec![None; edge_count]
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
         let mut turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
@@ -764,7 +734,6 @@ impl PipelineDriver {
             edge_closed: vec![false; edge_count],
             operator_finishing_set: vec![false; operator_count],
             retired_prefix_len: 0,
-            edge_mem_trackers,
         };
         if let Some(measurements) = driver.runtime_state.error_state().execution_measurements() {
             measurements.driver_created();
@@ -2387,9 +2356,6 @@ impl PipelineDriver {
                 .mem_peak
                 .set(i64::try_from(peak).expect("signed memory accounting"));
         }
-        if let Some(tracker) = instance.tracker().filter(|tracker| tracker.tracks_bytes()) {
-            counters.mem_allocated.set(tracker.allocated());
-        }
     }
 
     fn drive_dataflow(
@@ -2916,7 +2882,7 @@ impl PipelineDriver {
         if self.edge_retirement[e].is_unresolved() {
             return Ok(true);
         }
-        if let Some(mut chunk) = maybe {
+        if let Some(chunk) = maybe {
             // The input pipeline contributes once at its original source
             // edge. Local continuations and subsequent operator pulls
             // cannot add those positions again.
@@ -2935,16 +2901,6 @@ impl PipelineDriver {
                 counters
                     .pull_row_num
                     .add(i64::try_from(rows).unwrap_or(i64::MAX));
-            }
-            if !self
-                .edge_root_input
-                .as_ref()
-                .is_some_and(|(edge, _)| *edge == e)
-                && let Some(tracker) = self.edge_mem_trackers.get(e).and_then(|v| v.as_ref())
-            {
-                // Ownership model: memory is charged to the current holder (queue/operator).
-                // We transfer accounting at queue boundaries via release+consume on the same bytes.
-                chunk.transfer_to(tracker);
             }
             let permit = if self
                 .edge_root_input
@@ -3096,7 +3052,6 @@ impl PipelineDriver {
             _upstream_grant: self.edge_root_input.take(),
             _runtime: self.runtime_state.clone(),
             _query_memory: self.query_memory.take(),
-            _edge_trackers: std::mem::take(&mut self.edge_mem_trackers),
             _event_sink: std::mem::ManuallyDrop::into_inner(
                 self.event_sink
                     .take()
@@ -3688,7 +3643,7 @@ mod terminal_signal_tests {
             match self.next {
                 FixtureStep::NeedInput => {
                     // No columns are inspected by this scheduling fixture.
-                    drop(input.accept(None).prepare_original());
+                    drop(input.accept().prepare_original());
                     InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 0)))
                 }
                 FixtureStep::Wait(_) => match self.bound(self.next) {
@@ -4548,7 +4503,6 @@ mod terminal_signal_tests {
             None,
             None,
             None,
-            None,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                 Arc::new(owner.view(TaskFailurePhase::Execution)),
             )),
@@ -4717,7 +4671,6 @@ mod terminal_signal_tests {
             InputConstructionFactory, InputConstructionProfile,
             try_runtime_input_construction_factory,
         };
-        use crate::runtime::mem_tracker::MemTracker;
         use crate::runtime::runtime_state::RuntimeErrorState;
         use crate::runtime::task::{ExecutionFailure, PipelineOperation};
         use arrow::array::{
@@ -4903,7 +4856,7 @@ mod terminal_signal_tests {
             )
         }
         fn require_plain_list_at_actual_driver(offset: usize, len: usize) {
-            let tracker = MemTracker::new_root("required inactive dictionary driver");
+            let tracker = LayoutProbe::new("required inactive dictionary driver");
             let factory = factory(&tracker, Arc::new(RuntimeErrorState::default()));
             let received = Arc::new(Mutex::new(None));
             let source = required_list_source(offset, len).unwrap();
@@ -5025,7 +4978,7 @@ mod terminal_signal_tests {
             );
         }
         fn factory(
-            tracker: &Arc<MemTracker>,
+            tracker: &Arc<LayoutProbe>,
             error: Arc<RuntimeErrorState>,
         ) -> Arc<dyn InputConstructionFactory> {
             try_runtime_input_construction_factory(
@@ -5054,8 +5007,8 @@ mod terminal_signal_tests {
             PipelineDriver::from_prepared(
                 49,
                 vec![
-                    OperatorInstance::new(0, source, None, state.error_state()),
-                    OperatorInstance::new(1, Box::new(sink), None, state.error_state()),
+                    OperatorInstance::new(0, source, state.error_state()),
+                    OperatorInstance::new(1, Box::new(sink), state.error_state()),
                 ],
                 None,
                 vec![],
@@ -5066,7 +5019,7 @@ mod terminal_signal_tests {
         }
         #[test]
         fn driver_binding_decodes_and_retains_creator_charge_after_driver_and_factory_drop() {
-            let tracker = MemTracker::new_root("typed driver construction");
+            let tracker = LayoutProbe::new("typed driver construction");
             let error = Arc::new(RuntimeErrorState::default());
             let error_weak = Arc::downgrade(&error);
             let factory = factory(&tracker, error);
@@ -5134,7 +5087,7 @@ mod terminal_signal_tests {
         }
         #[test]
         fn driver_preserves_original_construction_cancellation_cause_and_context() {
-            let tracker = MemTracker::new_root("typed driver cancellation");
+            let tracker = LayoutProbe::new("typed driver cancellation");
             let error = Arc::new(RuntimeErrorState::default());
             let factory = factory(&tracker, error.clone());
             let received = Arc::new(Mutex::new(None));
@@ -5170,7 +5123,7 @@ mod terminal_signal_tests {
         fn driver_shares_accepted_encoding_without_new_scope_or_owner() {
             {
                 let keep_encoding = true;
-                let tracker = MemTracker::new_root("typed driver sharing");
+                let tracker = LayoutProbe::new("typed driver sharing");
                 let received = Arc::new(Mutex::new(None));
                 let factory = factory(&tracker, Arc::new(RuntimeErrorState::default()));
                 let initial = tracker.current();
@@ -5707,7 +5660,6 @@ mod root_quantum_retirement_tests {
                     None,
                     Some(task_key),
                     state.instance_ordinal(),
-                    state.mem_tracker(),
                     Some(fixture.runtime.clone()),
                     state.error_state(),
                 )

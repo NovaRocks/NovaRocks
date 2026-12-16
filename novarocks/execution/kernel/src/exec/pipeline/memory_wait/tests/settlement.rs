@@ -160,13 +160,12 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
         Some(query_id),
         None,
         None,
-        None,
         Some(runtime.clone()),
     )
     .with_query_memory(Some(binding));
     let exchange =
         LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
-    exchange.accept(None, chunk(1)).unwrap();
+    exchange.accept(chunk(1)).unwrap();
     let upstream_accepted = Arc::new(AtomicUsize::new(0));
     let offers = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
@@ -328,13 +327,12 @@ fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
         Some(query),
         None,
         None,
-        None,
         Some(runtime.clone()),
     )
     .with_query_memory(Some(binding));
     let exchange =
         LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
-    exchange.accept(None, chunk(1)).unwrap();
+    exchange.accept(chunk(1)).unwrap();
     let granted = Arc::new(AtomicBool::new(false));
     let stopped = Arc::new(AtomicBool::new(false));
     let exited = Arc::new(AtomicBool::new(false));

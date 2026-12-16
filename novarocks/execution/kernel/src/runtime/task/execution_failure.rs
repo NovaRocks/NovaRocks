@@ -41,7 +41,7 @@ pub trait ExecutionFailureReporter: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionFailureCause {
     Domain(super::SharedDomainFailure),
-    MemoryAccounting(crate::runtime::mem_tracker::MemoryAccountingFailure),
+    MemoryAccounting(MemoryAccountingFailure),
     Connector(super::connector_failure::ConnectorCallFailure),
     Writer(crate::exec::pipeline::writer_failure::WriterOwnerFailure),
     Construction(ConstructionFailure),
@@ -578,8 +578,8 @@ impl From<crate::exec::pipeline::writer_failure::WriterFailure> for ExecutionFai
     }
 }
 
-impl From<crate::runtime::mem_tracker::MemoryAccountingFailure> for ExecutionFailure {
-    fn from(error: crate::runtime::mem_tracker::MemoryAccountingFailure) -> Self {
+impl From<MemoryAccountingFailure> for ExecutionFailure {
+    fn from(error: MemoryAccountingFailure) -> Self {
         Self {
             cause: FailureOccurrence::new(ExecutionFailureCause::MemoryAccounting(error)),
             context: None,
@@ -1127,11 +1127,6 @@ impl From<novarocks_local_program::StaticSinkError> for ExecutionFailure {
     }
 }
 
-impl From<crate::runtime::mem_tracker::MemTrackerLimitExceeded> for ExecutionFailure {
-    fn from(source: crate::runtime::mem_tracker::MemTrackerLimitExceeded) -> Self {
-        Self::from_domain(source)
-    }
-}
 impl From<novarocks_functions::AggregateInputBatchError> for ExecutionFailure {
     fn from(source: novarocks_functions::AggregateInputBatchError) -> Self {
         Self::from_domain(source)
@@ -1511,3 +1506,56 @@ mod source_retention_tests {
 
 #[cfg(test)]
 mod growth_tests;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemoryAccountingFailure {
+    BytesOutOfRange { requested: usize },
+}
+impl MemoryAccountingFailure {
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::BytesOutOfRange { .. } => "retained memory charge exceeds the i64 counter range",
+        }
+    }
+}
+impl std::fmt::Display for MemoryAccountingFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BytesOutOfRange { requested } => write!(
+                f,
+                "retained memory charge of {requested} bytes exceeds the i64 counter range"
+            ),
+        }
+    }
+}
+impl std::error::Error for MemoryAccountingFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BytesOutOfRange { .. } => None,
+        }
+    }
+}
+impl novarocks_failure_types::FailureProjection for MemoryAccountingFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{
+            FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts,
+            ResourceScope, domain,
+        };
+        match self {
+            Self::BytesOutOfRange { requested } => FailureFact::new(
+                FailureClass::Resource,
+                FailureReason::new(domain::MEMORY, std::num::NonZeroU16::new(9).unwrap()),
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Request),
+                dimension: ResourceDimension::Bytes,
+                requested: u64::try_from(*requested).ok(),
+                required_growth: None,
+                limit: Some(i64::MAX as u64),
+                live: None,
+                committed: None,
+            }),
+        }
+    }
+}

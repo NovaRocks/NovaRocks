@@ -646,7 +646,7 @@ fn receiver_rejects_narrowing_before_registration_and_changed_duplicate_wire() {
 
 struct RecipeRefusalFactory {
     inner: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
     begins: std::sync::atomic::AtomicUsize,
     refuse_at: usize,
 }
@@ -670,9 +670,7 @@ impl crate::exec::pipeline::operator::InputConstructionFactory for RecipeRefusal
             + 1
             == self.refuse_at
         {
-            self.tracker
-                .install_limit_once(self.tracker.current() + 1)
-                .unwrap();
+            self.tracker.reject_above(self.tracker.current() + 1);
         }
         self.inner.begin_typed_construction(schema)
     }
@@ -691,7 +689,7 @@ impl crate::exec::pipeline::operator::InputConstructionFactory for RecipeRefusal
 fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     for refuse_at in [1, 2] {
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("wire recipe refusal");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("wire recipe refusal");
         let inner = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(),

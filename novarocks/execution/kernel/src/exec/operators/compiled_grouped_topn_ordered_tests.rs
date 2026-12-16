@@ -23,6 +23,8 @@ use super::*;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::pipeline::operator::InputConstructionFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime_filter as rf;
 use novarocks_functions::KernelFailure;
 use novarocks_physical_plan::*;
@@ -301,20 +303,21 @@ fn session_for(program: &LocalProgram, producer: ProgramNodeId) -> Arc<Session> 
         recorder: Arc::new(Recorder::default()),
     })
 }
-fn state(tracker: Arc<MemTracker>) -> RuntimeState {
-    RuntimeState::for_local_execution(
+fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
+    let mut state = RuntimeState::for_local_execution(
         None,
         None,
         None,
         None,
         None,
-        Some(tracker),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     )
-    .with_test_query_memory()
+    .with_test_query_memory();
+    state.construction_probe = Some(tracker);
+    state
 }
 fn construction(
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Arc<dyn InputConstructionFactory> {
     super::super::aggregate_fixture::runtime_construction_factory(
@@ -324,11 +327,10 @@ fn construction(
 }
 fn initialize(
     operator: &mut dyn Operator,
-    tracker: &Arc<MemTracker>,
+    _tracker: &Arc<LayoutProbe>,
     creation: &Arc<dyn InputConstructionFactory>,
     state: &RuntimeState,
 ) {
-    operator.set_mem_tracker(tracker.clone());
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
     operator.bind_runtime_state(state).unwrap();
@@ -362,15 +364,15 @@ fn drain<O: Operator + ?Sized>(
 #[test]
 fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributions() {
     let mut f = ordered_fixture();
-    let tracker = MemTracker::new_root("compiled-ordered-partial-real-input");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("compiled-ordered-partial-real-input");
+    tracker.reject_above(64 * 1024 * 1024);
+    f.input.attach_test_source(&tracker);
     let state = state(tracker.clone());
     let creation = construction(&tracker, &state);
     let session = session(&f);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let factory = CompiledAggregateProcessorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,
@@ -522,15 +524,15 @@ fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributi
 #[test]
 fn compiled_ordered_partial_keeps_the_first_failure_and_releases_actual_groups() {
     let mut f = ordered_fixture();
-    let tracker = MemTracker::new_root("compiled-ordered-partial-first-failure");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("compiled-ordered-partial-first-failure");
+    tracker.reject_above(64 * 1024 * 1024);
+    f.input.attach_test_source(&tracker);
     let state = state(tracker.clone());
     let creation = construction(&tracker, &state);
     let session = session(&f);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let factory = CompiledAggregateProcessorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,

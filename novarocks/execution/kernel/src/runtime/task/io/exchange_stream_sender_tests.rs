@@ -2239,7 +2239,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         )
         .unwrap();
     group
-        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec(), None))
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
         .unwrap();
     assert_eq!(transport.retries.lock().unwrap().len(), 1);
     group.cancel();

@@ -31,6 +31,8 @@ use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::exec::operators::compiled_aggregate::CompiledAggregateProcessorFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use arrow::array::ArrayRef;
 use arrow::array::{
@@ -54,8 +56,8 @@ use std::collections::BTreeMap;
 // allocator oracle. Both use explicit finite hosts; this is not a combined
 // physical-peak assertion or an unbounded process-default creator.
 fn prepare_typed_fixture_operator(operator: &mut dyn Operator) {
-    let tracker = MemTracker::new_root("grouped-fixture-typed-construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("grouped-fixture-typed-construction");
+    tracker.reject_above(64 * 1024 * 1024);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         Arc::new(RuntimeErrorState::default()),
@@ -774,7 +776,7 @@ fn partial_chunks(f: &Fixture, offset: usize, len: usize) -> Vec<Chunk> {
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(MemTracker::new_root("grouped-fixture-partial"));
+
     prepare_typed_fixture_operator(operator.as_mut());
     let state = RuntimeState::default();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
@@ -838,23 +840,23 @@ fn oracle(limit: usize, asc: bool, nulls_first: bool) -> Vec<Output> {
     rows
 }
 fn final_chunks(f: &Fixture, chunks: Vec<Chunk>) -> Vec<Chunk> {
-    final_chunks_tracked(f, chunks, MemTracker::new_root("grouped-fixture-final"))
+    final_chunks_tracked(f, chunks, LayoutProbe::new("grouped-fixture-final"))
 }
-fn final_chunks_tracked(f: &Fixture, chunks: Vec<Chunk>, tracker: Arc<MemTracker>) -> Vec<Chunk> {
+fn final_chunks_tracked(f: &Fixture, chunks: Vec<Chunk>, tracker: Arc<LayoutProbe>) -> Vec<Chunk> {
     try_final_chunks_tracked(f, chunks, tracker).unwrap()
 }
 fn try_final_chunks_tracked(
     f: &Fixture,
     chunks: Vec<Chunk>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 ) -> ExecutionResult<Vec<Chunk>> {
     let factory = CompiledAggregateProcessorFactory::try_new(
         Arc::clone(&f.program),
         f.final_node,
         Arc::new(RuntimeErrorState::default()),
     )?;
-    let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(tracker);
+    let mut operator = factory.observed(tracker);
+
     prepare_typed_fixture_operator(operator.as_mut());
     let state = RuntimeState::default();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
@@ -918,8 +920,8 @@ fn compiled_grouped_topn_keeps_all_contributions_within_its_distinct_key_bound()
         )
         .unwrap();
         let mut processor = factory.processor();
-        let tracker = MemTracker::new_root("grouped-fixture-consumer");
-        processor.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("grouped-fixture-consumer");
+
         prepare_typed_fixture_operator(&mut processor);
         let state = RuntimeState::default();
         let mut processor = TestDriver::new(&mut processor, &state);
@@ -967,8 +969,12 @@ fn compiled_grouped_topn_cancel_destroys_live_owners_and_keeps_the_first_cause()
     )
     .unwrap();
     let mut processor = factory.processor();
-    let tracker = MemTracker::new_root("grouped-fixture-cancel");
-    processor.set_mem_tracker(tracker.clone());
+    let tracker = LayoutProbe::new("grouped-fixture-cancel");
+
+    processor
+        .kernel_for_test_mut()
+        .control
+        .observe_allocations(tracker.clone());
     prepare_typed_fixture_operator(&mut processor);
     let state = RuntimeState::default();
     let mut processor = TestDriver::new(&mut processor, &state);
@@ -1266,8 +1272,8 @@ fn compiled_grouped_topn_complete_key_domains_preserve_order_types_and_contribut
             )
             .unwrap();
             let mut processor = factory.processor();
-            let tracker = MemTracker::new_root("grouped-complete-key-domain");
-            processor.set_mem_tracker(tracker.clone());
+            let tracker = LayoutProbe::new("grouped-complete-key-domain");
+
             prepare_typed_fixture_operator(&mut processor);
             let state = RuntimeState::default();
             let mut processor = TestDriver::new(&mut processor, &state);

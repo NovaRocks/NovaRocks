@@ -172,9 +172,7 @@ fn zero_and_one_match_fit_without_funding_a_full_work_page() {
             &probe_rows,
             &build_rows,
             |probe, runtime, tracker, expected| {
-                tracker
-                    .install_limit_once(tracker.current() + i64::try_from(headroom).unwrap())
-                    .unwrap();
+                tracker.reject_above(tracker.current() + i64::try_from(headroom).unwrap());
                 let output = drain_after_eos(probe, runtime, WorkPages::ENGINE);
                 assert_eq!(int64_rows(&output), expected);
                 output
@@ -188,7 +186,7 @@ fn pair_growth_admits_old_and_new_storage_without_charging_previous_backings() {
     let (owner, tracker) = fixture();
     let base = tracker.current();
     let row_bytes = size_of::<JoinPairRow>() as i64;
-    tracker.install_limit_once(base + 6 * row_bytes).unwrap();
+    tracker.reject_above(base + 6 * row_bytes);
     let mut page = PairPage::new(owner.as_ref());
 
     for row in 0..4 {

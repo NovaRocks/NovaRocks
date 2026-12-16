@@ -1206,7 +1206,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             control.clone(),
         ));
         let data_drops = Arc::new(AtomicUsize::new(0));
@@ -1509,7 +1508,6 @@ mod tests {
         minimum_observations: usize,
     ) -> (DriverRunner, CleanupProbe) {
         let runtime = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,

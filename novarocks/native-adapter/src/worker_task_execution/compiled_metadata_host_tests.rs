@@ -24,7 +24,7 @@ use super::super::project_materialization::{
 };
 use super::*;
 use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_execution::{
     exec::chunk::ChunkSchema,
     runtime::{
@@ -126,7 +126,7 @@ fn project_metadata_real_rpc_compile_and_schema_share_one_binding() {
         output,
         CompiledSchemaSite::Project(node),
         &binding,
-        MemTracker::new_root("actual prepared Project fixture"),
+        LayoutProbe::new("actual prepared Project fixture"),
         &loan,
         &Control,
         &mut journal,
@@ -253,7 +253,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
         }
         CompiledSchemaSite::FinalResult => unreachable!(),
     };
-    let tracker = MemTracker::new_root("schema body creator refusal");
+    let tracker = LayoutProbe::new("schema body creator refusal");
     let construction = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         Arc::clone(&tracker), error_state,
@@ -265,7 +265,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     );
     // Freeze the real positive limit after adapter creation. The next actual
     // schema-scope request must refuse inside Operator.prepare, not in setup.
-    tracker.install_limit_once(existing).unwrap();
+    tracker.reject_above(existing);
     operator.set_construction_factory(construction);
     let calls = Cell::new(0);
     let allocated_before = tracker.allocated();
@@ -301,7 +301,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     assert_eq!(
         failure.detail(),
         format!(
-            "ResourceExhausted: memory limit exceeded for tracker {}: current {} bytes, limit {} bytes",
+            "layout refusal at {}: current {} bytes, limit {} bytes",
             tracker.label(),
             existing + (tracker.allocated() - allocated_before),
             existing,
@@ -432,7 +432,7 @@ fn analytic_schema_real_rpc_compile_and_original_schema_share_one_binding() {
         compiled,
         node,
         &binding,
-        MemTracker::new_root("actual prepared Analytic fixture"),
+        LayoutProbe::new("actual prepared Analytic fixture"),
         &loan,
         &Control,
     )

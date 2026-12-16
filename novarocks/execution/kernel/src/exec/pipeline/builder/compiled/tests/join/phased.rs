@@ -44,7 +44,9 @@ use crate::exec::{
         test_driver::TestDriver,
     },
 };
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::runtime_state::RuntimeState;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_local_program::{NestedLoopJoinType, ProgramNodeKind};
 use novarocks_physical_plan::JoinKind;
@@ -129,7 +131,7 @@ fn inner_nested_loop_resumes_with_and_without_matches() {
     );
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("nested-loop candidate pages");
+    let tracker = LayoutProbe::new("nested-loop candidate pages");
     let construction = runtime_construction_factory(tracker.clone(), error.clone());
     let mut build =
         CompiledJoinInputSinkFactory::new(frame.clone(), error.clone(), None).create(1, 0);

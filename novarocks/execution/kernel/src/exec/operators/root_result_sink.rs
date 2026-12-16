@@ -1395,7 +1395,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                 control.clone(),
             )),
@@ -2461,7 +2460,6 @@ mod tests {
             .unwrap(),
         );
         let state = RuntimeState::new(
-            None,
             None,
             None,
             None,

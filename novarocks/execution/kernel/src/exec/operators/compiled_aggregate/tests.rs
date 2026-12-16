@@ -21,6 +21,8 @@ use super::aggregate_fixture::{
 };
 use super::family_fixture::{FixtureControl, int64};
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailureCause, PipelineOperation};
 use arrow::array::{Array, Int64Array};
 use novarocks_expression::RequiredExpressionRowError;
@@ -34,7 +36,7 @@ fn processor() -> (
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     processor_for_count(false)
 }
@@ -44,7 +46,7 @@ fn processor_for_count(
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     processor_for_key_count(
         distinct,
@@ -63,7 +65,7 @@ fn processor_for_key_count(
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -158,7 +160,7 @@ fn processor_for_key_count(
     let error = Arc::new(RuntimeErrorState::default());
     let factory =
         CompiledAggregateProcessorFactory::try_new(program, node, Arc::clone(&error)).unwrap();
-    let tracker = MemTracker::new_root("CompiledAggregateFailureLatchTest");
+    let tracker = LayoutProbe::new("CompiledAggregateFailureLatchTest");
     let mut processor = CompiledAggregateProcessor {
         name: factory.name,
         program: factory.program,
@@ -173,7 +175,7 @@ fn processor_for_key_count(
         direct_input: None,
         construction: None,
         control: RuntimeKernelControl::new(Arc::clone(&error)),
-        tracker: Some(Arc::clone(&tracker)),
+
         instances: None,
         key_table: None,
         states: None,
@@ -182,7 +184,8 @@ fn processor_for_key_count(
         failed: None,
         topn: None,
     };
-    processor.set_mem_tracker(Arc::clone(&tracker));
+
+    processor.control.observe_allocations(tracker.clone());
     processor.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         Arc::clone(&tracker),
         Arc::clone(&error),
@@ -229,7 +232,7 @@ fn aggregate_filter_preserves_the_batch_memory_refusal() {
     let schema = processor.prepared_output().unwrap();
     let owner = processor.control.construction_owner(schema).unwrap();
     let before = tracker.current();
-    tracker.install_limit_once(before + 1).unwrap();
+    tracker.reject_above(before + 1);
     let mask = BooleanArray::from(vec![Some(true), None]);
     let mut scratch = AggregateFilterScratch::default();
     let error = scratch
@@ -591,7 +594,7 @@ fn compiled_aggregate_reports_resource_refusal_before_discarding_unpublished_wor
         output: prefix,
         offset: 0,
     });
-    tracker.install_limit_once(tracker.current() + 1).unwrap();
+    tracker.reject_above(tracker.current() + 1);
     let first = with_context(&state, |ctx| {
         let mut step = ctx.operator_step(7, PipelineOperation::Finishing);
         processor.finish(&mut step).unwrap_err()
@@ -880,13 +883,13 @@ fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indi
         state.error_state(),
     )
     .unwrap();
-    let tracker = MemTracker::new_root("empty count star");
+    let tracker = LayoutProbe::new("empty count star");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         state.error_state(),
     ));
-    operator.set_mem_tracker(tracker);
+
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
     assert_eq!(memory.peak_bytes(), Some(0));

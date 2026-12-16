@@ -774,7 +774,7 @@ impl ExchangeReceiverPin {
                 Err(_) => format!(" decode_ns={decode_ns} outcome=failed"),
             },
         );
-        let mut decoded = match decoded {
+        let decoded = match decoded {
             Ok(unit) => unit,
             Err(failure) => {
                 let original = owner
@@ -818,11 +818,7 @@ impl ExchangeReceiverPin {
         if state.canceled {
             return Err(exchange_stopped());
         }
-        if let Some(tracker) = state.mem_tracker.clone() {
-            drop(state);
-            decoded.chunk.transfer_to(&tracker);
-            state = self.receiver.mu.lock().expect("exchange receiver");
-        }
+
         state.recv_deserialize_ns = state.recv_deserialize_ns.saturating_add(decode_ns);
         state.recv_chunks = state.recv_chunks.saturating_add(1);
         state.recv_rows = state.recv_rows.saturating_add(decoded.chunk.len() as u128);

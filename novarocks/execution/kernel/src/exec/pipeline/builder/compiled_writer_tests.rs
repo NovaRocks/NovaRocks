@@ -1641,7 +1641,7 @@ mod statistics {
             )
             .unwrap(),
         );
-        RuntimeState::for_local_execution(None, None, None, None, None, None, Some(runtime))
+        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
     }
 
     /// The provider field types the coordinator resolves each sketch over.
@@ -2523,12 +2523,11 @@ mod statistics {
     fn install_statistics_construction(
         operator: &mut dyn Operator,
         state: &RuntimeState,
-    ) -> Arc<crate::runtime::mem_tracker::MemTracker> {
+    ) -> Arc<crate::runtime::layout_probe::LayoutProbe> {
         use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled-statistics-direct-operator",
-        );
-        operator.set_mem_tracker(Arc::clone(&tracker));
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("compiled-statistics-direct-operator");
+
         if operator.creates_typed_storage() {
             let factory = try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -2546,15 +2545,14 @@ mod statistics {
         state: &RuntimeState,
     ) -> (
         Box<dyn Operator>,
-        Arc<crate::runtime::mem_tracker::MemTracker>,
+        Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) {
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("compiled-final-construction");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled-final-construction");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), state.error_state(),
         ).unwrap();
         let mut operator = statistics.final_aggregate(state, factory.as_ref()).unwrap();
-        operator.set_mem_tracker(tracker.clone());
+
         operator.set_construction_factory(factory);
         (operator, tracker)
     }
@@ -3523,7 +3521,7 @@ mod statistics {
         let (mut operator, tracker) = prepared_final_operator(statistics.as_ref(), &state);
         let original = tracker.current();
         assert!(original > 0, "real installed factory backing is observed");
-        tracker.install_limit_once(original).unwrap();
+        tracker.reject_above(original);
         let failure = operator
             .prepare()
             .expect_err("next real creator allocation is refused");

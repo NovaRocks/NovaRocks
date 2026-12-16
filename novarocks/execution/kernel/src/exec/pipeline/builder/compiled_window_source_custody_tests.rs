@@ -19,9 +19,11 @@
 //! This probe covers one original input custody operation, not whole BY/MEM.
 use super::*;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::{SourceBackingOwner, retain_source_backing};
 
-fn owned_source(source_tracker: &Arc<MemTracker>) -> Chunk {
+fn owned_source(source_tracker: &Arc<LayoutProbe>) -> Chunk {
     let (program, batch) = source(
         &[
             vec![Some(1), Some(1), Some(4)],
@@ -30,22 +32,20 @@ fn owned_source(source_tracker: &Arc<MemTracker>) -> Chunk {
         false,
     );
     let mut source = chunk(&program, batch);
-    source.try_transfer_to(source_tracker).unwrap();
+    source.attach_test_source(source_tracker);
     source
 }
 
 #[test]
 fn by_window_source_custody_actual_chunk_charge_survives_last_buffer_loan() {
-    let query = MemTracker::new_root("actual source custody probe");
-    query.install_limit_once(1024 * 1024).unwrap();
-    let input_tracker = MemTracker::new_child("original input", &query);
-    let wrap_tracker = MemTracker::new_child("actual wrapping host", &query);
+    let input_tracker = LayoutProbe::new("original input");
+    let wrap_tracker = LayoutProbe::new("actual wrapping host");
     let original = owned_source(&input_tracker);
     let array = Arc::clone(original.record_batch().column(X));
     let stock = input_tracker.current();
     assert!(stock > 0);
     let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_mem_tracker(Arc::clone(&wrap_tracker));
+    control.observe_allocations(Arc::clone(&wrap_tracker));
     let host = control.allocator().unwrap();
     let source = SourceBackingOwner::try_from_owned(original, host, &control).unwrap();
     let result = retain_source_backing(array, &source, &control).unwrap();
@@ -75,20 +75,17 @@ fn by_window_source_custody_actual_chunk_charge_survives_last_buffer_loan() {
     drop(loan);
     assert_eq!(input_tracker.current(), 0);
     assert_eq!(wrap_tracker.current(), 0);
-    assert_eq!(query.current(), 0);
 }
 
 #[test]
 fn by_window_source_custody_actual_metadata_refusal_drops_original_chunk_owner() {
-    let query = MemTracker::new_root("source custody refusal");
-    query.install_limit_once(1024 * 1024).unwrap();
-    let input_tracker = MemTracker::new_child("original input", &query);
-    let wrap_tracker = MemTracker::new_child("refused wrapping", &query);
-    wrap_tracker.install_limit_once(1).unwrap();
+    let input_tracker = LayoutProbe::new("original input");
+    let wrap_tracker = LayoutProbe::new("refused wrapping");
+    wrap_tracker.reject_above(1);
     let original = owned_source(&input_tracker);
     assert!(input_tracker.current() > 0);
     let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_mem_tracker(Arc::clone(&wrap_tracker));
+    control.observe_allocations(Arc::clone(&wrap_tracker));
     let host = control.allocator().unwrap();
     let cause = match SourceBackingOwner::try_from_owned(original, host, &control) {
         Ok(_) => panic!("actual metadata allocation must be refused"),
@@ -105,7 +102,6 @@ fn by_window_source_custody_actual_metadata_refusal_drops_original_chunk_owner()
     assert!(resource.committed.unwrap() > 1);
     assert_eq!(input_tracker.current(), 0);
     assert_eq!(wrap_tracker.current(), 0);
-    assert_eq!(query.current(), 0);
 }
 
 #[path = "compiled_window_copy_entry_custody_tests.rs"]

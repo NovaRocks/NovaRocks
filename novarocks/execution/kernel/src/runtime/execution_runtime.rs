@@ -9,7 +9,7 @@ use crate::exec::pipeline::global_driver_executor::GlobalDriverExecutor;
 use crate::runtime::exchange::ExecutionExchangeRegistry;
 use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
-use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
+
 use crate::runtime::node_memory::NodeMemory;
 use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
@@ -150,7 +150,7 @@ pub struct ExecutionRuntime {
     memory: ExecutionMemory,
     node_memory: Arc<NodeMemory>,
     services: Arc<ExecutionServices>,
-    mem_root: Arc<MemTracker>,
+
     exchange_registry: Arc<ExecutionExchangeRegistry>,
     driver_executor: Arc<GlobalDriverExecutor>,
     exchange_unit_scheduler: Arc<ExchangeUnitSendScheduler>,
@@ -274,7 +274,6 @@ impl ExecutionRuntime {
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
-            mem_root: MemTracker::new_child("execution", &process_mem_tracker()),
             exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
                 exchange_flow_limits,
                 Some(exchange_directory_observation),
@@ -307,10 +306,6 @@ impl ExecutionRuntime {
 
     pub fn services(&self) -> &ExecutionServices {
         &self.services
-    }
-
-    pub fn mem_root(&self) -> Arc<MemTracker> {
-        Arc::clone(&self.mem_root)
     }
 
     /// Returns the legacy funding authority installed by this fixture.
@@ -676,27 +671,5 @@ mod tests {
             .expect("repeated driver shutdown");
 
         assert!(probes.all_exited());
-    }
-
-    /// The execution runtime owns a branch, not a second root. A root here
-    /// would make every byte charged under it invisible to the one process
-    /// memory boundary.
-    #[test]
-    fn execution_mem_root_is_a_child_of_the_process_root() {
-        let runtime = ExecutionRuntime::new(
-            config(),
-            test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
-        )
-        .expect("valid runtime config");
-        let mem_root = runtime.mem_root();
-        assert_eq!(mem_root.label(), "execution");
-        assert!(
-            crate::runtime::mem_tracker::process_mem_tracker()
-                .children()
-                .iter()
-                .any(|child| std::sync::Arc::ptr_eq(child, &mem_root)),
-            "the execution mem root must hang off the process root"
-        );
     }
 }

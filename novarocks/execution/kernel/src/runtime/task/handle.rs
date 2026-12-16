@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::exec::pipeline::executor::PreparedPipelineExecution;
 use crate::runtime::execution_runtime::ExecutionRuntime;
-use crate::runtime::mem_tracker::MemTracker;
+
 use crate::runtime::profile::Profiler;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::error::{
@@ -41,7 +41,7 @@ use novarocks_execution_types::QueryId;
 
 pub struct LocalTaskPrepareContext {
     profiler: Option<Profiler>,
-    mem_tracker: Option<Arc<MemTracker>>,
+
     runtime_filter: Option<RuntimeFilterSessionRef>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
     #[cfg(novarocks_dev_controls)]
@@ -259,16 +259,6 @@ mod owner_tests {
             crate::runtime::exchange::ExchangeFailure,
         > {
             self.delegate.stream_close_facts(key, expected)
-        }
-        fn ensure_mem_tracker(
-            &self,
-            key: ExchangeReceiverKey,
-            root: &Arc<crate::runtime::mem_tracker::MemTracker>,
-        ) -> Result<
-            Arc<crate::runtime::mem_tracker::MemTracker>,
-            crate::runtime::exchange::ExchangeFailure,
-        > {
-            self.delegate.ensure_mem_tracker(key, root)
         }
 
         fn snapshot(
@@ -845,8 +835,7 @@ mod owner_tests {
             empty_result_submission(id)
         };
         let mut dormant = prepare_compiled_task(input, context).unwrap();
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("deferred retirement fixture");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("deferred retirement fixture");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker, Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(control)),
@@ -1376,8 +1365,7 @@ mod owner_tests {
         let context = LocalTaskPrepareContext::default();
         let port = Arc::clone(&context.exchange_receiver_port);
         let mut dormant = prepare_compiled_task(empty_result_submission(id), context).unwrap();
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("receiver retirement fixture");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("receiver retirement fixture");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker,
@@ -1468,15 +1456,13 @@ mod owner_tests {
         .unwrap();
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let port = ReceiverConstructionPort::new(runtime.clone());
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("receiver rollback");
-        tracker.install_limit_once(1024 * 1024).unwrap();
-        let mut context = LocalTaskPrepareContext::default()
+        let context = LocalTaskPrepareContext::default()
             .with_execution_runtime(runtime)
             .with_exchange_receiver_port(port.clone())
             .with_registration_owned_exchange_receivers()
             .with_prepare_failure(super::PrepareFailurePoint::AfterExchange)
             .with_cleanup_failure(ResourceKind::Exchange);
-        context.mem_tracker = Some(tracker.clone());
+
         let error = match prepare_compiled_task(submission, context) {
             Err(error) => error,
             Ok(_) => panic!("the original AfterExchange failure must refuse preparation"),
@@ -1536,13 +1522,11 @@ mod owner_tests {
                 novarocks_functions::KernelFailure::Cancelled.into(),
             )),
         );
-        assert!(
-            tracker.current() > 0,
-            "the independent factory loan is still live"
-        );
+        let factory = Arc::downgrade(&loan.creation_factory);
+        assert!(factory.upgrade().is_some());
         drop(loans);
         port.registrations.lock().unwrap().clear();
-        assert_eq!(tracker.current(), 0);
+        assert!(factory.upgrade().is_none());
     }
 
     #[test]
@@ -1813,7 +1797,7 @@ mod owner_tests {
     struct UnknownResultHolder {
         drops: Arc<AtomicUsize>,
         payload_drops: Arc<AtomicUsize>,
-        _charge: std::mem::ManuallyDrop<crate::runtime::mem_tracker::TrackedBytes>,
+        _charge: std::mem::ManuallyDrop<crate::runtime::layout_probe::LayoutReceipt>,
     }
     impl Drop for UnknownResultHolder {
         fn drop(&mut self) {
@@ -1873,7 +1857,7 @@ mod owner_tests {
     struct GatedReceiverPort {
         inner: Arc<dyn ExchangeReceiverPort>,
         gate: Arc<ResourceHolderGate>,
-        charge: Option<crate::runtime::mem_tracker::TrackedBytes>,
+        charge: Option<crate::runtime::layout_probe::LayoutReceipt>,
     }
     impl ExchangeReceiverPort for GatedReceiverPort {
         fn bind_unit_receiver(
@@ -1980,16 +1964,7 @@ mod owner_tests {
         > {
             self.inner.stream_close_facts(key, expected)
         }
-        fn ensure_mem_tracker(
-            &self,
-            key: ExchangeReceiverKey,
-            root: &Arc<crate::runtime::mem_tracker::MemTracker>,
-        ) -> Result<
-            Arc<crate::runtime::mem_tracker::MemTracker>,
-            crate::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.ensure_mem_tracker(key, root)
-        }
+
         fn snapshot(
             &self,
             key: ExchangeReceiverKey,
@@ -2028,11 +2003,7 @@ mod owner_tests {
         .unwrap();
         Arc::new(
             crate::runtime::participation_resources::ParticipationResources::try_new(
-                execution,
-                crate::runtime::mem_tracker::MemTracker::new_root(
-                    "actual Task resource guard fixture",
-                ),
-                binding,
+                execution, binding,
             )
             .unwrap(),
         )
@@ -2103,9 +2074,9 @@ mod owner_tests {
             cv: Condvar::new(),
         });
         let healthy_tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("healthy fragment holder");
+            crate::runtime::layout_probe::LayoutProbe::new("healthy fragment holder");
         let unknown_tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("unresolved fragment holder");
+            crate::runtime::layout_probe::LayoutProbe::new("unresolved fragment holder");
         let result_drops = Arc::new(AtomicUsize::new(0));
         let payload_drops = Arc::new(AtomicUsize::new(0));
         let (completion_work, poller) =
@@ -2116,7 +2087,7 @@ mod owner_tests {
                 inner: crate::runtime::task::io::exchange::in_process_test_exchange_receiver_port(),
                 gate: Arc::clone(&gate),
                 charge: Some(
-                    crate::runtime::mem_tracker::TrackedBytes::try_new(
+                    crate::runtime::layout_probe::LayoutReceipt::try_new(
                         256,
                         healthy_tracker.clone(),
                     )
@@ -2130,7 +2101,7 @@ mod owner_tests {
                 drops: result_drops.clone(),
                 payload_drops: payload_drops.clone(),
                 _charge: std::mem::ManuallyDrop::new(
-                    crate::runtime::mem_tracker::TrackedBytes::try_new(
+                    crate::runtime::layout_probe::LayoutReceipt::try_new(
                         512,
                         unknown_tracker.clone(),
                     )
@@ -2341,63 +2312,6 @@ mod owner_tests {
         assert_eq!(running.stopped_fact(), Some(fact));
     }
 
-    /// The terminal profile carries the memory hierarchy the fragment charged
-    /// against.
-    ///
-    /// This is the seam that makes the later charge migration auditable: while
-    /// charges still live on trackers and accounts are nearly empty, the only
-    /// way to check that a byte moved from one tier to the other is to be able
-    /// to read both. The tree was reachable in wave-1 but had no caller.
-    #[test]
-    fn the_terminal_profile_carries_the_memory_hierarchy() {
-        let process = crate::runtime::mem_tracker::process_mem_tracker();
-        let query = crate::runtime::mem_tracker::MemTracker::new_child("query_test", &process);
-        let fragment = crate::runtime::mem_tracker::MemTracker::new_child("fragment_test", &query);
-        fragment.consume(4096);
-
-        let context = LocalTaskPrepareContext {
-            profiler: Some(crate::runtime::profile::fragment_root_profiler(0)),
-            mem_tracker: Some(Arc::clone(&fragment)),
-            ..LocalTaskPrepareContext::default()
-        };
-        // A real execution runtime, so the fragment runs through the driver
-        // executor production uses: the test executor never publishes the
-        // stopped fact the terminal path depends on.
-        let context = context
-            .with_execution_runtime(crate::runtime::execution_runtime::test_execution_runtime());
-        let terminal =
-            prepare_compiled_task(empty_result_submission(UniqueId::new(99, 100)), context)
-                .expect("noop fragment prepares")
-                .start()
-                .join();
-
-        let profile = terminal.profile().expect("a profiled fragment reports one");
-        let memory = profile
-            .root
-            .children
-            .iter()
-            .find(|child| child.name == "MemTracker")
-            .expect("the terminal profile must carry the memory hierarchy");
-        assert_eq!(
-            memory.info_strings.get("Label").map(String::as_str),
-            Some("fragment_test"),
-            "the attached tree must be rooted at the fragment's own tracker"
-        );
-        assert!(
-            memory
-                .children
-                .iter()
-                .any(|child| child.name == "CommonMetrics"
-                    && child
-                        .counters
-                        .iter()
-                        .any(|counter| counter.name == "CurrentMemoryBytes")),
-            "the tree must report the bytes actually charged, got: {memory:?}"
-        );
-
-        fragment.release(4096);
-    }
-
     #[test]
     fn stopped_observer_panic_after_terminal_freeze_is_isolated() {
         let running = prepare_compiled_task(
@@ -2451,7 +2365,7 @@ impl Default for LocalTaskPrepareContext {
     fn default() -> Self {
         Self {
             profiler: None,
-            mem_tracker: None,
+
             runtime_filter: None,
             exchange_transmitter: crate::runtime::task::io::exchange::discard_exchange_transmitter(
             ),
@@ -2495,7 +2409,7 @@ impl Default for LocalTaskPrepareContext {
 impl LocalTaskPrepareContext {
     pub fn new(
         profiler: Option<Profiler>,
-        mem_tracker: Option<Arc<MemTracker>>,
+
         runtime_filter: Option<RuntimeFilterSessionRef>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         result_writer: Arc<dyn TaskResultWriter>,
@@ -2506,7 +2420,7 @@ impl LocalTaskPrepareContext {
     ) -> Self {
         Self {
             profiler,
-            mem_tracker,
+
             runtime_filter,
             exchange_transmitter,
             #[cfg(novarocks_dev_controls)]
@@ -2630,24 +2544,22 @@ impl LocalTaskPrepareContext {
         runtime_state: &RuntimeState,
     ) -> Result<ReceiverConstruction, crate::exec::pipeline::operator::ConstructionFailure> {
         use crate::exec::pipeline::operator::input_construction::{
-            ConstructionFailure, try_task_input_construction_factory,
-            try_task_receiver_input_construction_factory,
+            try_task_input_construction_factory, try_task_receiver_input_construction_factory,
         };
-        let tracker = Some(
-            runtime_state
-                .mem_tracker()
-                .ok_or(ConstructionFailure::MissingOwner)?,
-        );
         let profile = crate::exec::pipeline::pipeline::representation_construction_profile()?;
         match self.receiver_construction_lifetime {
-            ReceiverConstructionLifetime::KernelBound => {
-                try_task_input_construction_factory(profile, tracker, runtime_state.error_state())
-                    .map(|factory| (factory, None))
-            }
+            ReceiverConstructionLifetime::KernelBound => try_task_input_construction_factory(
+                profile,
+                #[cfg(any(test, novarocks_dev_controls))]
+                None,
+                runtime_state.error_state(),
+            )
+            .map(|factory| (factory, None)),
             ReceiverConstructionLifetime::RegistrationOwned => {
                 try_task_receiver_input_construction_factory(
                     profile,
-                    tracker,
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    None,
                     runtime_state.error_state(),
                 )
                 .map(|(factory, stop)| (factory, Some(stop)))
@@ -2814,7 +2726,6 @@ pub struct PreparedTaskExecution {
     profiler: Option<Profiler>,
     /// This fragment's memory tracker, carried so the terminal profile can
     /// report the hierarchy the fragment actually charged against.
-    mem_tracker: Option<Arc<MemTracker>>,
     start_failure: Option<StartFailurePoint>,
     settlement: novarocks_execution_types::SettlementPermit<super::ExecutionFailure>,
     publisher_work: novarocks_execution_types::CompletionWork,
@@ -2927,7 +2838,7 @@ impl PreparedTaskExecution {
             query_id,
             task_key,
             profiler,
-            mem_tracker,
+
             settlement,
             publisher_work,
             mut success_validator,
@@ -2954,7 +2865,7 @@ impl PreparedTaskExecution {
             query_id,
             task_key,
             profiler,
-            mem_tracker,
+
         });
         let lifecycle_on_stop = Arc::clone(&lifecycle);
         let mut role: Option<
@@ -3026,7 +2937,6 @@ struct RunningTaskLifecycle {
     query_id: QueryId,
     task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
-    mem_tracker: Option<Arc<MemTracker>>,
 }
 
 struct RunningTaskState {
@@ -3232,11 +3142,7 @@ impl RunningTaskLifecycle {
                 if !resources.retire(&outcome, &self.control) {
                     return;
                 }
-                if let (Some(profiler), Some(tracker)) =
-                    (self.profiler.as_ref(), self.mem_tracker.as_ref())
-                {
-                    crate::runtime::profile::attach_mem_tracker_tree(profiler, tracker);
-                }
+
                 let fact = LocalTaskTerminalFact::new(
                     self.query_id,
                     self.task_key,

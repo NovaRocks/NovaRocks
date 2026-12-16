@@ -1143,9 +1143,9 @@ impl RpcTaskExecutionHost {
                 &runtime_filter_bindings,
             )
             .map_err(|cause| HostRejection::from_domain(TaskFailureCategory::Protocol, cause))?;
-        let admission =
-            self.queries
-                .prepare_admission_with_memory(descriptor_task_key, memory, runtime_filter);
+        let admission = self
+            .queries
+            .prepare_admission_with_memory(memory, runtime_filter);
         // Scan sources open their providers only when preparation binds them,
         // which needs the admitted Task memory scope installed first.
         typed_runtime
@@ -3787,15 +3787,11 @@ pub(crate) mod tests {
                     .sum(),
             }
         }
-        fn query_mem_tracker_execution(
+        fn participation(
             &self,
             execution: QueryExecutionId,
-        ) -> Option<Arc<novarocks_execution::runtime::mem_tracker::MemTracker>> {
-            self.0
-                .lock()
-                .unwrap()
-                .get(&execution)
-                .map(|context| context.tracker())
+        ) -> Option<Arc<ParticipationResources>> {
+            self.0.lock().unwrap().get(&execution).cloned()
         }
     }
 
@@ -6436,16 +6432,7 @@ pub(crate) mod tests {
         > {
             self.inner.stream_close_facts(key, expected)
         }
-        fn ensure_mem_tracker(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            root: &Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
-        ) -> Result<
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.ensure_mem_tracker(key, root)
-        }
+
         fn snapshot(
             &self,
             key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
@@ -6695,7 +6682,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let descriptor = descriptor_with(task, kernel, 1, topology);
-            let tracker = novarocks_execution::runtime::mem_tracker::MemTracker::new_root(
+            let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
                 "strict input close fixture",
             );
             let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -7887,11 +7874,11 @@ pub(crate) mod tests {
         let query = execution;
         assert_eq!(original.active_tasks(), 0);
         drop(original);
-        assert!(fixture.manager.query_mem_tracker_execution(query).is_some());
+        assert!(fixture.manager.participation(query).is_some());
 
         fixture.quiesce();
         fixture.release();
-        assert!(fixture.manager.query_mem_tracker_execution(query).is_none());
+        assert!(fixture.manager.participation(query).is_none());
     }
 
     /// A winning round interprets its body once; a replay of the same

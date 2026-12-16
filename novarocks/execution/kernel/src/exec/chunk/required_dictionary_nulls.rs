@@ -20,6 +20,8 @@
 //! high-level container constructors also check dictionary value NULLs.
 
 #[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
 use arrow::array::{Array, ArrayRef, DictionaryArray, ListArray, MapArray, StructArray};
 #[cfg(test)]
 use arrow::datatypes::DataType;
@@ -84,7 +86,6 @@ mod tests {
     use crate::exec::pipeline::operator::input_construction::{
         ConstructionFailure, try_runtime_input_construction_factory,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use arrow::array::{ArrayData, Int32Array, StringArray};
     use arrow::buffer::{NullBuffer, OffsetBuffer};
@@ -174,7 +175,7 @@ mod tests {
         let schema = schema(&array, value);
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("required encoded child ingress"),
+            LayoutProbe::new("required encoded child ingress"),
             Arc::new(RuntimeErrorState::default()),
         )
         .unwrap();

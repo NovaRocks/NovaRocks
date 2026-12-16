@@ -19,8 +19,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use crate::runtime::mem_tracker::MemTracker;
-
 #[derive(Clone, Debug)]
 struct CounterSnapshot {
     name: String,
@@ -825,40 +823,6 @@ impl OperatorProfiles {
         };
         let _ = profiles.input_encoding_counters();
         profiles
-    }
-}
-
-/// The profile node the memory hierarchy hangs under.
-///
-/// Named once and shared, because a reader of a profile tree has to be able to
-/// tell this subtree apart: tracker labels intentionally mirror operator names,
-/// so anything that walks the tree looking for operators must stop here.
-pub const MEM_TRACKER_PROFILE_NODE: &str = "MemTracker";
-
-pub fn attach_mem_tracker_tree(profile: &RuntimeProfile, root: &Arc<MemTracker>) {
-    let mem_root = profile.child(MEM_TRACKER_PROFILE_NODE);
-    fill_mem_tracker_profile(&mem_root, root);
-}
-
-fn fill_mem_tracker_profile(profile: &RuntimeProfile, tracker: &Arc<MemTracker>) {
-    profile.add_info_string("Label", tracker.label());
-    let common = profile.child("CommonMetrics");
-    common.counter_set("CurrentMemoryBytes", ProfileUnit::Bytes, tracker.current());
-    common.counter_set("PeakMemoryBytes", ProfileUnit::Bytes, tracker.peak());
-    common.counter_set(
-        "AllocatedMemoryBytes",
-        ProfileUnit::Bytes,
-        tracker.allocated(),
-    );
-    common.counter_set(
-        "DeallocatedMemoryBytes",
-        ProfileUnit::Bytes,
-        tracker.deallocated(),
-    );
-    let _ = profile.child("UniqueMetrics");
-    for child in tracker.children() {
-        let child_profile = profile.child(child.label().to_string());
-        fill_mem_tracker_profile(&child_profile, &child);
     }
 }
 

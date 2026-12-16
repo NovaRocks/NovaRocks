@@ -61,7 +61,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         runtime_state::{RuntimeErrorState, RuntimeState},
     },
@@ -76,7 +75,7 @@ pub(crate) struct ContentApplyStages {
     participants: StageParticipants,
     handoff: Arc<LocalExchanger>,
     summary: TaskSummaryState,
-    tracker: Arc<MemTracker>,
+
     output_rows: NonZeroUsize,
     error: Arc<RuntimeErrorState>,
     demand_producer: Option<WorkerRuntimeFilterProducerFactory>,
@@ -98,7 +97,7 @@ impl ContentApplyStages {
         participants: StageParticipants,
         handoff: Arc<LocalExchanger>,
         summary: TaskSummaryState,
-        tracker: Arc<MemTracker>,
+
         output_rows: NonZeroU32,
         error: Arc<RuntimeErrorState>,
     ) -> Self {
@@ -108,7 +107,7 @@ impl ContentApplyStages {
             participants,
             handoff,
             summary,
-            tracker,
+
             output_rows: output_rows.try_into().expect("u32 fits the supported host"),
             error,
             demand_producer: None,
@@ -311,7 +310,7 @@ impl Host {
     fn work<'a>(&'a self, owner: &'a dyn InputConstructionOwner) -> ExecutionResult<BulkWork<'a>> {
         Ok(BulkWork {
             owner,
-            allocator: AggregateAllocator::new(self.stages.tracker.clone()),
+            allocator: AggregateAllocator(crate::runtime::tracked_state_allocator::ordinary_host()),
             host: self
                 .control
                 .allocator()
@@ -393,9 +392,9 @@ impl ContentOperator {
                 State::Tail { unit, tail: None }
             }
         };
-        let mut control =
+        let control =
             RuntimeKernelControl::new(stages.error.clone()).at_expression_node(stages.node);
-        control.bind_mem_tracker(stages.tracker.clone());
+
         Self {
             name: format!("{} (node={})", phase.name(), stages.node.index()),
             host: Host {

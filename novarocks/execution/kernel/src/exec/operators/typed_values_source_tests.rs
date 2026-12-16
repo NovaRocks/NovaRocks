@@ -16,7 +16,8 @@
 // under the License.
 use super::*;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionFailureCause, PipelineOperation};
 use arrow::array::LargeBinaryArray;
 use arrow::datatypes::{DataType, Field, Schema};
@@ -91,11 +92,11 @@ fn values(zero_columns: bool) -> StaticValues {
 }
 fn fixture() -> (
     RuntimeState,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
     Arc<dyn InputConstructionFactory>,
 ) {
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
-    let tracker = MemTracker::new_root("values-real-creation");
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let tracker = LayoutProbe::new("values-real-creation");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -171,7 +172,7 @@ fn values_first_memory_and_original_caller_refusal_have_no_allocation_tail() {
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(host.clone());
     let baseline = tracker.current();
-    tracker.install_limit_once(baseline).unwrap();
+    tracker.reject_above(baseline);
     let failure = operator.prepare().unwrap_err();
     assert!(matches!(
         failure.cause(),

@@ -17,6 +17,8 @@
 
 //! A real SystemRelation payload follows the original Sort constructors.
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::{
     array::{Array, BooleanArray, ListArray, StringArray, UInt32Array},
     buffer::{NullBuffer, OffsetBuffer, ScalarBuffer},
@@ -236,14 +238,14 @@ fn list_program(
 #[test]
 fn system_relation_list_payload_keeps_its_exact_field_through_sort_constructors() {
     use crate::exec::operators::{aggregate_fixture, family_fixture};
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     for separate_batches in [false, true] {
         for nullable_row in [false, true] {
             let program = list_program(false, false, separate_batches, nullable_row, false);
             let chunks = family_fixture::run(&program);
             let output = chunks[0].chunk_schema_ref();
             let factory = aggregate_fixture::runtime_construction_factory(
-                MemTracker::new_root("system relation original sort constructors"),
+                LayoutProbe::new("system relation original sort constructors"),
                 Arc::new(RuntimeErrorState::default()),
             );
             let creation = SortCreation::new(factory.as_ref(), &output);
@@ -352,12 +354,12 @@ fn system_relation_list_project_representation_keeps_declared_binding_through_so
     };
     use crate::exec::operators::{aggregate_fixture, family_fixture};
     use crate::runtime::exchange::online_unit;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
 
     let source = family_fixture::run(&list_program(false, true, false, false, true)).remove(0);
     let declared = source.chunk_schema_ref();
     let factory = aggregate_fixture::runtime_construction_factory(
-        MemTracker::new_root("exchanged system relation sort"),
+        LayoutProbe::new("exchanged system relation sort"),
         Arc::new(RuntimeErrorState::default()),
     );
     let recipe = online_unit::prepare_recipe(&declared, &[], factory.as_ref()).unwrap();
@@ -481,14 +483,13 @@ fn run_name_sort(chunks: &[Chunk], construction: Arc<dyn InputConstructionFactor
         .iter()
         .position(|node| matches!(node.kind(), ProgramNodeKind::Sort { .. }))
         .unwrap();
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("actual exchanged list sort");
+
     let state = RuntimeState::for_local_execution(
         None,
         None,
         None,
         None,
         None,
-        Some(tracker.clone()),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     );
     let factory = CompiledSortProcessorFactory::try_new(
@@ -498,7 +499,7 @@ fn run_name_sort(chunks: &[Chunk], construction: Arc<dyn InputConstructionFactor
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(tracker);
+
     operator.set_construction_factory(construction);
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
@@ -574,13 +575,13 @@ fn sort_carrier_merge_preserves_original_creation_and_cancel_failures() {
 fn sort_preserves_masked_child_nulls_and_rejects_live_required_nulls() {
     use crate::exec::operators::{aggregate_fixture, family_fixture};
     use crate::runtime::exchange::online_unit;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_failure_types::FailureProjection;
     use novarocks_value_arrays::{ValueError, ValueViolation};
     let source = family_fixture::run(&list_program(false, true, false, false, true)).remove(0);
     let declared = source.chunk_schema_ref();
     let factory = aggregate_fixture::runtime_construction_factory(
-        MemTracker::new_root("sort hidden required child nulls"),
+        LayoutProbe::new("sort hidden required child nulls"),
         Arc::new(RuntimeErrorState::default()),
     );
     let recipe = online_unit::prepare_recipe(&declared, &[], factory.as_ref()).unwrap();
@@ -781,11 +782,11 @@ fn sort_carrier_merge_keeps_map_union_and_dictionary_parameters() {
 #[test]
 fn shared_sort_window_encoding_preserves_float_bits_and_null_peers() {
     use crate::exec::operators::{aggregate_fixture, family_fixture};
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     let chunks = family_fixture::run(&list_program(false, false, false, false, false));
     let output = chunks[0].chunk_schema_ref();
     let factory = aggregate_fixture::runtime_construction_factory(
-        MemTracker::new_root("shared normalized key encoder"),
+        LayoutProbe::new("shared normalized key encoder"),
         Arc::new(RuntimeErrorState::default()),
     );
     let creation = SortCreation::new(factory.as_ref(), &output);

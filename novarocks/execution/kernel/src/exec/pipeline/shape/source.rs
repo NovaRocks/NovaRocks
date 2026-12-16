@@ -25,7 +25,6 @@ use crate::exec::pipeline::operator::ExitProgress;
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::exec::pipeline::operator::{ExitObservation, FinishWatch, InputConstructionFactory};
 use crate::runtime::{
-    mem_tracker::MemTracker,
     profile::OperatorProfiles,
     runtime_state::RuntimeState,
     task::{ExecutionFailure, ExecutionResult, io::TaskEventSink},
@@ -231,9 +230,7 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
     ) {
         self.kernel.bind_connector_turn(turn, observation);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.kernel.set_mem_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.kernel.set_construction_factory(factory);
     }

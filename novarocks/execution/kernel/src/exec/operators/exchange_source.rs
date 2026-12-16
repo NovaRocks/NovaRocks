@@ -231,8 +231,6 @@ impl ExchangeSourceFactory {
             last_partial_eos_marker_count: 0,
             #[cfg(novarocks_dev_controls)]
             empty_polls: 0,
-            receiver_mem_tracker_ready: false,
-            receiver_mem_tracker_root: None,
             #[cfg(novarocks_dev_controls)]
             test_observer: None,
             #[cfg(novarocks_dev_controls)]
@@ -285,8 +283,6 @@ struct ExchangeSourceOperator {
     last_partial_eos_marker_count: usize,
     #[cfg(novarocks_dev_controls)]
     empty_polls: u64,
-    receiver_mem_tracker_ready: bool,
-    receiver_mem_tracker_root: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn exchange::TestEventObserver>>,
     #[cfg(novarocks_dev_controls)]
@@ -384,7 +380,6 @@ impl OperatorLifecycle for ExchangeSourceOperator {
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        self.receiver_mem_tracker_root = state.mem_tracker();
         #[cfg(novarocks_dev_controls)]
         {
             self.test_observer = state.exchange_test_observer();
@@ -428,15 +423,6 @@ impl SourceKernel for ExchangeSourceOperator {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
                 ExchangeSourceFailure::NotPrepared,
             ));
-        }
-        if !self.receiver_mem_tracker_ready {
-            self.receiver_mem_tracker_ready = true;
-            if let Some(root) = self.receiver_mem_tracker_root.as_ref() {
-                self.receiver
-                    .as_ref()
-                    .expect("prepared receiver")
-                    .ensure_mem_tracker(root)?;
-            }
         }
         let observed_generation = self.source_observable.generation();
         if !self.logged_first_pull {

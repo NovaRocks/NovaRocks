@@ -330,6 +330,36 @@ pub(crate) fn test_query_memory_binding(
 }
 
 #[cfg(test)]
+pub(crate) fn limited_test_binding() -> QueryMemoryBinding {
+    use novarocks_execution_types::{AttemptId, QueryId};
+    let manager = LocalMemoryManager::for_worker(64 << 20, 0, 64 << 10).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn exceed_test_limit(binding: &QueryMemoryBinding) -> ExecutionFailure {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(128 << 10, 8).unwrap();
+    // SAFETY: return the single nonzero allocation to its original allocator below.
+    let block = binding
+        .run_attributed(|| unsafe { allocator.alloc(layout) })
+        .unwrap();
+    assert!(!block.is_null());
+    let error = binding.check_live_limit().unwrap_err();
+    unsafe { allocator.dealloc(block, layout) };
+    error
+}
+
+#[cfg(test)]
 pub(crate) fn test_task_memory_scope(limit: u64) -> MemoryScope {
     let manager = LocalMemoryManager::for_worker(128 * 1024 * 1024, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();

@@ -1999,6 +1999,11 @@ impl OperatorLifecycle for CompiledWindowProcessor {
         &mut self,
         factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) {
+        #[cfg(test)]
+        if let Some(probe) = factory.layout_probe() {
+            self.control.observe_allocations(probe);
+        }
+
         self.control.bind_construction_factory(factory.clone());
         self.construction = Some(factory);
     }
@@ -2026,9 +2031,7 @@ impl OperatorLifecycle for CompiledWindowProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -2255,7 +2258,7 @@ mod tests {
         let state = RuntimeState::default();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("window-key-equality-scaffolds"),
+            crate::runtime::layout_probe::LayoutProbe::new("window-key-equality-scaffolds"),
             state.error_state(),
         ).unwrap();
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();

@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_failure_types::{FailureClass, FailureProjection, domain};
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 
@@ -91,7 +93,7 @@ fn scalar_memory_retention_propagates_a_real_allocator_refusal_after_grant() {
 
 #[test]
 fn opaque_request_width_refuses_before_any_charge_and_preserves_conversion_source() {
-    let tracker = MemTracker::new_root("runtime state request width");
+    let tracker = LayoutProbe::new("runtime state request width");
     let host = TrackedStateAllocator::new(tracker.clone());
     let error = host.reserve_opaque(usize::MAX).unwrap_err();
     let fact = error.failure_fact();

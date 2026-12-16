@@ -34,9 +34,10 @@ pub mod runtime;
 #[path = "input_construction/scoped.rs"]
 pub mod scoped;
 pub use arrow_model::LockedArrowInputConstructionModel;
+pub use runtime::ReceiverInputConstructionStopOwner;
+#[cfg(any(test, novarocks_dev_controls))]
 pub use runtime::{
-    ReceiverInputConstructionStopOwner, try_receiver_input_construction_factory,
-    try_runtime_input_construction_factory,
+    try_receiver_input_construction_factory, try_runtime_input_construction_factory,
 };
 pub(crate) use runtime::{
     try_task_input_construction_factory, try_task_receiver_input_construction_factory,
@@ -52,7 +53,8 @@ pub use scoped::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConstructionFailure {
     MissingOwner,
-    Memory(crate::runtime::mem_tracker::MemTrackerLimitExceeded),
+    #[cfg(any(test, novarocks_dev_controls))]
+    Memory(crate::runtime::layout_probe::LayoutRefusal),
     InvalidSource(String),
     Source(crate::runtime::task::SharedDomainFailure),
     Control(novarocks_scalar_types::CompileControlError),
@@ -63,6 +65,7 @@ impl ConstructionFailure {
     pub fn detail(&self) -> &str {
         match self {
             Self::MissingOwner => "typed input construction owner is missing",
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Memory(error) => error.detail(),
             Self::InvalidSource(error) => error,
             Self::Source(error) => error.detail(),
@@ -114,6 +117,7 @@ impl std::fmt::Display for ConstructionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingOwner => f.write_str("typed input construction owner is missing"),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Memory(error) => error.fmt(f),
             Self::InvalidSource(error) => f.write_str(error),
             Self::Source(error) => error.fmt(f),
@@ -127,6 +131,7 @@ impl std::error::Error for ConstructionFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Control(error) => Some(error),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Memory(error) => Some(error),
             Self::Caller(error) => Some(error.as_ref()),
             Self::Source(error) => Some(error),
@@ -152,6 +157,10 @@ pub trait DecodedInputSourceCustody: Send + Sync {
 /// is observed by the original factory before allocation; a caller cannot reset
 /// a shared current scope or reuse a preparation-wide cumulative byte allowance.
 pub trait InputConstructionFactory: Send + Sync {
+    #[cfg(test)]
+    fn layout_probe(&self) -> Option<std::sync::Arc<crate::runtime::layout_probe::LayoutProbe>> {
+        None
+    }
     /// Attach the original decoded storage to every result Buffer/Array alias,
     /// including buffers newly allocated by Arrow alignment repair. An absent
     /// explicitly installed custody capability fails before publication.
@@ -266,6 +275,7 @@ impl novarocks_failure_types::FailureProjection for ConstructionFailure {
                 FailureClass::Invariant,
                 FailureReason::new(domain::CONSTRUCTION, std::num::NonZeroU16::new(2).unwrap()),
             ),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Memory(cause) => cause.failure_fact(),
             Self::Control(cause) => cause.failure_fact(),
             Self::Resource(cause) => cause.failure_fact(),

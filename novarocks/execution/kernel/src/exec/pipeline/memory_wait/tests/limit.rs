@@ -96,7 +96,6 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
         Some(query_id),
         None,
         None,
-        None,
         Some(runtime.clone()),
     )
     .with_query_memory(Some(binding));

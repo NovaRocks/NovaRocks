@@ -24,7 +24,7 @@ use super::super::{
 use super::*;
 use crate::{
     exec::hash_table::allocation::AggregateAllocator,
-    runtime::{mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host},
+    runtime::{layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::{ArrayRef, StringArray},
@@ -46,8 +46,8 @@ impl KernelEvaluationControl for Control {
         panic!("routing never waits")
     }
 }
-fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("route original owner");
+fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("route original owner");
     let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
     let layout = crate::exec::chunk::typed_fixture::layout(
         Arc::new(arrow::datatypes::Schema::empty()),
@@ -59,7 +59,7 @@ fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
 }
 fn work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &'a dyn KernelEvaluationControl,
 ) -> RouteWork<'a> {
     RouteWork {
@@ -73,7 +73,7 @@ fn complete(
     nulls: NullPolicy,
     forced: Option<u64>,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> (CompleteInput, Vec<CapturedPageId>) {
     let ty = FunctionValueType::new(DataType::Utf8, true);
     let spec = KeySpec::new(std::slice::from_ref(&ty), &[nulls], owner, &|| Ok(())).unwrap();

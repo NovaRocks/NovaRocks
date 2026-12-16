@@ -17,10 +17,7 @@
 //! Resources of one admitted backend Participation. There is no process table,
 //! expiry thread, task-key routing, or count-driven context removal here.
 
-use super::{
-    mem_tracker::MemTracker,
-    query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
-};
+use super::query_memory::{QueryMemoryBinding, QueryMemoryBindingError};
 use novarocks_execution_types::QueryExecutionId;
 use std::sync::{
     Arc,
@@ -29,14 +26,14 @@ use std::sync::{
 
 pub struct ParticipationResources {
     execution: QueryExecutionId,
-    tracker: Arc<MemTracker>,
+
     memory: QueryMemoryBinding,
     active_tasks: Arc<AtomicUsize>,
 }
 impl ParticipationResources {
     pub fn try_new(
         execution: QueryExecutionId,
-        tracker: Arc<MemTracker>,
+
         memory: QueryMemoryBinding,
     ) -> Result<Self, QueryMemoryBindingError> {
         if memory.execution() != execution {
@@ -44,7 +41,7 @@ impl ParticipationResources {
         }
         Ok(Self {
             execution,
-            tracker,
+
             memory,
             active_tasks: Arc::new(AtomicUsize::new(0)),
         })
@@ -52,9 +49,7 @@ impl ParticipationResources {
     pub const fn execution(&self) -> QueryExecutionId {
         self.execution
     }
-    pub fn tracker(&self) -> Arc<MemTracker> {
-        self.tracker.clone()
-    }
+
     pub fn memory_binding(&self) -> &QueryMemoryBinding {
         &self.memory
     }
@@ -144,14 +139,7 @@ mod tests {
             )
             .unwrap();
         let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, original).unwrap();
-        Arc::new(
-            ParticipationResources::try_new(
-                execution,
-                MemTracker::new_root("original Participation query resources"),
-                binding,
-            )
-            .unwrap(),
-        )
+        Arc::new(ParticipationResources::try_new(execution, binding).unwrap())
     }
 
     #[test]
@@ -208,11 +196,7 @@ mod tests {
             QueryExecutionId::new(context.execution().query_id(), AttemptId::new(2).unwrap())
                 .unwrap();
         assert!(matches!(
-            ParticipationResources::try_new(
-                other,
-                context.tracker(),
-                context.memory_binding().clone()
-            ),
+            ParticipationResources::try_new(other, context.memory_binding().clone()),
             Err(QueryMemoryBindingError::OwnerAttemptMismatch)
         ));
         assert_ne!(context.execution(), other);

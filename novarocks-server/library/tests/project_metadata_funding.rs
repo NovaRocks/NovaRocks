@@ -273,11 +273,10 @@ fn source(
         .unwrap()
         .encode_to_vec()
 }
-fn construction_tracker() -> Arc<novarocks_execution::runtime::mem_tracker::MemTracker> {
-    let tracker = novarocks_execution::runtime::mem_tracker::MemTracker::new_root(
-        "typed schema funding test",
-    );
-    tracker.install_limit_once(64 << 20).unwrap();
+fn construction_tracker() -> Arc<novarocks_execution::runtime::layout_probe::LayoutProbe> {
+    let tracker =
+        novarocks_execution::runtime::layout_probe::LayoutProbe::new("typed schema funding test");
+    tracker.reject_above(64 << 20);
     tracker
 }
 fn compile(

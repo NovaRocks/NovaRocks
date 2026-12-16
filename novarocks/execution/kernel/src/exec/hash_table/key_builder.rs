@@ -21,6 +21,8 @@
 //! their bytes and hashes are not an instance-local key-index identity.
 
 #[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
 use arrow::array::Int32Array;
 use arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
@@ -1680,7 +1682,6 @@ mod nested_byte_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::mem_tracker::MemTracker;
     use arrow::array::{
         ArrayRef, Int32Builder, Int64Array, MapBuilder, MapFieldNames, NullArray, StringBuilder,
     };
@@ -1710,7 +1711,7 @@ mod tests {
     }
 
     fn assert_canonical_round_trip(array: ArrayRef) {
-        let tracker = MemTracker::new_root("canonical-key-test");
+        let tracker = LayoutProbe::new("canonical-key-test");
         let allocator = AggregateAllocator::new(Arc::clone(&tracker));
         let encoded = (0..array.len())
             .map(|row| encode_group_key_row_tracked(&array, row, allocator.clone()))
@@ -1799,8 +1800,8 @@ mod tests {
             ]))],
             None,
         )) as ArrayRef;
-        let tracker = MemTracker::new_root("canonical-key-limit");
-        tracker.install_limit_once(1).expect("install limit");
+        let tracker = LayoutProbe::new("canonical-key-limit");
+        tracker.reject_above(1);
 
         let error =
             encode_group_key_row_tracked(&array, 0, AggregateAllocator::new(Arc::clone(&tracker)))

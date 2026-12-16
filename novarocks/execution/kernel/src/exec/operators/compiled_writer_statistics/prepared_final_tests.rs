@@ -18,6 +18,8 @@
 use super::*;
 use crate::exec::pipeline::builder::compiled_statistics_finish_fixture;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use novarocks_local_program::{
     PreparedWriterAggregateCall, PreparedWriterAggregateCalls, PreparedWriterCallsError,
@@ -49,7 +51,7 @@ impl From<PreparedWriterCallsError> for TestSourceFailure {
 }
 struct Source {
     state: RuntimeState,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     factory: Arc<dyn InputConstructionFactory>,
     calls: PreparedWriterAggregateCalls,
     input: ChunkSchemaRef,
@@ -58,7 +60,7 @@ struct Source {
 }
 fn source() -> Source {
     let (program, _binding, state) = compiled_statistics_finish_fixture();
-    let tracker = MemTracker::new_root("prepared-final-original-owner");
+    let tracker = LayoutProbe::new("prepared-final-original-owner");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -156,7 +158,7 @@ fn create(source: &Source) -> Box<WriterFinalStep> {
     )
     .unwrap();
     operator.set_construction_factory(source.factory.clone());
-    operator.set_mem_tracker(source.tracker.clone());
+
     operator
 }
 #[test]
@@ -168,7 +170,7 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
     let (program, _, state) = compiled_statistics_finish_fixture();
     let construction = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("writer statistics grouping"),
+        LayoutProbe::new("writer statistics grouping"),
         state.error_state(),
     )
     .unwrap();
@@ -219,7 +221,6 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
             chunk,
             &writer,
             root,
-            None,
             construction,
         )
         .unwrap();
@@ -305,7 +306,7 @@ fn plan_tree_prepared_final_preserves_first_memory_and_original_caller_without_t
         .begin_typed_construction(&source.input)
         .unwrap();
     let baseline = source.tracker.current();
-    source.tracker.install_limit_once(baseline).unwrap();
+    source.tracker.reject_above(baseline);
     let before = source.tracker.allocated();
     let failure = prepared_final_in(
         source.calls.clone(),

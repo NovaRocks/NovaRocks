@@ -23,7 +23,7 @@ use crate::result_batch::{FetchResult, ResultBatch};
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::BoundedExchangePayload;
-use novarocks_execution::runtime::mem_tracker::{MemTracker, TrackedBytes};
+
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::{
@@ -354,16 +354,8 @@ impl ResultBufferWriteObligation {
         typed: bool,
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
-        mem_tracker: Option<&Arc<MemTracker>>,
     ) -> Result<Self, String> {
-        Self::open_with_memory(
-            key,
-            typed,
-            retained_byte_cap,
-            retained_budget,
-            mem_tracker,
-            None,
-        )
+        Self::open_with_memory(key, typed, retained_byte_cap, retained_budget, None)
     }
 
     pub fn open_with_memory(
@@ -371,7 +363,7 @@ impl ResultBufferWriteObligation {
         typed: bool,
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
-        mem_tracker: Option<&Arc<MemTracker>>,
+
         memory: Option<MemoryScope>,
     ) -> Result<Self, String> {
         if !typed && memory.is_some() {
@@ -383,10 +375,7 @@ impl ResultBufferWriteObligation {
             ResultBufferMode::Legacy
         };
         try_create_sender_with_key_mode(key, mode)?;
-        if let Some(root) = mem_tracker {
-            let tracker = MemTracker::new_child(format!("ResultBuffer: key={key:?}"), root);
-            set_mem_tracker_for_key(key, tracker);
-        }
+
         Ok(Self {
             key,
             mode,
@@ -606,7 +595,7 @@ struct BufferControlBlock {
     last_acknowledged_typed_packet: Option<i64>,
     typed_eos_packet: Option<TypedFetchResult>,
     typed_change: Arc<Notify>,
-    mem_tracker: Option<Arc<MemTracker>>,
+
     #[allow(
         dead_code,
         reason = "Legacy EOS templates are retained for protocol adapters outside the backend lib test configuration."
@@ -630,7 +619,7 @@ impl BufferControlBlock {
             last_acknowledged_typed_packet: None,
             typed_eos_packet: None,
             typed_change: Arc::new(Notify::new()),
-            mem_tracker: None,
+
             eos_template: None,
         }
     }
@@ -700,34 +689,14 @@ impl BufferControlBlock {
 #[derive(Debug)]
 struct TrackedFetchResult {
     result: FetchResult,
-    accounting: Option<TrackedBytes>,
     _result_credit: Option<ResultWriteCredit>,
 }
 
 impl TrackedFetchResult {
-    fn new(
-        result: FetchResult,
-        tracker: Option<&Arc<MemTracker>>,
-        result_credit: Option<ResultWriteCredit>,
-    ) -> Self {
-        let accounting = tracker.map(|tracker| {
-            let bytes = fetch_result_bytes(&result);
-            TrackedBytes::new(bytes, Arc::clone(tracker))
-        });
+    fn new(result: FetchResult, result_credit: Option<ResultWriteCredit>) -> Self {
         Self {
             result,
-            accounting,
             _result_credit: result_credit,
-        }
-    }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let bytes = fetch_result_bytes(&self.result);
-        match self.accounting.as_mut() {
-            Some(accounting) => accounting.transfer_to(Arc::clone(&tracker)),
-            None => {
-                self.accounting = Some(TrackedBytes::new(bytes, tracker));
-            }
         }
     }
 
@@ -738,7 +707,6 @@ impl TrackedFetchResult {
     fn into_result(self, seq: i64) -> FetchResult {
         let TrackedFetchResult {
             mut result,
-            accounting: _accounting,
             _result_credit,
         } = self;
         result.packet_seq = seq;
@@ -760,40 +728,16 @@ pub struct TypedFetchResult {
 #[derive(Debug)]
 struct TrackedTypedFetchResult {
     result: TypedFetchResult,
-    accounting: Option<TrackedBytes>,
     _result_credit: Option<ResultWriteCredit>,
 }
 
 impl TrackedTypedFetchResult {
-    fn new(
-        result: TypedFetchResult,
-        tracker: Option<&Arc<MemTracker>>,
-        result_credit: Option<ResultWriteCredit>,
-    ) -> Self {
-        let accounting = tracker.map(|tracker| {
-            let bytes = typed_fetch_result_bytes(&result);
-            TrackedBytes::new(bytes, Arc::clone(tracker))
-        });
+    fn new(result: TypedFetchResult, result_credit: Option<ResultWriteCredit>) -> Self {
         Self {
             result,
-            accounting,
             _result_credit: result_credit,
         }
     }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let bytes = typed_fetch_result_bytes(&self.result);
-        match self.accounting.as_mut() {
-            Some(accounting) => accounting.transfer_to(Arc::clone(&tracker)),
-            None => {
-                self.accounting = Some(TrackedBytes::new(bytes, tracker));
-            }
-        }
-    }
-}
-
-fn typed_fetch_result_bytes(result: &TypedFetchResult) -> usize {
-    result.payload.len()
 }
 
 struct ResultBufferRegistry {
@@ -836,8 +780,7 @@ fn insert_with_credit(
             return ResultPublication::NoChange;
         }
         if block.set_mode(ResultBufferMode::Legacy).is_ok() {
-            let tracked =
-                TrackedFetchResult::new(result, block.mem_tracker.as_ref(), result_credit);
+            let tracked = TrackedFetchResult::new(result, result_credit);
             block.queue.push_back(tracked);
             publication = ResultPublication::DataReady;
         } else {
@@ -935,8 +878,7 @@ fn insert_typed_with_memory(
             payload,
         };
         block.next_packet_seq += 1;
-        let tracked =
-            TrackedTypedFetchResult::new(result, block.mem_tracker.as_ref(), result_credit);
+        let tracked = TrackedTypedFetchResult::new(result, result_credit);
         block.typed_queue.push_back(tracked);
         Arc::clone(&block.typed_change)
     };
@@ -1193,27 +1135,6 @@ pub(crate) fn is_registered(task_key: UniqueId) -> bool {
         .lock()
         .expect("ctx lock")
         .contains_key(&ResultBufferKey::LegacyTaskKey(task_key))
-}
-
-#[allow(
-    dead_code,
-    reason = "Legacy fragment-addressed accounting remains for compatibility adapters."
-)]
-pub(crate) fn set_mem_tracker(task_key: UniqueId, tracker: Arc<MemTracker>) {
-    set_mem_tracker_for_key(ResultBufferKey::LegacyTaskKey(task_key), tracker)
-}
-
-fn set_mem_tracker_for_key(key: ResultBufferKey, tracker: Arc<MemTracker>) {
-    let c = registry();
-    let mut guard = c.mu.lock().expect("ctx lock");
-    let block = guard.entry(key).or_insert_with(BufferControlBlock::new);
-    block.mem_tracker = Some(Arc::clone(&tracker));
-    for result in block.queue.iter_mut() {
-        result.set_mem_tracker(Arc::clone(&tracker));
-    }
-    for result in block.typed_queue.iter_mut() {
-        result.set_mem_tracker(Arc::clone(&tracker));
-    }
 }
 
 #[allow(
@@ -1610,7 +1531,6 @@ mod tests {
             true,
             NonZeroUsize::new(6).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let held = granted_result_credit(budget.try_reserve_process(4).unwrap());
@@ -1685,7 +1605,6 @@ mod tests {
             true,
             NonZeroUsize::new(8).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let mut pool = granted_result_credit(budget.try_reserve_process(6).unwrap());
@@ -1733,7 +1652,6 @@ mod tests {
                 true,
                 NonZeroUsize::new(8).unwrap(),
                 Arc::clone(&budget),
-                None,
             )
             .unwrap();
             let task = granted_result_credit(handle.try_acquire(8).unwrap());
@@ -1800,7 +1718,6 @@ mod tests {
             true,
             NonZeroUsize::new(6).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let mut task = granted_result_credit(handle.try_acquire(6).unwrap());
@@ -1950,7 +1867,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         let first_rows = (0..20)
@@ -1999,7 +1915,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2034,7 +1949,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2063,7 +1977,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         assert_eq!(
@@ -2081,7 +1994,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2109,7 +2021,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         handle
@@ -2332,7 +2243,6 @@ mod tests {
             true,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open task result");
         handle.finish().expect("finish task result");
@@ -2380,7 +2290,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open task result");
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(8).expect("reserve") else {
@@ -2412,7 +2321,6 @@ mod tests {
             true,
             retained_cap,
             ResultRetainedBudget::new(retained_cap),
-            None,
         )
         .expect("open task result");
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(8).expect("reserve") else {
@@ -2483,7 +2391,6 @@ mod tests {
             true,
             stream_cap,
             Arc::clone(&process_budget),
-            None,
         )
         .expect("open first stream");
         let second = ResultBufferWriteObligation::open(
@@ -2491,7 +2398,6 @@ mod tests {
             true,
             stream_cap,
             Arc::clone(&process_budget),
-            None,
         )
         .expect("open second stream");
 
@@ -2537,12 +2443,11 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result buffer encoding fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("result buffer encoding fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         let encoded = encode_chunks_bounded_with_creation(
@@ -2591,7 +2496,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
             Some(scope.clone()),
         )
         .unwrap();
@@ -2638,13 +2542,12 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
             Some(scope.clone()),
         )
         .unwrap();
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result buffer encoding fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("result buffer encoding fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         let encoded = encode_chunks_bounded_with_creation(
@@ -2704,7 +2607,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let error = handle
@@ -2730,7 +2632,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let writable = handle.writable_observable();

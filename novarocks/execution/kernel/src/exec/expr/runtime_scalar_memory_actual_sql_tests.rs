@@ -23,7 +23,7 @@ use crate::{
         operators::compiled_window::CompiledWindowProcessorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
-    runtime::{mem_tracker::MemTracker, query_memory::QueryMemoryBinding},
+    runtime::{layout_probe::LayoutProbe, query_memory::QueryMemoryBinding},
 };
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
@@ -102,7 +102,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
                 query_id: Some(execution.query_id()),
                 task_key: None,
                 instance_ordinal: None,
-                mem_tracker: None,
+
                 runtime_filter_session: None,
                 execution_runtime: Some(runtime),
                 query_memory: funded.then_some(binding),
@@ -119,8 +119,8 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             CompiledWindowProcessorFactory::try_new(program.clone(), node, state.error_state())
                 .unwrap();
         let mut operator = factory.create(1, 0);
-        let tracker = MemTracker::new_root("window scalar funding fixture");
-        operator.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("window scalar funding fixture");
+
         // Typed construction is a separate capability from scalar query funding.
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),

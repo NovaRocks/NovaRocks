@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -184,7 +186,7 @@ impl ScanChunkStream for ScriptedStream {
 fn actual_test_factory() -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("scan stream fixture creator"),
+        LayoutProbe::new("scan stream fixture creator"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap()
@@ -1328,20 +1330,15 @@ fn cancelling_a_stream_scan_starts_its_scan_s_terminal_cleanup() {
 }
 
 #[test]
-fn a_stream_scan_charges_the_chunks_it_hands_out_to_its_fragment() {
-    let fragment = crate::runtime::mem_tracker::MemTracker::new_root("fragment_under_test");
-    let state = RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(Arc::clone(&fragment)),
-        None,
-    );
+fn a_stream_scan_preserves_the_provider_hold_on_handoff() {
+    let fragment = crate::runtime::layout_probe::LayoutProbe::new("fragment_under_test");
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source, _) = observed_stream_scan_source_in(&control, &state);
-    control.push(one_row(3));
+    let mut input = one_row(3);
+    input.attach_test_source(&fragment);
+    let original = fragment.current();
+    control.push(input);
     let chunk = scan
         .drive_for_test(&state)
         .map(|step| step.output)
@@ -1349,8 +1346,8 @@ fn a_stream_scan_charges_the_chunks_it_hands_out_to_its_fragment() {
         .expect("the scripted chunk");
     assert_eq!(value_of(&chunk), 3);
     assert!(
-        fragment.current() > 0,
-        "a handed-out chunk is charged to the fragment"
+        fragment.current() == original && original > 0,
+        "the handed-out chunk keeps the original source hold"
     );
     drop(chunk);
     assert_eq!(fragment.current(), 0);

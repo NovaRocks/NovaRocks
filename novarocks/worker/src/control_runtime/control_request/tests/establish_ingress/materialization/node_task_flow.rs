@@ -915,7 +915,6 @@ impl TaskExecutionHost for CompiledTaskHost {
         let participation = LocalTaskPrepareContext::new(
             None,
             None,
-            None,
             Arc::new(Ports),
             Arc::new(Ports),
             Arc::new(NoopTaskEventSink),

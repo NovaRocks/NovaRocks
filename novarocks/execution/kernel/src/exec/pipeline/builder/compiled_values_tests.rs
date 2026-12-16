@@ -381,9 +381,6 @@ fn failure(program: &Arc<LocalProgram>) -> ExecutionFailure {
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled values tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -494,8 +491,8 @@ fn values_large_batch_and_cells_execute_with_actual_backing_and_nulls() {
             assert_eq!((cell.row, cell.column), (repeated_rows as u32, 1));
         }
 
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("large Values backing");
-        tracker.install_limit_once(128 * 1024 * 1024).unwrap();
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("large Values backing");
+        tracker.reject_above(128 * 1024 * 1024);
         let chunks = super::family_fixture::run_with_tracker(&program, tracker.clone());
         let mut seen_rows = 0;
         for chunk in &chunks {
@@ -649,8 +646,8 @@ fn values_nested_mixed_cells_materialize_original_order_nulls_and_exact_list_fie
         std::slice::from_ref(&ty),
     );
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("nested Values actual construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("nested Values actual construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let chunks = super::family_fixture::run_with_tracker(&program, tracker.clone());
     let mut rows = Vec::new();
     for chunk in &chunks {

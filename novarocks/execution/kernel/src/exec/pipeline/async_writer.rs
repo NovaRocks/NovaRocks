@@ -43,7 +43,8 @@ use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwne
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::writer_failure::{WriterCommandOperation, WriterFailure};
 use crate::runtime::execution_services::IoExecutor;
-use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
+#[cfg(test)]
+use crate::runtime::layout_probe::{LayoutProbe, LayoutReceipt};
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
@@ -139,7 +140,6 @@ struct AppendCommand {
     rows: usize,
     bytes: usize,
     _transferred_accounting: Option<TransferredChunkBytes>,
-    _additional_accounting: Option<TrackedBytes>,
 }
 
 enum WriterCommand {
@@ -170,7 +170,6 @@ struct WriterShared<O> {
     cleanup_diagnostics: Mutex<Vec<SafeDetail>>,
     // One returned typed abort failure; separate from the execution origin.
     abort_failure: Mutex<Option<ExecutionFailure>>,
-    queue_tracker: Mutex<Option<Arc<MemTracker>>>,
     queue_peak_batches: AtomicUsize,
     queue_peak_rows: AtomicUsize,
     queue_peak_bytes: AtomicUsize,
@@ -230,7 +229,6 @@ impl<O> WriterShared<O> {
             error: Mutex::new(None),
             cleanup_diagnostics: Mutex::new(Vec::new()),
             abort_failure: Mutex::new(None),
-            queue_tracker: Mutex::new(None),
             queue_peak_batches: AtomicUsize::new(0),
             queue_peak_rows: AtomicUsize::new(0),
             queue_peak_bytes: AtomicUsize::new(0),
@@ -384,7 +382,6 @@ pub(crate) struct AsyncWriterReservation<O: Send + 'static> {
     rows: usize,
     bytes: usize,
     transferred_accounting: Option<TransferredChunkBytes>,
-    additional_accounting: Option<TrackedBytes>,
     committed: bool,
 }
 
@@ -400,7 +397,6 @@ impl<O: Send + 'static> AsyncWriterReservation<O> {
                 rows: self.rows,
                 bytes: self.bytes,
                 _transferred_accounting: self.transferred_accounting.take(),
-                _additional_accounting: self.additional_accounting.take(),
             }))
         })?;
         let published = self
@@ -476,15 +472,6 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         }
     }
 
-    pub(crate) fn set_mem_tracker(&self, tracker: Arc<MemTracker>) {
-        *self
-            .shared
-            .queue_tracker
-            .lock()
-            .expect("async writer queue tracker lock") =
-            Some(MemTracker::new_child("ConnectorWriterQueue", &tracker));
-    }
-
     #[cfg(test)]
     pub(crate) fn bind(
         &mut self,
@@ -493,6 +480,15 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         observation: Option<&novarocks_memory::lane::LaneShards>,
     ) -> ExecutionResult<()> {
         self.bind_with_delivery(executor, runtime_error, observation, None)
+    }
+
+    pub(crate) fn check_output_memory(&self) -> ExecutionResult<()> {
+        if let Some(scope) = &self.memory {
+            scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn bind_with_delivery(
@@ -641,49 +637,12 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             }
             .into());
         }
-        let queue_tracker = self
-            .shared
-            .queue_tracker
-            .lock()
-            .expect("async writer queue tracker lock")
-            .clone();
-        let tracker = queue_tracker.or_else(|| {
-            inherited_accounting
-                .as_ref()
-                .and_then(ChunkMemoryCharge::tracker)
-        });
-        let shared_projected_bytes = retained_bytes - additional_bytes;
         let transferred_accounting = match inherited_accounting.as_ref() {
-            Some(accounting) => {
-                match accounting.try_split_to(
-                    tracker.as_ref(),
-                    shared_projected_bytes,
-                    connector_retained_bytes,
-                ) {
-                    Ok(accounting) => accounting,
-                    Err(error) => {
-                        self.shared.release_append(rows, retained_bytes);
-                        return Err(error);
-                    }
-                }
-            }
-            None => None,
-        };
-        // An exclusive source lease transfers only buffers shared with the
-        // projection. A non-exclusive lease falls back to per-batch Scheme S:
-        // charge the complete retained projection because another live owner
-        // still owns the source charge.
-        let bytes_to_charge = if transferred_accounting.is_some() {
-            additional_bytes
-        } else {
-            retained_bytes
-        };
-        let additional_accounting = match tracker {
-            Some(tracker) => match TrackedBytes::try_new(bytes_to_charge, tracker) {
-                Ok(accounting) => Some(accounting),
+            Some(accounting) => match accounting.for_projection(connector_retained_bytes) {
+                Ok(accounting) => accounting,
                 Err(error) => {
                     self.shared.release_append(rows, retained_bytes);
-                    return Err(error.into());
+                    return Err(error);
                 }
             },
             None => None,
@@ -711,7 +670,6 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             rows,
             bytes: retained_bytes,
             transferred_accounting,
-            additional_accounting,
             committed: false,
         })
     }
@@ -1883,7 +1841,6 @@ async fn run_writer_actor<O: Send + 'static>(
                 // shared type, copy loans, and retained accounting exit.
                 drop(projection);
                 drop(construction);
-                drop(command._additional_accounting);
                 drop(command._transferred_accounting);
                 shared.release_append(rows, bytes);
                 match outcome {
@@ -2168,13 +2125,25 @@ pub(crate) mod tests {
         fail_abort: bool,
     }
 
+    pub(crate) fn test_output(
+        probe: &Arc<LayoutProbe>,
+        bytes: usize,
+    ) -> novarocks_connector_api::connector::ConnectorOutputMemoryToken {
+        ConnectorExecutionResources::from_admitted_ledger(Arc::new(TrackerLedger {
+            tracker: probe.clone(),
+        }))
+        .try_reserve(ConnectorResourceClass::ReaderOutput, bytes as u64)
+        .unwrap()
+        .into_output(bytes as u64)
+        .unwrap()
+    }
     struct TrackerLedger {
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
     }
 
     pub(crate) fn provider_chunk_with_original_token(
         batch: RecordBatch,
-        tracker: &Arc<MemTracker>,
+        tracker: &Arc<LayoutProbe>,
     ) -> (crate::exec::chunk::Chunk, usize) {
         let bytes = batch
             .columns()
@@ -2221,11 +2190,11 @@ pub(crate) mod tests {
                     "test connector reservation exceeds i64",
                 )
             })?;
-            if let Err(error) = self.tracker.consume_and_check_limit(bytes) {
+            if let Err(error) = self.tracker.request(bytes) {
                 self.tracker.release(bytes);
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::ResourceExhausted,
-                    error,
+                    error.to_string(),
                 ));
             }
             Ok(Box::new(TrackerReservation {
@@ -2236,7 +2205,7 @@ pub(crate) mod tests {
     }
 
     struct TrackerReservation {
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         bytes: i64,
     }
 
@@ -2252,11 +2221,11 @@ pub(crate) mod tests {
                     "test connector growth exceeds i64",
                 )
             })?;
-            if let Err(error) = self.tracker.consume_and_check_limit(additional) {
+            if let Err(error) = self.tracker.request(additional) {
                 self.tracker.release(additional);
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::ResourceExhausted,
-                    error,
+                    error.to_string(),
                 ));
             }
             self.bytes += additional;
@@ -2290,7 +2259,7 @@ pub(crate) mod tests {
 
     fn connector_accounted_chunk(
         batch: RecordBatch,
-        tracker: &Arc<MemTracker>,
+        tracker: &Arc<LayoutProbe>,
     ) -> (crate::exec::chunk::Chunk, usize) {
         let reserved_bytes = batch
             .columns()
@@ -2790,7 +2759,7 @@ pub(crate) mod tests {
     ) -> (
         AsyncWriterOwner<u64>,
         Arc<RuntimeErrorState>,
-        Arc<MemTracker>,
+        Arc<LayoutProbe>,
         Arc<ExecutionRuntime>,
     ) {
         let execution = Arc::new(ControlledExecution {
@@ -2801,10 +2770,9 @@ pub(crate) mod tests {
             fail_abort,
         });
         let error = Arc::new(RuntimeErrorState::default());
-        let tracker = MemTracker::new_root("async-writer-test");
+        let tracker = LayoutProbe::new("async-writer-test");
         let mut owner =
             AsyncWriterOwner::new(execution, request(), config, Box::new(|rows, _| Ok(rows)));
-        owner.set_mem_tracker(Arc::clone(&tracker));
         let runtime = runtime();
         owner
             .bind(
@@ -3306,7 +3274,7 @@ pub(crate) mod tests {
         owner.enqueue(input, bytes).expect("first append");
         assert_eq!(owner.queued_usage(), (3, bytes));
         assert!(!owner.can_accept());
-        assert!(tracker.current() > 0);
+        assert_eq!(tracker.allocated(), 0);
         assert!(owner.enqueue(batch(1), 4).is_err());
 
         gate.notify_one();
@@ -3346,10 +3314,6 @@ pub(crate) mod tests {
         assert!(bytes > 16 * 1024 * 1024);
         writer.enqueue(oversized, bytes).unwrap();
         assert_eq!(writer.queued_usage(), (rows + 1, bytes + small_bytes));
-        assert_eq!(
-            tracker.current(),
-            i64::try_from(bytes + small_bytes).unwrap()
-        );
         assert!(!writer.can_accept());
 
         gate.notify_one();
@@ -3375,28 +3339,38 @@ pub(crate) mod tests {
             max_bytes: 1024,
             abort_timeout: Duration::from_secs(1),
         };
-        let (owner, _error, tracker, _runtime) = owner(calls, Some(gate), false, false, config);
-        tracker.install_limit_once(1).expect("install query limit");
-
-        let input = batch(4 * 1024 * 1024 + 1);
-        assert!(owner.can_accept());
+        let (mut owner, _error, _, _runtime) = owner(calls, Some(gate), false, false, config);
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+            attribution::AttributingAllocator,
+        };
+        use std::alloc::{GlobalAlloc, Layout, System};
+        let manager = LocalMemoryManager::for_worker(1 << 26, 0, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+        let task = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        owner.memory = Some(task.clone());
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(32 * 1024, 8).unwrap();
+        // SAFETY: return the original nonzero block with the same layout below.
+        let block = task.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!block.is_null());
+        use novarocks_failure_types::FailureProjection;
+        let first = task.check_limit().unwrap_err();
+        let input = batch(3);
         let bytes = crate::exec::chunk::record_batch_bytes(&input);
-        let error = owner
-            .enqueue(input, bytes)
-            .expect_err("queue admission must enforce query limit");
-
-        assert!(
-            matches!(
-                error.cause(),
-                crate::runtime::task::ExecutionFailureCause::MemoryAccounting(
-                    crate::runtime::mem_tracker::MemoryAccountingFailure::Limit(_)
-                )
-            ),
-            "{error:?}"
-        );
+        let failure = owner.enqueue(input, bytes).unwrap_err();
+        unsafe { allocator.dealloc(block, layout) };
+        assert_eq!(task.accounted_bytes(), 0);
         assert_eq!(owner.queued_usage(), (0, 0));
-        assert_eq!(tracker.current(), 0);
-        assert_eq!(tracker.allocated(), tracker.deallocated());
+        assert_eq!(
+            failure.failure_fact(),
+            ExecutionFailure::task_memory_limit(&task, first).failure_fact()
+        );
     }
 
     #[test]
@@ -3413,9 +3387,7 @@ pub(crate) mod tests {
             owner(calls, Some(Arc::clone(&gate)), false, false, config);
         let input = batch(3);
         let bytes = crate::exec::chunk::record_batch_bytes(&input);
-        tracker
-            .install_limit_once(i64::try_from(bytes).unwrap())
-            .expect("install exact query limit");
+        tracker.reject_above(i64::try_from(bytes).unwrap());
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             input.schema().as_ref(),
             &[novarocks_local_program::SlotId(1)],
@@ -3424,7 +3396,7 @@ pub(crate) mod tests {
         let mut chunk =
             crate::exec::chunk::Chunk::try_new_with_chunk_schema(input.clone(), chunk_schema)
                 .unwrap();
-        chunk.transfer_to(&tracker);
+        chunk.attach_test_source(&tracker);
         let accounting = chunk.take_memory_lease();
 
         owner
@@ -3602,10 +3574,10 @@ pub(crate) mod tests {
         let gate = Arc::new(Notify::new());
         let appended = Arc::new(Mutex::new(Appended::default()));
         let error = Arc::new(RuntimeErrorState::default());
-        let tracker = MemTracker::new_root("compiled writer finite source custody");
+        let tracker = LayoutProbe::new("compiled writer finite source custody");
         // This functional fixture admits finite construction metadata and the
         // existing fallback. It does not assert the retired exact S/peak model.
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        tracker.reject_above(64 * 1024 * 1024);
         let execution = Arc::new(LoanExecution {
             catalog: catalog_handle(),
             calls: calls.clone(),
@@ -3624,7 +3596,6 @@ pub(crate) mod tests {
             },
             Box::new(|rows, _| Ok(rows)),
         );
-        owner.set_mem_tracker(tracker.clone());
         owner
             .bind(runtime.services().sink_io().clone(), error.clone(), None)
             .unwrap();
@@ -3688,7 +3659,7 @@ pub(crate) mod tests {
                 .unwrap();
             input.attach_connector_output_memory(token).unwrap();
         } else {
-            input.try_transfer_to(&tracker).unwrap();
+            input.attach_test_source(&tracker);
         }
         let expected_owner = input.source_authority().owner_identity();
         let expected_counts = input.source_authority().strong_counts();
@@ -3747,10 +3718,8 @@ pub(crate) mod tests {
         let reservation = owner
             .try_reserve_input(output.len(), retained, lease, shared, additional)
             .expect("finite functional capacity admits the existing shared-source path");
-        let construction_tracker = MemTracker::new_root("source-loan append construction");
-        construction_tracker
-            .install_limit_once(64 * 1024 * 1024)
-            .unwrap();
+        let construction_tracker = LayoutProbe::new("source-loan append construction");
+        construction_tracker.reject_above(64 * 1024 * 1024);
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             construction_tracker, error.clone(),
@@ -3848,9 +3817,7 @@ pub(crate) mod tests {
             .iter()
             .map(|column| column.get_array_memory_size())
             .sum::<usize>();
-        tracker
-            .install_limit_once(i64::try_from(reserved_bytes).unwrap())
-            .expect("install exact connector output limit");
+        tracker.reject_above(i64::try_from(reserved_bytes).unwrap());
         let (mut chunk, actual_reserved_bytes) = connector_accounted_chunk(input.clone(), &tracker);
         assert_eq!(actual_reserved_bytes, reserved_bytes);
         assert_eq!(tracker.current(), i64::try_from(reserved_bytes).unwrap());
@@ -3894,12 +3861,7 @@ pub(crate) mod tests {
             .iter()
             .map(|column| column.get_array_memory_size())
             .sum::<usize>();
-        let peak_bytes = source_reserved_bytes
-            .checked_add(retained_bytes)
-            .expect("test peak fits usize");
-        tracker
-            .install_limit_once(i64::try_from(peak_bytes).unwrap())
-            .expect("install real projection peak limit");
+        tracker.reject_above(i64::try_from(source_reserved_bytes).unwrap());
         let (mut source_chunk, actual_reserved_bytes) = connector_accounted_chunk(source, &tracker);
         assert_eq!(actual_reserved_bytes, source_reserved_bytes);
 
@@ -3913,12 +3875,16 @@ pub(crate) mod tests {
                 additional_bytes,
             )
             .expect("admit the real source plus projection peak");
-        assert_eq!(tracker.current(), i64::try_from(peak_bytes).unwrap());
+        assert_eq!(
+            tracker.current(),
+            i64::try_from(source_reserved_bytes).unwrap()
+        );
         drop(source_chunk);
         reservation
             .send(fixture_append_batch(projection))
             .expect("retire dead source bytes before enqueue");
-        assert_eq!(tracker.current(), i64::try_from(retained_bytes).unwrap());
+        assert_eq!(tracker.current(), i64::try_from(0).unwrap());
+        assert_eq!(owner.queued_usage(), (3, retained_bytes));
 
         let later_resources =
             ConnectorExecutionResources::from_admitted_ledger(Arc::new(TrackerLedger {
@@ -3930,7 +3896,10 @@ pub(crate) mod tests {
                 u64::try_from(source_reserved_bytes).unwrap(),
             )
             .expect("dead source charge must not cause a later false OOM");
-        assert_eq!(tracker.current(), i64::try_from(peak_bytes).unwrap());
+        assert_eq!(
+            tracker.current(),
+            i64::try_from(source_reserved_bytes).unwrap()
+        );
         drop(later);
 
         gate.notify_one();
@@ -3976,10 +3945,7 @@ pub(crate) mod tests {
             .iter()
             .map(|column| column.get_array_memory_size())
             .sum::<usize>();
-        let peak_bytes = source_reserved_bytes + additional_bytes;
-        tracker
-            .install_limit_once(i64::try_from(peak_bytes).unwrap())
-            .expect("install exact mixed-projection peak limit");
+        tracker.reject_above(i64::try_from(source_reserved_bytes).unwrap());
         let (mut source_chunk, _) = connector_accounted_chunk(source, &tracker);
 
         let accounting = source_chunk.take_memory_lease();
@@ -3992,12 +3958,19 @@ pub(crate) mod tests {
                 additional_bytes,
             )
             .expect("admit shared null bitmap plus new values");
-        assert_eq!(tracker.current(), i64::try_from(peak_bytes).unwrap());
+        assert_eq!(
+            tracker.current(),
+            i64::try_from(source_reserved_bytes).unwrap()
+        );
         drop(source_chunk);
         reservation
             .send(fixture_append_batch(projection))
             .expect("enqueue mixed projection");
-        assert_eq!(tracker.current(), i64::try_from(retained_bytes).unwrap());
+        assert_eq!(
+            tracker.current(),
+            i64::try_from(shared_source_bytes).unwrap()
+        );
+        assert_eq!(owner.queued_usage(), (3, retained_bytes));
 
         let released_source_bytes = source_reserved_bytes - shared_source_bytes;
         let later_resources =
@@ -4010,7 +3983,10 @@ pub(crate) mod tests {
                 u64::try_from(released_source_bytes).unwrap(),
             )
             .expect("dead source values must not cause a later false OOM");
-        assert_eq!(tracker.current(), i64::try_from(peak_bytes).unwrap());
+        assert_eq!(
+            tracker.current(),
+            i64::try_from(source_reserved_bytes).unwrap()
+        );
         drop(later);
 
         gate.notify_one();
@@ -4084,28 +4060,20 @@ pub(crate) mod tests {
         .unwrap();
         let mut chunk =
             crate::exec::chunk::Chunk::try_new_with_chunk_schema(source, chunk_schema).unwrap();
-        chunk.transfer_to(&tracker);
+        chunk
+            .attach_connector_output_memory(test_output(&tracker, source_bytes))
+            .unwrap();
         let accounting = chunk.take_memory_lease();
-
         owner
             .enqueue_with_accounting(projection, projected_bytes, accounting, projected_bytes, 0)
             .expect("split projected accounting into writer queue");
         drop(chunk);
 
         assert_eq!(tracker.current(), i64::try_from(projected_bytes).unwrap());
-        let queue_tracker = tracker
-            .children()
-            .into_iter()
-            .find(|child| child.label() == "ConnectorWriterQueue")
-            .expect("writer queue tracker");
-        assert_eq!(
-            queue_tracker.current(),
-            i64::try_from(projected_bytes).unwrap()
-        );
-
+        assert_eq!(owner.queued_usage(), (3, projected_bytes));
         gate.notify_one();
         wait_until(|| owner.queued_usage() == (0, 0));
-        assert_eq!(queue_tracker.current(), 0);
+
         assert_eq!(tracker.current(), 0);
         owner.request_finish().unwrap();
         wait_until(|| owner.has_output());
@@ -4122,7 +4090,7 @@ pub(crate) mod tests {
             abort_timeout: Duration::from_secs(1),
         };
         let (mut owner, _error, tracker, _runtime) = owner(calls, None, false, false, config);
-        let input_tracker = MemTracker::new_child("input", &tracker);
+        let input_tracker = tracker.clone();
         let input = batch(3);
         let bytes = crate::exec::chunk::record_batch_bytes(&input);
         let chunk_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
@@ -4133,8 +4101,8 @@ pub(crate) mod tests {
         let mut chunk =
             crate::exec::chunk::Chunk::try_new_with_chunk_schema(input.clone(), chunk_schema)
                 .unwrap();
-        chunk.transfer_to(&input_tracker);
-        let lease = chunk.memory_lease().unwrap();
+        chunk.attach_test_source(&input_tracker);
+        let lease = chunk.take_memory_lease().unwrap();
         owner.request_finish().unwrap();
 
         let error = owner
@@ -4145,10 +4113,6 @@ pub(crate) mod tests {
             if matches!(cause.cause(), WriterFailure::AfterTerminal { operation: WriterCommandOperation::Append })),
             "{error:?}"
         );
-        assert!(Arc::ptr_eq(
-            &lease.tracker().expect("input tracker"),
-            &input_tracker
-        ));
         assert_eq!(input_tracker.current(), i64::try_from(bytes).unwrap());
 
         drop(chunk);
@@ -4174,8 +4138,7 @@ pub(crate) mod tests {
         });
         let mut owner =
             AsyncWriterOwner::new(execution, request(), config, Box::new(|rows, _| Ok(rows)));
-        let tracker = MemTracker::new_root("full-writer-mailbox");
-        owner.set_mem_tracker(Arc::clone(&tracker));
+        let tracker = LayoutProbe::new("full-writer-mailbox");
         let (full_sender, _full_receiver) = mpsc::channel(1);
         full_sender.prepare(None).unwrap();
         full_sender
@@ -4193,7 +4156,9 @@ pub(crate) mod tests {
         let mut chunk =
             crate::exec::chunk::Chunk::try_new_with_chunk_schema(input.clone(), chunk_schema)
                 .unwrap();
-        chunk.transfer_to(&tracker);
+        chunk
+            .attach_connector_output_memory(test_output(&tracker, bytes))
+            .unwrap();
         let accounting = chunk.take_memory_lease();
 
         let error = owner
@@ -4206,12 +4171,6 @@ pub(crate) mod tests {
         );
         assert_eq!(owner.queued_usage(), (0, 0));
         assert_eq!(tracker.current(), 0);
-        let queue_tracker = tracker
-            .children()
-            .into_iter()
-            .find(|child| child.label() == "ConnectorWriterQueue")
-            .expect("writer queue tracker");
-        assert_eq!(queue_tracker.current(), 0);
     }
 
     #[test]
@@ -4267,7 +4226,7 @@ pub(crate) mod tests {
         assert!(!owner.is_done());
         assert!(!owner.actor_exited());
         assert_eq!(owner.queued_usage(), (2, bytes));
-        assert!(tracker.current() > 0);
+        assert_eq!(tracker.allocated(), 0);
         assert_eq!(calls.aborted.load(Ordering::Relaxed), 0);
         gate.notify_one();
         wait_until(|| owner.actor_exited());
@@ -4578,7 +4537,7 @@ pub(crate) mod tests {
 
         let runtime = runtime();
         let error = Arc::new(RuntimeErrorState::default());
-        let tracker = MemTracker::new_root("panicking-writer-test");
+        let tracker = LayoutProbe::new("panicking-writer-test");
         let calls = Arc::new(Calls::default());
         let mut owner = AsyncWriterOwner::new(
             Arc::new(PanickingExecution(catalog_handle(), Arc::clone(&calls))),
@@ -4586,7 +4545,6 @@ pub(crate) mod tests {
             AsyncWriterQueueConfig::default(),
             Box::new(|rows, _| Ok(rows)),
         );
-        owner.set_mem_tracker(Arc::clone(&tracker));
         owner
             .bind(
                 runtime.services().sink_io().clone(),
@@ -5266,7 +5224,7 @@ pub(crate) mod tests {
         }
         let runtime = runtime();
         let signal = Arc::new(RuntimeErrorState::default());
-        let tracker = MemTracker::new_root("actual-unknown-writer-custody");
+
         let calls = Arc::new(Calls::default());
         let primary = Arc::new(AtomicUsize::new(0));
         let secondary = Arc::new(AtomicUsize::new(0));
@@ -5281,7 +5239,6 @@ pub(crate) mod tests {
             AsyncWriterQueueConfig::default(),
             Box::new(|rows, _| Ok(rows)),
         );
-        owner.set_mem_tracker(tracker.clone());
         owner
             .bind(runtime.services().sink_io().clone(), signal.clone(), None)
             .unwrap();
@@ -5312,7 +5269,7 @@ pub(crate) mod tests {
         assert!(!owner.actor_exited());
         assert!(!owner.is_done());
         assert_eq!(owner.queued_usage(), (3, bytes));
-        assert_eq!(tracker.current(), i64::try_from(bytes).unwrap());
+        assert_eq!(owner.queued_usage(), (3, bytes));
         assert_eq!(
             original
                 .upgrade()
@@ -5348,7 +5305,6 @@ pub(crate) mod tests {
             "executor shutdown keeps the original unknown actor frame in its own custody"
         );
         assert_eq!(secondary.load(Ordering::SeqCst), 0);
-        assert_eq!(tracker.current(), i64::try_from(bytes).unwrap());
         assert_eq!(original.upgrade().unwrap().len(), 3);
     }
     #[test]
@@ -5465,7 +5421,7 @@ pub(crate) mod tests {
         for runtime_notice in [true, false] {
             let runtime = runtime();
             let signal = Arc::new(RuntimeErrorState::default());
-            let tracker = MemTracker::new_root("actual notification panic custody");
+
             let calls = Arc::new(Calls::default());
             let batch_primary = Arc::new(AtomicUsize::new(0));
             let batch_secondary = Arc::new(AtomicUsize::new(0));
@@ -5480,7 +5436,6 @@ pub(crate) mod tests {
                 AsyncWriterQueueConfig::default(),
                 Box::new(|rows, _| Ok(rows)),
             );
-            owner.set_mem_tracker(tracker.clone());
             let notice_primary = Arc::new(AtomicUsize::new(0));
             let notice_secondary = Arc::new(AtomicUsize::new(0));
             let notice_data_drops = Arc::new(AtomicUsize::new(0));
@@ -5587,7 +5542,6 @@ pub(crate) mod tests {
             let health = signal.local_exit_fault();
             assert!(health.is_some());
             assert_eq!(owner.queued_usage(), (3, bytes));
-            assert_eq!(tracker.current(), i64::try_from(bytes).unwrap());
             assert_eq!(data_weak.upgrade().unwrap().values, [31, 37, 41]);
             assert_eq!(notice_data_drops.load(Ordering::SeqCst), 0);
             for _ in 0..3 {
@@ -5606,7 +5560,6 @@ pub(crate) mod tests {
             drop(runtime);
             assert!(shared_weak.upgrade().is_some());
             assert_eq!(array_weak.upgrade().unwrap().len(), 3);
-            assert_eq!(tracker.current(), i64::try_from(bytes).unwrap());
             assert_eq!(data_weak.upgrade().unwrap().values, [31, 37, 41]);
             assert_eq!(notice_data_drops.load(Ordering::SeqCst), 0);
             assert_eq!(notice_secondary.load(Ordering::SeqCst), 0);
@@ -5641,7 +5594,7 @@ pub(crate) mod tests {
         }
         let calls = Arc::new(Calls::default());
         let signal = Arc::new(RuntimeErrorState::default());
-        let tracker = MemTracker::new_root("never-polled accepted writer funding");
+        let tracker = LayoutProbe::new("never-polled accepted writer funding");
         let mut owner = AsyncWriterOwner::new(
             Arc::new(ControlledExecution {
                 catalog_handle: catalog_handle(),
@@ -5654,7 +5607,6 @@ pub(crate) mod tests {
             AsyncWriterQueueConfig::default(),
             Box::new(|rows, _| Ok(rows)),
         );
-        owner.set_mem_tracker(tracker.clone());
         owner.bind(executor.clone(), signal.clone(), None).unwrap();
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -5796,7 +5748,7 @@ pub(crate) mod tests {
         }
         struct Data {
             bytes: Vec<u8>,
-            _funding: TrackedBytes,
+            _funding: LayoutReceipt,
             drops: Arc<AtomicUsize>,
         }
         impl Drop for Data {
@@ -5932,7 +5884,7 @@ pub(crate) mod tests {
         struct Execution {
             adapter: WriteRuntimeAdapter<Runtime>,
             calls: Arc<Calls>,
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             mode: Mode,
             fragment: Arc<Mutex<Option<std::sync::Weak<Data>>>>,
             drops: Arc<AtomicUsize>,
@@ -5943,7 +5895,7 @@ pub(crate) mod tests {
         struct Writer {
             adapter: WriteRuntimeAdapter<Runtime>,
             calls: Arc<Calls>,
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             mode: Mode,
             fragment: Arc<Mutex<Option<std::sync::Weak<Data>>>>,
             drops: Arc<AtomicUsize>,
@@ -5989,7 +5941,7 @@ pub(crate) mod tests {
                 let retained = bytes.capacity();
                 let data = Arc::new(Data {
                     bytes,
-                    _funding: TrackedBytes::try_new(retained, self.tracker.clone()).unwrap(),
+                    _funding: LayoutReceipt::try_new(retained, self.tracker.clone()).unwrap(),
                     drops: self.data_drops.clone(),
                 });
                 *self.fragment.lock().unwrap() = Some(Arc::downgrade(&data));
@@ -6014,7 +5966,7 @@ pub(crate) mod tests {
         ] {
             let runtime = runtime();
             let signal = Arc::new(RuntimeErrorState::default());
-            let tracker = MemTracker::new_root("actual encoder input output funding");
+            let tracker = LayoutProbe::new("actual encoder input output funding");
             let binding = crate::exec::operators::table_writer::tests::adapter()
                 .binding()
                 .clone();
@@ -6035,7 +5987,7 @@ pub(crate) mod tests {
             let retained = bytes.capacity();
             let output = Arc::new(Data {
                 bytes,
-                _funding: TrackedBytes::try_new(retained, tracker.clone()).unwrap(),
+                _funding: LayoutReceipt::try_new(retained, tracker.clone()).unwrap(),
                 drops: output_drops.clone(),
             });
             let output_weak = Arc::downgrade(&output);

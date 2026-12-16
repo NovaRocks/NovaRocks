@@ -17,9 +17,11 @@
 
 //! Exact aggregate layouts and optional dictionary retention use independent
 //! growth operations on the same instance scope.
-use crate::runtime::mem_tracker::{MemTracker, MemoryAccountingFailure};
+#[cfg(any(test, novarocks_dev_controls))]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::query_memory::OperatorMemory;
 use crate::runtime::task::ExecutionFailure;
+use crate::runtime::task::execution_failure::MemoryAccountingFailure;
 use allocator_api2::alloc::Allocator;
 use novarocks_expression::ScalarRetentionAllocator;
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};
@@ -28,15 +30,17 @@ use novarocks_memory::{CapacityError, MemoryScope};
 use std::{alloc::Layout, ptr::NonNull, sync::Arc};
 
 pub(crate) struct TrackedStateAllocator<C = ()> {
-    tracker: Option<Arc<MemTracker>>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    probe: Option<Arc<LayoutProbe>>,
     blocks: Option<InstanceBlocks>,
     _creation: C,
 }
 
 impl TrackedStateAllocator {
-    pub(crate) fn new(tracker: Arc<MemTracker>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(probe: Arc<LayoutProbe>) -> Self {
         Self {
-            tracker: Some(tracker),
+            probe: Some(probe),
             blocks: None,
             _creation: (),
         }
@@ -45,7 +49,8 @@ impl TrackedStateAllocator {
     pub(crate) fn for_aggregate(memory: &OperatorMemory) -> Result<Self, KernelFailure> {
         let scope = memory.scope().map_err(coverage_failure)?;
         Ok(Self {
-            tracker: None,
+            #[cfg(any(test, novarocks_dev_controls))]
+            probe: None,
             blocks: Some(InstanceBlocks {
                 scope: scope.clone(),
                 #[cfg(test)]
@@ -63,20 +68,6 @@ impl TrackedStateAllocator {
             .refuse_next_layout
             .store(true, std::sync::atomic::Ordering::Release);
     }
-
-    /// Read only the original host's immutable tracker ancestry. The caller
-    /// must establish the actual instance-host loan before consuming facts.
-    pub(crate) fn limit_failure_request_facts(
-        &self,
-    ) -> Result<
-        crate::runtime::mem_tracker::TrackerLimitFailureRequestFacts,
-        novarocks_scalar_types::ControlResourceError,
-    > {
-        self.tracker
-            .as_ref()
-            .expect("legacy limit facts require their original tracker")
-            .limit_failure_request_facts()
-    }
 }
 
 /// Ordinary SQL/JSON backing is attributed by the process allocator. The
@@ -85,7 +76,8 @@ pub(crate) fn json_path_allocation_host() -> Arc<dyn AggregateStateAllocator> {
     static HOST: std::sync::LazyLock<Arc<dyn AggregateStateAllocator>> =
         std::sync::LazyLock::new(|| {
             Arc::new(TrackedStateAllocator {
-                tracker: None,
+                #[cfg(any(test, novarocks_dev_controls))]
+                probe: None,
                 blocks: None,
                 _creation: (),
             })
@@ -93,20 +85,29 @@ pub(crate) fn json_path_allocation_host() -> Arc<dyn AggregateStateAllocator> {
     Arc::clone(&HOST)
 }
 
-/// Actual expression and aggregate backing share the same tracker adapter.
-pub(crate) fn expression_allocation_host(tracker: Arc<MemTracker>) -> Arc<TrackedStateAllocator> {
-    Arc::new(TrackedStateAllocator::new(tracker))
+/// Ordinary state is attributed by the active Task at actual allocation.
+pub(crate) fn ordinary_host() -> Arc<TrackedStateAllocator> {
+    Arc::new(TrackedStateAllocator {
+        #[cfg(any(test, novarocks_dev_controls))]
+        probe: None,
+        blocks: None,
+        _creation: (),
+    })
 }
-
+#[cfg(test)]
+pub(crate) fn expression_allocation_host(probe: Arc<LayoutProbe>) -> Arc<TrackedStateAllocator> {
+    Arc::new(TrackedStateAllocator::new(probe))
+}
 /// The caller admits this exact Arc<TrackedStateAllocator<C>> before entry.
 /// Its private inline keeper survives all real host aliases, including those
 /// held by source custody. The host Arc is not exposed through a Weak port.
 pub(crate) fn expression_allocation_host_with_creation<C: Send + Sync + 'static>(
-    tracker: Option<Arc<MemTracker>>,
+    #[cfg(any(test, novarocks_dev_controls))] probe: Option<Arc<LayoutProbe>>,
     creation: C,
 ) -> Arc<TrackedStateAllocator<C>> {
     Arc::new(TrackedStateAllocator {
-        tracker,
+        #[cfg(any(test, novarocks_dev_controls))]
+        probe,
         blocks: None,
         _creation: creation,
     })
@@ -315,12 +316,12 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         if bytes == 0 {
             return Ok(());
         }
-        let Some(tracker) = &self.tracker else {
-            return Ok(());
-        };
-        let bytes = checked_counter_bytes(bytes)?;
-        if let Err(source) = tracker.consume_and_check_limit_nominal(bytes) {
-            tracker.release(bytes);
+        let _bytes = checked_counter_bytes(bytes)?;
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe
+            && let Err(source) = probe.request_facts(_bytes)
+        {
+            probe.release(_bytes);
             use novarocks_failure_types::FailureProjection;
             return Err(KernelFailure::Capacity(
                 novarocks_functions::KernelCapacityRefusal::new(
@@ -337,9 +338,10 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         if bytes == 0 {
             return;
         }
-        if let Some(tracker) = &self.tracker {
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe {
             // Successful reservation was represented exactly as i64.
-            tracker.release(i64::try_from(bytes).expect("successful opaque reservation size"));
+            probe.release(i64::try_from(bytes).expect("successful opaque reservation size"));
         }
     }
 }
@@ -359,11 +361,12 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
         if let Some(blocks) = &self.blocks {
             return blocks.allocate(layout);
         }
-        let bytes = checked_counter_bytes(layout.size())?;
-        if let Some(tracker) = &self.tracker
-            && let Err(source) = tracker.consume_and_check_limit_nominal(bytes)
+        let _bytes = checked_counter_bytes(layout.size())?;
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe
+            && let Err(source) = probe.request_facts(_bytes)
         {
-            tracker.release(bytes);
+            probe.release(_bytes);
             use novarocks_failure_types::FailureProjection;
             return Err(KernelFailure::Capacity(
                 novarocks_functions::KernelCapacityRefusal::new(
@@ -377,8 +380,9 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
         match allocator_api2::alloc::Global.allocate(layout) {
             Ok(block) => Ok(block.cast()),
             Err(source) => {
-                if let Some(tracker) = &self.tracker {
-                    tracker.release(bytes);
+                #[cfg(any(test, novarocks_dev_controls))]
+                if let Some(probe) = &self.probe {
+                    probe.release(_bytes);
                 }
                 Err(underlying_refusal(layout, source))
             }
@@ -394,8 +398,9 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
         // SAFETY: the column returns a block this allocator produced with
         // exactly this layout, after destroying every state inside it.
         unsafe { allocator_api2::alloc::Global.deallocate(block, layout) };
-        if let Some(tracker) = &self.tracker {
-            tracker.release(
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(probe) = &self.probe {
+            probe.release(
                 i64::try_from(layout.size()).expect("successful state backing reservation size"),
             );
         }
@@ -411,7 +416,7 @@ impl std::fmt::Display for CounterWidthFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "state backing request {} exceeds the tracker counter range: {}",
+            "state backing request {} exceeds the signed counter range: {}",
             self.requested, self.source
         )
     }

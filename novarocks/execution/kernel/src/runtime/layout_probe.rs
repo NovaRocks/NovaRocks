@@ -51,6 +51,9 @@ impl LayoutProbe {
     pub fn reject_above(&self, threshold: i64) {
         self.events.lock().unwrap().reject_above = Some(threshold);
     }
+    pub fn refusal_threshold(&self) -> Option<i64> {
+        self.events.lock().unwrap().reject_above
+    }
     pub fn current(&self) -> i64 {
         let events = self.events.lock().unwrap();
         events.requests - events.releases
@@ -141,5 +144,24 @@ impl std::error::Error for LayoutRefusal {}
 impl FailureProjection for LayoutRefusal {
     fn failure_fact(&self) -> FailureFact {
         self.facts.failure_fact()
+    }
+}
+
+#[derive(Debug)]
+pub struct LayoutReceipt {
+    probe: Arc<LayoutProbe>,
+    bytes: i64,
+}
+impl LayoutReceipt {
+    pub fn try_new(bytes: usize, probe: Arc<LayoutProbe>) -> Result<Self, LayoutRefusal> {
+        let bytes = i64::try_from(bytes).unwrap();
+        let receipt = Self { probe, bytes };
+        receipt.probe.request(bytes)?;
+        Ok(receipt)
+    }
+}
+impl Drop for LayoutReceipt {
+    fn drop(&mut self) {
+        self.probe.release(self.bytes);
     }
 }

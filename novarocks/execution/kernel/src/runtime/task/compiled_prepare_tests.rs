@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -264,8 +266,7 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     let program = sql_gather_receiver_program();
     let weak = Arc::downgrade(&program);
     let (&id, input) = program.exchange_inputs().iter().next().unwrap();
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("wire and local receiver custody");
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("wire and local receiver custody");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -379,10 +380,10 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
     use crate::exec::pipeline::operator::{
         ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
     };
-    use crate::runtime::mem_tracker::MemTracker;
+
     struct RefusingSchemaFactory {
         inner: Arc<dyn InputConstructionFactory>,
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         begins: std::sync::atomic::AtomicUsize,
         refuse_at: usize,
     }
@@ -406,9 +407,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
                 + 1
                 == self.refuse_at
             {
-                self.tracker
-                    .install_limit_once(self.tracker.current() + 1)
-                    .unwrap();
+                self.tracker.reject_above(self.tracker.current() + 1);
             }
             self.inner.begin_compiled_layout_construction(layout)
         }
@@ -427,7 +426,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
         ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
     )]));
     for refuse_at in [1, 2] {
-        let tracker = MemTracker::new_root("wire and local schema refusal");
+        let tracker = LayoutProbe::new("wire and local schema refusal");
         let inner = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             tracker.clone(), Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -496,8 +495,6 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
     let session = Arc::new(CollectingSession::default());
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let port = ReceiverConstructionPort::new(Arc::clone(&runtime));
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("compiled receiver rollback");
-    tracker.install_limit_once(64 << 20).unwrap();
     let mut context = LocalTaskPrepareContext {
         result_writer: Arc::new(CollectingWriter {
             session: Arc::clone(&session),
@@ -508,7 +505,7 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
     .with_registration_owned_exchange_receivers()
     .with_prepare_failure(PrepareFailurePoint::AfterExchange)
     .with_cleanup_failure(ResourceKind::Exchange);
-    context.mem_tracker = Some(Arc::clone(&tracker));
+
     context.exchange_receiver_port = port.clone();
     let error = refused(prepare_compiled_task(submission, context));
     assert_eq!(error.stage(), LocalTaskLaunchStage::Register);
@@ -540,16 +537,14 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
         Err(other) => panic!("rollback lost its stopped receiver control: {other:?}"),
         Ok(_) => panic!("rolled-back receiver must refuse new construction"),
     }
-    assert!(
-        tracker.current() > 0,
-        "the original factory loan stays owned"
-    );
+    let factory = Arc::downgrade(&registration.creation_factory);
+    assert!(factory.upgrade().is_some());
     drop(registration);
     port.registrations.lock().unwrap().clear();
     drop(port);
     drop(session);
     drop(program);
-    assert_eq!(tracker.current(), 0);
+    assert!(factory.upgrade().is_none());
 }
 
 #[test]

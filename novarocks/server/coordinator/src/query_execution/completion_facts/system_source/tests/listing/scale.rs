@@ -65,7 +65,7 @@ fn receive_and_run(
     use novarocks_execution::runtime::{
         execution_runtime::{ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig},
         function_set::ExecutionFunctionSetBuilder,
-        mem_tracker::MemTracker,
+        layout_probe::LayoutProbe,
         query_memory::QueryMemoryBinding,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -113,8 +113,8 @@ fn receive_and_run(
         Arc::new(functions()),
         Arc::new(providers),
     );
-    let tracker = MemTracker::new_root("system snapshot component");
-    tracker.install_limit_once(256 << 20).unwrap();
+    let tracker = LayoutProbe::new("system snapshot component");
+    tracker.reject_above(256 << 20);
     let received = binding
         .run_attributed(|| {
             compile_rpc_package_with_metadata_hosts_for_test(
@@ -159,7 +159,6 @@ fn receive_and_run(
     let chunks = novarocks_execution::exec::pipeline::executor::run_compiled_component_for_test(
         Arc::new(received.into_local_program_for_test()),
         runtime.clone(),
-        tracker,
     )
     .unwrap();
     runtime.shutdown_driver_execution().unwrap();

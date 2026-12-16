@@ -17,6 +17,8 @@
 //! Error projection and lifetime regression checks for preparation-bound units.
 use super::*;
 use crate::exec::pipeline::operator::ConstructionFailure;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::arrow_ipc_construction::ReaderStructureFailure;
 pub(super) fn model_error(cause: ReaderStructureFailure<ExchangeFailure>) -> ExchangeFailure {
     match cause {
@@ -81,7 +83,7 @@ mod tests {
         Arc::new(crate::exec::chunk::ChunkSchema::try_new_typed(vec![slot], pure).unwrap())
     }
     fn factory(
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
     ) -> (
         Arc<dyn InputConstructionFactory>,
         std::sync::Weak<crate::runtime::runtime_state::RuntimeErrorState>,
@@ -143,7 +145,7 @@ mod tests {
     }
     #[test]
     fn reader_source_attributes_never_author_json_and_exact_carrier_reuses_prepared_schema() {
-        let tracker = MemTracker::new_root("reader exact JSON prepared schema");
+        let tracker = LayoutProbe::new("reader exact JSON prepared schema");
         let (factory, error_weak) = factory(tracker.clone());
         let factory_weak = Arc::downgrade(&factory);
         let expected = declaration(ValueLogicalType::Json);
@@ -217,7 +219,7 @@ mod tests {
         use novarocks_scalar_types::ValueField;
         use std::error::Error as _;
 
-        let tracker = MemTracker::new_root("reader nested JSON");
+        let tracker = LayoutProbe::new("reader nested JSON");
         let (factory, _) = factory(tracker);
         let json_null = b"\x02\x20".as_slice();
         let damaged = b"\x02\x42".as_slice();
@@ -340,7 +342,7 @@ mod tests {
 
     #[test]
     fn reader_array_projection_keeps_dictionary_body_without_pinning_array_group_in_schema() {
-        let tracker = MemTracker::new_root("reader per-unit array header");
+        let tracker = LayoutProbe::new("reader per-unit array header");
         let (factory, error_weak) = factory(tracker.clone());
         let factory_weak = Arc::downgrade(&factory);
         let expected = declaration(ValueLogicalType::Physical);
@@ -384,7 +386,7 @@ mod tests {
     }
     #[test]
     fn reader_last_real_buffer_alias_keeps_body_responsibility_after_chunk_exit() {
-        let tracker = MemTracker::new_root("reader actual Buffer alias exit");
+        let tracker = LayoutProbe::new("reader actual Buffer alias exit");
         let (factory, error_weak) = factory(tracker.clone());
         let expected = declaration(ValueLogicalType::Physical);
         let (recipe, bytes) = unit(&expected, factory.as_ref(), vec!["{}"], 0);
@@ -434,7 +436,7 @@ mod tests {
         .unwrap();
         let expected =
             Arc::new(crate::exec::chunk::ChunkSchema::try_new_typed(vec![slot], storage).unwrap());
-        let tracker = MemTracker::new_root("reader aligned wire final Buffer exit");
+        let tracker = LayoutProbe::new("reader aligned wire final Buffer exit");
         let (factory, error_weak) = factory(tracker.clone());
         let chunk = Chunk::try_new_typed_with_columns_observed::<ExchangeFailure, _>(
             expected.clone(),
@@ -586,7 +588,7 @@ mod tests {
             ),
         ];
         for (array, canonical) in cases {
-            let tracker = MemTracker::new_root("required nested real carrier projection");
+            let tracker = LayoutProbe::new("required nested real carrier projection");
             let (factory, error_weak) = factory(tracker.clone());
             let frozen = array.data_type().clone();
             let expected = typed_schema_with_carrier(&frozen, &frozen, false);
@@ -643,7 +645,7 @@ mod tests {
         let permissive = DataType::Struct(permissive_fields.clone().into());
         let expected = typed_schema_with_carrier(&strict, &strict, true);
         let sender = typed_schema_with_carrier(&permissive, &permissive, true);
-        let tracker = MemTracker::new_root("required child wire validation");
+        let tracker = LayoutProbe::new("required child wire validation");
         let (factory, _) = factory(tracker.clone());
         let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
         for active in [false, true] {
@@ -708,7 +710,7 @@ mod tests {
 
     #[test]
     fn reader_each_unit_has_complete_dictionary_and_last_projection_releases_its_group() {
-        let tracker = MemTracker::new_root("reader independent full dictionary units");
+        let tracker = LayoutProbe::new("reader independent full dictionary units");
         let (factory, error_weak) = factory(tracker.clone());
         let expected = declaration(ValueLogicalType::Physical);
         let (recipe, first) = unit(&expected, factory.as_ref(), vec!["{}"], 0);
@@ -743,7 +745,7 @@ mod tests {
     }
     #[test]
     fn reader_schema_message_is_rejected_and_malformed_metadata_keeps_original_source() {
-        let tracker = MemTracker::new_root("unexpected online schema");
+        let tracker = LayoutProbe::new("unexpected online schema");
         let (factory, _) = factory(tracker.clone());
         let expected = declaration(ValueLogicalType::Physical);
         let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
@@ -804,12 +806,12 @@ mod tests {
     }
     #[test]
     fn reader_first_unit_recipe_allocation_refusal_rolls_back_without_publication() {
-        let tracker = MemTracker::new_root("reader first unit recipe refusal");
+        let tracker = LayoutProbe::new("reader first unit recipe refusal");
         let (factory, _) = factory(tracker.clone());
         let expected = declaration(ValueLogicalType::Physical);
         let (recipe, bytes) = unit(&expected, factory.as_ref(), vec!["{}"], 0);
         let baseline = tracker.current();
-        tracker.install_limit_once(baseline + 1).unwrap();
+        tracker.reject_above(baseline + 1);
         let error = online_unit::decode(&recipe, &bytes, &expected, factory.as_ref()).unwrap_err();
         assert!(
             matches!(error, ExchangeFailure::Execution(error) if matches!(error.cause(), crate::runtime::task::ExecutionFailureCause::Construction(ConstructionFailure::Memory(_))))
@@ -823,7 +825,7 @@ mod tests {
         use super::*;
         use crate::exec::chunk::{ArrayNormalizationStep, ArrayPathStep, ChunkSchema};
         use crate::exec::pipeline::operator::{InputConstructionFactory, InputConstructionOwner};
-        use crate::runtime::mem_tracker::MemTrackerLimitExceeded;
+
         use std::alloc::Layout;
         use std::sync::{
             OnceLock,
@@ -989,7 +991,7 @@ mod tests {
         // custody operation to the one real installed runtime factory/owner. It never
         // creates an allocator, grants capacity, or fabricates a construction error.
         struct BitmapGate {
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             bytes: usize,
             armed: AtomicBool,
             fired: AtomicBool,
@@ -1050,8 +1052,7 @@ mod tests {
                     // after the earlier structural observations have succeeded.
                     self.gate
                         .tracker
-                        .install_limit_once(self.gate.tracker.current() + 64)
-                        .unwrap();
+                        .reject_above(self.gate.tracker.current() + 64);
                 }
                 let result = self.inner.observe_opaque_upper_bound(bytes);
                 if target {
@@ -1069,7 +1070,7 @@ mod tests {
             }
         }
         fn gated_factory(
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             bitmap: usize,
         ) -> (BitmapFactory, Arc<BitmapGate>) {
             let (inner, _) = factory(tracker.clone());
@@ -1107,7 +1108,9 @@ mod tests {
                     assert_eq!(actual, original);
                     construction = true;
                 }
-                memory |= source.downcast_ref::<MemTrackerLimitExceeded>().is_some();
+                memory |= source
+                    .downcast_ref::<crate::runtime::layout_probe::LayoutRefusal>()
+                    .is_some();
                 match source.source() {
                     Some(next) => source = next,
                     None => break,
@@ -1133,7 +1136,7 @@ mod tests {
         #[test]
         fn real_factory_rejects_null_key_bitmap_before_arrow_with_unused_oversized_entries() {
             let n = 1i64 << 20;
-            let tracker = MemTracker::new_root("unused Null map key bitmap admission");
+            let tracker = LayoutProbe::new("unused Null map key bitmap admission");
             let (factory, gate) = gated_factory(tracker.clone(), n as usize / 8);
             let carrier = map_carrier(DataType::Null);
             let expected = typed_schema_with_carrier(&carrier, &carrier, true);
@@ -1170,7 +1173,7 @@ mod tests {
         #[test]
         fn real_factory_null_key_with_adequate_budget_preserves_original_arrow_refusal() {
             let n = 1i64 << 20;
-            let tracker = MemTracker::new_root("unused Null map key original Arrow refusal");
+            let tracker = LayoutProbe::new("unused Null map key original Arrow refusal");
             let (factory, _) = factory(tracker.clone());
             let carrier = map_carrier(DataType::Null);
             let expected = typed_schema_with_carrier(&carrier, &carrier, true);
@@ -1241,7 +1244,7 @@ mod tests {
             let expected = typed_schema_with_carrier(&carrier, &carrier, true);
             {
                 let tracker =
-                    MemTracker::new_root("independent bitmap refusal with original wire keys");
+                    LayoutProbe::new("independent bitmap refusal with original wire keys");
                 let (factory, gate) =
                     gated_factory(tracker.clone(), (n.div_ceil(8)).next_multiple_of(64));
                 let recipe = online_unit::prepare_recipe(&expected, &[], &factory).unwrap();
@@ -1260,8 +1263,7 @@ mod tests {
                 assert_eq!(tracker.current(), 0);
             }
             {
-                let tracker =
-                    MemTracker::new_root("aligned keys and logical bitmap adequate budget");
+                let tracker = LayoutProbe::new("aligned keys and logical bitmap adequate budget");
                 let (factory, _) = factory(tracker.clone());
                 let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
                 let valid = dictionary_map_wire(&recipe, n, false);

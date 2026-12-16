@@ -19,9 +19,7 @@
 //! This object owns no query directory, independent query lifetime, expiry
 //! service, registration counter, or task-key route.
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::{
-    mem_tracker::{self, MemTracker},
     participation_resources::{ParticipationResources, ParticipationTaskGuard},
     profile::Profiler,
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
@@ -141,14 +139,9 @@ impl RpcQueryContextRuntime {
         let filter = query
             .open_memory_scope(attempt, MemoryConsumer::Named("RuntimeFilter"))
             .map_err(RpcTaskAdmissionError::Record)?;
-        let process = mem_tracker::process_mem_tracker();
-        let tracker = MemTracker::new_observation_query(
-            mem_tracker::query_tracker_label(id.high(), id.low()),
-            &process,
-        );
         let memory = QueryMemoryBinding::for_worker_scope(execution, &self.manager, filter)
             .map_err(RpcTaskAdmissionError::Binding)?;
-        ParticipationResources::try_new(execution, tracker, memory)
+        ParticipationResources::try_new(execution, memory)
             .map(Arc::new)
             .map_err(RpcTaskAdmissionError::Binding)
     }
@@ -196,7 +189,6 @@ impl RpcQueryContextRuntime {
             .map_err(RpcTaskAdmissionError::Record)?;
         Ok(RpcQueryPreparationMemory {
             query_memory,
-            query_mem_tracker: context.tracker(),
             query_task,
         })
     }
@@ -212,7 +204,6 @@ impl RpcQueryContextRuntime {
         self.validate_limit(context, request.into())?;
         Ok(RpcQueryPreparationMemory {
             query_memory: context.memory_binding().clone(),
-            query_mem_tracker: context.tracker(),
             query_task: context.task_guard(),
         })
     }
@@ -225,24 +216,17 @@ impl RpcQueryContextRuntime {
     }
     pub(crate) fn prepare_admission_with_memory(
         &self,
-        task_key: UniqueId,
+
         memory: RpcQueryPreparationMemory,
         runtime_filter: Option<RuntimeFilterSessionRef>,
     ) -> RpcTaskAdmissionResources {
         let RpcQueryPreparationMemory {
             query_memory,
-            query_mem_tracker,
             query_task,
         } = memory;
-        let task_mem_tracker = MemTracker::new_child(
-            format!("task_{:x}_{:x}", task_key.high(), task_key.low()),
-            &query_mem_tracker,
-        );
         RpcTaskAdmissionResources {
             query_memory: Some(query_memory),
             query_task: Some(query_task),
-            query_mem_tracker,
-            task_mem_tracker,
             runtime_filter,
         }
     }
@@ -313,7 +297,6 @@ impl novarocks_execution_types::failure::FailureProjection for RpcTaskAdmissionE
 }
 pub(crate) struct RpcQueryPreparationMemory {
     query_memory: QueryMemoryBinding,
-    query_mem_tracker: Arc<MemTracker>,
     query_task: ParticipationTaskGuard,
 }
 impl RpcQueryPreparationMemory {
@@ -325,21 +308,12 @@ impl RpcQueryPreparationMemory {
 pub struct RpcTaskAdmissionResources {
     query_memory: Option<QueryMemoryBinding>,
     query_task: Option<ParticipationTaskGuard>,
-    query_mem_tracker: Arc<MemTracker>,
-    task_mem_tracker: Arc<MemTracker>,
     runtime_filter: Option<RuntimeFilterSessionRef>,
 }
 
 impl RpcTaskAdmissionResources {
     pub fn query_memory(&self) -> Option<&QueryMemoryBinding> {
         self.query_memory.as_ref()
-    }
-    pub fn query_mem_tracker(&self) -> Arc<MemTracker> {
-        Arc::clone(&self.query_mem_tracker)
-    }
-
-    pub fn task_mem_tracker(&self) -> Arc<MemTracker> {
-        Arc::clone(&self.task_mem_tracker)
     }
 
     pub fn into_prepare_context(
@@ -356,7 +330,6 @@ impl RpcTaskAdmissionResources {
     ) -> LocalTaskPrepareContext {
         let mut context = LocalTaskPrepareContext::new(
             profiler,
-            Some(self.task_mem_tracker),
             self.runtime_filter,
             exchange_transmitter,
             result_writer,

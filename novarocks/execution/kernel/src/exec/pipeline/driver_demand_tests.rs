@@ -32,6 +32,8 @@ use crate::exec::pipeline::shape::{
     ControlStep, SinkKernel, SinkStep, Source, SourceKernel, Transform,
 };
 use crate::exec::pipeline::step::{StepResult, WaitReason};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use arrow::array::{Array, ArrayRef, DictionaryArray, Int32Array};
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
@@ -243,8 +245,8 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
             second_array.upgrade().is_some(),
             "observe the returned raw carrier"
         );
-        let raw_tracker = MemTracker::new_root("undemanded raw prefetch");
-        second.transfer_to(&raw_tracker);
+        let raw_tracker = LayoutProbe::new("undemanded raw prefetch");
+        second.attach_test_source(&raw_tracker);
         assert!(raw_tracker.current() > 0);
         let mut pages = Pages::new(owner.clone(), [first, second]);
         pages.exit_failure = late_failure.clone();
@@ -254,7 +256,7 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
         limit.set_profiles(profiles.clone());
         limit.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("demand limit creator"), state.error_state(),
+            LayoutProbe::new("demand limit creator"), state.error_state(),
         ).unwrap());
         limit.prepare().unwrap();
         let open = Arc::new(AtomicBool::new(false));
@@ -341,7 +343,7 @@ fn limit_driver(
     let mut limit = factory.create(2, driver_id);
     let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("shared limit fixture"), state.error_state(),
+        LayoutProbe::new("shared limit fixture"), state.error_state(),
     ).unwrap();
     limit.set_construction_factory(construction);
     limit.prepare().unwrap();
@@ -523,7 +525,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
         let construction =
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                MemTracker::new_root("cast filter limit"),
+                LayoutProbe::new("cast filter limit"),
                 state.error_state(),
             )
             .unwrap();
@@ -535,7 +537,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
                 .unwrap()
                 .create(2, 1);
         filter.bind_runtime_state(&state).unwrap();
-        filter.set_mem_tracker(MemTracker::new_root("cast filter"));
+
         let source_owner = Arc::new(SourceOwner::default());
         source_owner.exited.store(true, Ordering::Release);
         // Preserve the frozen port fields, including their authored names
@@ -673,8 +675,8 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
     ] {
         let owner = Arc::new(SourceOwner::default());
         let (mut chunk, backing) = integer(11);
-        let tracker = MemTracker::new_root("raw input awaiting withdrawn receiver");
-        chunk.transfer_to(&tracker);
+        let tracker = LayoutProbe::new("raw input awaiting withdrawn receiver");
+        chunk.attach_test_source(&tracker);
         let source = Source::new(Pages::new(owner.clone(), [chunk]));
         let closed = Arc::new(AtomicBool::new(false));
         let event = Arc::new(Observable::new());

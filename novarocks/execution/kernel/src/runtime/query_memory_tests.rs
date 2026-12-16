@@ -164,7 +164,7 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
         query_id: query,
         task_key: None,
         instance_ordinal: None,
-        mem_tracker: None,
+
         runtime_filter_session: None,
         execution_runtime: Some(runtime.clone()),
         query_memory: Some(binding.clone()),

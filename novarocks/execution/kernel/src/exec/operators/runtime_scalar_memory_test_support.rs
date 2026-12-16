@@ -49,7 +49,7 @@ fn task_state(
         query_id: Some(task.query_execution_id().query_id()),
         task_key: None,
         instance_ordinal: None,
-        mem_tracker: None,
+
         runtime_filter_session: None,
         execution_runtime: Some(runtime),
         query_memory: memory,
@@ -75,7 +75,7 @@ pub struct RuntimeScalarFrameForTest {
     _state: Arc<RuntimeState>,
 }
 impl RuntimeScalarFrameForTest {
-    /// Borrow the tracker already created by this exact task state. The
+    /// Create the allocation host once on this Task. The
     /// original Frame caches the same host Arc used for instance birth.
     pub fn try_new_with_allocation_host(
         program: Arc<LocalProgram>,
@@ -85,12 +85,7 @@ impl RuntimeScalarFrameForTest {
         memory: Option<QueryMemoryBinding>,
     ) -> ExecutionResult<Self> {
         let state = task_state(runtime, task, memory)?;
-        let mut control = control(&state);
-        control.bind_mem_tracker(
-            state
-                .mem_tracker()
-                .ok_or_else(|| fixture_failure("task state has no actual allocation tracker"))?,
-        );
+        let control = control(&state);
         let unit = program.unit(site.unit).ok_or_else(|| {
             fixture_failure("frame fixture has no actual compiled expression unit")
         })?;
@@ -170,14 +165,7 @@ impl RuntimeScalarWrapperForTest {
         use_allocation_host: bool,
     ) -> ExecutionResult<Self> {
         let state = task_state(runtime, task, memory)?;
-        let mut control = control(&state);
-        if use_allocation_host {
-            control.bind_mem_tracker(
-                state.mem_tracker().ok_or_else(|| {
-                    fixture_failure("task state has no actual allocation tracker")
-                })?,
-            );
-        }
+        let control = control(&state);
         let unit = program
             .unit(site.unit)
             .ok_or_else(|| fixture_failure("wrapper fixture has no scalar occurrence"))?;
@@ -200,8 +188,14 @@ impl RuntimeScalarWrapperForTest {
                 "wrapper fixture scalar source is uncovered",
             ));
         }
-        let instance =
-            ScalarEvaluationInstance::instantiate_with_allocator(prepared, control.allocator())?;
+        let instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared,
+            if use_allocation_host {
+                control.allocator()
+            } else {
+                None
+            },
+        )?;
         Ok(Self {
             instance,
             control,

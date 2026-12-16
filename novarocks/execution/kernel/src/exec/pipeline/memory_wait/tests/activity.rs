@@ -202,7 +202,6 @@ impl ExchangeCte {
                 None,
                 Some(receiver.task_key),
                 Some(1),
-                receiver_state.mem_tracker(),
                 Some(fixture.runtime.clone()),
                 receiver_state.error_state(),
             )

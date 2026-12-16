@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::{ChunkSchema, ChunkSlotSchema, typed_fixture},
@@ -23,7 +25,7 @@ use crate::{
             operator::input_construction::try_runtime_input_construction_factory, pipeline,
         },
     },
-    runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState},
+    runtime::runtime_state::RuntimeErrorState,
 };
 use arrow::{
     array::{
@@ -52,7 +54,7 @@ impl KernelEvaluationControl for Running {
 fn factory() -> Arc<dyn InputConstructionFactory> {
     try_runtime_input_construction_factory(
         pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("output batch test construction"),
+        LayoutProbe::new("output batch test construction"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap()

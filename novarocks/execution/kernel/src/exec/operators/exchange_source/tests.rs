@@ -1044,7 +1044,7 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         .map(|(ordinal, mut operator)| {
             operator.prepare().unwrap();
             operator.bind_runtime_state(&state).unwrap();
-            OperatorInstance::new(ordinal, operator, None, state.error_state())
+            OperatorInstance::new(ordinal, operator, state.error_state())
         })
         .collect();
     let pages = WorkPages::new(ScanOutputPolicy {

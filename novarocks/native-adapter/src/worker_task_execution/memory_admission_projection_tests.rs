@@ -121,9 +121,9 @@ fn actual_schema_tracker_refusal_is_projected_as_resource_without_text_inference
     use novarocks_execution::exec::pipeline::operator::input_construction::{
         ConstructionFailure, InputConstructionRequestHost, runtime::TrackedInputConstructionHost,
     };
-    use novarocks_execution::runtime::{mem_tracker::MemTracker, task::ExecutionFailure};
-    let tracker = MemTracker::new_root("typed schema limit");
-    tracker.install_limit_once(1).unwrap();
+    use novarocks_execution::runtime::{layout_probe::LayoutProbe, task::ExecutionFailure};
+    let tracker = LayoutProbe::new("typed schema limit");
+    tracker.reject_above(1);
     let host = TrackedInputConstructionHost::new(tracker.clone());
     let cause = host
         .request(std::alloc::Layout::array::<u64>(2).unwrap())

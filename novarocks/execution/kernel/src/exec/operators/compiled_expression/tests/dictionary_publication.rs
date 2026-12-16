@@ -26,7 +26,7 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    mem_tracker::MemTracker, query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
+    layout_probe::LayoutProbe, query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
 };
 use arrow::{
     array::{Array, ArrayRef, DictionaryArray, StringArray, StringViewArray},
@@ -214,8 +214,8 @@ fn adjacent_projects() -> Arc<LocalProgram> {
 
 fn install(program: &Arc<LocalProgram>, node: usize, state: &RuntimeState) -> Box<dyn Operator> {
     let error = state.error_state();
-    let tracker = MemTracker::new_root("adjacent dictionary projects");
-    tracker.install_limit_once(32 << 20).unwrap();
+    let tracker = LayoutProbe::new("adjacent dictionary projects");
+    tracker.reject_above(32 << 20);
     let factory = CompiledProjectProcessorFactory::try_new(
         program.clone(),
         ProgramNodeId::new(node),
@@ -223,7 +223,7 @@ fn install(program: &Arc<LocalProgram>, node: usize, state: &RuntimeState) -> Bo
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(tracker.clone());
+
     operator.set_construction_factory(
         try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
@@ -594,8 +594,8 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             instances: None,
             root_rows: None,
         });
-        let tracker = MemTracker::new_root("actual dictionary retention");
-        project.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("actual dictionary retention");
+
         project.set_construction_factory(
             try_runtime_input_construction_factory(
                 representation_construction_profile().unwrap(),

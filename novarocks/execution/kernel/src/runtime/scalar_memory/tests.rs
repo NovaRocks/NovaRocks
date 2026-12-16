@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
@@ -53,13 +55,11 @@ fn control(
 
 #[test]
 fn runtime_scalar_scope_lends_only_the_original_frame_allocator() {
-    use crate::runtime::mem_tracker::MemTracker;
-
     let mut control = RuntimeKernelControl::new(Arc::default());
     let mut foreign = RuntimeKernelControl::new(Arc::default());
-    let tracker = MemTracker::new_root("comparison frame");
-    control.bind_mem_tracker(Arc::clone(&tracker));
-    foreign.bind_mem_tracker(Arc::clone(&tracker));
+    let tracker = LayoutProbe::new("comparison frame");
+    control.observe_allocations(Arc::clone(&tracker));
+    foreign.observe_allocations(Arc::clone(&tracker));
     let actual = control.allocator().unwrap();
     let different_host = foreign.allocator().unwrap();
     let scope = RuntimeScalarMemoryScope::new(&control);

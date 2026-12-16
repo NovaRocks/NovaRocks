@@ -45,7 +45,7 @@ impl OperatorFactory for VerificationSummarySourceFactory {
         Box::new(Source::new(VerificationSummarySource {
             input,
             coverage: None,
-            tracker: None,
+
             factory: None,
         }))
     }
@@ -54,7 +54,7 @@ impl OperatorFactory for VerificationSummarySourceFactory {
 struct VerificationSummarySource {
     input: Option<SourceBoundSummaryInput>,
     coverage: Option<SummaryCoverage>,
-    tracker: Option<Arc<MemTracker>>,
+
     factory: Option<Arc<dyn InputConstructionFactory>>,
 }
 
@@ -67,10 +67,6 @@ impl OperatorLifecycle for VerificationSummarySource {
         true
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.tracker = Some(tracker);
-    }
-
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.factory = Some(factory);
     }
@@ -81,16 +77,13 @@ impl OperatorLifecycle for VerificationSummarySource {
             .input
             .as_mut()
             .ok_or_else(|| summary_failure(SummaryFailure::OutputClaimed(kind)))?;
-        let tracker = self
-            .tracker
-            .clone()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let factory = self
             .factory
             .as_deref()
             .ok_or(ConstructionFailure::MissingOwner)?;
-        input.prepare(factory, tracker.clone())?;
-        self.coverage = Some(SummaryCoverage::new(input.sources()?, tracker)?);
+        input.prepare(factory)?;
+        self.coverage = Some(SummaryCoverage::new(input.sources()?)?);
         Ok(())
     }
 }
@@ -145,7 +138,7 @@ mod tests {
         let runtime = IngressFixture::task_state(&RuntimeState::default());
         let ingress = IngressFixture::new_kind(2, &runtime, kind);
         let mut source = VerificationSummarySourceFactory::new(ingress.input()).create(1, 0);
-        source.set_mem_tracker(MemTracker::new_root("read-only verification Root"));
+
         source.set_construction_factory(creator(&runtime));
         source.prepare().unwrap();
         for ordinal in 0..2 {
