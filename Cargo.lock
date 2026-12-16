@@ -3717,6 +3717,7 @@ dependencies = [
  "bytes",
  "crc32c",
  "futures",
+ "hashlink",
  "hdfs-native",
  "http",
  "http-body",

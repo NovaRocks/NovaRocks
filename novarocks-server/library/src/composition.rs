@@ -606,6 +606,9 @@ fn worker_process_memory_observation(
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
         memory_pool: Some(local_memory.clone()),
+        file_cache: std::sync::Arc::new(|| {
+            novarocks_native_adapter::worker_metrics::FileCacheSnapshot::Disabled
+        }),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()

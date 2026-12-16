@@ -18,7 +18,7 @@
 #![allow(dead_code)]
 
 use std::fs::File;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,10 +27,10 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{
-    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCancellation, FileFormat,
-    FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
-    FileReadContext, FileReadRange, FileReadRequest, FileResult, FileU64Future, FsAccessResolver,
-    PhysicalPruning, ReaderSizing,
+    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCache, FileCacheScope,
+    FileCancellation, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime,
+    FileIoSpawner, FileProjection, FileReadContext, FileReadRange, FileReadRequest, FileResult,
+    FileU64Future, FsAccessResolver, PhysicalPruning, ReaderSizing,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -84,6 +84,19 @@ impl FileIoSpawner for TestIo {
     }
 }
 
+pub fn file_cache(capacity: u64) -> Arc<FileCache> {
+    struct InlineScope;
+    impl FileCacheScope for InlineScope {
+        fn run(&self, step: &mut dyn FnMut()) {
+            step();
+        }
+    }
+    FileCache::new(
+        NonZeroU64::new(capacity).expect("positive capacity"),
+        Arc::new(InlineScope),
+    )
+}
+
 pub struct Fixture {
     pub directory: TempDir,
     pub file: BoundFile,
@@ -106,8 +119,16 @@ impl Fixture {
     }
 
     pub(super) fn from_path(directory: TempDir, path: std::path::PathBuf) -> Self {
+        Self::from_path_with_resolver(directory, path, &FsAccessResolver::new())
+    }
+
+    pub(super) fn from_path_with_resolver(
+        directory: TempDir,
+        path: std::path::PathBuf,
+        resolver: &FsAccessResolver,
+    ) -> Self {
         let file_size = std::fs::metadata(&path).expect("file metadata").len();
-        let access = FsAccessResolver::new()
+        let access = resolver
             .resolve_location(
                 StorageAccessDomainId::from_bytes([1; 32]),
                 path.to_string_lossy(),

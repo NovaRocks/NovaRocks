@@ -48,7 +48,9 @@ use object_store_signing::{
 };
 
 use crate::storage_authority::{StorageAuthority, StorageAuthorityId};
-use crate::{FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue};
+use crate::{
+    FileCache, FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue,
+};
 
 const DEFAULT_OBJECT_STORE_RETRY_MAX_TIMES: usize = 6;
 const DEFAULT_OBJECT_STORE_RETRY_MIN_DELAY_MS: u64 = 100;
@@ -259,6 +261,7 @@ impl ResolvedFsPath {
 #[derive(Clone)]
 pub struct FsAccessHandle {
     access_domain: StorageAccessDomainId,
+    file_cache: Option<Arc<FileCache>>,
     scheme: FsScheme,
     operator: Operator,
     authority: Option<String>,
@@ -323,6 +326,7 @@ impl FsAccessHandle {
             authority,
             root,
             paths,
+            file_cache: None,
             physical_read_bytes: None,
         }
     }
@@ -752,6 +756,10 @@ pub struct BoundFile {
 }
 
 impl BoundFile {
+    pub fn file_cache(&self) -> Option<&Arc<FileCache>> {
+        self.access.file_cache.as_ref()
+    }
+
     pub fn access(&self) -> &FsAccessHandle {
         &self.access
     }
@@ -1954,6 +1962,7 @@ impl Debug for ObjectStoreAccessContext<'_> {
 #[derive(Clone, Default)]
 pub struct FsAccessResolver {
     hdfs: Option<Arc<HdfsRuntimeView>>,
+    file_cache: Option<Arc<FileCache>>,
 }
 
 // The former HDFS operator cache is owned by this original resolver view,
@@ -1983,11 +1992,18 @@ impl FsAccessResolver {
     /// The caller retains the Runtime itself through all filesystem work.
     pub fn with_runtime(runtime: tokio::runtime::Handle) -> Self {
         Self {
+            file_cache: None,
             hdfs: Some(Arc::new(HdfsRuntimeView {
                 runtime,
                 operators: Mutex::new(HashMap::new()),
             })),
         }
+    }
+
+    /// Share this worker's cache across authorized bindings and I/O views.
+    pub fn with_file_cache(mut self, cache: Arc<FileCache>) -> Self {
+        self.file_cache = Some(cache);
+        self
     }
 
     pub fn parse_location(&self, raw: impl AsRef<str>) -> FileResult<FsLocation> {
@@ -2069,7 +2085,7 @@ impl FsAccessResolver {
         S: AsRef<str>,
     {
         let (scheme, locations) = self.parse_one_scheme(locations)?;
-        match scheme {
+        let mut access = match scheme {
             FsScheme::Local => resolve_local_locations(access_domain, locations),
             FsScheme::ObjectStore => {
                 resolve_object_store_locations(access_domain, locations, object_store_access)
@@ -2077,7 +2093,9 @@ impl FsAccessResolver {
             FsScheme::Hdfs => {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
-        }
+        }?;
+        access.file_cache = self.file_cache.clone();
+        Ok(access)
     }
 
     /// Resolves like [`Self::resolve_location`] for a caller that must not
@@ -2114,7 +2132,7 @@ impl FsAccessResolver {
         S: AsRef<str>,
     {
         let (scheme, locations) = self.parse_one_scheme(locations)?;
-        match scheme {
+        let mut access = match scheme {
             FsScheme::Local => resolve_local_locations(access_domain, locations),
             FsScheme::ObjectStore => {
                 let (access, bucket) = object_store_target(&locations, object_store_access)?;
@@ -2136,7 +2154,9 @@ impl FsAccessResolver {
             FsScheme::Hdfs => {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
-        }
+        }?;
+        access.file_cache = self.file_cache.clone();
+        Ok(access)
     }
 
     fn parse_one_scheme<I, S>(&self, locations: I) -> FileResult<(FsScheme, Vec<FsLocation>)>

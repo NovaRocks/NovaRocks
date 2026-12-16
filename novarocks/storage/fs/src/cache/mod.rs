@@ -18,6 +18,7 @@
 mod block_cache;
 mod cache_input_stream;
 mod data_cache;
+mod file_cache;
 mod page_cache;
 pub(crate) mod parquet_cache;
 
@@ -27,6 +28,7 @@ pub use data_cache::{
     DataCacheManager, DataCacheMetricsRecorder, DataCachePageCache, DataCachePageCacheOptions,
     DataCachePageKey, DataCachePolicy,
 };
+pub use file_cache::{FileCache, FileCacheScope};
 pub use page_cache::{PageCache, PageCacheStats, PageCacheValue, PagePin};
 pub use parquet_cache::{ParquetCacheOptions, init_parquet_cache};
 

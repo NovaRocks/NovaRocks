@@ -29,7 +29,65 @@ use novarocks_fs::{
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::{Fixture, collect};
+use crate::common::{Fixture, collect, file_cache};
+
+#[test]
+fn exact_range_cache_requires_the_same_worker_domain_file_version_and_geometry() {
+    use novarocks_connector_types::StorageAccessDomainId;
+    use novarocks_fs::{FileCancellation, FileIdentity, FsAccessResolver};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("bytes.bin");
+    std::fs::write(&path, b"01234567").unwrap();
+    let cache = file_cache(4096);
+    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
+    let fixture = Fixture::from_path_with_resolver(directory, path, &resolver);
+    let file = &fixture.file;
+    let location = file.identity().path();
+    let cancellation = FileCancellation::new();
+    let private = std::fs::read(location).unwrap();
+    cache
+        .populate(file, 2, &private[2..6], &cancellation)
+        .unwrap();
+    let hit = cache.lookup(file, 2, 4).unwrap();
+    assert_eq!(hit.as_ref(), b"2345");
+    assert_ne!(hit.as_ptr(), private[2..6].as_ptr());
+    assert!(cache.lookup(file, 2, 3).is_none());
+    assert!(cache.lookup(file, 1, 4).is_none());
+
+    let resolve = |resolver: &FsAccessResolver, domain| {
+        fixture
+            .io
+            .handle()
+            .block_on(resolver.resolve_location_async(domain, location, None, &cancellation))
+            .unwrap()
+            .bind_location(location, file.identity().clone())
+            .unwrap()
+    };
+    let same = resolve(&resolver, file.access_domain());
+    assert_eq!(cache.lookup(&same, 2, 4).unwrap().as_ptr(), hit.as_ptr());
+    let green = resolve(&resolver, StorageAccessDomainId::from_bytes([2; 32]));
+    assert!(cache.lookup(&green, 2, 4).is_none());
+    let other = file_cache(4096);
+    let separate = resolve(
+        &FsAccessResolver::new().with_file_cache(other.clone()),
+        file.access_domain(),
+    );
+    assert!(other.lookup(&separate, 2, 4).is_none());
+    assert!(cache.lookup(&separate, 2, 4).is_none());
+    let version = |size, mtime| {
+        file.access()
+            .bind(0, FileIdentity::new(location, size, mtime))
+            .unwrap()
+    };
+    assert!(cache.lookup(&version(9, Some(7)), 2, 4).is_none());
+    let unversioned = version(8, None);
+    cache
+        .populate(&unversioned, 2, &private[2..6], &cancellation)
+        .unwrap();
+    assert!(cache.lookup(&version(8, Some(0)), 2, 4).is_none());
+    assert_eq!(cache.lookup(&unversioned, 2, 4).unwrap(), hit);
+}
 
 #[test]
 fn parquet_metadata_inspection_reports_stable_footer_facts() {
