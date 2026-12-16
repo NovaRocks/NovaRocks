@@ -59,10 +59,8 @@ use std::sync::{
 
 use novarocks_connector_api::connector::{ConnectorExecutionRoleBinding, ConnectorStorageResolver};
 use novarocks_connector_types::CatalogProperties;
-use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::task_execution::domain::ContentFingerprint;
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate;
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
@@ -752,9 +750,7 @@ impl RpcParticipationHost {
         issuer: &InstanceWorkIssuer,
         catalogs: CatalogInstallation,
         contribution: &proto::RuntimeFilterContribution,
-        options: QueryOptions,
-        options_fingerprint: ContentFingerprint,
-        identity: novarocks_connector_types::OperationIdentity,
+        options: EstablishedQueryOptions,
         material: &WireCredential,
         stopped: &dyn Fn() -> bool,
     ) -> Result<(), HostRejection> {
@@ -784,7 +780,7 @@ impl RpcParticipationHost {
             .queries
             .establish_participation_query_resources(
                 execution_id,
-                (&options).into(),
+                options.runtime().as_ref().into(),
                 installed
                     .memory_limit
                     .get_or_init(|| Arc::new(novarocks_memory::AttemptMemoryLimit::new())),
@@ -821,11 +817,7 @@ impl RpcParticipationHost {
                 return Err(cancelled_establish());
             }
             facts.catalog_authority = catalog_authority;
-            facts.query_options = Some(EstablishedQueryOptions::new(
-                Arc::new(options),
-                options_fingerprint,
-                identity,
-            ));
+            facts.query_options = Some(options);
         }
 
         if let Some(decoded) = self.decode_contribution(participation, installed, contribution)? {
@@ -1247,9 +1239,11 @@ impl ParticipationHostInstance for RpcParticipationInstance {
                 &self.issuer,
                 catalogs,
                 contribution,
-                options,
-                options_fingerprint,
-                request.identity().clone(),
+                EstablishedQueryOptions::new(
+                    Arc::new(options),
+                    options_fingerprint,
+                    request.identity().clone(),
+                ),
                 material,
                 &|| control.is_stopped(),
             )

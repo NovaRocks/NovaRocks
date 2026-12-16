@@ -114,21 +114,8 @@ const TYPED_SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_M
 const TYPED_PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
 const TYPED_PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
-// Keep sufficient filesystem capacity for repeated typed Parquet reads.
-const READER_CACHE_PROPERTIES: &[(&str, &str)] = &[
-    ("novarocks.runtime.cache.page-cache-enable", "true"),
-    ("novarocks.runtime.cache.page-cache-capacity", "67108864"),
-    (
-        "novarocks.runtime.cache.page-cache-evict-probability",
-        "100",
-    ),
-    ("novarocks.runtime.cache.parquet-meta-cache-enable", "true"),
-    (
-        "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds",
-        "3600",
-    ),
-    ("novarocks.runtime.cache.parquet-page-cache-enable", "true"),
-];
+const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -254,6 +241,7 @@ impl Scenario for MultiSplitDop {
             context.action("create three independent Iceberg data files for UEA-5D DOP reads");
             create_catalog_table_and_data(&mut control, CATALOG, DATABASE, TABLE, &warehouse)?;
 
+            set_cache_permissions(&mut control, Some(true))?;
             let mut observations = Vec::new();
             for (index, dop) in [1, 4].into_iter().enumerate() {
                 control
@@ -341,7 +329,17 @@ impl Scenario for MultiSplitDop {
                 serde_json::to_vec_pretty(&observations)?,
             )
             .context("persist exact UEA-5D multi-split DOP observations")?;
+            // Keep this extra scan outside both controlled Task log windows.
+            check_cache_read(
+                context,
+                &mut control,
+                &sum_sql(CATALOG, DATABASE, TABLE),
+                "unconfigured",
+                CacheRead::Bypass,
+            )?;
             await_resource_convergence(context, &baseline, "UEA-5D multi-split DOP reads")?;
+            let logs = backend_log_snapshots(context)?;
+            check_worker_caches(context, 0, &logs)?;
             Ok(())
         })()
     }
@@ -391,7 +389,9 @@ impl Scenario for TypedReadData {
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(connector_control_plan::launch_config())
+        let mut launch = connector_control_plan::launch_config();
+        apply_reader_cache(&mut launch.config_overlay);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -412,18 +412,6 @@ impl Scenario for TypedReadData {
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            // Cache service availability alone is intentionally inert: this
-            // scenario explicitly opts its control session into both cache reads
-            // and population before asserting the warm/cached profiles below.
-            control
-                .execute("SET SESSION novarocks_enable_scan_datacache = true")
-                .map(|_| ())
-                .context("enable cache reads for typed connector data")?;
-            control
-                .execute("SET SESSION novarocks_enable_populate_datacache = true")
-                .map(|_| ())
-                .context("enable cache population for typed connector data")?;
-
             const CATALOG: &str = "typed_read_catalog";
             const DATABASE: &str = "typed_read_db";
             const TABLE: &str = "typed_read_data";
@@ -434,23 +422,15 @@ impl Scenario for TypedReadData {
             context.action("create three independent Iceberg data files");
             create_catalog_table_and_data(&mut control, CATALOG, DATABASE, TABLE, &warehouse)?;
 
-            let counted_query = format!("SELECT count(*) FROM {CATALOG}.{DATABASE}.{TABLE}");
-            context.action("warm the enabled role-local cache through a typed connector read");
-            let warm_profile: Vec<String> = control
-                .execute(format!("EXPLAIN ANALYZE {counted_query}"))
-                .and_then(connector_text_rows)
-                .context("collect cache-warming typed connector EXPLAIN ANALYZE profile")?;
-            let warm_profile = warm_profile.join("\n");
-            assert_positive_profile_counter(&warm_profile, "ConnectorFileCacheMisses")?;
+            let query = sum_sql(CATALOG, DATABASE, TABLE);
+            check_cache_read(context, &mut control, &query, "cold", CacheRead::Miss)?;
+            check_cache_read(context, &mut control, &query, "warm", CacheRead::Hit)?;
+            set_cache_permissions(&mut control, Some(false))?;
+            check_cache_read(context, &mut control, &query, "disabled", CacheRead::Bypass)?;
+            set_cache_permissions(&mut control, None)?;
+            check_cache_read(context, &mut control, &query, "reset", CacheRead::Hit)?;
 
-            context.action("repeat the same typed connector read from the role-local cache");
-            let cached_profile: Vec<String> = control
-                .execute(format!("EXPLAIN ANALYZE {counted_query}"))
-                .and_then(connector_text_rows)
-                .context("collect cached typed connector EXPLAIN ANALYZE profile")?;
-            let cached_profile = cached_profile.join("\n");
-            assert_positive_profile_counter(&cached_profile, "ConnectorFileCacheHits")?;
-
+            let counted_query = count_sql(CATALOG, DATABASE, TABLE);
             context.action("read every row through the typed connector stack");
             let counted: Vec<i64> = connector_control_plan::query(
                 context,
@@ -466,7 +446,7 @@ impl Scenario for TypedReadData {
             // A count alone can be right while the values are not; the sum pins
             // which rows were read, not just how many.
             let summed: Vec<i64> = control
-                .execute(format!("SELECT sum(v) FROM {CATALOG}.{DATABASE}.{TABLE}"))
+                .execute(query)
                 .and_then(connector_bigint_rows)
                 .context("sum values through the typed connector read")?;
             if summed != [45_000_150_000] {
@@ -483,9 +463,219 @@ impl Scenario for TypedReadData {
             assert_typed_split_evidence(&logs)?;
 
             await_resource_convergence(context, &baseline, "typed connector read")?;
+            check_worker_caches(context, FILE_CACHE_BYTES, &logs)?;
             Ok(())
         })()
     }
+}
+
+fn set_cache_permissions(control: &mut SqlSession, enabled: Option<bool>) -> Result<()> {
+    for property in [
+        "novarocks_enable_scan_datacache",
+        "novarocks_enable_populate_datacache",
+    ] {
+        let sql = match enabled {
+            Some(value) => format!("SET SESSION {property} = {value}"),
+            None => format!("RESET SESSION {property}"),
+        };
+        control
+            .execute(&sql)
+            .with_context(|| format!("execute {sql}"))?;
+    }
+    Ok(())
+}
+
+enum CacheRead {
+    Miss,
+    Hit,
+    Bypass,
+}
+
+fn check_cache_read(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    query: &str,
+    phase: &str,
+    expected: CacheRead,
+) -> Result<()> {
+    let rows = control
+        .execute(format!("EXPLAIN ANALYZE {query}"))
+        .and_then(connector_text_rows)
+        .with_context(|| format!("profile {phase} cache read"))?;
+    check_cache_profile(context, &rows.join("\n"), phase, expected)
+}
+
+fn check_cache_profile(
+    context: &mut ScenarioContext,
+    profile: &str,
+    phase: &str,
+    expected: CacheRead,
+) -> Result<()> {
+    // A missing scan or missing Task diagnostics cannot show that a read bypassed the cache.
+    ensure!(
+        !profile.lines().any(|line| line.starts_with("Diagnostics")),
+        "incomplete {phase} scan diagnostics: {profile}"
+    );
+    let metrics = profile
+        .lines()
+        .find(|line| line.starts_with("ConnectorFileMetrics:"))
+        .with_context(|| format!("missing {phase} file metrics: {profile}"))?;
+    context.action(format!("{phase} scan {metrics}"));
+    assert_positive_profile_counter(metrics, "ConnectorFileRowGroupsRead")?;
+    match expected {
+        CacheRead::Miss => assert_positive_profile_counter(metrics, "ConnectorFileCacheMisses"),
+        CacheRead::Hit => assert_positive_profile_counter(metrics, "ConnectorFileCacheHits"),
+        CacheRead::Bypass => {
+            // The Worker emits only positive deltas. The coordinator can render zero sums.
+            for field in metrics.split_whitespace() {
+                if let Some(("ConnectorFileCacheHits" | "ConnectorFileCacheMisses", value)) =
+                    field.split_once('=')
+                {
+                    ensure!(
+                        value.parse::<u64>()? == 0,
+                        "{phase} scan used the cache: {metrics}"
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn worker_memory_sample(text: &str, name: &str) -> Result<Option<i64>> {
+    let mut rows = text.lines().filter_map(|line| {
+        let (key, value) = line.split_once(' ')?;
+        (key.split('{').next() == Some(name)).then_some(value)
+    });
+    let value = rows.next().map(str::parse::<i64>).transpose()?;
+    ensure!(rows.next().is_none(), "duplicate Worker sample {name}");
+    Ok(value)
+}
+
+fn check_worker_pool(
+    worker: &serde_json::Value,
+    index: usize,
+    visible: u64,
+    budget: u64,
+    pool: u64,
+) -> Result<()> {
+    use crate::scenario::{effective_property, effective_unsigned};
+    // The fixture inherits the percentage mem-limit. Apply its configured
+    // percentage and the process soft limit separately, rounding at each step.
+    let percent = effective_property(worker, "novarocks.runtime.mem-limit")?["value"]["text"]
+        .as_str()
+        .and_then(|value| value.strip_suffix('%'))
+        .context("expected a percentage process memory limit")?
+        .parse::<u64>()?;
+    let configured = ((percent as f64 / 100.0) * visible as f64) as u64;
+    let process = ((configured as f64 * 0.9) as u64).min(visible);
+    let headroom = effective_unsigned(worker, "memory.heap-headroom-per-node")?;
+    let reported_pool =
+        effective_unsigned(worker, "novarocks.effective.memory.pool-capacity-bytes")?;
+    ensure!(
+        pool == reported_pool
+            && process
+                .checked_sub(headroom)
+                .and_then(|n| n.checked_sub(budget))
+                == Some(pool),
+        "BE[{index}] pool={pool}, prepared={reported_pool}, process={process}, headroom={headroom}, budget={budget}"
+    );
+    Ok(())
+}
+
+/// One sample per Worker, including idle Workers. The signed service sample
+/// and its excess must come from the same scrape.
+fn check_worker_caches(
+    context: &mut ScenarioContext,
+    expected_budget: u64,
+    logs: &[String],
+) -> Result<()> {
+    use crate::scenario::{effective_property, effective_unsigned};
+    let evidence: serde_json::Value =
+        serde_json::from_slice(context.effective_launch_config_evidence().artifact_bytes())?;
+    let workers = evidence["semantics"]["roles"]
+        .as_array()
+        .context("missing role inventory")?
+        .iter()
+        .filter(|role| role["role"] == "worker")
+        .collect::<Vec<_>>();
+    let count = context.handle().be_count();
+    ensure!(
+        workers.len() == count && logs.len() == count,
+        "worker inventory differs from the live cluster"
+    );
+    let mut retained = false;
+    for (index, log) in logs.iter().enumerate() {
+        let worker = workers
+            .iter()
+            .find(|role| role["backend_index"] == index)
+            .with_context(|| format!("missing configuration for BE[{index}]"))?;
+        let budget = effective_unsigned(worker, FILE_CACHE_KEY)?;
+        let origin = effective_property(worker, FILE_CACHE_KEY)?["origin"].as_str();
+        let expected_origin = if expected_budget == 0 {
+            "default"
+        } else {
+            "explicit"
+        };
+        ensure!(
+            budget == expected_budget && origin == Some(expected_origin),
+            "BE[{index}] expected {expected_origin} budget {expected_budget}, got {origin:?} {budget}"
+        );
+
+        let text = context.handle().worker_metrics_text(index)?;
+        let sample = |name: &str| {
+            worker_memory_sample(&text, name).with_context(|| format!("read BE[{index}] {name}"))
+        };
+        let unsigned = |name: &str| -> Result<u64> {
+            let value =
+                sample(name)?.with_context(|| format!("missing BE[{index}] sample {name}"))?;
+            u64::try_from(value).with_context(|| format!("negative BE[{index}] sample {name}"))
+        };
+        let enabled = unsigned("novarocks_file_cache_enabled")?;
+        let reserved = unsigned("novarocks_file_cache_budget_bytes")?;
+        let indexed = unsigned("novarocks_file_cache_indexed_bytes")?;
+        let tagged = sample("novarocks_file_cache_tagged_bytes")?;
+        let excess = sample("novarocks_file_cache_over_budget_bytes")?;
+        let pool = unsigned("novarocks_memory_pool_capacity_bytes")?;
+        let accounted =
+            sample("novarocks_memory_pool_accounted_bytes")?.context("missing pool accounting")?;
+        let residual =
+            sample("novarocks_memory_pool_residual_bytes")?.context("missing pool residual")?;
+        let splits = log.matches(TYPED_SPLIT_ACCEPTED).count();
+        context.action(format!(
+            "BE[{index}] split_assignments={splits} cache_enabled={enabled} budget={reserved} indexed={indexed} tagged={tagged:?} excess={excess:?} pool={pool} accounted={accounted} residual={residual}"
+        ));
+
+        check_worker_pool(
+            worker,
+            index,
+            unsigned("novarocks_process_visible_memory_bytes")?,
+            budget,
+            pool,
+        )?;
+        ensure!(
+            enabled == u64::from(budget > 0) && reserved == budget && indexed <= budget,
+            "BE[{index}] cache enabled={enabled}, reserved={reserved}, indexed={indexed}, expected budget={budget}"
+        );
+        if budget == 0 {
+            ensure!(
+                tagged.is_none() && excess.is_none(),
+                "disabled BE[{index}] exported cache service readings"
+            );
+        } else {
+            let live = tagged.with_context(|| format!("missing BE[{index}] tagged bytes"))?;
+            ensure!(
+                excess == Some(live.saturating_sub(i64::try_from(budget)?).max(0)),
+                "BE[{index}] cache excess={excess:?}, tagged={live}, budget={budget}"
+            );
+            retained |= indexed > 0;
+        }
+    }
+    ensure!(
+        expected_budget == 0 || retained,
+        "no Worker retained any of the scanned ranges"
+    );
+    Ok(())
 }
 
 /// Every backend that accepted a split must have opened a page source for it
@@ -3847,18 +4037,6 @@ impl Scenario for AccessDomainCacheIsolation {
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            // Cache policy is a query-scoped FE-to-BE contract. The process-level
-            // cache service configured by this scenario is intentionally inert
-            // until the client opts this session into both reads and population.
-            control
-                .execute("SET SESSION novarocks_enable_scan_datacache = true")
-                .map(|_| ())
-                .context("enable cache reads for access-domain isolation")?;
-            control
-                .execute("SET SESSION novarocks_enable_populate_datacache = true")
-                .map(|_| ())
-                .context("enable cache population for access-domain isolation")?;
-
             run_access_domain_cache_isolation(
                 context,
                 &mut control,
@@ -3942,13 +4120,16 @@ fn static_credential_launch_config(
             },
         )?,
     ];
-    let launch = static_credential_role_config(
+    let mut launch = static_credential_role_config(
         root,
         [
             (blue_definition.0, &rest[0], blue.endpoint()),
             (green_definition.0, &rest[1], green.endpoint()),
         ],
     )?;
+    if colliding {
+        apply_reader_cache(&mut launch.config_overlay);
+    }
     *fixtures = Some(StaticCredentialFixtures { blue, green, rest });
     Ok(launch)
 }
@@ -3987,9 +4168,7 @@ fn run_static_credential_generation(
     context.action("read the blue static credential catalog through every backend");
     let _blue_profile = static_catalog_profile(
         control,
-        STATIC_BLUE_CATALOG,
-        "static_blue_db",
-        "static_blue_data",
+        &count_sql(STATIC_BLUE_CATALOG, "static_blue_db", "static_blue_data"),
     )?;
     let rows: Vec<i64> = connector_control_plan::query(
         context,
@@ -4012,9 +4191,7 @@ fn run_static_credential_generation(
     context.action("read the green static credential catalog through every backend");
     let _green_profile = static_catalog_profile(
         control,
-        STATIC_GREEN_CATALOG,
-        "static_green_db",
-        "static_green_data",
+        &count_sql(STATIC_GREEN_CATALOG, "static_green_db", "static_green_data"),
     )?;
     let rows: Vec<i64> = connector_control_plan::query(
         context,
@@ -4089,24 +4266,12 @@ fn run_access_domain_cache_isolation(
     let canonical_data_paths = canonicalize_collision_corpus(&fixtures.blue, &fixtures.green)?;
 
     context.action("warm the blue access domain for the colliding S3 files");
-    let blue_profile = static_catalog_profile(
-        control,
-        COLLISION_BLUE_CATALOG,
-        COLLISION_DATABASE,
-        COLLISION_TABLE,
-    )?;
-    assert_positive_profile_counter(&blue_profile, "ConnectorFileCacheMisses")?;
-    let rows: Vec<i64> = connector_control_plan::query(
-        context,
-        &controls.take(0)?,
-        control,
-        &connector_control_plan::sum_sql(
-            COLLISION_BLUE_CATALOG,
-            COLLISION_DATABASE,
-            COLLISION_TABLE,
-        ),
-    )
-    .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
+    let blue_query = sum_sql(COLLISION_BLUE_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
+    let blue_profile = static_catalog_profile(control, &blue_query)?;
+    check_cache_profile(context, &blue_profile, "blue cold", CacheRead::Miss)?;
+    let rows: Vec<i64> =
+        connector_control_plan::query(context, &controls.take(0)?, control, &blue_query)
+            .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
     ensure!(
         rows == [75_000_150_000],
         "static credential catalog sum returned {rows:?}, expected [75_000_150_000]"
@@ -4119,39 +4284,15 @@ fn run_access_domain_cache_isolation(
     assert_static_reader_opened_on_every_backend(&blue_logs, COLLISION_BLUE_CATALOG)?;
 
     context.action("repeat the blue collision read from its role-local cache");
-    let blue_cached_profile = static_catalog_profile(
-        control,
-        COLLISION_BLUE_CATALOG,
-        COLLISION_DATABASE,
-        COLLISION_TABLE,
-    )?;
-    assert_positive_profile_counter(&blue_cached_profile, "ConnectorFileCacheHits")?;
+    let blue_cached_profile = static_catalog_profile(control, &blue_query)?;
+    check_cache_profile(context, &blue_cached_profile, "blue warm", CacheRead::Hit)?;
 
     let green_data_reads_before =
         successful_gets_for_paths(&fixtures.green.request_log(), &canonical_data_paths);
     context.action("read the same S3 URI through the green endpoint and access domain");
-    let green_profile = static_catalog_profile(
-        control,
-        COLLISION_GREEN_CATALOG,
-        COLLISION_DATABASE,
-        COLLISION_TABLE,
-    )?;
-    assert_positive_profile_counter(&green_profile, "ConnectorFileCacheMisses")?;
-    let rows: Vec<i64> = connector_control_plan::query(
-        context,
-        &controls.take(1)?,
-        control,
-        &connector_control_plan::sum_sql(
-            COLLISION_GREEN_CATALOG,
-            COLLISION_DATABASE,
-            COLLISION_TABLE,
-        ),
-    )
-    .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
-    ensure!(
-        rows == [75_000_450_000],
-        "static credential catalog sum returned {rows:?}, expected [75_000_450_000]"
-    );
+    let green_query = sum_sql(COLLISION_GREEN_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
+    let green_profile = static_catalog_profile(control, &green_query)?;
+    check_cache_profile(context, &green_profile, "green cold", CacheRead::Miss)?;
     let green_data_reads_after =
         successful_gets_for_paths(&fixtures.green.request_log(), &canonical_data_paths);
     if green_data_reads_after <= green_data_reads_before {
@@ -4159,6 +4300,14 @@ fn run_access_domain_cache_isolation(
             "green collision endpoint received no canonical Parquet GET after blue cache warm: before={green_data_reads_before}, after={green_data_reads_after}"
         );
     }
+    context.action(format!("green canonical Parquet GETs before={green_data_reads_before} after={green_data_reads_after}"));
+    let rows: Vec<i64> =
+        connector_control_plan::query(context, &controls.take(1)?, control, &green_query)
+            .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
+    ensure!(
+        rows == [75_000_450_000],
+        "static credential catalog sum returned {rows:?}, expected [75_000_450_000]"
+    );
     let green_logs = wait_for_open_reader_on_every_backend(
         context,
         COLLISION_GREEN_CATALOG,
@@ -5028,7 +5177,6 @@ pub(super) fn connector_reader_environment() -> CrossProcessChildEnvironment {
 
 pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     let mut launch = ScenarioLaunchConfig::default();
-    apply_reader_cache(&mut launch.config_overlay);
     launch.config_overlay.set(
         RoleTarget::AllBe,
         RoleFile::Sidecar,
@@ -5039,9 +5187,12 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
 }
 
 fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
-    for &(key, value) in READER_CACHE_PROPERTIES {
-        overlay.set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-    }
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        FILE_CACHE_KEY,
+        FILE_CACHE_BYTES.to_string(),
+    );
 }
 
 pub(super) fn role_local_vended_catalog(
@@ -5146,7 +5297,6 @@ fn static_credential_role_config(
     definitions: [(&str, &LocalWarehouseRestFixture, &str); 2],
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
-    apply_reader_cache(&mut launch.config_overlay);
     let credentials = [
         (
             "NOVAROCKS_STATIC_BLUE_KEY",
@@ -5309,29 +5459,20 @@ fn create_static_catalog_table_and_data(
     Ok(())
 }
 
-fn static_catalog_profile(
-    control: &mut SqlSession,
-    catalog: &str,
-    database: &str,
-    table: &str,
-) -> Result<String> {
+fn static_catalog_profile(control: &mut SqlSession, query: &str) -> Result<String> {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let rows: Vec<String> = control
-            .execute(format!(
-                "EXPLAIN ANALYZE SELECT count(*) FROM {catalog}.{database}.{table}"
-            ))
+            .execute(format!("EXPLAIN ANALYZE {query}"))
             .and_then(connector_text_rows)
-            .with_context(|| {
-                format!("profile {catalog}.{database}.{table} through typed connector")
-            })?;
+            .with_context(|| format!("profile {query} through typed connector"))?;
         let profile = rows.join("\n");
         if profile.contains("TypedConnectorMetrics:") {
             return Ok(profile);
         }
         if std::time::Instant::now() >= deadline {
             bail!(
-                "static credential catalog {catalog}.{database}.{table} EXPLAIN ANALYZE has no typed connector metrics after bounded metadata visibility wait; profile={profile}"
+                "static credential query {query} EXPLAIN ANALYZE has no typed connector metrics after bounded metadata visibility wait; profile={profile}"
             );
         }
         thread::sleep(Duration::from_millis(100));
@@ -5441,10 +5582,10 @@ fn assert_positive_profile_counter(profile: &str, name: &str) -> Result<()> {
                 .ok()
         })
         .context(format!(
-            "page-index EXPLAIN ANALYZE profile is missing {marker}; profile={profile}"
+            "EXPLAIN ANALYZE profile is missing {marker}; profile={profile}"
         ))?;
     if value == 0 {
-        bail!("page-index EXPLAIN ANALYZE counter {name} must be positive; profile={profile}");
+        bail!("EXPLAIN ANALYZE counter {name} must be positive; profile={profile}");
     }
     Ok(())
 }

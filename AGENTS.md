@@ -501,7 +501,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   driver 每轮绑定原 Task，步界只消费本次尝试的 Open 或完整 Exceeded。
   `runtime/query_memory.rs` 中每个算子实例按需开立子域，测量只保留被动观测。
   输入、续算、源头排空和时间片由原 driver 持有，见
-  [ADR-0336](docs/adr/ADR-0336-account-query-growth-before-allocation.md) 与
+  [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md) 与
   [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
@@ -639,7 +639,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `query_pool/growth.rs` accounts the target difference before growth.
   Actual allocations consume the operation balance once. Only conditional
   growth checks pool availability. Exchange credit and Root ACK advance
-  independently of the last storage alias. See [ADR-0336](docs/adr/ADR-0336-account-query-growth-before-allocation.md).
+  independently of the last storage alias. See [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md).
 - `novarocks-server/library/src/memory_observation.rs` installs
   `AttributingAllocator<Jemalloc>` (System without default features).
   Pool balances, attribution facts, allocator/cgroup/RSS and metadata estimates

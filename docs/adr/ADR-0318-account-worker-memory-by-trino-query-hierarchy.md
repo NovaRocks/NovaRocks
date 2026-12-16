@@ -5,7 +5,7 @@ domain: [memory-governance, runtime-role, configuration]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0336]
+partially-superseded-by: [ADR-0337]
 partially-supersedes:
   - {id: ADR-0148-process-memory-capacity-authority.md, scope: "Process capacity authority and control floor"}
   - {id: ADR-0163-jemalloc-process-allocator-and-cgroup-memory-bound.md, scope: "Governed role capacity layout"}

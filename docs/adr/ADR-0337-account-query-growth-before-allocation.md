@@ -1,5 +1,5 @@
 ---
-id: ADR-0336
+id: ADR-0337
 title: "Account query growth before allocation and reconcile actual storage"
 domain: [memory-governance, pipeline-execution]
 status: active

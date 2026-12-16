@@ -16,7 +16,7 @@ Query 汇总各 Task 与具名子级。一次 Participation 给所属 Task 和 R
 `MemoryScope::growth` 为一次操作保留独立余额。提高余额前核对完整目标及差额，
 `try_set_bytes` 额外检查池余量。真实分配在原同步范围内抵扣，退出退余，释放按原来源退款。
 节点与 Query 的未兑现汇总已包含在已计中。Exchange 授信和 Root 发送位置只控制协议窗口。
-即使已经 ACK，存活的发送别名仍持有真实分配。见 [ADR-0336](../../adr/ADR-0336-account-query-growth-before-allocation.md)。
+即使已经 ACK，存活的发送别名仍持有真实分配。见 [ADR-0337](../../adr/ADR-0337-account-query-growth-before-allocation.md)。
 
 ## 稳定归属与残留
 

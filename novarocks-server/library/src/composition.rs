@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod file_cache;
+
 use anyhow::{Context, anyhow};
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -433,14 +435,18 @@ pub(crate) fn compose_worker_server_config(
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
     provider_manifest: std::sync::Arc<ServerProviderManifest>,
-    local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
+    worker: WorkerResources,
     runtime: tokio::runtime::Handle,
-    filesystem: FsAccessResources,
     scan_io: &ScanIoServices,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         novarocks_dev_controls::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<WorkerServerConfig> {
+    let WorkerResources {
+        memory: local_memory,
+        filesystem,
+        file_cache,
+    } = worker;
     let worker_trust = native_trust
         .worker()
         .ok_or_else(|| anyhow!("BE RPC trust snapshot requires worker listener material"))?;
@@ -558,7 +564,7 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(local_memory),
+        process_memory: worker_process_memory_observation(local_memory, file_cache),
     })
 }
 
@@ -566,11 +572,7 @@ pub(crate) fn compose_worker_local_memory(
     layout: novarocks_memory::protection::WorkerMemoryLayout,
 ) -> anyhow::Result<std::sync::Arc<novarocks_memory::LocalMemoryManager>> {
     Ok(std::sync::Arc::new(
-        novarocks_memory::LocalMemoryManager::for_worker(
-            layout.process_bound_bytes(),
-            layout.headroom_bytes(),
-            layout.node_query_limit_bytes().get(),
-        )?,
+        novarocks_memory::LocalMemoryManager::from_worker_layout(layout)?,
     ))
 }
 
@@ -579,6 +581,7 @@ pub(crate) fn compose_worker_local_memory(
 /// sampler for the physical readings.
 fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
+    file_cache: Option<file_cache::WorkerFileCache>,
 ) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
@@ -595,6 +598,12 @@ fn worker_process_memory_observation(
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
         memory_pool: Some(local_memory.clone()),
+        file_cache: std::sync::Arc::new(move || {
+            file_cache.as_ref().map_or(
+                novarocks_native_adapter::worker_metrics::FileCacheSnapshot::Disabled,
+                file_cache::WorkerFileCache::snapshot,
+            )
+        }),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()
@@ -641,7 +650,7 @@ pub(crate) fn compose_coordinator_role_config(
     >,
 ) -> anyhow::Result<CoordinatorRoleConfig> {
     let trino_settings = &config.query_settings;
-    let default_time_zone = trino_settings.process_time_zone.clone();
+    let default_time_zone = trino_settings.process_time_zone;
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| {
@@ -690,7 +699,7 @@ pub(crate) fn compose_coordinator_role_config(
                         "coordinator session defaults were not prepared by the role directory",
                     )?,
                 )?
-                .with_forced_time_zone(trino_settings.forced_time_zone.clone()),
+                .with_forced_time_zone(trino_settings.forced_time_zone),
         ),
     )
     .with_default_statement_time_zone(default_time_zone)
@@ -1021,24 +1030,47 @@ pub fn compose_connector_file_planning_resources(
     _config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
-    compose_connector_file_resources(runtime, Default::default())
+    compose_connector_file_resources(runtime, Default::default(), None)
 }
 
-pub(crate) fn compose_backend_file_resources(
+pub(crate) struct WorkerResources {
+    pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
+    filesystem: FsAccessResources,
+    file_cache: Option<file_cache::WorkerFileCache>,
+}
+
+pub(crate) fn compose_worker_resources(
+    layout: novarocks_memory::protection::WorkerMemoryLayout,
+    private_cache_budget: bool,
     runtime: tokio::runtime::Handle,
-    memory: &novarocks_memory::LocalMemoryManager,
-) -> anyhow::Result<FsAccessResources> {
+) -> anyhow::Result<WorkerResources> {
+    let memory = compose_worker_local_memory(layout)?;
+    let file_cache = file_cache::compose(layout, private_cache_budget, || {
+        let lanes = memory.create_service_observation();
+        lanes.coverage()?;
+        Ok(lanes)
+    })?;
     let transport = memory.create_service_observation();
     let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
         move |step| transport.run_service(step),
     );
-    compose_connector_file_resources(runtime, observation)
+    let filesystem = compose_connector_file_resources(runtime, observation, file_cache.as_ref())?;
+    Ok(WorkerResources {
+        memory,
+        filesystem,
+        file_cache,
+    })
 }
 
 fn compose_connector_file_resources(
     runtime: tokio::runtime::Handle,
     observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
+    cache: Option<&file_cache::WorkerFileCache>,
 ) -> anyhow::Result<FsAccessResources> {
+    let mut resolver = FsAccessResolver::with_runtime(runtime.clone());
+    if let Some(service) = cache {
+        resolver = resolver.with_file_cache(service.cache.clone());
+    }
     let pool = std::sync::Arc::new(
         ObjectStoreProviderPool::new_observed(
             ObjectStoreProviderPoolOptions::default(),
@@ -1048,7 +1080,7 @@ fn compose_connector_file_resources(
     );
     Ok(FsAccessResources::new(
         pool,
-        FsAccessResolver::with_runtime(runtime.clone()),
+        resolver,
         std::sync::Arc::new(TokioFileIoRuntime::new(runtime.clone())),
         novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
         std::sync::Arc::new(TokioFileIoSpawner::new(runtime)),

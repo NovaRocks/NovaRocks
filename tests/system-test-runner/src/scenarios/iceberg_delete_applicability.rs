@@ -194,17 +194,12 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
 }
 fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
     let mut overlay = CrossProcessConfigOverlay::default();
-    for key in [
-        "novarocks.runtime.cache.page-cache-enable",
-        "novarocks.runtime.cache.parquet-page-cache-enable",
-    ] {
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            key,
-            enabled.to_string(),
-        );
-    }
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.cache.page-cache-capacity",
+        if enabled { "67108864" } else { "0" },
+    );
     overlay
 }
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);

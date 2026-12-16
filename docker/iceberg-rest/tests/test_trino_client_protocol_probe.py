@@ -326,6 +326,38 @@ class ReferenceInputTests(unittest.TestCase):
                     value.preflight()
                 write.assert_not_called()
 
+    def test_jdbc_oss_cleanup_uses_only_the_original_namespace_and_propagates_errors(self):
+        value = self.probe(mode="jdbc-probe")
+        value.token = "a" * 32
+        value.purpose = "jdbc"
+        warehouse = "s3://test-bucket/warehouse"
+        value.values = {
+            "NOVA_ENV_OBJECT_STORE_KIND": "aliyun-oss",
+            "NOVA_OSS_OPS_PYTHON": "/fixture/python",
+            "NOVA_ENV_OBJECT_STORE_CONFIG": "/fixture/store.json",
+            "NOVAROCKS_ICEBERG_REST_WAREHOUSE": warehouse + "/",
+        }
+        value.command = Mock(side_effect=probe.ProbeFailure("cleanup failed"))
+        with self.assertRaisesRegex(probe.ProbeFailure, "cleanup scope"):
+            value.cleanup_owned_prefix()
+        value.command.assert_not_called()
+        value.scope = warehouse + "/nr_trc_jdbc_" + value.token
+        with self.assertRaisesRegex(probe.ProbeFailure, "cleanup failed"):
+            value.cleanup_owned_prefix()
+        value.command.assert_called_once_with([
+            "/fixture/python", Path("/repository/docker/iceberg-rest/oss_ops.py"),
+            "--config", "/fixture/store.json", "cleanup-directories",
+            "--uri", warehouse, "--directories", json.dumps([value.scope]),
+        ], "cleanup-owned-prefix", cleanup=True)
+
+    def test_jdbc_minio_keeps_spark_cleanup(self):
+        value = self.probe(mode="jdbc-probe")
+        value.purpose = "jdbc"
+        value.values = {"NOVA_ENV_OBJECT_STORE_KIND": "minio"}
+        with patch.object(probe.trino_view_roundtrip, "cleanup_storage") as cleanup:
+            value.cleanup_owned_prefix()
+        cleanup.assert_called_once_with(value, value.scope, "cleanup-owned-prefix")
+
     def test_missing_driver_fails_before_any_jdbc_command(self):
         value = self.probe()
         value.args.trino_jdbc_jar = None

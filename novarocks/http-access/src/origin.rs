@@ -60,14 +60,14 @@ impl PublicOrigin {
                 {
                     override_host = Some(host);
                 }
-                if let Some(raw) = first(headers, "x-forwarded-port")? {
-                    if !override_host.is_some_and(|host| {
+                if let Some(raw) = first(headers, "x-forwarded-port")?
+                    && !override_host.is_some_and(|host| {
                         host.parse::<Authority>()
                             .ok()
                             .is_some_and(|a| a.port().is_some())
-                    }) {
-                        port = Some(parse_port(raw)?);
-                    }
+                    })
+                {
+                    port = Some(parse_port(raw)?);
                 }
             }
             if let Some(value) = headers.get("x-forwarded-prefix") {
