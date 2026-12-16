@@ -27,7 +27,7 @@ use tokio::{sync::watch, task::JoinHandle};
 pub struct TrinoService {
     router: Router,
     registry: Arc<crate::registry::TrinoQueryRegistry>,
-    shutdown: watch::Sender<bool>,
+    shutdown: watch::Sender<Option<std::time::Instant>>,
     join: Option<JoinHandle<io::Result<()>>>,
 }
 impl TrinoService {
@@ -48,14 +48,15 @@ impl TrinoService {
             crate::routes::routes(Arc::clone(&registry), settings.query_max_length, access),
             registry.observation.clone(),
         );
-        let (shutdown, mut receiver) = watch::channel(false);
+        let (shutdown, mut receiver) = watch::channel(None);
         let task_registry = Arc::clone(&registry);
         let join = runtime.spawn(async move {
             tokio::select! {
                 _ = task_registry.expire_query_history() => return Err(io::Error::other("query history maintenance exited")),
                 _ = receiver.changed() => {}
             }
-            task_registry.finalize().await;
+            let cut=(*receiver.borrow()).unwrap_or_else(std::time::Instant::now);
+            task_registry.finalize_at(cut.into()).await;
             Ok(())
         });
         Self {
@@ -75,8 +76,11 @@ impl TrinoService {
         self.registry.begin_drain();
     }
     pub fn finalize(&self) {
+        self.finalize_at(std::time::Instant::now());
+    }
+    pub fn finalize_at(&self, cut: std::time::Instant) {
         self.begin_drain();
-        let _ = self.shutdown.send(true);
+        let _ = self.shutdown.send(Some(cut));
     }
     pub fn poll_failure(&mut self) -> Option<String> {
         if !self.join.as_ref().is_some_and(|join| join.is_finished()) {
@@ -103,7 +107,7 @@ impl TrinoService {
 }
 impl Drop for TrinoService {
     fn drop(&mut self) {
-        let _ = self.shutdown.send(true);
+        let _ = self.shutdown.send(Some(std::time::Instant::now()));
     }
 }
 

@@ -542,7 +542,7 @@ impl TrinoQueryRegistry {
         if matches!(state.phase, Phase::Registered | Phase::Executing) {
             cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel);
             drop(state);
-            wait_for_cancellation(&self.control, entry).await;
+            wait_for_cancellation(&self.control, entry, None).await;
             tracing::debug!(query_id = %entry.id, "Trino query canceled by DELETE");
         }
         true
@@ -576,7 +576,12 @@ impl TrinoQueryRegistry {
         let _entries = self.entries.lock().expect("query registry");
         self.draining.store(true, Ordering::Release);
     }
+    #[cfg(test)]
     pub(crate) async fn finalize(&self) {
+        self.finalize_at(tokio::time::Instant::now()).await;
+    }
+    pub(crate) async fn finalize_at(&self, cut: tokio::time::Instant) {
+        use futures::StreamExt;
         self.begin_drain();
         self.stopped.store(true, Ordering::Release);
         self.shutdown.notify_waiters();
@@ -587,40 +592,45 @@ impl TrinoQueryRegistry {
             .drain()
             .map(|(_, entry)| entry)
             .collect::<Vec<_>>();
-        for entry in entries {
-            let abort_finisher = {
-                let mut state = entry.state.lock().await;
-                reconcile(&self.control, &entry, &mut state);
-                if matches!(state.phase, Phase::Registered | Phase::Executing) {
-                    cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon);
+        futures::stream::iter(entries)
+            .for_each_concurrent(None, |entry| async move {
+                if let Some(decision) = entry.registration().decision() {
+                    decision.shorten_cleanup(cut);
                 }
-                let abort = matches!(state.phase, Phase::Finishing { .. });
-                state.retained.take();
-                if abort {
-                    state.phase = Phase::Expired;
-                    entry.progress.notify_waiters();
+                let abort_finisher = {
+                    let mut state = entry.state.lock().await;
+                    reconcile(&self.control, &entry, &mut state);
+                    if matches!(state.phase, Phase::Registered | Phase::Executing) {
+                        cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon);
+                    }
+                    let abort = matches!(state.phase, Phase::Finishing { .. });
+                    state.retained.take();
+                    if abort {
+                        state.phase = Phase::Expired;
+                        entry.progress.notify_waiters();
+                    }
+                    abort
+                };
+                wait_for_cancellation(&self.control, &entry, Some(cut)).await;
+                let finisher = entry.finisher.lock().expect("terminal finisher").take();
+                if let Some(finisher) = finisher {
+                    if abort_finisher {
+                        finisher.abort();
+                    }
+                    let _ = finisher.await;
                 }
-                abort
-            };
-            wait_for_cancellation(&self.control, &entry).await;
-            let finisher = entry.finisher.lock().expect("terminal finisher").take();
-            if let Some(finisher) = finisher {
-                if abort_finisher {
-                    finisher.abort();
+                let timer = entry.timer.lock().expect("query timer").take();
+                if let Some(timer) = timer {
+                    let _ = timer.await;
                 }
-                let _ = finisher.await;
-            }
-            let timer = entry.timer.lock().expect("query timer").take();
-            if let Some(timer) = timer {
-                let _ = timer.await;
-            }
-            let join = entry.driver.lock().expect("query driver").take();
-            if let Some(join) = join
-                && let Err(error) = join.await
-            {
-                tracing::error!(%error, "Trino query driver failed");
-            }
-        }
+                let join = entry.driver.lock().expect("query driver").take();
+                if let Some(join) = join
+                    && let Err(error) = join.await
+                {
+                    tracing::error!(%error, "Trino query driver failed");
+                }
+            })
+            .await;
     }
 }
 /// Delivery may be blocked in the protocol reader after the application
@@ -705,7 +715,11 @@ fn end_delivery(
     }
 }
 
-async fn wait_for_cancellation(control: &QueryControlService, entry: &Arc<QueryEntry>) {
+async fn wait_for_cancellation(
+    control: &QueryControlService,
+    entry: &Arc<QueryEntry>,
+    cut: Option<tokio::time::Instant>,
+) {
     loop {
         let progress = entry.progress.notified();
         tokio::pin!(progress);
@@ -713,6 +727,13 @@ async fn wait_for_cancellation(control: &QueryControlService, entry: &Arc<QueryE
         {
             let mut state = entry.state.lock().await;
             reconcile(control, entry, &mut state);
+            if let Some(cut) = cut
+                && matches!(state.phase, Phase::Executing)
+                && let Some(decision) = entry.registration().decision()
+            {
+                decision.shorten_cleanup(cut);
+                end_delivery(control, entry, &mut state, &decision);
+            }
             if !matches!(state.phase, Phase::Executing) {
                 return;
             }

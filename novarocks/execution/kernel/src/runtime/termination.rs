@@ -137,6 +137,17 @@ impl Termination {
         }
     }
 
+    /// Only for the process owner deciding whether runtime teardown is safe.
+    pub fn has_detached_work(&self) -> bool {
+        use prometheus::core::Collector;
+        self.pending.collect().iter().any(|family| {
+            family
+                .get_metric()
+                .iter()
+                .any(|sample| sample.get_gauge().get_value() > 0.0)
+        })
+    }
+
     pub fn timeout(&self) -> Duration {
         self.timeout
     }

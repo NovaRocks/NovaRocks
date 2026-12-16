@@ -668,12 +668,9 @@ async fn build_coordinator_query_session_factory(
 /// the coordinator, topology, or StateStore they reach through immutable ports.
 async fn shutdown_coordinator_role_products_to_convergence(
     products: &mut CoordinatorRoleProducts,
-    attempt_timeout: Duration,
+    deadline: Instant,
 ) -> Result<(), CoordinatorApplicationError> {
-    let first_error = match products
-        .shutdown_until(Instant::now() + attempt_timeout)
-        .await
-    {
+    let first_error = match products.shutdown_until(deadline).await {
         Ok(()) => {
             crate::application::trace_shutdown_stage("role_products_joined");
             return Ok(());
@@ -682,18 +679,15 @@ async fn shutdown_coordinator_role_products_to_convergence(
     };
     tracing::warn!(
         error = %first_error,
-        ?attempt_timeout,
+        ?deadline,
         "coordinator role-product shutdown did not converge; retaining the exact role product owner for one final pass"
     );
-    match products
-        .shutdown_until(Instant::now() + attempt_timeout)
-        .await
-    {
+    match products.shutdown_until(deadline).await {
         Ok(()) => Err(first_error),
         Err(final_error) => {
             tracing::error!(
                 error = %final_error,
-                ?attempt_timeout,
+                ?deadline,
                 "coordinator role products remained unconverged; committing the runner to process exit"
             );
             products.request_stop_for_process_exit();
@@ -705,19 +699,16 @@ async fn shutdown_coordinator_role_products_to_convergence(
 /// Drives the exact Coordinator owner graph to convergence before the production
 /// runner is allowed to drop it.
 ///
-/// `coordinator_cleanup_timeout` bounds each of two graceful convergence passes.
+/// Both passes share the original final stop deadline.
 /// The first error remains visible to the caller. If the same owner graph still
 /// cannot converge on the second pass, the runner explicitly commits to
 /// process exit and releases process-local joins through the Host's final-exit
 /// boundary. That boundary is never available to a reusable application Host.
 pub async fn shutdown_coordinator_application_to_convergence(
     host: &mut CoordinatorApplicationHost,
-    attempt_timeout: Duration,
+    deadline: Instant,
 ) -> Result<(), CoordinatorApplicationError> {
-    let first_error = match host
-        .shutdown_until(std::time::Instant::now() + attempt_timeout)
-        .await
-    {
+    let first_error = match host.shutdown_until(deadline).await {
         Ok(()) => {
             crate::application::trace_shutdown_stage("host_joined");
             return Ok(());
@@ -726,19 +717,16 @@ pub async fn shutdown_coordinator_application_to_convergence(
     };
     tracing::warn!(
         error = %first_error,
-        ?attempt_timeout,
+        ?deadline,
         "coordinator bounded shutdown did not converge; retaining the exact Host owner graph for one final pass"
     );
 
-    match host
-        .shutdown_until(std::time::Instant::now() + attempt_timeout)
-        .await
-    {
+    match host.shutdown_until(deadline).await {
         Ok(()) => Err(first_error),
         Err(final_error) => {
             tracing::error!(
                 error = %final_error,
-                ?attempt_timeout,
+                ?deadline,
                 "coordinator Host remained unconverged; committing the runner to process exit"
             );
             host.abandon_for_process_exit();
@@ -972,10 +960,10 @@ impl CoordinatorManagementServer {
         shutdown: &RoleStop,
         timeout: Duration,
     ) {
-        self.metrics_http_server.begin_drain_at(
-            shutdown.requested_at().unwrap_or_else(Instant::now),
-            timeout,
-        );
+        let now = Instant::now();
+        let deadline = host.begin_final_stop(shutdown, now + timeout, false);
+        self.metrics_http_server
+            .begin_drain_at(now, deadline.saturating_duration_since(now));
         host.mark_serving_stopping();
     }
 
@@ -1046,7 +1034,11 @@ pub async fn serve_ready_coordinator_session_factory(
             );
             let product_shutdown = shutdown_coordinator_role_products_to_convergence(
                 &mut products,
-                config.coordinator_cleanup_timeout,
+                host.begin_final_stop(
+                    shutdown,
+                    Instant::now() + config.coordinator_cleanup_timeout,
+                    true,
+                ),
             )
             .await;
             return combine_server_and_shutdown(Err(error), product_shutdown);
@@ -1070,7 +1062,11 @@ pub async fn serve_ready_coordinator_session_factory(
     crate::application::trace_shutdown_stage("client_serving_returned");
     let product_shutdown = shutdown_coordinator_role_products_to_convergence(
         &mut products,
-        config.coordinator_cleanup_timeout,
+        host.begin_final_stop(
+            shutdown,
+            Instant::now() + config.coordinator_cleanup_timeout,
+            server_result.is_err(),
+        ),
     )
     .await;
     combine_server_and_shutdown(server_result, product_shutdown)
@@ -1152,29 +1148,26 @@ async fn run_client_listeners_with_supervision(
             _ = shutdown.wait() => {
                 crate::application::trace_shutdown_stage("shutdown_signal_observed");
                 let stopped_at = shutdown.requested_at().expect("role stop has been accepted");
+                let limit=stopped_at+drain_timeout;
+                host.begin_final_stop(shutdown,limit+cleanup_timeout,false);
                 management_server.metrics_http_server.begin_drain_at(stopped_at, drain_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
                 crate::application::trace_shutdown_stage("client_drain_started");
-                let graceful = tokio::time::timeout(
-                    drain_timeout,
-                    host.workload_observation().wait_until_no_root_responsibilities(),
-                ).await;
+                let graceful=tokio::time::timeout_at(limit.into(),
+                    host.workload_observation().wait_until_no_root_responsibilities()).await;
                 crate::application::trace_shutdown_stage("client_root_grace_returned");
+                let end=if graceful.is_ok(){Instant::now().min(limit)}else{limit};
+                host.begin_final_stop(shutdown,end+cleanup_timeout,false);
                 if graceful.is_err() {
                     host.cancel_governed_work_at_drain_deadline();
-                    crate::application::trace_shutdown_stage("client_root_cleanup_started");
-                    let _ = tokio::time::timeout(
-                        cleanup_timeout,
-                        host.workload_observation().wait_until_no_root_responsibilities(),
-                    ).await;
-                    crate::application::trace_shutdown_stage("client_root_cleanup_returned");
                 }
                 session_factory.cancel_all(QueryCancellationReason::ServerShutdown);
                 host.mark_serving_stopping();
                 Ok(())
             }
             error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host) => {
+                host.begin_final_stop(shutdown,Instant::now()+cleanup_timeout,true);
                 management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
@@ -1191,7 +1184,13 @@ async fn run_client_listeners_with_supervision(
     // Management stays available while the application closes its state store.
     // Release SQL ownership here and interrupt unfinished request uploads.
     management_server.sql.send_replace(None);
-    trino_server.finalize();
+    let deadline =
+        host.begin_final_stop(shutdown, Instant::now() + cleanup_timeout, result.is_err());
+    trino_server.finalize_at(
+        deadline
+            .checked_sub(cleanup_timeout)
+            .unwrap_or_else(Instant::now),
+    );
     crate::application::trace_shutdown_stage("client_listener_join_started");
     let stopped = trino_server
         .wait_stopped()
@@ -1639,9 +1638,12 @@ mod tests {
         .await
         .expect("the last cursor releases its Local descriptor");
         drop(observation);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .expect("shutdown coordinator role products");
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .expect("shutdown coordinator role products");
         host.shutdown().await.expect("host shutdown");
     }
 
@@ -1697,9 +1699,12 @@ mod tests {
         )
         .await;
         drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .unwrap();
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
         host.shutdown().await.unwrap();
     }
 
@@ -2076,9 +2081,12 @@ mod tests {
         drop(attachments);
         drop(store);
         drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .expect("shutdown coordinator role products");
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .expect("shutdown coordinator role products");
         host.shutdown().await.expect("host shutdown");
     }
 
@@ -2147,9 +2155,12 @@ mod tests {
         session.close();
         drop(session);
         drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .expect("shutdown coordinator role products");
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .expect("shutdown coordinator role products");
         host.shutdown()
             .await
             .expect("shutdown coordinator application host");
@@ -2202,9 +2213,12 @@ mod tests {
         );
 
         drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .expect("shutdown coordinator role products");
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .expect("shutdown coordinator role products");
         host.shutdown()
             .await
             .expect("shutdown coordinator application host");
@@ -2350,7 +2364,7 @@ mod tests {
             drop(session_factory);
             shutdown_coordinator_role_products_to_convergence(
                 &mut products,
-                Duration::from_secs(1),
+                std::time::Instant::now() + Duration::from_secs(1),
             )
             .await
             .unwrap();
@@ -2490,9 +2504,12 @@ mod tests {
         root.business.release();
         drop(readiness);
         drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .unwrap();
+        shutdown_coordinator_role_products_to_convergence(
+            &mut products,
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
         // Release the role product's repository before SQLite closes the instance.
         drop(products);
         host.shutdown().await.unwrap();
@@ -2611,7 +2628,10 @@ mod tests {
         let started = Instant::now();
         let shutdown_error = tokio::time::timeout(
             Duration::from_millis(100),
-            shutdown_coordinator_application_to_convergence(&mut host, Duration::from_millis(1)),
+            shutdown_coordinator_application_to_convergence(
+                &mut host,
+                std::time::Instant::now() + Duration::from_millis(1),
+            ),
         )
         .await
         .expect("production shutdown must reach its finite process-exit boundary")
@@ -3203,7 +3223,7 @@ mod tests {
             drop(session_factory);
             let products_cleanup = shutdown_coordinator_role_products_to_convergence(
                 &mut products,
-                Duration::from_secs(1),
+                std::time::Instant::now() + Duration::from_secs(1),
             )
             .await;
             let host_cleanup = host.shutdown().await;
@@ -3509,7 +3529,7 @@ mod tests {
             drop(session_factory);
             let products_cleanup = shutdown_coordinator_role_products_to_convergence(
                 &mut products,
-                Duration::from_secs(1),
+                std::time::Instant::now() + Duration::from_secs(1),
             )
             .await;
             let host_cleanup = host.shutdown().await;

@@ -2089,3 +2089,74 @@ mod replay;
 
 #[path = "registry/tests/settlement.rs"]
 mod settlement;
+
+/// Real delivery owns a live protocol window after the application has
+/// handed it over. Neither one nor two blocked joins can extend drain.
+#[tokio::test(start_paused = true)]
+async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
+    use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+    #[derive(Default)]
+    struct Observer(Mutex<Vec<(DetachedQuery, RemainingQueryWork)>>);
+    impl QueryReclaimer for Observer {
+        fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
+            self.0.lock().unwrap().push((query, work));
+        }
+        fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+            panic!("both delivery jobs must have a join")
+        }
+    }
+    let observer = Arc::new(Observer::default());
+    let mut fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    fixture.registry = TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        Arc::new(Factory(fixture.state.clone())),
+        fixture
+            .state
+            .control
+            .clone()
+            .with_reclaimer(observer.clone()),
+        fixture.idle_timeout,
+    );
+    let release = Arc::new(Barrier::new(3));
+    let mut pending = Vec::new();
+    for _ in 0..2 {
+        let (entry, _) = fixture.register();
+        let entered = Arc::new(Barrier::new(2));
+        *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+        let registry = fixture.registry.clone();
+        let get = tokio::spawn(async move {
+            let _ = registry.get(&entry, 0).await;
+        });
+        entered.wait().await;
+        pending.push(get);
+    }
+    let host = fixture.state.host.observation();
+    assert_eq!(host.snapshot().admitted_queries, 2);
+    let cut = tokio::time::Instant::now();
+    fixture.registry.finalize_at(cut).await;
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(host.snapshot().admitted_queries, 0);
+    let work = std::mem::take(&mut *observer.0.lock().unwrap());
+    assert_eq!(work.len(), 2);
+    assert_ne!(work[0].0.query_id, work[1].0.query_id);
+    // The registry can close again while only detached jobs remain.
+    fixture.registry.finalize_at(cut).await;
+    assert!(observer.0.lock().unwrap().is_empty());
+    release.wait().await;
+    for (_, exit) in work {
+        assert!(exit.await.is_ok());
+    }
+    for job in pending {
+        job.await.unwrap();
+    }
+    host.wait_until_no_root_responsibilities().await;
+}

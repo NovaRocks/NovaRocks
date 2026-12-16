@@ -912,7 +912,25 @@ impl WorkerApplicationHost {
             .unwrap_or(Ok(None))
     }
 
-    pub fn shutdown(mut self) -> Result<(), WorkerApplicationError> {
+    pub fn local_activity(&self) -> novarocks_worker::WorkerLocalActivity {
+        self.worker_node.local_activity()
+    }
+
+    pub fn shutdown(self) -> Result<(), WorkerApplicationError> {
+        self.shutdown_before(None).expect("no process deadline")
+    }
+
+    /// None means the process owner reached its bound. It never constitutes
+    /// ingress closure, successful termination, or a rejected physical join.
+    pub fn shutdown_before(
+        mut self,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Result<(), WorkerApplicationError>> {
+        let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
+        if expired() {
+            std::mem::forget(self);
+            return None;
+        }
         observe_shutdown("started");
         let admission = self.begin_drain(std::time::Instant::now());
         #[cfg(novarocks_dev_controls)]
@@ -920,18 +938,31 @@ impl WorkerApplicationHost {
             .test_session
             .as_mut()
             .map_or(Ok(()), |session| session.close_role_and_join());
+        if expired() {
+            std::mem::forget(self);
+            return None;
+        }
         let announce_result = self.announce_task.stop();
         observe_shutdown("announce_joined");
+        if expired() {
+            std::mem::forget(self);
+            return None;
+        }
         let listener_shutdown = close_rpc_ingress(
             Some(&mut self.grpc_server),
             Some(&mut self.control_grpc_server),
         );
+        if expired() {
+            std::mem::forget(self);
+            return None;
+        }
         require_worker_drain(admission, &listener_shutdown);
         let node_result = shutdown_worker(
             self.worker_node,
             &self.root_producer_pool,
             &self.execution_runtime,
             &self.task_completion_supervisor,
+            deadline,
         );
         #[cfg(novarocks_dev_controls)]
         let node_result = combine_shutdown_results(controls_result, node_result);
@@ -943,11 +974,15 @@ impl WorkerApplicationHost {
                 .map_or(Ok(()), |session| session.join_participation_output()),
         );
         let metrics_result = self.metrics_http_server.stop();
-        combine_shutdown_results(
-            combine_shutdown_results(announce_result, node_result),
-            metrics_result,
+        Some(
+            combine_shutdown_results(
+                combine_shutdown_results(announce_result, node_result),
+                metrics_result,
+            )
+            .map_err(|error| {
+                WorkerApplicationError::new(WorkerApplicationErrorKind::Shutdown, error)
+            }),
         )
-        .map_err(|error| WorkerApplicationError::new(WorkerApplicationErrorKind::Shutdown, error))
     }
 
     fn prepare_with_readiness_timeout(
@@ -1418,6 +1453,7 @@ impl WorkerApplicationHost {
                     &services.root_producer_pool,
                     &services.execution_runtime,
                     &services.task_completion_supervisor,
+                    None,
                 );
                 #[cfg(novarocks_dev_controls)]
                 let workers = combine_shutdown_results(
@@ -1507,7 +1543,13 @@ fn shutdown_worker(
     root_producers: &RootProducerPool,
     execution: &ExecutionRuntime,
     completions: &novarocks_worker::TaskCompletionSupervisor,
+    deadline: Option<std::time::Instant>,
 ) -> Result<(), String> {
+    let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
+    if expired() {
+        std::mem::forget(worker_node);
+        return Err("process shutdown expired before actual ingress confirmation".into());
+    }
     worker_node
         .confirm_ingress_closed()
         .unwrap_or_else(|error| {
@@ -1528,13 +1570,17 @@ fn shutdown_worker(
     observe_shutdown("sink_io_joined");
     let completions = completions.shutdown();
     observe_shutdown("completion_supervisor_joined");
-    worker_node
-        .drain_and_join()
-        .unwrap_or_else(|(error, original)| {
-            let _original = std::mem::ManuallyDrop::new(original);
-            tracing::error!(%error, "Worker Node physical join failed");
-            std::process::abort();
-        });
+    if let Err((error, original)) = worker_node.drain_and_join() {
+        let _original = std::mem::ManuallyDrop::new(original);
+        if expired() {
+            return Err("process shutdown expired during node join".into());
+        }
+        novarocks_process_stop::stop(
+            novarocks_process_stop::Category::SharedCorruption,
+            "worker_node",
+            &format!("physical join failed: {error}"),
+        );
+    }
     observe_shutdown("worker_node_joined");
     combine_shutdown_results(
         combine_shutdown_results(producers, drivers),

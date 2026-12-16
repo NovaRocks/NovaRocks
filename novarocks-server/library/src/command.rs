@@ -141,20 +141,18 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
     })
 }
 
-fn run_coordinator(
+async fn run_coordinator(
     role: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: Arc<ServerProviderManifest>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
-    let filesystem = composition::compose_connector_file_planning_resources(
-        &role.config,
-        runtime.handle().clone(),
-    )?;
+    let filesystem =
+        composition::compose_connector_file_planning_resources(&role.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
         &role.config,
         &role.rpc_trust,
@@ -164,28 +162,20 @@ fn run_coordinator(
         static_plan,
         function_catalog,
         provider_manifest,
-        runtime.handle().clone(),
+        runtime.clone(),
         filesystem,
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
     )?;
-    // The synchronous process aggregate owns Host before its borrowed role F.
-    let mut coordinator_owner = {
-        let _entered = runtime.enter();
-        crate::roles::coordinator::CoordinatorRoleOwner::prepare(
-            coordinator,
-            runtime.handle().clone(),
-        )?
-    };
-    runtime
-        .block_on(crate::roles::coordinator::run_until_shutdown(
-            &mut coordinator_owner,
-            &shutdown,
-        ))
+    // Keep the original Host outside the role future that borrows it.
+    let mut coordinator_owner =
+        { crate::roles::coordinator::CoordinatorRoleOwner::prepare(coordinator, runtime.clone())? };
+    crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &shutdown)
+        .await
         .map_err(|error| anyhow::anyhow!("role=coordinator: {error}"))
 }
 
-fn run_backend(
+async fn run_backend(
     build: &crate::build_information::BuildInformation,
     role: launch::RoleConfig,
     node_version: NodeVersion,
@@ -194,7 +184,7 @@ fn run_backend(
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
     provider_manifest: Arc<ServerProviderManifest>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
@@ -202,8 +192,7 @@ fn run_backend(
         role.config.runtime.effective_worker_memory_layout()?,
     )?;
     initialize_backend_file_caches(&role.config);
-    let filesystem =
-        composition::compose_backend_file_resources(runtime.handle().clone(), &local_memory)?;
+    let filesystem = composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
     let scan_io = start_backend_scan_io(&role.config, &local_memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
@@ -220,7 +209,7 @@ fn run_backend(
         function_set,
         provider_manifest,
         local_memory,
-        runtime.handle().clone(),
+        runtime.clone(),
         filesystem,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
@@ -228,28 +217,37 @@ fn run_backend(
     ) {
         Ok(backend) => backend,
         Err(error) => {
-            return match runtime.block_on(scan_io.shutdown()) {
+            return match scan_io.shutdown().await {
                 Ok(()) => Err(error),
                 Err(drain) => Err(error.context(format!("scan I/O shutdown failed: {drain}"))),
             };
         }
     };
     let data_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
-        runtime.handle().clone(),
+        runtime.clone(),
         std::sync::Arc::clone(&backend.native_trust),
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
-    let primary = runtime
-        .block_on(crate::roles::worker::run_until_shutdown(
-            backend,
-            data_runtime,
-            scan_io.services(),
-            &shutdown,
-        ))
-        .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
-    let drain = runtime.block_on(scan_io.shutdown());
+    let primary = crate::roles::worker::run_until_shutdown(
+        backend,
+        data_runtime,
+        scan_io.services(),
+        &shutdown,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
+
+    finish_backend(primary, scan_io, &shutdown).await
+}
+
+async fn finish_backend(
+    primary: anyhow::Result<()>,
+    scan_io: ScanIoRuntime,
+    shutdown: &RoleStop,
+) -> anyhow::Result<()> {
+    let drain = scan_io.shutdown_at(Some(shutdown)).await;
     match (primary, drain) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
@@ -272,6 +270,7 @@ async fn run_all_in_one(
     provider_manifest: Arc<ServerProviderManifest>,
     runtime: tokio::runtime::Handle,
     termination: &crate::supervisor::ProcessTermination,
+    events: crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
@@ -333,7 +332,8 @@ async fn run_all_in_one(
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let backend_scan_io = scan_io.services();
-    let (backend_stop_tx, backend_stop) = role_stop_channel();
+    let (backend_stop_tx, mut backend_stop) = role_stop_channel();
+    events.observe(&mut backend_stop);
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
         coordinator,
         runtime.clone(),
@@ -347,37 +347,36 @@ async fn run_all_in_one(
     // Owner stays in this existing process aggregate, outside the role F.
     let coordinator_stop = termination.stop();
     let coordinator_run = async {
-        crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &coordinator_stop)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))
+        let result = crate::roles::coordinator::run_until_shutdown(
+            &mut coordinator_owner,
+            &coordinator_stop,
+        )
+        .await;
+        events.coordinator_finished(result.is_err());
+        result.map_err(|error| anyhow::anyhow!("{error}"))
     };
+    let backend_events = events.clone();
     let backend_run = async move {
-        crate::roles::worker::run_until_shutdown(
+        let result = crate::roles::worker::run_until_shutdown(
             backend,
             backend_runtime,
             backend_scan_io,
             &backend_stop,
         )
         .await
-        .map_err(|error| anyhow::anyhow!("{error}"))
+        .map_err(|error| anyhow::anyhow!("{error}"));
+        let result = finish_backend(result, scan_io, &backend_stop).await;
+        backend_events.worker_finished(result.is_err());
+        result
     };
-    let primary = crate::supervisor::supervise_all_in_one(
+    crate::supervisor::supervise_all_in_one(
         coordinator_run,
         backend_run,
         termination.request(),
         backend_stop_tx,
         coordinator_stop.wait(),
     )
-    .await;
-    let drain = scan_io.shutdown().await;
-    match (primary, drain) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(drain)) => {
-            Err(error.context(format!("scan I/O shutdown failed: {drain}")))
-        }
-    }
+    .await
 }
 
 /// Initialize the BE-local file caches before the first connector reader can
@@ -427,48 +426,65 @@ fn run(
         build_identity = build.build_identity,
         "Resolved node version"
     );
-    let termination = {
+    let mut termination = {
         let _entered = runtime.enter();
         crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
     };
-    let result = startup_ready().and_then(|()| match resolved {
-        launch::ResolvedServerLaunch::Fe(role) => run_coordinator(
-            role,
-            node_version,
-            &static_plan,
-            functions,
-            provider_manifest,
-            &runtime,
-            termination.stop(),
-        ),
-        launch::ResolvedServerLaunch::Be(role) => run_backend(
-            build,
-            role,
-            node_version,
-            &static_plan,
-            function_set,
-            provider_manifest,
-            &runtime,
-            termination.stop(),
-        ),
-        launch::ResolvedServerLaunch::AllInOne { fe, be } => runtime.block_on(run_all_in_one(
-            build,
-            fe,
-            be,
-            node_version,
-            &static_plan,
-            function_set,
-            provider_manifest,
-            runtime.handle().clone(),
-            &termination,
-        )),
-    });
-    let observer = runtime.block_on(termination.join());
-    match (result, observer) {
-        (Ok(()), observer) => observer,
-        (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(observer)) => Err(error.context(observer)),
-    }
+    startup_ready()?;
+    let build = *build;
+    let handle = runtime.handle().clone();
+    let (process, events) = crate::supervisor::ProcessOwner::new(runtime);
+    termination.observe_final(&events);
+    process.supervise(events.clone(), async move {
+        let result = match resolved {
+            launch::ResolvedServerLaunch::Fe(role) => {
+                run_coordinator(
+                    role,
+                    node_version,
+                    &static_plan,
+                    functions,
+                    provider_manifest,
+                    &handle,
+                    termination.stop(),
+                )
+                .await
+            }
+            launch::ResolvedServerLaunch::Be(role) => {
+                run_backend(
+                    &build,
+                    role,
+                    node_version,
+                    &static_plan,
+                    function_set,
+                    provider_manifest,
+                    &handle,
+                    termination.stop(),
+                )
+                .await
+            }
+            launch::ResolvedServerLaunch::AllInOne { fe, be } => {
+                run_all_in_one(
+                    &build,
+                    fe,
+                    be,
+                    node_version,
+                    &static_plan,
+                    function_set,
+                    provider_manifest,
+                    handle.clone(),
+                    &termination,
+                    events,
+                )
+                .await
+            }
+        };
+        let observer = termination.join().await;
+        match (result, observer) {
+            (Ok(()), observer) => observer,
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(observer)) => Err(error.context(observer)),
+        }
+    })
 }
 
 /// Reports the same complete-definition pure seal used by production composition.

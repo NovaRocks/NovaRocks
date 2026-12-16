@@ -2004,6 +2004,19 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner.logical_execution_client()
     }
 
+    pub fn begin_final_stop(
+        &self,
+        stop: &novarocks_native_adapter::role_stop::RoleStop,
+        deadline: std::time::Instant,
+        failure: bool,
+    ) -> std::time::Instant {
+        stop.begin_final(novarocks_native_adapter::role_stop::FinalStop {
+            deadline,
+            failure,
+            termination: self.termination.clone(),
+            activity: None,
+        })
+    }
     pub(crate) fn attempt_runtime(&self) -> Arc<CoordinatorAttemptRuntime> {
         self.control_runtime
             .as_ref()
