@@ -32,6 +32,9 @@ pub enum IntervalPattern {
     YearMonth,
     DayToSecond,
     YearToMonth,
+    /// Display the parameterized interval family while retaining the source qualifier.
+    DayTimeStep,
+    YearMonthStep,
 }
 
 impl IntervalPattern {
@@ -41,6 +44,8 @@ impl IntervalPattern {
             Self::YearMonth => "interval-ym",
             Self::DayToSecond => "interval-day-second",
             Self::YearToMonth => "interval-year-month",
+            Self::DayTimeStep => "interval-dt-step",
+            Self::YearMonthStep => "interval-ym-step",
         }
     }
 
@@ -48,8 +53,8 @@ impl IntervalPattern {
         match self {
             Self::DayTime => "interval day to second",
             Self::YearMonth => "interval year to month",
-            Self::DayToSecond => "interval day(q) to second(r)",
-            Self::YearToMonth => "interval year(q) to month",
+            Self::DayToSecond | Self::DayTimeStep => "interval day(q) to second(r)",
+            Self::YearToMonth | Self::YearMonthStep => "interval year(q) to month",
         }
     }
 
@@ -58,7 +63,10 @@ impl IntervalPattern {
         source: &FunctionValueType,
         mode: BindMode,
     ) -> Result<Option<TemporalType>, Failure<E>> {
-        let year_month = matches!(self, Self::YearMonth | Self::YearToMonth);
+        let year_month = matches!(
+            self,
+            Self::YearMonth | Self::YearToMonth | Self::YearMonthStep
+        );
         let (start, end) = if year_month {
             (IntervalField::Year, IntervalField::Month)
         } else {
@@ -66,7 +74,10 @@ impl IntervalPattern {
         };
         let actual = match source.value_type().kind() {
             ValueKind::Temporal(TemporalType::Interval(q)) if q.is_year_month() == year_month => {
-                if matches!(self, Self::DayTime | Self::YearMonth) {
+                if matches!(
+                    self,
+                    Self::DayTime | Self::YearMonth | Self::DayTimeStep | Self::YearMonthStep
+                ) {
                     return Ok(Some(TemporalType::Interval(*q)));
                 }
                 Some(*q)
@@ -198,7 +209,7 @@ fn admits_comparison(
     ))
 }
 
-fn orderable(
+pub(super) fn orderable(
     ty: &ValueTypeRef,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, CompileControlError> {
@@ -228,6 +239,7 @@ fn orderable(
 impl super::Signature {
     pub(crate) fn validate_authored(&self, has_hook: bool) -> Result<(), &'static str> {
         use TypeSpec::{Comparison, Decimal128Of, Extrema};
+        self.validate_nested(has_hook)?;
         if matches!(
             self.ret,
             TypeSpec::JsonText
@@ -353,10 +365,25 @@ impl super::Signature {
 
     pub(crate) fn require_operations(
         &self,
+        overload: &crate::FunctionOverloadId,
         arguments: &[FunctionValueType],
         result: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), FunctionBindingError> {
+        self.require_operations_in::<std::convert::Infallible>(
+            overload, arguments, result, None, work,
+        )
+        .map_err(crate::FunctionBindingCreationFailure::into_pure)
+    }
+
+    pub(crate) fn require_operations_in<H>(
+        &self,
+        overload: &crate::FunctionOverloadId,
+        arguments: &[FunctionValueType],
+        result: &FunctionValueType,
+        mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
         if let [TypeSpec::Extrema(_)] = self.args.as_slice()
             && !crate::comparison::ExtremaOrder::supports(
                 result.value_type(),
@@ -364,7 +391,17 @@ impl super::Signature {
                 || work.step(),
             )?
         {
-            return Err(FunctionBindingError::NoMatchingOverload);
+            return Err(FunctionBindingError::NoMatchingOverload.into());
+        }
+        for &(path, operation) in &self.operations {
+            work.step()?;
+            operation.check(
+                path,
+                arguments,
+                overload,
+                crate::scalar_construction::borrow_creator(&mut creation),
+                work,
+            )?;
         }
         if let Some(require) = self.requirement {
             work.flush()?;

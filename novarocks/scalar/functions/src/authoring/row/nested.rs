@@ -25,12 +25,19 @@ use novarocks_scalar_types::BorrowedTypedValueBinding as Binding;
 use super::{RowInputs, RowWork, private};
 use crate::{KernelFailure, kernel_control::invalid};
 
+mod conversion;
 mod copy;
+mod element_text;
 mod fixed;
 mod input;
+mod operations;
 mod output;
+pub use conversion::{ConversionNode, ConversionStep, RecursiveConversion};
+pub use input::{ArgumentValues, NestedArguments};
 use input::{Column, Element, Fields, Node};
-pub use output::NestedWriter;
+pub(crate) use operations::PreparedOperations;
+pub use operations::{KeyColumn, RowKeys};
+pub use output::{NestedWriter, SeriesValue, TemporaryColumn};
 
 /// A single ARRAY argument. Its elements may themselves be containers.
 pub struct Array<T>(PhantomData<T>);
@@ -67,6 +74,7 @@ pub struct NestedValue<'row, 'control> {
     children: &'row [Node<'row>],
     position: usize,
     null: bool,
+    temporary: bool,
     work: &'row RowWork<'control>,
 }
 
@@ -95,7 +103,9 @@ impl<'row, 'control> NestedValue<'row, 'control> {
             .children
             .get(index)
             .ok_or_else(|| invalid("nested field index out of bounds"))?;
-        child.column.at(&child.children, position, self.work)
+        let mut value = child.column.at(&child.children, position, self.work)?;
+        value.temporary = self.temporary;
+        Ok(value)
     }
 }
 

@@ -3,3 +3,8 @@
 k	v
 a	1
 b	2
+
+-- query 3
+-- types	integer	array(integer)	array(varchar)	array(row(integer, varchar))
+id	ks	vs	pairs
+1	[1,2]	[null,"b"]	[[2,"b"],[1,null]]

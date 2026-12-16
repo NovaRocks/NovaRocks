@@ -16,8 +16,7 @@
 // under the License.
 //! Exact selected projection over the ONE original MAP_ENTRIES author.
 use super::{
-    array_literal_core::CollectionObservation,
-    collection_selected::{copy_error, reserve},
+    collection_arrow::CollectionObservation,
     map_entries_core::{MapEntriesFailure, project_observed},
 };
 use crate::{
@@ -156,7 +155,7 @@ pub(super) fn evaluate<'a>(
                     work.borrow_mut().step()
                 }
             })
-            .map_err(copy_error)?;
+            .map_err(selected_copy::CopyError::into_kernel)?;
             work.borrow_mut().flush()?;
             let indices = UInt64Array::from(indices);
             let values =
@@ -177,4 +176,18 @@ pub(super) fn evaluate<'a>(
         )
     })();
     work.into_inner().finish_result(result)
+}
+
+fn reserve<T>(
+    len: usize,
+    work: &RefCell<EvaluationCheckpoints<'_>>,
+) -> Result<Vec<T>, KernelFailure> {
+    std::alloc::Layout::array::<T>(len).map_err(|_| KernelFailure::ResourceExhausted)?;
+    work.borrow_mut().flush()?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    work.borrow_mut().flush()?;
+    Ok(values)
 }

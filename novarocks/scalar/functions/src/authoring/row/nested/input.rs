@@ -114,7 +114,7 @@ fn child_count(binding: Binding<'_>) -> usize {
 }
 
 impl<'a> Column<'a> {
-    fn bind(
+    pub(super) fn bind(
         binding: Binding<'a>,
         array: &'a ArrayRef,
         work: &RowWork<'_>,
@@ -188,7 +188,7 @@ impl<'a> Column<'a> {
         Ok(Node { column, children })
     }
 
-    fn bind_children(
+    pub(super) fn bind_children(
         &self,
         charge: &mut Option<ByteViewOutputCharge>,
         work: &RowWork<'_>,
@@ -230,6 +230,7 @@ impl<'a> Column<'a> {
             children,
             position,
             null,
+            temporary: false,
             work,
         })
     }
@@ -678,3 +679,87 @@ macro_rules! borrowed_bytes {
 }
 borrowed_bytes!(BorrowedBytes, Binary);
 borrowed_bytes!(Variant, Variant);
+
+/// Read the selected argument suffix in its bound order. Each column keeps
+/// its own type, including for a heterogeneous list of arrays.
+pub struct NestedArguments;
+pub struct BoundArguments<'batch> {
+    columns: Vec<Bound<'batch>>,
+    _charge: ByteViewOutputCharge,
+}
+#[derive(Clone, Copy)]
+pub struct ArgumentValues<'row, 'control> {
+    bound: &'row BoundArguments<'row>,
+    ordinal: usize,
+    row: usize,
+    work: &'row RowWork<'control>,
+}
+
+impl<'row, 'control> ArgumentValues<'row, 'control> {
+    pub fn len(&self) -> usize {
+        self.bound.columns.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bound.columns.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Result<NestedValue<'row, 'control>, KernelFailure> {
+        let column = self
+            .bound
+            .columns
+            .get(index)
+            .ok_or_else(|| invalid("nested argument outside the bound suffix"))?;
+        <Nested as Inputs>::read(column, self.ordinal, self.row, self.work)
+    }
+}
+
+impl super::private::Inputs for NestedArguments {}
+impl RowInputs for NestedArguments {
+    type Values<'batch, 'row, 'control: 'row> = ArgumentValues<'row, 'control>;
+}
+impl Inputs for NestedArguments {
+    type Bound<'batch> = BoundArguments<'batch>;
+    const READER: crate::scalar_resources::RowInput = crate::scalar_resources::RowInput::Variadic;
+
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<runtime::InputStorage, KernelFailure> {
+        for ty in types {
+            <Nested as Element>::validate(ty.typed_binding().borrowed(), &mut || {
+                work.step().map_err(compile_failure)
+            })?;
+        }
+        Ok(runtime::InputStorage::Scratch)
+    }
+
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        work: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        let charge = ByteViewOutputCharge::new(work.host)?;
+        let mut columns = scratch(args.values.len() - args.slot, &charge, work)?;
+        while args.slot < args.values.len() {
+            work.charge(1)?;
+            columns.push(bind(args, work)?);
+        }
+        Ok(BoundArguments {
+            columns,
+            _charge: charge,
+        })
+    }
+
+    fn read<'batch, 'row, 'control: 'row>(
+        bound: &'row Self::Bound<'batch>,
+        ordinal: usize,
+        row: usize,
+        work: &'row RowWork<'control>,
+    ) -> Result<Self::Values<'batch, 'row, 'control>, KernelFailure> {
+        Ok(ArgumentValues {
+            bound,
+            ordinal,
+            row,
+            work,
+        })
+    }
+}

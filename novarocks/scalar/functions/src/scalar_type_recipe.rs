@@ -38,6 +38,7 @@ enum RealizationRule<'a> {
     Character(CharacterType),
     Temporal(novarocks_scalar_types::TemporalType),
     List(&'a TypeSpec),
+    Row(&'a [TypeSpec]),
     Map(&'a TypeSpec, &'a TypeSpec),
 }
 impl<'a> ScalarTypeRecipe<'a> {
@@ -130,6 +131,27 @@ impl<'a> ScalarTypeRecipe<'a> {
                 })?;
                 RealizationRule::Temporal(self.spec.temporal_at(precision))
             }
+            TypeSpec::TimestampWithStep {
+                precision,
+                interval,
+            } => {
+                use novarocks_scalar_types::TemporalType;
+                let p = self
+                    .bindings
+                    .temporal_precision(precision)
+                    .ok_or_else(|| Failure::Rule("unbound timestamp precision".into()))?;
+                let Some(TemporalType::Interval(step)) = self
+                    .bindings
+                    .lookup_value_borrowed(interval)
+                    .and_then(|value| value.value_type().temporal())
+                else {
+                    return Err(Failure::Rule("unbound interval precision".into()));
+                };
+                RealizationRule::Temporal(TemporalType::Timestamp(
+                    p.max(step.fractional_precision()),
+                ))
+            }
+            TypeSpec::AnonymousRow(fields) => RealizationRule::Row(fields),
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
             spec => RealizationRule::Scalar(
@@ -165,6 +187,23 @@ impl<'a> ScalarTypeRecipe<'a> {
             RealizationRule::Temporal(ty) => creation.temporal(ty, self.nullable)?,
             RealizationRule::Character(character) => {
                 creation.character(character, DataType::Utf8View, self.nullable)?
+            }
+            RealizationRule::Row(fields) => {
+                creation.array::<(String, FunctionValueType)>(fields.len())?;
+                let mut children = Vec::with_capacity(fields.len());
+                for field in fields {
+                    children.push((
+                        String::new(),
+                        self.child(field, true)
+                            .materialize_with_construction(creation)?,
+                    ));
+                }
+                crate::signature::declared_struct_fields_with_construction(
+                    children,
+                    self.nullable,
+                    true,
+                    creation,
+                )?
             }
             RealizationRule::List(item) => {
                 crate::signature::declared_list_layout_with_construction(
@@ -219,6 +258,25 @@ impl<'a> ScalarTypeRecipe<'a> {
             RealizationRule::Character(character) => Ok(actual.value_type().kind()
                 == &ValueKind::BoundedCharacter(character)
                 && actual.data_type() == &DataType::Utf8View),
+            RealizationRule::Row(fields) => {
+                let ValueKind::Struct(members) = actual.value_type().kind() else {
+                    return Ok(false);
+                };
+                if members.len() != fields.len() {
+                    return Ok(false);
+                }
+                for (index, spec) in fields.iter().enumerate() {
+                    let Some(child) = actual.child_at(index) else {
+                        return Ok(false);
+                    };
+                    if !members[index].name().is_empty()
+                        || !self.child(spec, true).matches_value_observed(child, work)?
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             RealizationRule::List(item) => {
                 if !matches!(actual.value_type().kind(), ValueKind::List(_))
                     || !matches!(

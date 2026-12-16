@@ -21,6 +21,7 @@ mod predicate;
 mod reverse;
 mod slices;
 mod split;
+mod split_to_map;
 mod text;
 mod url;
 

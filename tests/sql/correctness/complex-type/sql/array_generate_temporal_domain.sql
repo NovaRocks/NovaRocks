@@ -70,9 +70,14 @@ SELECT sequence(3,1) AS default_desc, sequence(1,5,2) AS numeric_step, sequence(
 SELECT sequence(DATE '2025-10-01',DATE '2025-10-02',INTERVAL '2147483647' MONTH) AS value;
 
 -- query 15
--- @skip_result_check=true
-USE ${case_db};
-DROP TABLE temporal_range;
+WITH endpoints AS (
+    SELECT id, IF(id = 1, DATE '+5881580-07-11', d) AS x, CAST(t AS TIMESTAMP(0)) AS y
+    FROM ${case_db}.temporal_range
+)
+SELECT id, TRY(sequence(x, y, INTERVAL '1' MONTH)) AS f,
+TRY(sequence(y, x, INTERVAL '-1' MONTH)) AS r,
+IF(id = 1, -1, cardinality(sequence(x, y, INTERVAL '1' MONTH))) AS guarded
+FROM endpoints ORDER BY id;
 
 -- query 16
 WITH endpoints(early, late) AS (
@@ -115,3 +120,147 @@ SELECT contains(ARRAY[low_precision], high_precision) AS hit,
        array_intersect(ARRAY[low_precision], ARRAY[high_precision]) AS intersection
 FROM input
 ORDER BY low_precision;
+
+-- query 22
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+WITH endpoints AS (
+    SELECT id, IF(id = 1, DATE '+5881580-07-11', d) AS x, CAST(t AS TIMESTAMP(0)) AS y
+    FROM ${case_db}.temporal_range
+)
+SELECT sequence(x, y, INTERVAL '1' MONTH) FROM endpoints WHERE id=1;
+
+-- query 23
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+WITH endpoints AS (
+    SELECT id, IF(id = 1, DATE '+5881580-07-11', d) AS x, CAST(t AS TIMESTAMP(0)) AS y
+    FROM ${case_db}.temporal_range
+)
+SELECT sequence(y, x, INTERVAL '-1' MONTH) FROM endpoints WHERE id=1;
+
+-- query 24
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)), NULL) AS s) t;
+
+-- query 25
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(5)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(5)), NULL) AS s) t;
+
+-- query 26
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(6)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(6)), NULL) AS s) t;
+
+-- query 27
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(7)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(7)), NULL) AS s) t;
+
+-- query 28
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(9)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(9)), NULL) AS s) t;
+
+-- query 29
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(12)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(12)), NULL) AS s) t;
+
+-- query 30
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(5)),
+                      CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(6)), NULL) AS s) t;
+
+-- query 31
+SELECT typeof(sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(0)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(0)), INTERVAL '1' MONTH)) AS rhs;
+
+-- query 32
+SELECT typeof(sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(1)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(1)), INTERVAL '1' MONTH)) AS rhs;
+
+-- query 33
+SELECT typeof(sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(2)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(2)), INTERVAL '1' MONTH)) AS rhs;
+
+-- query 34
+SELECT typeof(sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)),CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)), CAST(NULL AS INTERVAL DAY TO SECOND))) AS dt,
+       typeof(sequence(CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)),CAST(TIMESTAMP '2024-01-01 00:00:00' AS TIMESTAMP(3)), CAST(NULL AS INTERVAL YEAR TO MONTH))) AS ym;
+
+-- query 35
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(3)),
+                      CAST(t AS TIMESTAMP(3)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 36
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(5)),
+                      CAST(t AS TIMESTAMP(5)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 37
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(6)),
+                      CAST(t AS TIMESTAMP(6)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 38
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(7)),
+                      CAST(t AS TIMESTAMP(7)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 39
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(9)),
+                      CAST(t AS TIMESTAMP(9)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 40
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(12)),
+                      CAST(t AS TIMESTAMP(12)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 41
+SELECT typeof(s) AS typ, s IS NULL AS is_null
+FROM (SELECT sequence(CAST(t AS TIMESTAMP(5)),
+                      CAST(t AS TIMESTAMP(6)), NULL) AS s
+      FROM ${case_db}.temporal_range WHERE id = 1) t;
+
+-- query 42
+SELECT typeof(sequence(CAST(t AS TIMESTAMP(0)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(t AS TIMESTAMP(0)), INTERVAL '1' MONTH)) AS rhs FROM ${case_db}.temporal_range WHERE id = 1;
+
+-- query 43
+SELECT typeof(sequence(CAST(t AS TIMESTAMP(1)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(t AS TIMESTAMP(1)), INTERVAL '1' MONTH)) AS rhs FROM ${case_db}.temporal_range WHERE id = 1;
+
+-- query 44
+SELECT typeof(sequence(CAST(t AS TIMESTAMP(2)), NULL, INTERVAL '1' MONTH)) AS lhs,
+       typeof(sequence(NULL, CAST(t AS TIMESTAMP(2)), INTERVAL '1' MONTH)) AS rhs FROM ${case_db}.temporal_range WHERE id = 1;
+
+-- query 45
+SELECT typeof(sequence(CAST(t AS TIMESTAMP(3)),CAST(t AS TIMESTAMP(3)), CAST(NULL AS INTERVAL DAY TO SECOND))) AS dt,
+       typeof(sequence(CAST(t AS TIMESTAMP(3)),CAST(t AS TIMESTAMP(3)), CAST(NULL AS INTERVAL YEAR TO MONTH))) AS ym FROM ${case_db}.temporal_range WHERE id = 1;
+
+-- query 46
+SELECT typeof(s) AS typ,s IS NULL AS is_null FROM (SELECT sequence(DATE '2024-01-01', DATE '2024-01-02',NULL) AS s) t;
+
+-- query 47
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT sequence(NULL,NULL);
+
+-- query 48
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT sequence(NULL,NULL,NULL);
+
+-- query 49
+-- @skip_result_check=true
+DROP TABLE ${case_db}.temporal_range;

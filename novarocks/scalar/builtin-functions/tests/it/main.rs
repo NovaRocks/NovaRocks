@@ -16,10 +16,14 @@
 // under the License.
 
 mod arithmetic;
+mod collection_binding;
+mod collection_control;
 mod exact_installed_owner_selection;
+mod map_composition;
 mod mixed_catalogue;
 mod numeric_binding;
 mod operators;
 mod public_function_metadata;
 mod scalar_invocation;
 mod scalar_testkit;
+mod scalar_type_recipe;

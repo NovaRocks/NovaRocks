@@ -2,3 +2,22 @@
 -- types	bigint	boolean	bigint
 len_a	has_2	pos_3
 3	true	3
+
+-- query 3
+-- types	integer	bigint	boolean	boolean	boolean	boolean	varchar(5)	varchar(5)	boolean
+id	n	forward_ok	reverse_ok	subscript_ok	map_ok	helper_int	helper_bigint	helper_map_ok
+1	5	true	true	true	true	abc	abc	true
+2	2	true	true	true	true	""	""	true
+3	3	true	true	true	true	é	é	true
+
+-- query 4
+-- types	integer	bigint	boolean	boolean	boolean	boolean	varchar	varchar	boolean
+id	n	forward_ok	reverse_ok	subscript_ok	map_ok	helper_int	helper_bigint	helper_map_ok
+1	5	true	true	true	true	abc	abc	true
+2	2	true	true	true	true	""	""	true
+3	3	true	true	true	true	é	é	true
+
+-- query 6
+-- types	bigint	boolean
+n	intact
+5	true

@@ -39,29 +39,12 @@ use crate::{
     ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Operation {
-    AssertTrue,
-    SplitToMap,
-}
-
-pub(super) fn operation(name: &str) -> Option<Operation> {
-    Some(match name {
-        "assert_true" => Operation::AssertTrue,
-        "split_to_map" => Operation::SplitToMap,
-        _ => return None,
-    })
-}
-
-pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
+pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
         own_row_error: FunctionIntrinsicRowError::MayRaise,
         failure_behavior: FunctionFailureBehavior::Propagate,
-        null_behavior: match operation {
-            Operation::SplitToMap => FunctionNullBehavior::Strict,
-            Operation::AssertTrue => FunctionNullBehavior::CalledOnNull,
-        },
+        null_behavior: FunctionNullBehavior::CalledOnNull,
         argument_control: ArgumentControl::OrderedNull,
         instance_state: FunctionInstanceState::None,
         observable_effects: ObservableEffects::NONE,
@@ -75,11 +58,7 @@ pub(super) fn definition(
     resolver: BuiltinScalarResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(ScalarRowsOwner::new(name, declaration, resolver)?);
-    let visibility = if owner.operation == Operation::AssertTrue {
-        FunctionVisibility::Hidden
-    } else {
-        FunctionVisibility::Public
-    };
+    let visibility = FunctionVisibility::Hidden;
     FunctionDefinition::try_new_pure_scalar(name, visibility, owner).map_err(|error| {
         FunctionCatalogError::InvalidStableIdentity {
             subject: "builtin scalar row pure owner",
@@ -89,7 +68,6 @@ pub(super) fn definition(
 }
 
 pub(super) struct ScalarRowsOwner {
-    operation: Operation,
     resolver: Arc<BuiltinScalarResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
@@ -100,13 +78,14 @@ impl ScalarRowsOwner {
         declaration: FunctionBindingDeclaration,
         resolver: BuiltinScalarResolver,
     ) -> Result<Self, FunctionCatalogError> {
-        let operation =
-            operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
+        if name != "assert_true" {
+            return Err(FunctionCatalogError::InvalidStableIdentity {
                 subject: "uninstalled scalar row",
                 value: name.into(),
-            })?;
+            });
+        }
         let function = format!("builtin.scalar/{name}/v1");
-        let expected = effects(operation);
+        let expected = effects();
         if declaration.function_id().as_str() != function
             || declaration.kind() != FunctionKind::Scalar
             || declaration.overloads().iter().any(|overload| {
@@ -130,7 +109,6 @@ impl ScalarRowsOwner {
             })
             .collect();
         Ok(Self {
-            operation,
             resolver: Arc::new(resolver),
             declaration,
             implementations,
@@ -138,7 +116,7 @@ impl ScalarRowsOwner {
     }
 
     fn call_effects(&self, scope: CallProofScope) -> CallEffects {
-        let base = effects(self.operation);
+        let base = effects();
         CallEffects {
             value_stability: base.value_stability,
             own_row_error: base.own_row_error,
@@ -264,7 +242,6 @@ impl PureScalarImplementation for ScalarRowsOwner {
 
 #[derive(Debug)]
 struct PreparedScalarRows {
-    operation: Operation,
     contract: Arc<ScalarCallContract>,
 }
 impl PreparedScalarKernel for PreparedScalarRows {
@@ -273,40 +250,22 @@ impl PreparedScalarKernel for PreparedScalarRows {
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
-        match self.operation {
-            Operation::SplitToMap => std::mem::size_of::<super::split_to_map::Instance>(),
-            _ => std::mem::size_of::<ScalarRowsInstance>(),
-        }
+        std::mem::size_of::<ScalarRowsInstance>()
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        self.create_instance_with_allocator(None)
-    }
-
-    fn create_instance_with_allocator(
-        &self,
-        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
-    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(match self.operation {
-            Operation::SplitToMap => Box::new(super::split_to_map::Instance(allocator)),
-            _ => Box::new(ScalarRowsInstance(self.operation)),
-        })
+        Ok(Box::new(ScalarRowsInstance))
     }
 }
 
-struct ScalarRowsInstance(Operation);
+struct ScalarRowsInstance;
 impl ScalarKernelInstance for ScalarRowsInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        match self.0 {
-            Operation::AssertTrue => super::assert_true_owner::evaluate(input, control),
-            Operation::SplitToMap => {
-                Err(invalid("scalar row operation does not match its instance"))
-            }
-        }
+        super::assert_true_owner::evaluate(input, control)
     }
 
     fn retained_bytes(&self) -> usize {
@@ -383,13 +342,7 @@ impl ScalarRowsOwner {
                 FunctionBindingError::Control(error) => compile_failure(error),
                 _ => invalid("scalar row preparation has a stale selected binding"),
             })?;
-            let result_type = match self.operation {
-                Operation::AssertTrue => DataType::Boolean,
-                Operation::SplitToMap => {
-                    super::split_to_map::result_fields(contract.result_type().data_type())?;
-                    contract.result_type().data_type().clone()
-                }
-            };
+            let result_type = DataType::Boolean;
             let result_domain = novarocks_scalar_types::ValueLogicalType::Physical;
             if contract.result_type().logical_type() != result_domain
                 || contract.result_type().data_type() != &result_type
@@ -398,10 +351,7 @@ impl ScalarRowsOwner {
                     "scalar row result differs from its selected carrier",
                 ));
             }
-            Ok(Arc::new(PreparedScalarRows {
-                contract,
-                operation: self.operation,
-            }) as Arc<dyn PreparedScalarKernel>)
+            Ok(Arc::new(PreparedScalarRows { contract }) as Arc<dyn PreparedScalarKernel>)
         })();
         if result.as_ref().is_err_and(KernelFailure::is_interruption) {
             return result;
@@ -510,74 +460,5 @@ fn assert_true_preserves_the_whole_selected_message_domain() {
             .map(|error| (error.selected_ordinal(), error.message()))
             .collect::<Vec<_>>(),
         [(0, "first selected message"), (2, "first selected message")]
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
-    use crate::builtin::array_invocation_test_support::Control;
-    use crate::{
-        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance, Selection,
-    };
-    use arrow_array::{Array, ArrayRef, MapArray, StringViewArray};
-
-    let arguments = std::array::from_fn::<_, 3, _>(|_| FunctionArgument::Value {
-        value_type: FunctionValueType::new(DataType::Utf8View, true),
-        constant: None,
-    });
-    let prepared = prepare_test_row_owner("split_to_map", &arguments);
-    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let text: ArrayRef = Arc::new(StringViewArray::from(vec![
-        Some("long selected key=;b=long selected value"),
-        Some("ignored malformed"),
-        Some(""),
-        None,
-        Some("k=v;k=w"),
-    ]));
-    let entry: ArrayRef = Arc::new(StringViewArray::from(vec![Some(";"); 5]));
-    let pair: ArrayRef = Arc::new(StringViewArray::from(vec![Some("="); 5]));
-    let args = [
-        EvaluatedArgument::Column(&text),
-        EvaluatedArgument::Column(&entry),
-        EvaluatedArgument::Column(&pair),
-    ];
-    let result = kernel
-        .evaluate(
-            Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap(),
-            &args,
-            &Control::default(),
-        )
-        .unwrap();
-    assert_eq!(
-        result
-            .errors()
-            .iter()
-            .map(|error| error.selected_ordinal())
-            .collect::<Vec<_>>(),
-        vec![3]
-    );
-    let map = result.values().as_any().downcast_ref::<MapArray>().unwrap();
-    assert_eq!(map.value_offsets(), &[0, 2, 2, 2, 2]);
-    assert!(map.is_valid(1));
-    assert!(map.is_null(2));
-    assert!(map.is_null(3));
-    let keys = map
-        .keys()
-        .as_any()
-        .downcast_ref::<StringViewArray>()
-        .unwrap();
-    let values = map
-        .values()
-        .as_any()
-        .downcast_ref::<StringViewArray>()
-        .unwrap();
-    assert_eq!(
-        keys.iter().collect::<Vec<_>>(),
-        vec![Some("long selected key"), Some("b")]
-    );
-    assert_eq!(
-        values.iter().collect::<Vec<_>>(),
-        vec![Some(""), Some("long selected value")]
     );
 }

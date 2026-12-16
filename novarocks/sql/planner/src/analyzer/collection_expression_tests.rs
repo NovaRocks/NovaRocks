@@ -271,13 +271,13 @@ fn map_constructor_keeps_its_exact_overload_and_ordered_array_sources() {
     for (sql, overload, sources, child_types) in [
         (
             "SELECT map()",
-            "builtin.scalar/map/empty-v1",
+            "builtin.scalar/map/()->map<unknown,unknown>",
             &[][..],
             [DataType::Null, DataType::Null],
         ),
         (
             "SELECT map(ARRAY[1, 2], ARRAY['one', 'two'])",
-            "builtin.scalar/map/array-keys-array-values-v1",
+            "builtin.scalar/map/(list<any<K>>,list<any<V>>)->map<any<K>,any<V>>",
             &["SELECT ARRAY[1, 2]", "SELECT ARRAY['one', 'two']"][..],
             [DataType::Int32, DataType::Utf8View],
         ),

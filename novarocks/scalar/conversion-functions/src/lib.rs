@@ -70,9 +70,11 @@ macro_rules! unary {
     };
 }
 
+mod array_common;
 mod decimal_float;
 mod largeint;
 mod temporal;
+mod temporal_assignment;
 
 fn invalid() -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(
@@ -158,11 +160,19 @@ impl FunctionBundleContributor for ConversionFunctions {
         for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {
             add(op, NoRowError, Row(temporal::factory(true)))?;
         }
-        add(ArrayCommon, MayRaise, Batch(Box::new(ArrayCommon)))?;
+        add(
+            ArrayCommon,
+            MayRaise,
+            Row(RowKernelFactory::recursive_conversion(
+                array_common::ArrayCommon,
+            )),
+        )?;
         add(
             TemporalWriteAssignment,
             MayRaise,
-            Batch(Box::new(TemporalWriteAssignment)),
+            Row(RowKernelFactory::recursive_conversion(
+                temporal_assignment::TemporalWriteAssignment,
+            )),
         )?;
         add(
             OperatorDecimalFloat,

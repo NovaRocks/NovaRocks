@@ -191,19 +191,34 @@ fn prepare(
     PreparedCallPair::try_new(bound, fresh, frozen).unwrap()
 }
 
-fn kernel(pair: &PreparedCallPair) -> Arc<dyn PreparedScalarKernel> {
-    let PreparedPureKernel::Scalar(kernel) = pair.frozen().prepared() else {
-        panic!("expected a scalar kernel")
-    };
-    Arc::clone(kernel)
+fn kernels(pair: &PreparedCallPair) -> [Arc<dyn PreparedScalarKernel>; 2] {
+    [pair.fresh(), pair.frozen()].map(|prepared| {
+        let PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
+            panic!("expected a scalar kernel")
+        };
+        Arc::clone(kernel)
+    })
 }
 
-fn instance(pair: &PreparedCallPair) -> ScalarEvaluationInstance {
+fn kernel(pair: &PreparedCallPair) -> Arc<dyn PreparedScalarKernel> {
+    let [_, frozen] = kernels(pair);
+    frozen
+}
+
+fn instantiate(prepared: Arc<dyn PreparedScalarKernel>) -> ScalarEvaluationInstance {
     ScalarEvaluationInstance::instantiate_with_allocator(
-        kernel(pair),
+        prepared,
         Some(Arc::new(CountingAllocator::new(usize::MAX))),
     )
     .unwrap()
+}
+
+fn instance(pair: &PreparedCallPair) -> ScalarEvaluationInstance {
+    instantiate(kernel(pair))
+}
+
+fn instances(pair: &PreparedCallPair) -> [ScalarEvaluationInstance; 2] {
+    kernels(pair).map(instantiate)
 }
 
 fn run(
@@ -211,13 +226,16 @@ fn run(
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
 ) -> ArrayRef {
-    let mut execution = instance(pair);
-    let args = [argument];
-    let control = EvaluationRecorder::new(false, None);
-    let output = execution.evaluate(selection, &args, &control).unwrap();
-    assert!(output.errors().is_empty(), "{:?}", output.errors());
-    assert!(control.snapshot().violation.is_none());
-    Arc::clone(output.values())
+    let [fresh, frozen] = instances(pair).map(|mut execution| {
+        let args = [argument];
+        let control = EvaluationRecorder::new(false, None);
+        let output = execution.evaluate(selection, &args, &control).unwrap();
+        assert!(output.errors().is_empty(), "{:?}", output.errors());
+        assert!(control.snapshot().violation.is_none());
+        Arc::clone(output.values())
+    });
+    assert_eq!(fresh.to_data(), frozen.to_data());
+    frozen
 }
 
 fn check(

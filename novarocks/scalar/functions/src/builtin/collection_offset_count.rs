@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Root NULL and checked offset counting shared by CARDINALITY and MAP_SIZE.
-use super::array_literal_core::CollectionObservation;
+use super::collection_arrow::CollectionObservation;
 use arrow_array::{Array, ArrayRef, Int64Array};
 use std::sync::Arc;
 #[derive(Debug)]

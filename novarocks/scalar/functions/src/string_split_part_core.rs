@@ -184,7 +184,7 @@ fn find_subslice<'a, P: SplitProjection<'a>>(
 }
 
 /// Search for an exact byte delimiter while observing the actual comparisons.
-pub(crate) fn find_subslice_observed<E>(
+pub fn find_subslice_observed<E>(
     haystack: &[u8],
     needle: &[u8],
     mut step: impl FnMut() -> Result<(), E>,

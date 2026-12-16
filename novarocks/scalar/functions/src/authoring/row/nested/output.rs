@@ -45,6 +45,9 @@ use novarocks_value_arrays::ByteLayout;
 use std::any::TypeId;
 use std::{alloc::Layout, marker::PhantomData, sync::Arc};
 
+mod segments;
+mod series;
+pub use series::SeriesValue;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +112,7 @@ struct Position {
     len: usize,
     nulls: usize,
     bytes: usize,
+    sources: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -123,7 +127,8 @@ pub(super) struct Column {
     pub(super) children: Vec<Column>,
     pub(super) data: MutableBuffer,
     pub(super) bytes: Option<Box<ByteBuffer>>,
-    pub(super) sources: Vec<usize>,
+    pub(super) sources: Vec<(usize, super::copy::CopyRule)>,
+    deferred: Option<Box<segments::Segments>>,
     field_marker: Option<TypeId>,
     validity: MutableBuffer,
     position: Position,
@@ -170,8 +175,10 @@ pub(super) fn check_span(
             checked_map_output_offset(i32::try_from(current).map_err(|_| EXHAUSTED)?, additional)?;
         }
         DataType::LargeList(_) => {
-            i64::try_from(current.checked_add(additional).ok_or(EXHAUSTED)?)
-                .map_err(|_| EXHAUSTED)?;
+            crate::selected_copy::checked_large_list_output_offset(
+                i64::try_from(current).map_err(|_| invalid("invalid LargeList prefix"))?,
+                additional,
+            )?;
         }
         DataType::FixedSizeList(..) => {}
         _ => return Err(invalid("expected a list or map result")),
@@ -212,6 +219,10 @@ impl Column {
         self.position.len
     }
 
+    fn child_len(&self) -> usize {
+        self.deferred.as_deref().map_or(0, |plan| plan.total) + self.children[0].len()
+    }
+
     fn visit(
         &mut self,
         binding: Binding<'_>,
@@ -223,6 +234,10 @@ impl Column {
             Action::Begin => {
                 self.mark = self.position;
                 self.mark.bytes = self.data.len();
+                self.mark.sources = self.sources.len();
+                if let Some(plan) = &mut self.deferred {
+                    plan.begin();
+                }
                 if let Some(bytes) = &mut self.bytes {
                     bytes.begin()?;
                 }
@@ -234,6 +249,10 @@ impl Column {
             }
             Action::Rollback => {
                 self.position = self.mark;
+                self.sources.truncate(self.mark.sources);
+                if let Some(plan) = &mut self.deferred {
+                    plan.rollback(work)?;
+                }
                 if let Some(bytes) = &mut self.bytes {
                     bytes.rollback(work)?;
                 } else {
@@ -288,9 +307,15 @@ impl Column {
     ) -> Result<(), KernelFailure> {
         ctx.work.charge(1)?;
         let next = self.len().checked_add(1).ok_or(EXHAUSTED)?;
+        if self.deferred.as_ref().is_some_and(|plan| plan.total != 0) && self.children[0].len() != 0
+        {
+            return Err(invalid(
+                "array output mixes immediate and deferred elements",
+            ));
+        }
         match binding.data_type() {
             DataType::List(_) | DataType::Map(..) => {
-                let count = self.children[0].len();
+                let count = self.child_len();
                 if self.children.len() == 2 && count != self.children[1].len() {
                     return Err(invalid("map entry is incomplete"));
                 }
@@ -300,7 +325,7 @@ impl Column {
             DataType::LargeList(_) => {
                 ctx.reserve(&mut self.data, 8)?;
                 self.data
-                    .push(i64::try_from(self.children[0].len()).map_err(|_| EXHAUSTED)?);
+                    .push(i64::try_from(self.child_len()).map_err(|_| EXHAUSTED)?);
             }
             DataType::FixedSizeList(_, width) => {
                 if next.checked_mul(*width as usize) != Some(self.children[0].len()) {
@@ -334,6 +359,7 @@ pub struct NestedWriter<'row, 'control, T> {
     pub(super) ctx: Context<'row, 'control>,
     complete: bool,
     count: usize,
+    conversion: bool,
     marker: PhantomData<T>,
 }
 
@@ -345,6 +371,7 @@ impl<'row, 'control, T: 'static> NestedWriter<'row, 'control, T> {
             ctx,
             complete: false,
             count: 0,
+            conversion: false,
             marker: PhantomData,
         }
     }
@@ -395,8 +422,34 @@ impl<'row, 'control, T: 'static> NestedWriter<'row, 'control, T> {
         }
     }
 
+    /// The exact destination declaration, including nested nullability.
+    pub fn binding(&self) -> Binding<'row> {
+        self.binding
+    }
+
+    /// Validate a complete unit against the committed prefix before sorting
+    /// or allocating child storage. No offset is advanced by this operation.
+    pub fn check_append(&mut self, additional: usize) -> ResultSlot {
+        self.guarded(|slot| {
+            if !matches!(
+                slot.binding.data_type(),
+                DataType::List(_) | DataType::LargeList(_) | DataType::Map(..)
+            ) {
+                return Err(invalid("expected variable list or map output").into());
+            }
+            check_span(
+                slot.binding.data_type(),
+                slot.column.child_len(),
+                additional,
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn copy_from(&mut self, source: NestedValue<'_, '_>) -> ResultSlot {
-        self.whole(|column, binding, ctx| column.copy_from(binding, source, ctx))
+        self.whole(|column, binding, ctx| {
+            column.copy_from(binding, source, ctx, super::copy::CopyRule::Exact)
+        })
     }
 
     pub fn null(&mut self) -> ResultSlot {
@@ -410,7 +463,9 @@ impl<T: Element> NestedWriter<'_, '_, Array<T>> {
         write: impl FnOnce(&mut NestedWriter<'_, '_, T>) -> ResultSlot,
     ) -> ResultSlot {
         self.guarded(|slot| {
-            check_span(slot.binding.data_type(), slot.column.children[0].len(), 1)?;
+            if !slot.conversion {
+                check_span(slot.binding.data_type(), slot.column.child_len(), 1)?;
+            }
             if let DataType::FixedSizeList(_, width) = slot.binding.data_type()
                 && slot.count >= *width as usize
             {
@@ -589,7 +644,15 @@ impl Column {
         };
         let mut item = None;
         for (index, column) in self.children.drain(..).enumerate() {
-            let result = column.publish(child(binding, index)?, out)?;
+            let ty = child(binding, index)?;
+            let result = if index == 0
+                && let Some(plan) = self.deferred.take()
+                && plan.total != 0
+            {
+                plan.publish(column, ty, out)?
+            } else {
+                column.publish(ty, out)?
+            };
             if matches!(binding.data_type(), DataType::Struct(_) | DataType::Map(..)) {
                 columns.push(result);
             } else {
@@ -745,7 +808,11 @@ macro_rules! root {
                 output.root.visit(binding, Action::Begin, work)?;
                 let ctx = Context { work, charge: &output.charge };
                 let mut writer = NestedWriter::new(&mut output.root, binding, ctx);
+                let measured = run.measured();
                 let (value, error) = fixed_result(run.invoke(work, &mut writer), ordinal, work)?;
+                if let Some(length) = measured && (value.is_none() || writer.count != length) {
+                    return Err(invalid("array emission differs from its measured length"));
+                }
                 if value.is_some() {
                     writer.finish()?;
                     output.root.visit(binding, Action::Commit, work)?;
@@ -770,3 +837,193 @@ root!(Nested);
 root!(Array<T>, T: Element);
 root!(Map<K, V>, K: Element, V: Element);
 root!(Row<F>, F: Fields);
+
+fn convert_list<T>(
+    ty: &DataType,
+    current: usize,
+    length: usize,
+    convert: impl FnOnce() -> Result<T, RowFailure>,
+) -> Result<T, RowFailure> {
+    if !matches!(ty, DataType::List(_) | DataType::LargeList(_)) {
+        return Err(invalid("array conversion requires a variable list").into());
+    }
+    check_span(ty, 0, length)?;
+    let result = convert()?;
+    check_span(ty, current, length)?;
+    Ok(result)
+}
+
+impl NestedWriter<'_, '_, Nested> {
+    /// Project a borrowed value onto the selected output layout without
+    /// changing its SQL type. Exact copies retain a separate source proof.
+    pub fn copy_layout_from(&mut self, source: NestedValue<'_, '_>) -> ResultSlot {
+        self.whole(|column, binding, ctx| {
+            column.copy_from(binding, source, ctx, super::copy::CopyRule::Project)
+        })
+    }
+
+    /// Open a generic slot through its actual declaration. The typed callback
+    /// must complete exactly this slot, including an empty container.
+    pub fn typed<T: Element>(
+        &mut self,
+        write: impl FnOnce(&mut NestedWriter<'_, '_, T>) -> ResultSlot,
+    ) -> ResultSlot {
+        self.whole(|column, binding, ctx| {
+            T::validate(binding, &mut || ctx.work.charge(1))?;
+            if T::HOST && ctx.work.host.is_none() {
+                return Err(invalid("typed nested output requires a host").into());
+            }
+            let mut writer = NestedWriter::new(column, binding, ctx);
+            write(&mut writer)?;
+            Ok(writer.finish()?)
+        })
+    }
+
+    /// A completed list contributes one unit to the enclosing offset. A
+    /// failing child must win over a cumulative overflow on an abandoned row.
+    pub fn convert_array(
+        &mut self,
+        length: usize,
+        write: impl FnOnce(&mut NestedWriter<'_, '_, Array<Nested>>) -> ResultSlot,
+    ) -> ResultSlot {
+        self.whole(|column, binding, ctx| {
+            let current = column.children.first().map_or(0, Column::len);
+            convert_list(binding.data_type(), current, length, || {
+                let mut writer = NestedWriter::new(column, binding, ctx);
+                writer.conversion = true;
+                write(&mut writer)?;
+                if writer.count != length || writer.complete {
+                    return Err(invalid("array conversion changed its item count").into());
+                }
+                Ok(())
+            })?;
+            Ok(column.close(binding, true, ctx)?)
+        })
+    }
+}
+
+/// A temporary child result is readable only for the consuming callback.
+/// Temporary bindings are never cached by address in the destination.
+pub struct TemporaryColumn<'row, 'control> {
+    pub(super) node: super::Node<'row>,
+    pub(super) work: &'row RowWork<'control>,
+}
+
+impl<'row, 'control> TemporaryColumn<'row, 'control> {
+    pub fn get(&self, index: usize) -> Result<NestedValue<'_, 'control>, KernelFailure> {
+        let mut value = self.node.column.at(&self.node.children, index, self.work)?;
+        value.temporary = true;
+        Ok(value)
+    }
+}
+
+impl<'control> RowWork<'control> {
+    /// Give one row an initialized position or index table. Its allocation
+    /// and original charge stay together until the callback returns.
+    pub fn with_scratch<T, O>(
+        &self,
+        count: usize,
+        mut initialize: impl FnMut(usize) -> T,
+        consume: impl FnOnce(&mut [T]) -> Result<O, RowFailure>,
+    ) -> Result<O, RowFailure> {
+        let charge = ByteViewOutputCharge::new(self.host)?;
+        let mut values = scratch(count, &charge, self)?;
+        for index in 0..count {
+            self.charge(1)?;
+            values.push(initialize(index));
+        }
+        let output = consume(&mut values)?;
+        self.charge(count)?;
+        Ok(output)
+    }
+
+    /// Build a single converted column in this row's original scope. No
+    /// inner scalar invocation or second round of conversion is needed.
+    pub fn with_temporary_column<T: Element, O>(
+        &self,
+        binding: Binding<'_>,
+        count: usize,
+        mut write: impl FnMut(usize, &mut NestedWriter<'_, '_, T>) -> ResultSlot,
+        consume: impl FnOnce(&TemporaryColumn<'_, 'control>) -> Result<O, RowFailure>,
+    ) -> Result<O, RowFailure> {
+        T::validate(binding, &mut || self.charge(1))?;
+        if T::HOST && self.host.is_none() {
+            return Err(invalid("temporary nested output requires a host").into());
+        }
+        let charge = ByteViewOutputCharge::new(self.host)?;
+        let ctx = Context {
+            work: self,
+            charge: &charge,
+        };
+        let mut column = Column::new(binding, ctx)?;
+        for index in 0..count {
+            column.visit(binding, Action::Begin, self)?;
+            let mut writer = NestedWriter::new(&mut column, binding, ctx);
+            write(index, &mut writer)?;
+            writer.finish()?;
+            column.visit(binding, Action::Commit, self)?;
+        }
+        let mut publication = Publication { ctx, live: 0 };
+        let array = column.publish(binding, &mut publication)?;
+        let live = publication.live;
+        let array = charge.finish_array(array, live, &mut self.checkpoints.borrow_mut())?;
+        let column = super::Column::bind(binding, &array, self)?;
+        let mut reader_charge = None;
+        let children = column.bind_children(&mut reader_charge, self)?;
+        let node = super::Node { column, children };
+        consume(&TemporaryColumn { node, work: self })
+    }
+}
+
+impl super::ConversionNode {
+    /// Keep one completed column per field until a ROW can be assembled.
+    /// The family visits fields in declaration order and supplies only
+    /// reachable records, so NULL parents need no fabricated field values.
+    pub fn with_temporary_fields<'control, O>(
+        &self,
+        work: &RowWork<'control>,
+        count: usize,
+        mut prepare: impl FnMut(
+            usize,
+            &mut dyn FnMut(&TemporaryColumn<'_, 'control>) -> ResultSlot,
+        ) -> ResultSlot,
+        consume: impl FnOnce(&[TemporaryColumn<'_, 'control>]) -> Result<O, RowFailure>,
+    ) -> Result<O, RowFailure> {
+        if self.step() != super::ConversionStep::Row {
+            return Err(invalid("temporary fields require a ROW conversion").into());
+        }
+        let width = self.target().value_type().child_count();
+        let charge = ByteViewOutputCharge::new(work.host)?;
+        let mut arrays = scratch(width, &charge, work)?;
+        for index in 0..width {
+            work.charge(1)?;
+            let expected = self.child(index)?.target();
+            prepare(index, &mut |field| {
+                let column = &field.node.column;
+                if arrays.len() != index
+                    || column.array.len() != count
+                    || !std::ptr::eq(field.work, work)
+                    || !expected.exactly_equals_observed(column.binding, || work.charge(1))?
+                {
+                    return Err(invalid("unexpected temporary ROW field").into());
+                }
+                arrays.push(Arc::clone(column.array));
+                Ok(())
+            })?;
+            if arrays.len() == index {
+                return Err(invalid("missing temporary ROW field").into());
+            }
+        }
+        let mut reader_charge = None;
+        let mut fields = scratch(width, &charge, work)?;
+        for (index, array) in arrays.iter().enumerate() {
+            let column = super::Column::bind(self.child(index)?.target(), array, work)?;
+            let children = column.bind_children(&mut reader_charge, work)?;
+            fields.push(TemporaryColumn {
+                node: super::Node { column, children },
+                work,
+            });
+        }
+        consume(&fields)
+    }
+}

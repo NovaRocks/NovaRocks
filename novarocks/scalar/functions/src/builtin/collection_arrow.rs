@@ -183,3 +183,9 @@ pub(super) fn list_offset_entries(rows: usize) -> Result<usize, KernelFailure> {
     })?;
     Ok(count)
 }
+
+#[derive(Clone, Copy, Debug)]
+pub enum CollectionObservation {
+    Step,
+    OpaqueBoundary,
+}

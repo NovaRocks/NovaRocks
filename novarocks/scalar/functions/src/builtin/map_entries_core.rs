@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! MAP_ENTRIES lends the original key and value arrays to the declared row shape.
-use super::array_literal_core::CollectionObservation;
+use super::collection_arrow::CollectionObservation;
 use super::collection_arrow::{ArrowSite, arrow_failure, contract};
 use crate::KernelFailure;
 use arrow_array::{Array, ArrayRef, ListArray, MapArray, StructArray};

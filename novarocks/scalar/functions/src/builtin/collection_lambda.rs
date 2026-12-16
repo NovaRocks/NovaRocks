@@ -128,7 +128,7 @@ impl CollectionLambdaSignature {
             .expect("valid collection lambda overload identity")
     }
 
-    pub(super) fn owns_overload(self, overload: &FunctionOverloadId) -> bool {
+    pub(crate) fn owns_overload(self, overload: &FunctionOverloadId) -> bool {
         overload
             .as_str()
             .strip_prefix("builtin.scalar/")
@@ -144,7 +144,7 @@ impl CollectionLambdaSignature {
             == Some(self.name)
     }
 
-    pub(super) fn effects(self) -> FunctionEffectDeclaration {
+    pub(crate) fn effects(self) -> FunctionEffectDeclaration {
         let own_row_error = if matches!(self.fixed_body, Some(FixedBody::Integer))
             || matches!(self.result_shape, ResultShape::MapKeyOfBody)
         {
@@ -167,7 +167,7 @@ impl CollectionLambdaSignature {
         }
     }
 
-    pub(super) fn declaration(self) -> FunctionOverloadDeclaration {
+    pub(crate) fn declaration(self) -> FunctionOverloadDeclaration {
         let effects = self.effects();
         FunctionOverloadDeclaration {
             identity: self.overload(),
@@ -179,7 +179,7 @@ impl CollectionLambdaSignature {
         }
     }
 
-    pub(super) fn public_signature(self) -> crate::FunctionPublicSignature {
+    pub(crate) fn public_signature(self) -> crate::FunctionPublicSignature {
         let arguments = self
             .arguments
             .strip_prefix('(')
@@ -192,7 +192,7 @@ impl CollectionLambdaSignature {
         )
     }
 
-    pub(super) fn implementation(
+    pub(crate) fn implementation(
         self,
     ) -> Result<PureImplementationDeclaration, FunctionCatalogError> {
         Ok(PureImplementationDeclaration {
@@ -296,13 +296,12 @@ pub fn signature(name: &str) -> Option<CollectionLambdaSignature> {
     })
 }
 
-pub(super) type PrepareCollectionLambda =
-    fn(
-        CollectionLambdaSignature,
-        Arc<HigherOrderCallContract>,
-        Arc<LambdaBodyContract>,
-        &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
+pub type PrepareCollectionLambda = fn(
+    CollectionLambdaSignature,
+    Arc<HigherOrderCallContract>,
+    Arc<LambdaBodyContract>,
+    &dyn PureCompileControl,
+) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
 
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
@@ -317,33 +316,41 @@ pub(super) fn register(
         "any_match",
         "all_match",
     ] {
-        let signature = signature(name).expect("registered collection lambda signature");
-        let declaration = FunctionBindingDeclaration::try_new(
-            signature.function(),
-            FunctionKind::Scalar,
-            [signature.declaration()],
-        )
-        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "collection lambda binding declaration",
-            value: error.to_string().into(),
-        })?
-        .with_public_signatures([(signature.overload(), vec![signature.public_signature()])])
-        .map_err(super::catalogue::public_signature_error)?;
-        let owner = Arc::new(CollectionLambdaOwner {
-            signature,
-            implementations: Box::new([signature.implementation()?]),
-            declaration,
-            prepare,
-        });
-        let definition =
-            FunctionDefinition::try_new_pure_higher_order(name, FunctionVisibility::Public, owner)
-                .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-                    subject: "builtin collection lambda pure owner",
-                    value: error.to_string().into(),
-                })?;
-        builder.register(definition)?;
+        register_one(builder, name, prepare)?;
     }
     Ok(())
+}
+
+fn register_one(
+    builder: &mut EngineFunctionCatalogBuilder,
+    name: &'static str,
+    prepare: Option<PrepareCollectionLambda>,
+) -> Result<(), FunctionCatalogError> {
+    let signature = signature(name).expect("registered collection lambda signature");
+    let declaration = FunctionBindingDeclaration::try_new(
+        signature.function(),
+        FunctionKind::Scalar,
+        [signature.declaration()],
+    )
+    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+        subject: "collection lambda binding declaration",
+        value: error.to_string().into(),
+    })?
+    .with_public_signatures([(signature.overload(), vec![signature.public_signature()])])
+    .map_err(super::catalogue::public_signature_error)?;
+    let owner = Arc::new(CollectionLambdaOwner {
+        signature,
+        implementations: Box::new([signature.implementation()?]),
+        declaration,
+        prepare,
+    });
+    let definition =
+        FunctionDefinition::try_new_pure_higher_order(name, FunctionVisibility::Public, owner)
+            .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                subject: "builtin collection lambda pure owner",
+                value: error.to_string().into(),
+            })?;
+    builder.register(definition)
 }
 
 type BoundLambdaArguments<'a> = (
@@ -376,7 +383,7 @@ impl CollectionLambdaSignature {
         Ok((value_type, parameter_types, result_type))
     }
 
-    pub(super) fn begin(
+    pub(crate) fn begin(
         self,
         ordinary_ordinal: usize,
         ordinary: &FunctionArgument,
@@ -451,7 +458,7 @@ impl CollectionLambdaSignature {
         }
     }
 
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         self,
         request: FunctionBindingRequest<'_>,
         installed: bool,
@@ -469,7 +476,7 @@ impl CollectionLambdaSignature {
         }
     }
 
-    pub(super) fn select(
+    pub(crate) fn select(
         self,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
@@ -577,7 +584,7 @@ impl CollectionLambdaSignature {
         Ok(output)
     }
 
-    pub(super) fn validate_selected(
+    pub(crate) fn validate_selected(
         self,
         selected: &FunctionBindingSelection,
         request: FunctionBindingRequest<'_>,
@@ -701,7 +708,7 @@ impl CollectionLambdaSignature {
         }
     }
 
-    pub(super) fn refine(
+    pub(crate) fn refine(
         self,
         input: CallEffectInput<'_>,
         control: &dyn PureCompileControl,
@@ -741,7 +748,7 @@ impl CollectionLambdaSignature {
         result.map_err(effect_binding_error)
     }
 
-    pub(super) fn prepare_exact(
+    pub(crate) fn prepare_exact(
         self,
         prepare: Option<PrepareCollectionLambda>,
         input: CallEffectInput<'_>,
