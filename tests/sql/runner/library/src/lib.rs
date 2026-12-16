@@ -1839,9 +1839,7 @@ fn execute_target_query_with_selected_control(
         failed
     });
     session.set_operation_deadline(None);
-    if meta.kill_fe_after_mv_known_committed_before_projector_cas
-        || meta.kill_fe_after_be_log_contains.is_some()
-    {
+    if meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some() {
         if fault_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return SqlStepOutcome::infrastructure((
                 false,
@@ -1875,8 +1873,7 @@ fn execute_target_query_with_selected_control(
     }
     if fault_completed
         && transport_failure
-        && (meta.kill_fe_after_mv_known_committed_before_projector_cas
-            || meta.kill_fe_after_be_log_contains.is_some())
+        && (meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some())
     {
         // Only this invocation's completed fault owner and typed transport
         // failure authorize the injected disconnect. Neither a configured
@@ -6619,7 +6616,7 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
             )
         })
     };
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()

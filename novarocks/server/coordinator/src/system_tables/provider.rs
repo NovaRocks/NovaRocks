@@ -71,9 +71,9 @@ pub(crate) fn materialized_view_states_registration()
     }
 }
 fn manageability_parts(
-    manageability: &novarocks_mv::readiness::MvListedManageability,
+    manageability: &novarocks_mv::management::MvListedManageability,
 ) -> (&'static str, Option<&str>) {
-    use novarocks_mv::readiness::MvListedManageability as R;
+    use novarocks_mv::management::MvListedManageability as R;
     match manageability {
         R::ReadOnly(reason) => ("READ_ONLY", Some(reason)),
         R::Unavailable(reason) => ("UNAVAILABLE", Some(reason)),
@@ -320,10 +320,10 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                     let (manageability, reason) = manageability_parts(&state.manageability);
                     let reason = reason.or_else(|| {
                         use novarocks_mv::persistence::keyed_documents::MvCurrentDataEligibility as E;
-                        projection.data_eligibility().and_then(|state| match state {
+                        match projection.data_eligibility() {
                             E::Servable | E::NeverPublished => None,
                             state => Some(state.as_str()),
-                        })
+                        }
                     });
                     let mut bases = Vec::new();
                     if request.requires(7) {
@@ -367,10 +367,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                                 .as_deref()
                                 .map_or(SystemValueRef::Null, SystemValueRef::Utf8List),
                             facts.target_uuid.as_deref().into(),
-                            projection
-                                .data_eligibility()
-                                .map(|value| value.as_str())
-                                .into(),
+                            Some(projection.data_eligibility().as_str()).into(),
                         ])
                         .await?;
                 }

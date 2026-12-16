@@ -33,9 +33,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_failure_types::BoundedDetail;
-use novarocks_mv::persistence::{
-    documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
-};
+use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
 use novarocks_sql::planning::mv::SqlMvTarget;
 
 impl ControlSource {
@@ -54,8 +52,9 @@ impl ControlSource {
         let mut claim = body
             .input
             .ports
-            .readiness()
-            .test_controls()
+            .rewrite()
+            .controls
+            .as_deref()
             .ok_or_else(|| invalid("MV document expiry requires an active finite test grant"))?
             .claim_document_expiry(catalog_name, &target.database, &target.name, token)
             .map_err(invalid)?;
@@ -76,7 +75,7 @@ impl ControlSource {
             .catalog_handle()
             .map_err(connector)?
             .clone();
-        let metadata_cpu = CurrentProjectionMetadataCpu::business(
+        let metadata_cpu = CurrentBindingMetadataCpu::business(
             self.cpu.clone(),
             self.root.clone(),
             self.window.clone(),
@@ -229,10 +228,6 @@ async fn observe(
         .await
         .map_err(connector)?
         .ok_or_else(|| invalid("MV document expiry public view does not exist"))
-}
-
-fn document_failure(error: MvDocumentError) -> MvProviderFailure {
-    projection_failure(error.into())
 }
 
 pub(super) fn uncommitted(

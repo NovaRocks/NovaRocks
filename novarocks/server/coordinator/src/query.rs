@@ -241,7 +241,6 @@ where
 #[derive(Clone)]
 struct CoordinatorCatalogCommandConsumer {
     catalog: CatalogCommandExecutor,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     view: ViewCommandExecutor,
     iceberg_ref: IcebergRefCommandExecutor,
     executor: DispatchExecutor,
@@ -287,7 +286,6 @@ impl CatalogCommandConsumer for CoordinatorCatalogCommandConsumer {
     > {
         crate::catalog_application::drop_action::prepare(
             &self.catalog,
-            self.state_store.as_ref(),
             &self.connector_io,
             command,
             request_context,
@@ -512,12 +510,10 @@ pub(crate) fn product_command_router(
     statistics: StatisticsCommandExecutor,
     executor: DispatchExecutor,
     connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
 ) -> ProductCommandRouter {
     ProductCommandRouter::new(
         Arc::new(CoordinatorCatalogCommandConsumer {
             catalog,
-            state_store,
             view,
             iceberg_ref,
             executor,
@@ -3287,7 +3283,7 @@ mod mv_guard_application_cause_tests {
             .downcast_ref::<SharedFailureCause>()
             .unwrap()
             .clone();
-        let original = crate::mv::domain::readiness::connector_application_error(provider);
+        let original = crate::mv::domain::application::connector_application_error(provider);
         let failure =
             crate::dml::error::DmlExecutionError::from(original.clone()).into_dml_error(None);
         let routed = dml_result::<()>(Err(failure));
@@ -3305,7 +3301,7 @@ mod mv_guard_application_cause_tests {
 
     #[test]
     fn dml_guard_plain_policy_message_stays_plain() {
-        let original = crate::mv::domain::readiness::application_error(
+        let original = crate::mv::domain::application::application_error(
             "table is a materialized view; use its MV command",
         );
         let failure =

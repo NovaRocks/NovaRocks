@@ -111,7 +111,7 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
         [
             (downstream_need, statement),
             (upstream_need, downstream_access.clone()),
-            (base_need, upstream_access),
+            (base_need, upstream_access.clone()),
         ],
     );
 
@@ -121,5 +121,20 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
             .admit_publication(Some(&policy), upstream_view, upstream_publication, &context)
             .unwrap(),
         None,
+    );
+    policy.upstream_owner = "upstream-owner";
+    let next = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        4096,
+        64 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    assert_eq!(
+        downstream_access
+            .admit_publication(Some(&policy), upstream_view, upstream_publication, &next)
+            .unwrap(),
+        Some(upstream_access),
     );
 }

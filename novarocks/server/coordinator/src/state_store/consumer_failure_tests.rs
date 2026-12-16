@@ -17,7 +17,7 @@
 
 //! What these StateStore consumers do when the store fails them.
 //!
-//! Catalog attachment and the MV Accelerator
+//! Catalog attachment
 //! each translate one shared runner outcome into their own vocabulary. The
 //! translation is where the dangerous mistakes live: calling an unknown commit
 //! an absent one, retrying a write the store proved dead, or treating a
@@ -47,11 +47,6 @@ use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, ConnectorInstanceId,
     ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
 };
-use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
-use novarocks_mv::persistence::test_support::KeyedProjectionFixture;
-use novarocks_mv::product::MvTarget;
-use novarocks_mv::repository::MvRepositoryErrorKind;
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
 use novarocks_state_store::{
     AttemptSupervisor, CommitOutcome, Direction, Key, KeyRange, Precondition, RangePage,
     RangeRequest, ReadTransaction, StateRecord, StateStore, StateStoreError, StateStoreErrorKind,
@@ -378,17 +373,6 @@ fn attachment() -> CatalogAttachment {
     }
 }
 
-fn projection_facts() -> MvKeyedDocumentProjection {
-    let fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
-    fixture
-        .build()
-        .expect("validated keyed MV document projection")
-}
-
-fn mv_target() -> MvTarget {
-    MvTarget::from_parts(Some("ice"), "sales", "orders_mv")
-}
-
 /// Every durable record either family could have written.
 ///
 /// A failing write that still leaves a record behind is the worst outcome
@@ -469,42 +453,6 @@ async fn catalog_attachment_waits_out_admission_saturation_and_creates_exactly_o
     );
 }
 
-/// Same property for the MV Accelerator: a busy instance must not turn
-/// `CREATE MATERIALIZED VIEW` into a failure the user has to re-issue.
-#[tokio::test]
-async fn mv_accelerator_waits_out_admission_saturation_and_creates_exactly_once() {
-    let store = ScriptedStateStore::with_attempt_capacity("mv-saturation", 1);
-    let handle: Arc<dyn StateStore> = Arc::clone(&store) as Arc<dyn StateStore>;
-    let repository =
-        StateStoreMvRepository::open(Arc::clone(&handle), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("open MV Accelerator repository");
-
-    let held = store.attempts().reserve().expect("hold the only attempt");
-
-    let mut pending =
-        Box::pin(repository.install_keyed_projection(Uuid::now_v7(), projection_facts(), None));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(120), &mut pending)
-            .await
-            .is_err(),
-        "a saturated instance must leave the projection create waiting"
-    );
-    assert_eq!(store.begin_write_calls(), 0);
-
-    drop(held);
-    let created = pending
-        .await
-        .expect("saturation is transient, not a failure");
-
-    assert_eq!(created.projection.mv_id, 1);
-    assert_eq!(
-        (store.begin_write_calls(), store.commit_calls()),
-        (1, 1),
-        "waiting out saturation must not spend an attempt"
-    );
-}
-
 /// The other half of the distinction: `LimitExceeded` is a permanent property
 /// of the request. Waiting it out the way saturation is waited out would burn
 /// the whole operation budget on a request that can never succeed.
@@ -579,42 +527,6 @@ async fn catalog_attachment_reports_an_unknown_commit_instead_of_calling_it_abse
     assert_eq!(repository.published_wakeups(), 0);
 }
 
-/// The MV Accelerator carries the in-doubt attempt in its own `CommitUnknown`
-/// so an operator can resolve it. Calling it `NotFound` instead would invite
-/// the caller to recreate an MV whose projection may already be durable.
-#[tokio::test]
-async fn mv_accelerator_reports_an_unknown_commit_instead_of_calling_it_absent() {
-    let store = ScriptedStateStore::new("mv-commit-unknown");
-    let handle: Arc<dyn StateStore> = Arc::clone(&store) as Arc<dyn StateStore>;
-    let repository =
-        StateStoreMvRepository::open(Arc::clone(&handle), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("open MV Accelerator repository");
-    store.script_commits(CommitScript::UnknownAndUnresolvable);
-
-    let error = repository
-        .install_keyed_projection(Uuid::now_v7(), projection_facts(), None)
-        .await
-        .expect_err("an unresolvable commit is not a success");
-
-    assert_eq!(error.kind(), MvRepositoryErrorKind::CommitUnknown);
-    assert_eq!(
-        (store.begin_write_calls(), store.commit_calls()),
-        (1, 1),
-        "an unresolvable attempt must not be replayed"
-    );
-    // Absence of the projection is exactly what makes the honest answer hard:
-    // the record is not there, and the repository still refuses to call the
-    // write "not done".
-    assert!(
-        repository
-            .find_keyed_by_target(&mv_target())
-            .await
-            .expect("target lookup")
-            .is_none()
-    );
-}
-
 // ---------------------------------------------------------------------------
 // 3. A commit the store proved dead is never tried again
 // ---------------------------------------------------------------------------
@@ -640,30 +552,6 @@ async fn catalog_attachment_never_retries_a_commit_the_store_proved_dead() {
         .expect_err("a proven-dead commit is not a success");
 
     assert_eq!(error.kind(), CatalogAttachmentErrorKind::Unavailable);
-    assert_eq!(
-        (store.begin_write_calls(), store.commit_calls()),
-        (1, 1),
-        "a proven-dead commit is asked exactly once"
-    );
-    assert_eq!(coordinator_record_count(handle.as_ref()).await, 0);
-}
-
-#[tokio::test]
-async fn mv_accelerator_never_retries_a_commit_the_store_proved_dead() {
-    let store = ScriptedStateStore::new("mv-definite-failure");
-    let handle: Arc<dyn StateStore> = Arc::clone(&store) as Arc<dyn StateStore>;
-    let repository =
-        StateStoreMvRepository::open(Arc::clone(&handle), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("open MV Accelerator repository");
-    store.script_commits(CommitScript::DefiniteFailure);
-
-    let error = repository
-        .install_keyed_projection(Uuid::now_v7(), projection_facts(), None)
-        .await
-        .expect_err("a proven-dead commit is not a success");
-
-    assert_eq!(error.kind(), MvRepositoryErrorKind::Unavailable);
     assert_eq!(
         (store.begin_write_calls(), store.commit_calls()),
         (1, 1),
@@ -724,51 +612,6 @@ async fn catalog_attachment_reports_a_spent_budget_without_writing_twice() {
         (stalled.begin_write_calls(), stalled.commit_calls()),
         (1, 0),
         "the budget expired before a write was possible"
-    );
-    assert_eq!(coordinator_record_count(stalled_handle.as_ref()).await, 0);
-}
-
-#[tokio::test]
-async fn mv_accelerator_reports_a_spent_budget_without_writing_twice() {
-    let store = ScriptedStateStore::new("mv-retry-exhausted");
-    let handle: Arc<dyn StateStore> = Arc::clone(&store) as Arc<dyn StateStore>;
-    let repository =
-        StateStoreMvRepository::open(Arc::clone(&handle), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("open MV Accelerator repository");
-    store.script_commits(CommitScript::Conflict);
-
-    let error = repository
-        .install_keyed_projection(Uuid::now_v7(), projection_facts(), None)
-        .await
-        .expect_err("an exhausted retry budget is not a success");
-    // Every attempt lost a race, so the MV Accelerator reports contention.
-    assert_eq!(error.kind(), MvRepositoryErrorKind::Conflict);
-    assert_eq!((store.begin_write_calls(), store.commit_calls()), (2, 2));
-    assert_eq!(coordinator_record_count(handle.as_ref()).await, 0);
-
-    let stalled = ScriptedStateStore::new("mv-deadline");
-    let stalled_handle: Arc<dyn StateStore> = Arc::clone(&stalled) as Arc<dyn StateStore>;
-    let repository = StateStoreMvRepository::open(
-        Arc::clone(&stalled_handle),
-        quick_policy(Duration::from_millis(200)),
-    )
-    .await
-    .expect("open MV Accelerator repository");
-    stalled.stall_begin_write(Duration::from_secs(30));
-
-    let error = repository
-        .install_keyed_projection(Uuid::now_v7(), projection_facts(), None)
-        .await
-        .expect_err("an expired budget is not a success");
-    // No write was possible, so this is provably clean and must not be
-    // reported as unknown: unknown is the one answer that forbids the caller
-    // from simply trying again, and it sends an operator looking for an
-    // in-doubt write that cannot exist.
-    assert_eq!(error.kind(), MvRepositoryErrorKind::Unavailable);
-    assert_eq!(
-        (stalled.begin_write_calls(), stalled.commit_calls()),
-        (1, 0)
     );
     assert_eq!(coordinator_record_count(stalled_handle.as_ref()).await, 0);
 }
@@ -851,106 +694,4 @@ async fn catalog_attachment_stops_replaying_a_proven_uncommitted_drop() {
             .attachment,
         created.attachment
     );
-}
-
-/// The Accelerator must survive a real SQLite close/reopen with a value above
-/// the former application document quota, preserving the exact persisted bytes.
-#[tokio::test]
-async fn large_mv_projection_survives_sqlite_shutdown_and_reopen() {
-    use novarocks_mv::state_store_repository::codec::encode_keyed_projection;
-    use novarocks_state_store::{
-        StateStoreOpenRequest, StateStoreProviderFactory, StateStoreProviderLifecycle,
-    };
-    use novarocks_state_store_sqlite::{
-        SQLITE_STATE_STORE_CAPACITY, SqliteStateStoreProviderFactory,
-    };
-    use std::time::Instant;
-
-    let directory = tempfile::tempdir().expect("SQLite directory");
-    let path = directory.path().join("mv-projection.sqlite");
-    let cluster_id = format!("large-mv-reopen-{}", Uuid::now_v7());
-    let open_request = || StateStoreOpenRequest {
-        cluster_id: cluster_id.clone(),
-        limits: SQLITE_STATE_STORE_CAPACITY.limits(),
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
-    let mut instance = Box::new(SqliteStateStoreProviderFactory::new(path.clone()))
-        .open(open_request())
-        .await
-        .expect("open first SQLite instance");
-    let store = instance.state_store().expect("SQLite port");
-    let repository =
-        StateStoreMvRepository::open(store.clone(), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("open first MV repository");
-    let mut fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
-    fixture
-        .definition
-        .query
-        .effective_sql
-        .push_str(&format!(" /*{}*/", "界".repeat(30_000),));
-    let facts = fixture.build().expect("large coherent keyed documents");
-    let operation_id = Uuid::now_v7();
-    let installed = repository
-        .install_keyed_projection(operation_id, facts, None)
-        .await
-        .expect("install large MV projection");
-    let expected_value = encode_keyed_projection(operation_id, &installed.projection)
-        .expect("actual Accelerator value");
-    assert!(expected_value.as_bytes().len() > 65_536);
-    assert_eq!(
-        repository.find_keyed_by_target(&mv_target()).await.unwrap(),
-        Some(installed.clone())
-    );
-
-    // Read the actual root through the repository's key author; source length
-    // alone does not measure the persisted StateStore value.
-    let root_key =
-        novarocks_mv::state_store_repository::key::projection_by_id_key(installed.projection.mv_id)
-            .unwrap();
-    let mut transaction = store.begin_read().await.expect("read persisted root");
-    let root = transaction
-        .get(&root_key)
-        .await
-        .unwrap()
-        .expect("large root was actually persisted");
-    assert_eq!(root.value, expected_value);
-    transaction.abort().await.expect("close first reader");
-    eprintln!(
-        "SQLite persisted MV root Value bytes={}",
-        root.value.as_bytes().len()
-    );
-    assert!(root.value.as_bytes().len() > 65_536);
-    drop(repository);
-    drop(store);
-    instance
-        .shutdown(Instant::now() + Duration::from_secs(10))
-        .await
-        .expect("all first-instance aliases exited");
-    assert_eq!(instance.lifecycle(), StateStoreProviderLifecycle::Stopped);
-    drop(instance);
-
-    let mut reopened = Box::new(SqliteStateStoreProviderFactory::new(path))
-        .open(open_request())
-        .await
-        .expect("reopen same SQLite file and cluster");
-    let store = reopened.state_store().expect("reopened SQLite port");
-    let repository =
-        StateStoreMvRepository::open(store.clone(), quick_policy(Duration::from_secs(3)))
-            .await
-            .expect("reopen MV repository");
-    assert_eq!(
-        repository.find_keyed_by_target(&mv_target()).await.unwrap(),
-        Some(installed)
-    );
-    let mut transaction = store.begin_read().await.expect("read reopened root");
-    assert_eq!(transaction.get(&root.key).await.unwrap(), Some(root));
-    transaction.abort().await.expect("close reopened reader");
-    drop(repository);
-    drop(store);
-    reopened
-        .shutdown(Instant::now() + Duration::from_secs(10))
-        .await
-        .expect("all reopened aliases exited");
-    assert_eq!(reopened.lifecycle(), StateStoreProviderLifecycle::Stopped);
 }

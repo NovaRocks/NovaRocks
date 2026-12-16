@@ -34,7 +34,7 @@ use crate::mv::domain::{
         observe_current_sources,
     },
     lake_rebuild::current_from_storage_documents,
-    staged_create::{CurrentMetadataCapture, CurrentProjectionMetadataCpu},
+    staged_create::{CurrentBindingMetadataCpu, CurrentMetadataCapture},
 };
 use crate::system_tables::{
     CoordinatorSystemTableProvider, MaterializedViewFacts, MaterializedViewInventory,
@@ -324,9 +324,9 @@ impl CoordinatorSystemTableFacts {
             state.pins.entry(catalog.to_owned()).or_insert(pin),
         ))
     }
-    fn factory(&self) -> Result<CurrentProjectionMetadataCpu, SystemTableError> {
+    fn factory(&self) -> Result<CurrentBindingMetadataCpu, SystemTableError> {
         let planning = self.planning()?;
-        Ok(CurrentProjectionMetadataCpu::business(
+        Ok(CurrentBindingMetadataCpu::business(
             self.owners
                 .blocking
                 .provider_creator_cpu()
@@ -983,8 +983,8 @@ impl CoordinatorSystemTableFacts {
         states: bool,
     ) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
         use novarocks_mv::{
+            management::MvListedManageability,
             persistence::keyed_documents::MvKeyedDocumentProjection,
-            readiness::MvListedManageability,
         };
         let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
             return Ok(None);
@@ -1162,7 +1162,7 @@ fn validate_current_mv_storage_properties(
 
 struct CurrentSources {
     pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
-    factory: CurrentProjectionMetadataCpu,
+    factory: CurrentBindingMetadataCpu,
     capture: Arc<CurrentMetadataCapture>,
     observer: Arc<dyn MvStorageObservationPort>,
 }

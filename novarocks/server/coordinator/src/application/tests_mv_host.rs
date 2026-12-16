@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{
-    CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
-    CoordinatorExecutionConfig,
-};
+use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::{state_store::testing as state_store_fixture, topology::ClusterWorkerOpenConfig};
 use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_rpc_trust::{
@@ -84,45 +81,9 @@ fn worker_config() -> ClusterWorkerOpenConfig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn configured_state_store_transfers_mv_repository_to_role_product_construction() {
-    let config = state_store_input();
-
-    let mut host = open_host(Some(config.clone()))
-        .await
-        .expect("configured host must open its MV repository");
-    let repository = host
-        .take_mv_repository_for_role_product_construction()
-        .expect("configured host transfers the MV repository once");
-    assert!(repository.list_keyed_projections().await.is_ok());
-    assert!(
-        host.take_mv_repository_for_role_product_construction()
-            .is_err(),
-        "Host must not retain a second MV repository capability after transfer"
-    );
-    drop(repository);
-    host.shutdown().await.expect(
-        "shutdown must release the host-owned StateStore after the product repository drops",
-    );
-
-    let mut reopened = open_host(Some(config))
-        .await
-        .expect("same StateStore must reopen its MV repository");
-    let repository = reopened
-        .take_mv_repository_for_role_product_construction()
-        .expect("reopened host transfers the MV repository once");
-    assert!(repository.list_keyed_projections().await.is_ok());
-    drop(repository);
-    reopened.shutdown().await.expect("reopened host shutdown");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn absent_state_store_rejects_mv_services_open() {
-    let error = match open_host(None).await {
-        Ok(mut host) => {
-            host.shutdown().await.expect("shutdown unexpected host");
-            panic!("role=coordinator requires durable StateStore before MV services open");
-        }
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), CoordinatorApplicationErrorKind::MvServiceOpen);
+async fn product_host_opens_with_and_without_a_store() {
+    for input in [None, Some(state_store_input())] {
+        let mut host = open_host(input).await.unwrap();
+        host.shutdown().await.unwrap();
+    }
 }

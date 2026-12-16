@@ -340,15 +340,6 @@ heavy = { reason = "fixture", detail = "Requires a private REST Catalog and MinI
 default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
-[case_conditions.mv_storage_contract_postcommit_projection_failure]
-explicit_only = true
-real_backends = 3
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
-default_catalog = "default_catalog"
-sequential_reason = { kind = "derived" }
-
 [case_conditions.mv_storage_contract_refresh_commit_unknown]
 explicit_only = true
 real_backends = 3
@@ -528,9 +519,6 @@ primary = "mv.recovery"
 primary = "mv.publication"
 
 [case_functions.mv_storage_contract_physical_occ_conflict]
-primary = "mv.publication"
-
-[case_functions.mv_storage_contract_postcommit_projection_failure]
 primary = "mv.publication"
 
 [case_functions.mv_storage_contract_refresh_commit_unknown]

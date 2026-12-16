@@ -22,7 +22,6 @@ use std::{fmt, sync::Arc};
 use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
-use novarocks_mv::repository::InitialMvRefreshConfiguration;
 use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +95,6 @@ pub struct MvCreateStatement {
     pub replace: bool,
     pub comment: Option<String>,
     pub policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
-    pub refresh: InitialMvRefreshConfiguration,
     pub select_sql: String,
     pub select_query: Query,
     pub storage: MvCreateStorage,
@@ -271,13 +269,10 @@ impl std::error::Error for MvApplicationError {
     }
 }
 
-/// CREATE-only facts used to assemble canonical lake documents. This is not a
-/// StateStore command: durable projection is constructed only from a later
-/// exact lake observation.
+/// CREATE-only facts used to assemble canonical lake documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MvCreateProjectionSeed {
+pub struct MvCreateDocumentSeed {
     pub definition: CreateMvDefinitionRequest,
-    pub refresh: InitialMvRefreshConfiguration,
     pub dependencies: Vec<CreateMvDependencyRequest>,
 }
 
@@ -445,4 +440,53 @@ mod compile_error_tests {
         assert_eq!(projected.kind(), MvApplicationErrorKind::Unavailable);
         assert_eq!(projected.compile_control_error(), None);
     }
+}
+
+pub(crate) fn connector_failure_cause(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_failure_types::SharedFailureCause {
+    use novarocks_failure_types::SharedFailureCause;
+    if let Some(cause) = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<SharedFailureCause>())
+    {
+        return cause.clone();
+    }
+    SharedFailureCause::from_static_detail(error, "MV guard provider operation failed")
+}
+
+pub(crate) fn connector_application_error(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
+        error,
+    ))
+}
+
+pub(crate) fn document_application_error(
+    error: novarocks_mv::persistence::documents::MvDocumentError,
+) -> novarocks_query::session_error::QueryServiceError {
+    use novarocks_mv::persistence::documents::MvDocumentError;
+    match error {
+        MvDocumentError::Connector(error)
+        | MvDocumentError::KeyedStorage(
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
+        ) => connector_application_error(error),
+        MvDocumentError::KeyedStorage(
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            },
+        ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
+            novarocks_failure_types::SharedFailureCause::new(legacy),
+        ),
+        error => application_error(error.to_string()),
+    }
+}
+
+pub(crate) fn application_error(
+    message: impl Into<String>,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::new(
+        novarocks_query::session_error::QueryServiceErrorKind::Internal,
+        message,
+    )
 }

@@ -331,7 +331,7 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
     let source = CoordinatorSystemTableFacts::new(owners, scope).unwrap();
     fixture.source = Some(source.clone());
     // Plain EXPLAIN compiles the complete typed declaration without opening an
-    // inventory. Runtime production reads are exercised against SQLite.
+    // inventory. Production reads use the original lake observation.
     let counted = Arc::new(CountSnapshots {
         source: source.clone(),
         calls: AtomicUsize::new(0),

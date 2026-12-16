@@ -72,7 +72,7 @@ impl WriteStatementFamily for InsertFamily {
         .map_err(|e| e.to_string())?;
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
             input.kernel.mv_storage_observation().as_ref(), &input.planning_pin,
-            input.kernel.mv_readiness().as_ref(), &input.target,
+            &input.target,
             crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Insert, context.clone(),
         ).await?;
         let resolved = crate::connector::backend::ResolvedTable {
@@ -176,7 +176,7 @@ pub(crate) async fn describe(
         }
     })?;
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
-        kernel.mv_storage_observation().as_ref(), &pin, kernel.mv_readiness().as_ref(), &target,
+        kernel.mv_storage_observation().as_ref(), &pin, &target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Insert, context.clone(),
     )
     .await

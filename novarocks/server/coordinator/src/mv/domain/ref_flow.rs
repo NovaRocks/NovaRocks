@@ -49,7 +49,6 @@ use novarocks_sql::semantic::command::{
 use novarocks_sql_parser::Span;
 
 use crate::catalog_application::resolver::{TargetBackend, require_external_target};
-use crate::mv::domain::readiness::MvReadinessPort;
 
 pub(crate) struct RefMutationBinding {
     _planning: ConnectorControlPlanningPin,
@@ -82,7 +81,6 @@ pub(crate) fn project_trino_tag(
 /// The procedure binder and the ref mutation retain the same planning pin.
 pub(crate) fn prepare_resolved_tag(
     storage_observation: &dyn MvStorageObservationPort,
-    readiness: &MvReadinessPort,
     target: &TargetBackend,
     planning: ConnectorControlPlanningPin,
     action: TrinoTagAction,
@@ -98,13 +96,7 @@ pub(crate) fn prepare_resolved_tag(
             "Tag procedure target does not match its retained Iceberg generation",
         ));
     }
-    let binding = bind_resolved_target(
-        storage_observation,
-        readiness,
-        target,
-        planning,
-        connector_context,
-    )?;
+    let binding = bind_resolved_target(storage_observation, target, planning, connector_context)?;
     Ok(PreparedRefMutation {
         binding,
         action: action.0,
@@ -116,7 +108,6 @@ pub(crate) fn prepare_resolved_tag(
 pub(crate) fn execute_with_ports(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     _current_database: &str,
     stmt: &AlterIcebergTableSqlCommand,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -129,7 +120,6 @@ pub(crate) fn execute_with_ports(
     let binding = prepare_target(
         connector_control,
         storage_observation,
-        readiness,
         &stmt.table,
         connector_context,
     )?;
@@ -139,7 +129,6 @@ pub(crate) fn execute_with_ports(
 pub(crate) fn prepare_target(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     table: &ObjectName,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
@@ -154,18 +143,11 @@ pub(crate) fn prepare_target(
         namespace,
         table: table_name,
     };
-    bind_resolved_target(
-        storage_observation,
-        readiness,
-        &target,
-        exact_lease,
-        connector_context,
-    )
+    bind_resolved_target(storage_observation, &target, exact_lease, connector_context)
 }
 
 fn bind_resolved_target(
     storage_observation: &dyn MvStorageObservationPort,
-    readiness: &MvReadinessPort,
     target: &TargetBackend,
     planning: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
@@ -175,7 +157,6 @@ fn bind_resolved_target(
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
         &planning,
-        readiness,
         target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
         connector_context.clone(),

@@ -15,20 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual SQLite/ordinary-QB/closed-CPU composition of the prepared Explain Source.
+//! Original metadata admission and CPU composition of the prepared Explain Source.
 use super::*;
-use crate::mv::domain::{iceberg_refresh::IcebergMvCorePorts, readiness::MvReadinessPort};
+use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-use crate::state_store::executor::StateStoreExecutor;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-use novarocks_state_store::StateStoreProviderFactory;
-use novarocks_state_store_runtime::{
-    StateStoreHost, StateStoreHostInput, StateStoreProviderRegistration,
-    StateStoreProviderRegistry, StateStoreRunPolicy,
-};
-use novarocks_state_store_sqlite::{
-    SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
-};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowGrant, RootWork, WorkClass,
     WorkRequest, WorkloadConfig, WorkloadControl,
@@ -62,11 +53,7 @@ async fn with_original_driver<F: std::future::Future>(
 }
 
 struct Fixture {
-    _directory: tempfile::TempDir,
-    host: StateStoreHost,
-    readiness_service: Option<novarocks_mv::readiness::MvKeyedReadinessService>,
     explain_ports: Option<IcebergMvCorePorts>,
-    ordinary: StateStoreExecutor,
     cpu: InternalResultCpuOwner,
     control: WorkloadControl,
     driver: JointProgressDriver,
@@ -82,77 +69,6 @@ impl Fixture {
         level: Option<novarocks_sql::compiler::ExplainLevel>,
         source: Option<Arc<source_projection_tests::SourceFixture>>,
     ) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("explain-original.sqlite");
-        let mut registry = StateStoreProviderRegistry::new();
-        registry
-            .register(StateStoreProviderRegistration::new(
-                SqliteStateStoreProviderFactory::new(path.clone())
-                    .descriptor()
-                    .to_owned(),
-                move |_| Ok(Box::new(SqliteStateStoreProviderFactory::new(path.clone()))),
-            ))
-            .unwrap();
-        let ordinary = StateStoreExecutor::new();
-        let executor = ordinary.executor();
-        let mut prepared = StateStoreHost::prepare_original_open(
-            &registry,
-            StateStoreHostInput {
-                cluster_id: "show-original-component".into(),
-                provider_id: SQLITE_STATE_STORE_PROVIDER_ID,
-                limits: novarocks_state_store_sqlite::SQLITE_STATE_STORE_CAPACITY.limits(),
-                run_policy: StateStoreRunPolicy::default(),
-            },
-            Instant::now() + Duration::from_secs(5),
-        )
-        .unwrap();
-        let mut opening = StateStoreOriginalOwner::opening(
-            &executor,
-            prepared.vocabulary(),
-            prepared.run_policy(),
-        );
-        let opening_context = opening.context(prepared.deadline());
-        prepared.start_in(&opening_context).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| {
-                opening.poll_progress(cx).unwrap();
-                prepared.poll_ready(cx)
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let mut ready = None;
-        prepared.install_ready_in(&mut ready).unwrap();
-        std::future::poll_fn(|cx| opening.poll_closed(cx))
-            .await
-            .unwrap();
-        drop(opening);
-        drop(prepared);
-        let host = ready.unwrap();
-        let (vocabulary, instance) = host.original_blocking_sources().unwrap();
-        let binding = StateStoreOriginalBinding {
-            transaction_deadline: host.state_store().unwrap().limits().transaction_deadline,
-            dependencies: host.original_blocking_dependency_facts().unwrap().to_vec(),
-            vocabulary,
-            instance,
-            executor,
-            policy: host.run_policy(),
-        };
-        let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-            host.state_store().unwrap(),
-            host.run_policy(),
-        )
-        .await
-        .unwrap(); // This constructor stores its two inputs and performs no I/O.
-        let readiness_service =
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
-        let readiness = Arc::new(MvReadinessPort::from_product(
-            readiness_service.clone(),
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ));
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
             root_limit: 8,
             business_limit: 8,
@@ -205,11 +121,7 @@ impl Fixture {
             ),
         )
         .unwrap();
-        let io = MetadataIoAdmission::for_original_source(
-            &root.owner,
-            binding.blocking_dependency_facts().to_vec(),
-        )
-        .unwrap();
+        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
             with_original_driver(
@@ -230,7 +142,7 @@ impl Fixture {
         let input = {
             let level = level.expect("Explain fixture requires an explicit level");
             let ports = if let Some(source) = &source {
-                source.ports(readiness.clone())
+                source.ports()
             } else {
                 let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
                 {
@@ -251,7 +163,7 @@ impl Fixture {
                         None,
                         trc_controls.clone(),
                         host,
-                        readiness.clone(),
+                        Default::default(),
                         Arc::new(
                             novarocks_connector_api::connector::UnavailableMvStorageObservationPort,
                         ),
@@ -300,22 +212,18 @@ impl Fixture {
                     number: false,
                 },
             ),
-            binding,
             runtime: tokio::runtime::Handle::current(),
             cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
-            deadline: None,
             scope,
             origin: Some(origin),
             producer: Some(producer),
             input: Some(input),
             explain: None,
             io: Some(io),
-            store: None,
             original: None,
             job: None,
             marker: None,
             cpu: cpu.runtime(),
-            refusal: None,
             raw_health: None,
             ordinary_io: None,
             wake: Arc::new(Wake::default()),
@@ -323,15 +231,9 @@ impl Fixture {
             selected: false,
             closed: false,
         };
-        // The same production constructor requires MIO positive Root data and
-        // installs the strong SS owner before the first weak request or F.
         state.install_original().unwrap();
         Self {
-            _directory: directory,
-            host,
-            readiness_service: Some(readiness_service),
             explain_ports: Some(explain_ports),
-            ordinary,
             cpu,
             control,
             driver,
@@ -355,7 +257,7 @@ impl Fixture {
             ),
         )
         .await
-        .expect("actual QB1 SS and closed CPU authors must make progress")
+        .expect("original metadata and CPU owners must make progress")
     }
     async fn close(mut self, cancelled: bool) {
         let state = self.state.as_mut().unwrap();
@@ -369,14 +271,10 @@ impl Fixture {
             ),
         )
         .await
-        .expect("same original SS/CPU/MIO close")
+        .expect("same original CPU/MIO close")
         .unwrap();
         drop(self.state.take());
-        // The fixture's seed-only alias is not a live SQLite consumer after
-        // the original State has closed. Release it before the host's exact
-        // single-owner close checks its repository/store strong references.
         drop(self.explain_ports.take());
-        drop(self.readiness_service.take());
         drop(self.local.take());
         if cancelled {
             self.root.owner.complete_after_terminal_cancel_settled();
@@ -384,44 +282,9 @@ impl Fixture {
             self.root.owner.complete();
         }
         self.root.business.release();
-        let (vocabulary, instance) = self.host.original_blocking_sources().unwrap();
-        let mut closing = StateStoreOriginalOwner::closing_instance(
-            &self.ordinary.executor(),
-            vocabulary,
-            instance,
-            self.host.run_policy(),
-        );
-        let mut original = None;
-        self.host
-            .prepare_original_close_in(
-                &closing.context(Instant::now() + Duration::from_secs(5)),
-                &mut original,
-            )
-            .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| {
-                closing.poll_progress(cx).unwrap();
-                self.host
-                    .poll_original_closed(original.as_deref_mut().unwrap(), cx)
-            }),
-        )
-        .await
-        .expect("exact SQLite instance close uses ordinary QB")
-        .unwrap();
-        std::future::poll_fn(|cx| closing.poll_closed(cx))
-            .await
-            .unwrap();
-        drop(original);
-        drop(closing);
-        drop(self.host);
         drop(self.driver);
         drop(self.control);
         self.cpu
-            .shutdown_until(Instant::now() + Duration::from_secs(5))
-            .await
-            .unwrap();
-        self.ordinary
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();

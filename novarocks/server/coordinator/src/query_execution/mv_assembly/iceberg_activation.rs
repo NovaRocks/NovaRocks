@@ -76,7 +76,6 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
             turn,
             owners,
             capacity,
-            requests,
         } = request;
         super::activation_source::MvWritePreparationCustody::new(
             super::activation_preparation::MvWriteAnalysisPreparationInput {
@@ -93,7 +92,6 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
             turn,
             owners,
             capacity,
-            requests,
             options,
         )
     }

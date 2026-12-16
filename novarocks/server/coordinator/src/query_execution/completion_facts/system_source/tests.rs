@@ -16,8 +16,7 @@
 // under the License.
 
 //! Custody regressions use the real Source receiving and close algorithm.
-//! This layer proves borrower/actual-exit behavior; connector route and keyed
-//! StateStore integration are exercised separately through their real ports.
+//! This layer proves borrower/actual-exit behavior; connector routes are exercised separately through their real ports.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 struct Cursor {
@@ -79,18 +78,12 @@ async fn source_in_registry(
     scope: StatementFactScope,
     registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
 ) -> Arc<CoordinatorSystemTableFacts> {
-    let (product, _repository) = crate::mv::domain::test_admission::keyed_product().await;
-    let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        tokio::runtime::Handle::current(),
-        product.activity_gate(),
-    ));
     let owners = CompletionFactOwners::new(
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
         None,
         Arc::new(ConnectorControlHost::new()),
         Arc::new(UnifiedStatisticsResolver::default()),
-        readiness.index.clone(),
+        Default::default(),
         Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
         dispatcher,
         blocking,

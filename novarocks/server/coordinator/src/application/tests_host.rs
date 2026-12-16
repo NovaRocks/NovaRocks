@@ -204,9 +204,9 @@ fn sqlite_config(_temp: &TempDir) -> StateStoreHostInput {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fe_without_state_store_fails_before_durable_services_open() {
+async fn fe_starts_and_stops_without_state_store() {
     let mut host_receiving_15 = None;
-    let error = match CoordinatorApplicationHost::open(
+    let mut host = CoordinatorApplicationHost::open(
         &mut host_receiving_15,
         None,
         execution_config(),
@@ -216,16 +216,8 @@ async fn fe_without_state_store_fails_before_durable_services_open() {
         CoordinatorRpcTransport::plaintext(),
     )
     .await
-    {
-        Ok(mut host) => {
-            host.shutdown().await.expect("shutdown unexpected FE host");
-            panic!("role=coordinator must not open durable services without StateStore");
-        }
-        Err(error) => error,
-    };
-
-    assert_eq!(error.kind(), CoordinatorApplicationErrorKind::MvServiceOpen);
-    assert!(error.to_string().contains("requires StateStore"), "{error}");
+    .expect("FE can open without a StateStore");
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -577,8 +569,10 @@ async fn legacy_maintenance_and_corrupt_mv_projection_records_do_not_block_host_
         .expect("stage corrupt maintenance record");
     transaction
         .put(
-            novarocks_mv::state_store_repository::key::projection_by_id_key(963)
-                .expect("MV projection key"),
+            Key::try_from(Bytes::from_static(
+                b"novarocks/coordinator/mv/accelerator/v4/projection/by-id/00000000000003c3",
+            ))
+            .unwrap(),
             Value::try_from(Bytes::from_static(b"not-canonical-json"))
                 .expect("corrupt MV projection value"),
             Precondition::Absent,

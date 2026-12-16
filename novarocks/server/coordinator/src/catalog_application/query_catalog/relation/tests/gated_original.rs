@@ -32,10 +32,6 @@ use novarocks_query::{
     cpu::CoordinatorCpuExecutorConfig,
     view::{QueryViewService, ViewService},
 };
-use novarocks_state_store::{
-    StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-    StateStoreReadExecution,
-};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -49,21 +45,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct NoRepositoryIo;
-impl StateStoreReadExecution for NoRepositoryIo {
-    fn read_transaction_context(
-        &self,
-    ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-        panic!("catalog gate must not enter repository I/O")
-    }
-}
-impl StateStoreExecutionRequests for NoRepositoryIo {
-    fn write_operation_context(
-        &self,
-    ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-        panic!("catalog gate must not publish repository effects")
-    }
-}
 #[derive(Debug)]
 struct Wake;
 impl StatusIntakeWake for Wake {
@@ -168,7 +149,6 @@ async fn with_gate(
             cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
             runtime: tokio::runtime::Handle::current(),
             wake: Arc::new(Wake),
-            requests: Arc::new(NoRepositoryIo),
         },
         admission.original_result_scope(&context).unwrap(),
     ));

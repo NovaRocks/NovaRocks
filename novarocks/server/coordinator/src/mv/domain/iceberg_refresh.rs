@@ -30,13 +30,12 @@ use crate::mv::domain::analysis::refresh_property::{
 use crate::mv::domain::analysis::{
     MvAnalysis, canonicalize_iceberg_mv_select_query, output_column_to_table_column,
 };
-use crate::mv::domain::application::MvCreateProjectionSeed;
+use crate::mv::domain::application::MvCreateDocumentSeed;
 use crate::mv::domain::application::{
     MvApplicationError, MvApplicationErrorKind, MvCreateStatement, MvRefreshRequest,
 };
 use crate::mv::domain::lifecycle::RefreshPlan;
 use crate::mv::domain::model::{MvStorageEngine, RefreshMode};
-use crate::mv::domain::readiness::MvReadinessPort;
 use crate::mv::domain::refresh::capabilities::{RefreshCapabilities, RefreshIdentity};
 use crate::mv::domain::refresh::definition::{
     mv_definition_fingerprint, read_stored_mv_query, stored_mv_identity,
@@ -69,6 +68,7 @@ use crate::mv::domain::schema_validation::{
 use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
+use crate::mv::service::MvRewritePorts;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
@@ -121,7 +121,7 @@ pub struct IcebergMvCorePorts {
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
     typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
-    readiness: Arc<MvReadinessPort>,
+    rewrite: Arc<MvRewritePorts>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
@@ -139,7 +139,7 @@ impl IcebergMvCorePorts {
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
         typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
-        readiness: Arc<MvReadinessPort>,
+        rewrite: Arc<MvRewritePorts>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
@@ -156,7 +156,7 @@ impl IcebergMvCorePorts {
             catalog_application,
             connector_control,
             typed_connector_control,
-            readiness,
+            rewrite,
             storage_observation,
         }
     }
@@ -187,8 +187,8 @@ impl IcebergMvCorePorts {
         &self.sealed_functions
     }
 
-    pub(crate) fn readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.readiness
+    pub(crate) fn rewrite(&self) -> &Arc<MvRewritePorts> {
+        &self.rewrite
     }
 
     pub(crate) fn connector_control(&self) -> &dyn ConnectorControlRegistry {
@@ -276,13 +276,13 @@ impl IcebergMvCreatePlan {
     }
 
     /// Same pure document seed; no stage or Provider permission is created.
-    pub(crate) fn projection_seed(
+    pub(crate) fn document_seed(
         &self,
         statement: &MvCreateStatement,
         current_catalog: Option<&str>,
         current_database: &str,
-    ) -> Result<MvCreateProjectionSeed, String> {
-        Ok(MvCreateProjectionSeed {
+    ) -> Result<MvCreateDocumentSeed, String> {
+        Ok(MvCreateDocumentSeed {
             definition: CreateMvDefinitionRequest {
                 query_definition:
                     novarocks_query::persisted_query_definition::PersistedQueryDefinition::new(
@@ -299,7 +299,6 @@ impl IcebergMvCreatePlan {
                 target_table: Some(self.target.table.clone()),
                 created_at_ms: self.created_at_ms,
             },
-            refresh: statement.refresh.clone(),
             dependencies: self.dependencies.clone(),
         })
     }
@@ -444,7 +443,7 @@ pub(crate) fn stateless_mv_runtime_layout()
 /// this statement did not stage.
 pub(crate) fn build_create_documents_for_prepared_target(
     prepared: &IcebergMvCreatePlan,
-    seed: &crate::mv::domain::application::MvCreateProjectionSeed,
+    seed: &crate::mv::domain::application::MvCreateDocumentSeed,
     prepared_target: &novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget,
 ) -> Result<novarocks_mv::persistence::create_documents::MvCreateDocuments, String> {
     let created_at_ms = u64::try_from(prepared.created_at_ms).map_err(|_| {

@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::connector::unified_statistics::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvReadinessPort;
 use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
@@ -159,7 +158,7 @@ pub struct DmlExecutionKernel {
     typed_connector_control: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     connector_runtime: Option<tokio::runtime::Handle>,
     dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
@@ -211,7 +210,7 @@ impl DmlExecutionKernel {
         typed_connector_control: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     ) -> Self {
         let DmlPlanningServices {
             view_service,
@@ -235,7 +234,7 @@ impl DmlExecutionKernel {
             typed_connector_control,
             unified_statistics,
             mv_storage_observation,
-            mv_readiness,
+            mv_index,
             connector_runtime: None,
             state_store: None,
             dispatch_executor: None,
@@ -314,7 +313,7 @@ impl DmlExecutionKernel {
                 self.catalog_application.clone(),
                 Arc::clone(&self.typed_connector_control),
                 Arc::clone(&self.unified_statistics),
-                self.mv_readiness.index.clone(),
+                self.mv_index.clone(),
                 Arc::clone(&self.mv_storage_observation),
                 self.dispatch_executor()?.clone(),
                 blocking.clone(),
@@ -391,10 +390,6 @@ impl DmlExecutionKernel {
 
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
-    }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
     }
 }
 
@@ -478,7 +473,6 @@ pub struct MaintenanceExecutionKernel {
     connector_control: Arc<dyn ConnectorControlRegistry>,
     typed_connector_control: Arc<ConnectorControlHost>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     service: Arc<dyn TableMaintenanceService>,
 }
 
@@ -507,7 +501,6 @@ impl MaintenanceExecutionKernel {
         connector_control: Arc<dyn ConnectorControlRegistry>,
         typed_connector_control: Arc<ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         service: Arc<dyn TableMaintenanceService>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -524,7 +517,6 @@ impl MaintenanceExecutionKernel {
             connector_control,
             typed_connector_control,
             mv_storage_observation,
-            mv_readiness,
             service,
         }
     }
@@ -573,10 +565,6 @@ impl MaintenanceExecutionKernel {
 
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
-    }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
     }
 
     pub(crate) fn service(&self) -> &Arc<dyn TableMaintenanceService> {

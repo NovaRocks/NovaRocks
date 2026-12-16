@@ -378,7 +378,7 @@ pub struct QueryMeta {
     pub publication_catalog_concurrent_shell: Option<String>,
     /// Kill and restart FE after an MV lake publication is known committed but
     /// before the Accelerator projector can CAS its local projection.
-    pub kill_fe_after_mv_known_committed_before_projector_cas: bool,
+    pub kill_fe_after_mv_known_committed: bool,
     /// Replace one BE process after its task-protocol `EstablishParticipation`
     /// has been applied.
     pub restart_be_after_establish_participation_index: Option<usize>,

@@ -16,14 +16,9 @@
 // under the License.
 
 //! Actual SQLite composition through the production FA original receivers.
-//! Drive an MV projection write and read through the same original SQLite owner.
 
 use super::*;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use novarocks_mv::{
-    persistence::test_support::KeyedProjectionFixture, product::MvTarget,
-    state_store_repository::StateStoreMvRepository,
-};
 use novarocks_resource_api::SharedDependency;
 use novarocks_state_store::StateStoreProviderFactory;
 use novarocks_state_store_runtime::{
@@ -151,7 +146,7 @@ async fn with_original_progress<F: Future>(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_production_receivers() {
+async fn actual_sqlite_original_and_pinned_host_close_share_production_receivers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("actual-original.sqlite");
     // Stable receiving precedes the first borrowed Open poll.
@@ -188,35 +183,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         }),
     )
     .await;
-    let repository = StateStoreMvRepository::open(store.clone(), policy)
-        .await
-        .unwrap();
-    let target = MvTarget::from_parts(Some("ice"), "sales", "orders_mv");
-    let projection = KeyedProjectionFixture::new(target.clone(), Some(9))
-        .build()
-        .unwrap();
-    let original_repository = repository.in_execution(&context);
-    let written = with_original_progress(
-        &original,
-        &io,
-        &root.owner,
-        &mut driver,
-        original_repository.install_keyed_projection(uuid::Uuid::now_v7(), projection, None),
-    )
-    .await
-    .unwrap();
-    let observed = with_original_progress(
-        &original,
-        &io,
-        &root.owner,
-        &mut driver,
-        original_repository.find_keyed_by_target(&target),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(observed.projection.mv_id, written.projection.mv_id);
-    // Business completion does not retire serial transaction/evidence phases.
     tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| {
@@ -271,7 +237,6 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     assert_eq!(attempt.id().scope(), instance);
     attempt.cancel_before_write().unwrap();
     drop(attempt);
-    drop(repository);
     drop(store);
     let deadline = Instant::now() + Duration::from_secs(5);
     let held = tokio::time::timeout(

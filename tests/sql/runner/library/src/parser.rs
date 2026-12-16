@@ -910,9 +910,8 @@ fn parse_meta_with_name_binding(
                 }
                 meta.publication_catalog_concurrent_shell = Some(raw_value);
             }
-            "kill_fe_after_mv_known_committed_before_projector_cas" => {
-                meta.kill_fe_after_mv_known_committed_before_projector_cas =
-                    parse_bool(&raw_value)?;
+            "kill_fe_after_mv_known_committed" => {
+                meta.kill_fe_after_mv_known_committed = parse_bool(&raw_value)?;
             }
             "restart_be_after_establish_participation_index" => {
                 let value = raw_value.parse::<usize>().with_context(|| {
@@ -1451,9 +1450,8 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
         restart_be_delay_ms: override_meta
             .restart_be_delay_ms
             .or(base.restart_be_delay_ms),
-        kill_fe_after_mv_known_committed_before_projector_cas: override_meta
-            .kill_fe_after_mv_known_committed_before_projector_cas
-            || base.kill_fe_after_mv_known_committed_before_projector_cas,
+        kill_fe_after_mv_known_committed: override_meta.kill_fe_after_mv_known_committed
+            || base.kill_fe_after_mv_known_committed,
         restart_be_after_establish_participation_index: override_meta
             .restart_be_after_establish_participation_index
             .or(base.restart_be_after_establish_participation_index),
@@ -2833,7 +2831,7 @@ mod opt5_directive_tests {
     fn parse_meta_parses_query_lifecycle_fault_directives() {
         let re = meta_re();
         let lines = vec![
-            "-- @kill_fe_after_mv_known_committed_before_projector_cas=true".to_string(),
+            "-- @kill_fe_after_mv_known_committed=true".to_string(),
             "-- @restart_be_after_establish_participation_index=1".to_string(),
             format!(
                 "-- @cancel_query_after_be_log_contains={} plan_node=0",
@@ -2846,7 +2844,7 @@ mod opt5_directive_tests {
 
         let meta = parse_meta(&lines, &re).expect("parse query lifecycle fault directives");
 
-        assert!(meta.kill_fe_after_mv_known_committed_before_projector_cas);
+        assert!(meta.kill_fe_after_mv_known_committed);
         assert_eq!(meta.restart_be_after_establish_participation_index, Some(1));
         assert_eq!(
             meta.cancel_query_after_be_log_contains.as_deref(),
@@ -3293,7 +3291,7 @@ mod opt5_directive_tests {
     #[test]
     fn merge_meta_inherits_and_overrides_query_lifecycle_fault_directives() {
         let base = QueryMeta {
-            kill_fe_after_mv_known_committed_before_projector_cas: true,
+            kill_fe_after_mv_known_committed: true,
             restart_be_after_establish_participation_index: Some(0),
             cancel_query_after_be_log_contains: Some("reader-open".to_string()),
             terminal_snapshot_conflict_be_index: Some(1),
@@ -3301,7 +3299,7 @@ mod opt5_directive_tests {
             ..QueryMeta::default()
         };
         let inherited = merge_meta(&base, &QueryMeta::default());
-        assert!(inherited.kill_fe_after_mv_known_committed_before_projector_cas);
+        assert!(inherited.kill_fe_after_mv_known_committed);
         assert_eq!(
             inherited.restart_be_after_establish_participation_index,
             Some(0)
@@ -3324,7 +3322,7 @@ mod opt5_directive_tests {
             ..QueryMeta::default()
         };
         let overridden = merge_meta(&base, &override_meta);
-        assert!(overridden.kill_fe_after_mv_known_committed_before_projector_cas);
+        assert!(overridden.kill_fe_after_mv_known_committed);
         assert_eq!(
             overridden.restart_be_after_establish_participation_index,
             Some(2)

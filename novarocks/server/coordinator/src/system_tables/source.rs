@@ -23,8 +23,8 @@ use novarocks_connector_api::connector::{
     DiscoveryRelationKind,
 };
 use novarocks_mv::freshness::MvSourceObservation;
+use novarocks_mv::management::MvListedManageability;
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
-use novarocks_mv::readiness::MvListedManageability;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};

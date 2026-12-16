@@ -44,7 +44,7 @@ use super::captured_sources::CapturedRefreshSources;
 /// Concrete inputs only. There is no callback or caller-supplied future.
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::staged_create::{
-    AdmittedMvPublication, CurrentProjectionCapture, MvPublicationAdmissionReceiving,
+    AdmittedMvPublication, CurrentBindingCapture, MvPublicationAdmissionReceiving,
 };
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentStorage, KeyedDocumentObservationRequest,
@@ -197,7 +197,6 @@ pub(crate) struct MvRefreshPreparationServices {
     pub(crate) cancellation: novarocks_query::cancellation::QueryCancellationView,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) wake: Arc<dyn crate::wake::StatusIntakeWake>,
-    pub(crate) requests: Arc<dyn novarocks_state_store::StateStoreExecutionRequests>,
 }
 struct SourceReceiving {
     result: Option<Result<ConnectorPreparedSourceRead, ConnectorError>>,
@@ -285,7 +284,7 @@ activity:Option<MvActivityRegistration>,
     services: Arc<MvRefreshPreparationServices>,
     original: ConnectorOriginalResultScope,
     admission: Arc<MvPublicationAdmissionReceiving>,
-    registration: Arc<CurrentProjectionCapture>,
+    registration: Arc<CurrentBindingCapture>,
     reset_effects: Arc<super::reset_io::ResetEffects>,
     reset_state_receiving: Arc<crate::mv::domain::staged_create::create_original::private_aggregate_create::PrivateAggregateCreateReceiving>,
     reset_state: Arc<tokio::sync::Mutex<Option<(
@@ -328,7 +327,7 @@ impl MvRefreshPreparationIo {
             services: Arc::new(services),
             original,
             admission: Arc::new(MvPublicationAdmissionReceiving::new()),
-            registration: Arc::new(CurrentProjectionCapture::new()),
+            registration: Arc::new(CurrentBindingCapture::new()),
             reset_effects: Default::default(),
             reset_state_receiving: Default::default(),
             reset_state: Default::default(),
@@ -1413,15 +1412,6 @@ fn work_error_kind(
     }
 }
 
-#[cfg(test)]
-fn repository_error(error: novarocks_mv::repository::MvRepositoryError) -> MvApplicationError {
-    let message = error.to_string();
-    let cause = error
-        .original_failure()
-        .cloned()
-        .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error));
-    MvApplicationError::new(MvApplicationErrorKind::Engine, message).with_original_failure(cause)
-}
 fn query_error(error: novarocks_query::session_error::QueryServiceError) -> MvApplicationError {
     let mut result = MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string());
     if let Some(cause) = error.failure_cause() {
@@ -1432,7 +1422,7 @@ fn query_error(error: novarocks_query::session_error::QueryServiceError) -> MvAp
 pub(crate) fn document_error(
     error: novarocks_mv::persistence::documents::MvDocumentError,
 ) -> MvApplicationError {
-    query_error(crate::mv::domain::readiness::document_application_error(
+    query_error(crate::mv::domain::application::document_application_error(
         error,
     ))
 }
@@ -1616,101 +1606,8 @@ impl MvRefreshPreparationIo {
         Poll::Ready(Ok(()))
     }
 
-    fn current_registrations(&self) -> impl Iterator<Item = &CurrentProjectionCapture> {
+    fn current_registrations(&self) -> impl Iterator<Item = &CurrentBindingCapture> {
         std::iter::once(self.registration.as_ref())
-    }
-}
-
-#[cfg(test)]
-mod repository_original_cause_tests {
-    use super::*;
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_state_store::{
-        StateStoreError, StateStoreErrorKind, StateStoreExecutionContext,
-        StateStoreExecutionFailure, StateStoreExecutionRequests, StateStoreReadExecution,
-    };
-    use std::sync::atomic::AtomicUsize;
-
-    struct RefusedRequests {
-        cause: StateStoreExecutionFailure,
-        reads: AtomicUsize,
-    }
-    impl StateStoreReadExecution for RefusedRequests {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            Err(self.cause.clone())
-        }
-    }
-    impl StateStoreExecutionRequests for RefusedRequests {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("the original repository read must not request a write context")
-        }
-    }
-
-    #[tokio::test]
-    async fn repository_read_keeps_the_original_request_refusal_identity() {
-        // Reuse the real repository and its original request-local read entry.
-        // This is a pre-begin API refusal, not a physical SQLite/QB exit test.
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let cause = StateStoreError::new(
-            StateStoreErrorKind::Cancelled,
-            "original repository read owner is stopped",
-        )
-        .into_original_failure();
-        let requests = RefusedRequests {
-            cause: cause.clone(),
-            reads: AtomicUsize::new(0),
-        };
-        let target = novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
-        let error = match repository
-            .in_requests(&requests)
-            .find_keyed_by_target(&target)
-            .await
-        {
-            Err(error) => error,
-            Ok(payload) => {
-                drop(payload);
-                panic!("the actual request refusal must reach the repository boundary");
-            }
-        };
-        assert_eq!(requests.reads.load(Ordering::SeqCst), 1);
-        assert_eq!(error.original_failure(), Some(&cause));
-        let projected = repository_error(error);
-        assert_eq!(projected.kind(), MvApplicationErrorKind::Engine);
-        assert_eq!(projected.original_failure(), Some(&cause));
-        assert_eq!(
-            projected.original_failure().unwrap().failure_fact(),
-            cause.failure_fact()
-        );
-        assert!(
-            projected
-                .original_failure()
-                .unwrap()
-                .downcast_ref::<StateStoreError>()
-                .is_some()
-        );
-        assert_eq!(projected.clone().original_failure(), Some(&cause));
-    }
-
-    #[test]
-    fn repository_local_refusal_captures_its_actual_author_once() {
-        let error = novarocks_mv::repository::MvRepositoryError::new(
-            novarocks_mv::repository::MvRepositoryErrorKind::Corruption,
-            "actual local repository codec refusal",
-        );
-        let fact = error.failure_fact();
-        let projected = repository_error(error.clone());
-        let cause = projected.original_failure().unwrap();
-        assert_eq!(
-            cause.downcast_ref::<novarocks_mv::repository::MvRepositoryError>(),
-            Some(&error)
-        );
-        assert_eq!(cause.failure_fact(), fact);
-        assert_eq!(projected.clone().original_failure(), Some(cause));
     }
 }
 

@@ -27,7 +27,7 @@ use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
 };
 
-/// Pure/domain failures keep their original category. Provider and repository
+/// Pure/domain failures keep their original category. Provider
 /// failures retain the actual typed cause through the same preparation result.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparationError(pub(crate) MvApplicationError);

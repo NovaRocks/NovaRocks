@@ -83,7 +83,7 @@ pub(crate) async fn select_delete_path(
     connector: &ConnectorRequestContext,
     facts: &CoordinatorCompletionCustody,
 ) -> Result<(ConnectorWriteTargetBinding, DeleteDecision), DmlExecutionError> {
-    let original = super::standard::load_delete_target(state, target, planning, connector).await?;
+    let original = super::standard::load_delete_target(target, planning, connector).await?;
     let decision = prove_delete_path(
         state, target, &original, statement, context, connector, facts,
     )

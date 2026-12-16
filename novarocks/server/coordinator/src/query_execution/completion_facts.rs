@@ -193,7 +193,6 @@ pub(crate) enum SystemTableSourcePolicy {
 /// against whatever the catalog holds at the moment the question is asked.
 #[derive(Clone)]
 pub(crate) struct StatementFactScope {
-    state_store: StatementStateStore,
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ProviderCreatorMode,
     ordinary_query_reads: bool,
@@ -216,11 +215,6 @@ struct StatementPlanningInputs {
     batch_target_rows: usize,
     control: novarocks_sql::compiler::SqlCompileControl,
     cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-}
-#[derive(Clone)]
-enum StatementStateStore {
-    Legacy,
-    Governed(Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>),
 }
 impl StatementFactScope {
     pub(crate) fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
@@ -255,7 +249,6 @@ impl StatementFactScope {
             creator_mode: ProviderCreatorMode::BindingOnly,
             ordinary_query_reads: false,
             statement_start: None,
-            state_store: StatementStateStore::Legacy,
             system_table_sources: SystemTableSourcePolicy::Query,
             bindings,
             connector_context,
@@ -276,35 +269,12 @@ impl StatementFactScope {
         self.rewrite_observation = observer;
         self
     }
-    /// Retained pre-Original callers select their legacy MV adapter explicitly.
-    /// Their Provider I/O is governed, but their StateStore migration is separate.
     pub(crate) fn governed_read_io(
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
         work_scope: &novarocks_workload_control::WorkScope,
         capacity: QueryResultCapacityBinding,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
-        let mut scope = Self::governed_read_io_in(
-            bindings,
-            connector_context,
-            current_catalog,
-            work_scope,
-            capacity,
-            None,
-        )?;
-        scope.state_store = StatementStateStore::Legacy;
-        Ok(scope)
-    }
-    /// Migrated Read explicitly supplies its request view. Missing Original
-    /// execution makes optional MV rewrite unavailable, never a legacy fallback.
-    pub(crate) fn governed_read_io_in(
-        bindings: Arc<QueryTableBindingStore>,
-        connector_context: ConnectorRequestContext,
-        current_catalog: Option<&str>,
-        work_scope: &novarocks_workload_control::WorkScope,
-        capacity: QueryResultCapacityBinding,
-        state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     ) -> Result<Self, novarocks_workload_control::WorkError> {
         if connector_context
             .io_admission()
@@ -321,7 +291,6 @@ impl StatementFactScope {
             capacity,
         )?;
         scope.creator_mode = ProviderCreatorMode::GovernedReadIo;
-        scope.state_store = StatementStateStore::Governed(state_store);
         Ok(scope)
     }
     pub(crate) fn with_snapshot_planning_owned(
@@ -550,18 +519,6 @@ pub(crate) struct CoordinatorMaterializedViewFacts {
     owners: CompletionFactOwners,
     scope: StatementFactScope,
     catalog: Arc<CoordinatorCatalogFacts>,
-}
-
-impl CoordinatorMaterializedViewFacts {
-    #[cfg(test)]
-    pub(crate) fn new(owners: CompletionFactOwners, scope: StatementFactScope) -> Self {
-        let catalog = Arc::new(CoordinatorCatalogFacts::new(owners.clone(), scope.clone()));
-        Self {
-            owners,
-            scope,
-            catalog,
-        }
-    }
 }
 
 #[async_trait]

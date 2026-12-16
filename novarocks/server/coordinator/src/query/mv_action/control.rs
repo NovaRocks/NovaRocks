@@ -15,20 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original DROP/ALTER control steps. The enclosing command owns Root and Store.
-mod requests;
+//! Original DROP/ALTER control steps. The enclosing command owns the original Root.
 mod source;
 pub(crate) use source::{
     observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
 };
-#[cfg(test)]
-mod tests;
 
 use super::{CommandInput, MvPhaseFailure, MvWake, original_error};
 use crate::{
     mv::domain::application::{MvAlterStatement, MvDropStatement},
     query_execution::maintenance::io_admission::MetadataIoAdmission,
-    state_store::execution::StateStoreOriginalOwner,
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_mv::ports::MvProviderFailure;
@@ -99,14 +95,12 @@ pub(super) struct MvControlStepOriginal {
     io: Arc<MetadataIoAdmission>,
     root: novarocks_workload_control::WorkScope,
     window: novarocks_workload_control::ResultWindowAlias,
-    requests: Arc<requests::ControlProjectionRequests>,
     context: ConnectorRequestContext,
     wake: Arc<MvWake>,
     source: Option<Arc<ControlSource>>,
     phase: Option<PhaseObligation>,
     prepared: bool,
     published: bool,
-    projected: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementBackendHealthFailure>,
     progress_refusal: Option<novarocks_workload_control::WorkError>,
@@ -115,7 +109,6 @@ impl MvControlStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         request: MvControlRequest,
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
@@ -124,28 +117,18 @@ impl MvControlStepOriginal {
         let root = capacity.root_scope().clone();
         let window = capacity.try_window_alias().map_err(original_error)?;
         let context = context.with_io_admission(io.clone());
-        let requests = Arc::new(requests::ControlProjectionRequests::new(Arc::new(
-            store
-                .execution_requests(
-                    input.state_store.transaction_deadline,
-                    Some(context.deadline()),
-                )
-                .map_err(QueryServiceError::from_failure_cause)?,
-        )));
         Ok(Self {
             input,
             request,
             io,
             root,
             window,
-            requests,
             context,
             wake,
             source: None,
             phase: None,
             prepared: false,
             published: false,
-            projected: false,
             selected: None,
             health: None,
             progress_refusal: None,
@@ -184,34 +167,24 @@ impl MvControlStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
-        self.progress(store, cx);
+        self.progress(cx);
         if self.local_health_failure().is_some() {
             return Poll::Pending;
         }
-        let result = self.poll_business_inner(store, owner, cx);
-        self.progress(store, cx);
+        let result = self.poll_business_inner(owner, cx);
+        self.progress(cx);
         result
     }
-    fn progress(&mut self, store: &StateStoreOriginalOwner, cx: &mut Context<'_>) {
+    fn progress(&mut self, cx: &mut Context<'_>) {
         if let Err(error) = self.io.poll_continuing(cx) {
             self.progress_refusal.get_or_insert(error);
-        }
-        if let Err(cause) = store.poll_progress(cx) {
-            self.health.get_or_insert_with(|| {
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "MV control StateStore actual progress is unproven",
-                    Arc::new(cause),
-                )
-            });
         }
     }
     fn poll_business_inner(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
@@ -228,10 +201,8 @@ impl MvControlStepOriginal {
                 self.input.clone(),
                 self.request.clone(),
                 self.context.clone(),
-                self.io.clone(),
                 self.root.clone(),
                 self.window.clone(),
-                self.requests.clone(),
                 cancellation,
                 self.wake.clone(),
             )?;
@@ -297,12 +268,6 @@ impl MvControlStepOriginal {
             return self.select(Ok(()));
         }
         if matches!(self.request, MvControlRequest::Drop { .. }) {
-            if self.phase.is_none()
-                && let Err(error) = source
-                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
-            {
-                tracing::warn!(detail = %error.message(), "MV DROP could not prepare projection retirement");
-            }
             let result = std::task::ready!(poll_phase(
                 &source,
                 &mut self.phase,
@@ -325,24 +290,6 @@ impl MvControlStepOriginal {
             return self.select(
                 result.map_err(|error| super::step::product_failure(error.into_product_error())),
             );
-        }
-        if !self.projected {
-            if self.phase.is_none()
-                && let Err(error) = source
-                    .select_existing_requests(store, self.input.state_store.transaction_deadline)
-            {
-                return self.select(Err(super::step::product_failure(
-                    error.into_product_error(),
-                )));
-            }
-            let result =
-                std::task::ready!(poll_phase(&source, &mut self.phase, Phase::Project, cx));
-            if let Err(error) = result {
-                return self.select(Err(super::step::product_failure(
-                    error.into_product_error(),
-                )));
-            }
-            self.projected = true;
         }
         self.select(Ok(()))
     }

@@ -34,8 +34,6 @@
 //!
 //! * DML, `ANALYZE` and `OPTIMIZE` statement paths, which need live backends;
 //! * MV creation and refresh, which need a provider and a lake;
-//! * accelerator cold rebuild after a whole-store wipe, which needs a real
-//!   catalog to rebuild from.
 //!
 //! Naming the gaps matters: a scan that silently covered less than the
 //! statement surface would look exactly like one that covered all of it.
@@ -47,21 +45,15 @@ use crate::{
     topology::ClusterWorkerOpenConfig,
 };
 use bytes::Bytes;
-use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
-use novarocks_mv::{
-    persistence::test_support::KeyedProjectionFixture, product::MvTarget,
-    state_store_repository::StateStoreMvRepository,
-};
 use novarocks_native_adapter::CoordinatorRpcTransport;
 use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
 use novarocks_state_store::{Direction, Key, KeyRange, RangeRequest, StateStore};
-use novarocks_state_store_runtime::{StateStoreHost, StateStoreHostInput};
+use novarocks_state_store_runtime::StateStoreHostInput;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use uuid::Uuid;
+use std::time::Duration;
 
 /// Prefixes this series retired. They are asserted absent by value rather than
 /// by manifest lookup: the manifest no longer knows these families exist, so
@@ -117,9 +109,6 @@ fn assert_keys_conform(keys: &[Vec<u8>], workload: &str) {
     let mut unattributed = Vec::new();
     let mut forbidden = Vec::new();
     for key in keys {
-        if key.starts_with(MV_ACCELERATOR_STATE_FAMILY.prefix().as_bytes()) {
-            continue;
-        }
         match StateFamily::for_key(key) {
             None => unattributed.push(String::from_utf8_lossy(key).into_owned()),
             Some(family) => {
@@ -226,7 +215,7 @@ fn worker_config() -> ClusterWorkerOpenConfig {
 ///
 /// This is the part of the gate that exercises product code: opening the
 /// application opens every owner in the series - catalog desired state,
-/// backend membership, the MV accelerator and the view
+/// backend membership and the view
 /// registry - and each one gets its chance to write. The retired coordination
 /// family wrote its control record on exactly this path.
 async fn open_application(input: StateStoreHostInput) -> CoordinatorApplicationHost {
@@ -291,64 +280,4 @@ async fn opening_the_whole_coordinator_writes_no_durable_record_at_all() {
         .shutdown()
         .await
         .expect("shutdown reopened coordinator application");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn durable_records_written_by_real_owners_match_their_product_descriptor() {
-    // The scan is only evidence if something actually wrote. Drive a real
-    // owner's write path, then attribute every resulting key.
-    let registry = state_store_fixture::persistent_registry();
-    let mut host = StateStoreHost::open(
-        &registry,
-        state_store_fixture::persistent_input("state-family-conformance-writes"),
-        Instant::now() + Duration::from_secs(5),
-    )
-    .await
-    .expect("open coordinator StateStore host");
-    let store = host.state_store().expect("configured StateStore");
-
-    let accelerator = StateStoreMvRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open MV Accelerator");
-    let target = MvTarget::from_parts(Some("ice"), "sales", "conformance_mv");
-    let projection = KeyedProjectionFixture::new(target, Some(9))
-        .build()
-        .unwrap();
-    accelerator
-        .install_keyed_projection(Uuid::now_v7(), projection, None)
-        .await
-        .expect("write MV projection");
-    let keys = scan_all_keys(&store).await;
-    assert!(
-        !keys.is_empty(),
-        "the MV Accelerator wrote nothing, so this scan would prove nothing"
-    );
-    assert_keys_conform(&keys, "writing an MV projection");
-    assert_eq!(
-        keys.iter()
-            .filter(|key| key.starts_with(MV_ACCELERATOR_STATE_FAMILY.prefix().as_bytes()))
-            .count(),
-        keys.len(),
-        "an MV projection write touched a family other than its product descriptor"
-    );
-
-    // Per-family wipe isolation: wiping this family clears exactly its own
-    // prefix, and the store returns to empty because nothing else wrote.
-    #[cfg(novarocks_dev_controls)]
-    {
-        accelerator
-            .wipe_accelerator(Uuid::now_v7())
-            .await
-            .expect("wipe the MV Accelerator family");
-        assert!(
-            scan_all_keys(&store).await.is_empty(),
-            "wiping one accelerator family left records behind"
-        );
-    }
-
-    drop(store);
-    drop(accelerator);
-    host.shutdown(std::time::Instant::now() + Duration::from_secs(5))
-        .await
-        .expect("shutdown coordinator StateStore host");
 }

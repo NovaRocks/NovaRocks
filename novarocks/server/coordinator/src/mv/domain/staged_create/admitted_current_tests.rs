@@ -17,28 +17,18 @@
 
 //! Cross-layer Current-source regression tests using retained leases.
 
-use super::{CurrentProjectionCapture, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlRuntimeId, ConnectorError,
-    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch,
+    CatalogProperties, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey,
+    ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorTableObjectSelector, ProviderBindingEpoch,
 };
-use novarocks_mv::management::ManagedMvTarget;
-use novarocks_mv::persistence::keyed_documents::{
-    MvKeyedObservedCurrentDocuments, keyed_view_fixture,
-};
+use novarocks_mv::persistence::keyed_documents::keyed_view_fixture;
 use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
 use novarocks_mv::product::MvTarget;
-use novarocks_mv::readiness::{
-    MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
-    MvProjectionErrorKind,
-};
 use std::sync::{Arc, Mutex};
-
-type CurrentResult = Result<MvKeyedObservedCurrentDocuments, MvProjectionError>;
 
 fn unused() -> ConnectorError {
     ConnectorError::new(
@@ -470,9 +460,6 @@ impl ConnectorControlResolver for Resolver {
 struct Fixture {
     resolver: Resolver,
     caps: Arc<TargetCaps>,
-    catalog: CatalogHandle,
-    target: MvTarget,
-    managed: ManagedMvTarget,
     public: novarocks_connector_types::ConnectorCurrentView,
 }
 
@@ -544,43 +531,12 @@ impl Fixture {
         let resolver = Resolver {
             binding: Arc::new(binding),
         };
-        let observed = observed_current_keyed(&facts, catalog.clone());
-        let managed = observed.management_target;
         caps.events.lock().unwrap().clear();
         Self {
             resolver,
             caps,
-            catalog,
-            target,
-            managed,
             public,
         }
-    }
-
-    fn request(&self) -> MvCurrentProjectionRequest {
-        MvCurrentProjectionRequest::try_new(self.catalog.clone(), self.target.clone(), context())
-            .unwrap()
-    }
-
-    async fn observe_request(&self, request: MvCurrentProjectionRequest) -> CurrentResult {
-        let mut cpu = CurrentCpuFixture::new();
-        let registration = CurrentProjectionCapture::new();
-        let source = OriginalManagedTargetCurrentSource {
-            expected: self.managed.object_id(),
-            connector_control: &self.resolver,
-            public: Some(&self.public),
-            metadata_cpu: &cpu.factory,
-            registration: &registration,
-        };
-        let result = current_with_driver(
-            &cpu.control,
-            &mut cpu.driver,
-            source.observe_current_keyed(request),
-        )
-        .await;
-        drop(registration);
-        cpu.close().await;
-        result
     }
 }
 
@@ -588,70 +544,12 @@ fn context() -> ConnectorRequestContext {
     crate::connector::test_request_context()
 }
 
-#[tokio::test]
-async fn named_current_refuses_a_replaced_object_before_projecting_documents() {
-    let fixture = Fixture::new();
-    *fixture.caps.captured_object.lock().unwrap() =
-        ConnectorTableObjectId::try_new(Bytes::from_static(b"replaced-object")).unwrap();
-    let error = fixture
-        .observe_request(fixture.request())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
-    assert!(error.to_string().contains("storage was replaced"));
-    assert_eq!(
-        *fixture.caps.events.lock().unwrap(),
-        vec!["async-capture", "capture"]
-    );
-}
-
-#[tokio::test]
-async fn named_current_refuses_documents_for_a_different_captured_object() {
-    let fixture = Fixture::new();
-    fixture.caps.current.lock().unwrap().object_id =
-        ConnectorTableObjectId::try_new(Bytes::from_static(b"foreign-documents")).unwrap();
-    let error = fixture
-        .observe_request(fixture.request())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
-    assert!(
-        error
-            .to_string()
-            .contains("differs from its captured object")
-    );
-    assert_eq!(
-        *fixture.caps.events.lock().unwrap(),
-        vec!["async-capture", "capture", "project-current"]
-    );
-}
-
-#[tokio::test]
-async fn admitted_current_rejects_a_foreign_catalog_before_metadata_or_document_io() {
-    let fixture = Fixture::new();
-    let request = MvCurrentProjectionRequest::try_new(
-        CatalogHandle::new(
-            fixture.catalog.catalog_name().clone(),
-            CatalogVersion::from_bytes([9; 32]),
-        ),
-        fixture.target.clone(),
-        context(),
-    )
-    .unwrap();
-    let error = fixture.observe_request(request).await.err().unwrap();
-    assert_eq!(error.kind(), MvProjectionErrorKind::SourceConflict);
-    assert!(error.to_string().contains("catalog generation changed"));
-    assert!(fixture.caps.events.lock().unwrap().is_empty());
-}
-
 struct CurrentCpuFixture {
     owner: crate::query_execution::internal_result_cpu::InternalResultCpuOwner,
     control: novarocks_workload_control::WorkloadControl,
     driver: novarocks_workload_control::joint_admission::JointProgressDriver,
     root: novarocks_workload_control::RootWork,
-    factory: super::CurrentProjectionMetadataCpu,
+    factory: super::CurrentBindingMetadataCpu,
 }
 impl CurrentCpuFixture {
     fn new() -> Self {
@@ -671,7 +569,7 @@ impl CurrentCpuFixture {
         let window =
             novarocks_workload_control::ResultWindowAlias::from_root_owner(&root.owner).unwrap();
         let cancel = novarocks_query::cancellation::QueryCancellationSource::new();
-        let factory = super::CurrentProjectionMetadataCpu::business(
+        let factory = super::CurrentBindingMetadataCpu::business(
             owner.runtime(),
             root.owner.scope(),
             window,
@@ -733,114 +631,17 @@ async fn current_with_driver<F: std::future::Future>(
     .expect("original Current CPU/component watchdog")
 }
 
-#[tokio::test]
-async fn original_current_source_borrows_the_same_pending_capture_and_exact_admission() {
-    use std::future::Future;
-    let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
-    let registration = CurrentProjectionCapture::new();
-    let (release, gate) = tokio::sync::oneshot::channel();
-    *fixture.caps.async_capture_gate.lock().unwrap() = Some(gate);
-    let source = OriginalManagedTargetCurrentSource {
-        public: Some(&fixture.public),
-        expected: fixture.managed.object_id(),
-        connector_control: &fixture.resolver,
-        metadata_cpu: &cpu.factory,
-        registration: &registration,
-    };
-    let mut original = Box::pin(source.observe_current_keyed(fixture.request()));
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    {
-        let mut borrowed = std::pin::pin!(std::future::poll_fn(|cx| original.as_mut().poll(cx)));
-        assert!(borrowed.as_mut().poll(&mut cx).is_pending());
-    }
-    assert_eq!(*fixture.caps.events.lock().unwrap(), vec!["async-capture"]);
-    // No registration was issued, but its original capture child is
-    // still live. The combined receiving must now remain Pending as well.
-    assert!(registration.poll_capture_closed(&mut cx).is_pending());
-    assert!(original.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(*fixture.caps.events.lock().unwrap(), vec!["async-capture"]);
-    release.send(()).unwrap();
-    let observed = current_with_driver(&cpu.control, &mut cpu.driver, original.as_mut())
-        .await
-        .unwrap();
-    assert_eq!(observed.management_target, fixture.managed);
-    assert_eq!(observed.view.current_snapshot, Some(17));
-    assert_eq!(
-        *fixture.caps.events.lock().unwrap(),
-        vec![
-            "async-capture",
-            "capture",
-            "project-current",
-            "project-snapshot"
-        ]
-    );
-
-    // A new F cannot reinterpret this original receiving as a fresh attempt.
-    let refused = source
-        .observe_current_keyed(fixture.request())
-        .await
-        .err()
-        .unwrap();
-    assert!(refused.to_string().contains("already claimed"));
-    assert_eq!(fixture.caps.events.lock().unwrap().len(), 4);
-    drop(original);
-    drop(registration);
-    cpu.close().await;
-}
-
-#[tokio::test]
-async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
-    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-    let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
-    let refusal = ConnectorError::from_domain_static(
-        ConnectorErrorKind::Interrupted,
-        novarocks_scalar_types::CompileControlError::ResourceExhausted,
-        "original Current document refusal",
-    );
-    let original = std::error::Error::source(&refusal)
-        .unwrap()
-        .downcast_ref::<SharedFailureCause>()
-        .unwrap()
-        .clone();
-    let fact = refusal.failure_fact();
-    *fixture.caps.project_refusal.lock().unwrap() = Some(refusal);
-    let registration = CurrentProjectionCapture::new();
-    let source = OriginalManagedTargetCurrentSource {
-        public: Some(&fixture.public),
-        expected: fixture.managed.object_id(),
-        connector_control: &fixture.resolver,
-        metadata_cpu: &cpu.factory,
-        registration: &registration,
-    };
-    let error = current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
-        source.observe_current_keyed(fixture.request()),
-    )
-    .await
-    .err()
-    .unwrap();
-    assert_eq!(error.original_failure(), Some(&original));
-    assert_eq!(error.original_failure().unwrap().failure_fact(), fact);
-    assert!(registration.local_health_failure().is_none());
-
-    drop(registration);
-    cpu.close().await;
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actual_cpu_tail() {
     use std::sync::atomic::Ordering;
     let fixture = Fixture::new();
     let mut cpu = CurrentCpuFixture::new();
-    let registration = super::CurrentProjectionCapture::new();
+    let registration = super::CurrentBindingCapture::new();
     let request = || ConnectorTableObjectCaptureRequest {
         table: fixture.caps.current.lock().unwrap().table.clone(),
         resolution: ConnectorTableResolution::StrictBaseTable,
         selector: ConnectorTableObjectSelector::Current,
-        context: fixture.request().context().clone(),
+        context: context(),
     };
     let first = fixture.resolver.planning_pin();
     current_with_driver(
@@ -946,7 +747,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
 }
 
 // Test-only adapter for the original capture author. It deliberately does not
-// create a Root, CPU owner, StateStore owner or management admission.
+// create a Root, CPU owner or management admission.
 pub(crate) struct CurrentCaptureFixture {
     caps: Arc<TargetCaps>,
     pin: ConnectorControlPlanningPin,

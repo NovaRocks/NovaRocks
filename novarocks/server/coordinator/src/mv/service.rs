@@ -18,31 +18,39 @@
 use novarocks_mv::service::MvKeyedProductService;
 use std::sync::Arc;
 
-use super::domain::readiness::MvReadinessPort;
+/// Shared by the statement adapters of one coordinator. All query and
+/// mutation observations remain request-local.
+#[derive(Default)]
+pub struct MvRewritePorts {
+    pub(crate) index: novarocks_mv::rewrite_index::RewriteIndex,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
+}
+
 use crate::query_execution::mv_write::MvRefreshProviderActivation;
 
 /// Coordinator composition of the MV statement service and provider activation.
 pub struct CoordinatorMvProductAdapter {
-    readiness: Arc<MvReadinessPort>,
+    rewrite: Arc<MvRewritePorts>,
     provider_activation: Arc<dyn MvRefreshProviderActivation>,
     product_service: Arc<MvKeyedProductService>,
 }
 
 impl CoordinatorMvProductAdapter {
     pub(crate) fn with_refresh_dependencies(
-        readiness: Arc<MvReadinessPort>,
+        rewrite: Arc<MvRewritePorts>,
         provider_activation: Arc<dyn MvRefreshProviderActivation>,
         product_service: Arc<MvKeyedProductService>,
     ) -> Self {
         Self {
-            readiness,
+            rewrite,
             provider_activation,
             product_service,
         }
     }
 
-    pub(crate) fn readiness_port(&self) -> Arc<MvReadinessPort> {
-        Arc::clone(&self.readiness)
+    pub(crate) fn rewrite_ports(&self) -> Arc<MvRewritePorts> {
+        Arc::clone(&self.rewrite)
     }
 
     pub(crate) fn original_refresh_ports(
@@ -57,6 +65,7 @@ impl CoordinatorMvProductAdapter {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn product_service(&self) -> &MvKeyedProductService {
         self.product_service.as_ref()
     }

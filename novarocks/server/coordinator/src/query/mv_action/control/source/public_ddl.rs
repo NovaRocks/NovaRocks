@@ -39,7 +39,7 @@ impl ControlSource {
         let ports = &body.input.ports;
         let writer = pin.control_runtime_id();
         let current = || admitted_runtime(ports.catalog_application(), &rename.new.instance_id);
-        let Some(ticket) = ports.readiness().index.begin_rename(
+        let Some(ticket) = ports.rewrite().index.begin_rename(
             current(),
             writer,
             &rename.old.identity,
@@ -197,7 +197,7 @@ impl ControlSource {
                 crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
                     ports.storage_observation(),
                     &planning,
-                    ports.readiness(),
+
                     &target,
                     crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
                     context,
@@ -409,7 +409,7 @@ impl ControlSource {
                 if let NamedViewStorage::Managed { documents, .. } =
                     observe_drop_storage(&planning, &current, context.clone())
                         .await
-                        .map_err(|error| projection_failure(error.into()))?
+                        .map_err(document_failure)?
                 {
                     body.input
                         .activity

@@ -447,10 +447,7 @@ impl Fixture {
         source.close().await.unwrap();
         let operation_id = prepared.original_request.operation_id;
         assert_eq!(prepared.original_request.target, self.key);
-        let guard = AlterTableMvGuard::new(
-            Arc::new(UnavailableMvStorageObservationPort),
-            crate::mv::domain::test_admission::test_readiness(),
-        );
+        let guard = AlterTableMvGuard::new(Arc::new(UnavailableMvStorageObservationPort));
         let action = prepare_owned(
             prepared,
             None,

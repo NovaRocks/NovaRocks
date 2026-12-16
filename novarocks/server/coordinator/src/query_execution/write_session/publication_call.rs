@@ -357,6 +357,7 @@ impl WritePublicationCall {
         self.inflight_outcome
             .receive_finalization_context(&self.session, needed.effect());
     }
+    #[cfg(test)]
     pub(crate) fn existing_finalization_context(
         &self,
     ) -> Result<Option<&ConnectorRequestContext>, ConnectorError> {

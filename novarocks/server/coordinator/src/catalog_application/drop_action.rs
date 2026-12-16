@@ -23,12 +23,9 @@ use super::{
     statement::CatalogDropContext,
 };
 use crate::{
-    connector::mutation::command_error_from_connector,
-    query::product_command_service_error,
+    connector::mutation::command_error_from_connector, query::product_command_service_error,
     query_execution::maintenance::io_admission::MetadataIoAdmission,
-    state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner},
-    task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    wake::StatusIntakeWake,
+    task_execution::blocking_io::ConnectorBlockingIoSupervisor, wake::StatusIntakeWake,
 };
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
@@ -80,7 +77,6 @@ struct Input {
 
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,
-    state_store: Option<&StateStoreOriginalBinding>,
     connector_io: &ConnectorBlockingIoSupervisor,
     command: &CatalogSqlCommand,
     request: &RequestContext,
@@ -167,10 +163,8 @@ pub(crate) fn prepare(
             cancellation: request.execution().cancellation().clone(),
             if_exists,
         }),
-        binding: state_store.filter(|_| !restrictive).cloned(),
         connector_io: restrictive.then(|| connector_io.clone()),
         metadata_cpu: None,
-        store: None,
         io: None,
         future: None,
         outcome: None,
@@ -260,10 +254,8 @@ struct MetadataCpu {
 struct State {
     command: CommandContext,
     input: Option<Input>,
-    binding: Option<StateStoreOriginalBinding>,
     connector_io: Option<ConnectorBlockingIoSupervisor>,
     metadata_cpu: Option<MetadataCpu>,
-    store: Option<StateStoreOriginalOwner>,
     io: Option<Arc<MetadataIoAdmission>>,
     future: Option<Business>,
     outcome: Option<Result<(), CommandError>>,
@@ -297,12 +289,6 @@ impl State {
     fn poll_body(&mut self, cx: &mut Context<'_>) {
         if let Some(cpu) = &self.metadata_cpu {
             cpu.wake.0.register(cx.waker());
-        }
-        if let Some(store) = &self.store
-            && let Err(error) = store.poll_progress(cx)
-        {
-            self.progress_failure
-                .get_or_insert_with(|| QueryServiceError::from_failure_cause(error));
         }
         if let Some(io) = &self.io
             && let Err(error) = io.poll_actual_progress_continuing(cx)
@@ -343,10 +329,6 @@ impl State {
             })?;
             self.metadata_cpu = None;
         }
-        if let Some(store) = &mut self.store {
-            std::task::ready!(store.poll_closed(cx)).map_err(health)?;
-            self.store = None;
-        }
         if let Some(io) = &self.io {
             if self.outcome.is_none()
                 && io
@@ -383,7 +365,7 @@ impl State {
             return Poll::Ready(Err(work_error(WorkError::Conflict)));
         }
         if self.io.is_none() {
-            let mut dependencies = self
+            let dependencies = self
                 .input
                 .as_ref()
                 .unwrap()
@@ -391,9 +373,6 @@ impl State {
                 .initial_dependencies()
                 .map_err(command_error_from_connector)
                 .map_err(product_command_service_error)?;
-            if let Some(binding) = &self.binding {
-                dependencies.extend_from_slice(binding.blocking_dependency_facts());
-            }
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work, dependencies).map_err(work_error)?,
             );
@@ -456,23 +435,8 @@ impl State {
             }));
             return Poll::Ready(Ok(()));
         }
-        let requests = if let Some(binding) = &self.binding {
-            let store = binding
-                .for_root(self.command.scope().clone())
-                .map_err(QueryServiceError::from_failure_cause)?;
-            let request = store.context(context.deadline());
-            self.store = Some(store);
-            Some(Arc::new(request)
-                as Arc<
-                    dyn novarocks_state_store::StateStoreExecutionRequests,
-                >)
-        } else {
-            None
-        };
         let effects = self.effects.clone();
-        self.future = Some(Box::pin(async move {
-            run(input, context, requests, effects).await
-        }));
+        self.future = Some(Box::pin(async move { run(input, context, effects).await }));
         Poll::Ready(Ok(()))
     }
 }
@@ -499,13 +463,6 @@ impl GovernedStatementAction for Action {
                             cause,
                         )
                     })
-            })
-            .or_else(|| {
-                state
-                    .store
-                    .as_ref()
-                    .and_then(|store| store.local_health_failure())
-                    .map(health)
             })
     }
 

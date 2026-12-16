@@ -29,7 +29,7 @@ use novarocks_sql_parser::{
     Span, ast::MaterializedViewWhenStale, build, printer::print_create_materialized_view_definition,
 };
 
-use super::readiness::{
+use super::application::{
     application_error, connector_application_error, document_application_error,
 };
 use crate::catalog_application::query_catalog::relation::{

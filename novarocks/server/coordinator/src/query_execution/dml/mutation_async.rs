@@ -44,7 +44,6 @@ pub(crate) enum PreparedMutationFacts {
 }
 
 pub(crate) async fn prepare_mutation_facts_async(
-    state: &DmlExecutionKernel,
     statement: &OwnedMutationStatement,
     target: &Target,
     target_ref: &str,
@@ -55,8 +54,7 @@ pub(crate) async fn prepare_mutation_facts_async(
     operation_id: ConnectorWriteOperationId,
 ) -> Result<PreparedMutationFacts, crate::dml::error::DmlExecutionError> {
     let binding =
-        load_authorized_mutation_target(state, statement, target, planning_pin, connector_context)
-            .await?;
+        load_authorized_mutation_target(statement, target, planning_pin, connector_context).await?;
     // The same pure signers own strategy, base, complete target types and
     // assignment/partition admission. No second preparation or lease is minted.
     match statement {
@@ -88,7 +86,6 @@ pub(crate) async fn prepare_mutation_facts_async(
 }
 
 pub(super) async fn load_authorized_mutation_target(
-    state: &DmlExecutionKernel,
     statement: &OwnedMutationStatement,
     target: &Target,
     planning_pin: ConnectorControlPlanningPin,
@@ -105,7 +102,6 @@ pub(super) async fn load_authorized_mutation_target(
     let binding = load_row_mutation_target(target, planning_pin, connector_context).await?;
     crate::mv::domain::iceberg_guard::reject_from_admitted_iceberg_table(
         binding.planning_pin(),
-        state.mv_readiness().as_ref(),
         target,
         mutation,
         binding.metadata(),

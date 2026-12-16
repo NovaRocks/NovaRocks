@@ -60,7 +60,7 @@ use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_state_store::{StateStore, StateStoreProviderId};
 use novarocks_state_store_runtime::{
     PreparedStateStoreHost, StateStoreHost, StateStoreHostInput, StateStoreProviderRegistry,
-    StateStoreRunPolicy, validate_persistent_state_families,
+    StateStoreRunPolicy,
 };
 
 use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
@@ -88,7 +88,6 @@ use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
 use novarocks_native_adapter::CoordinatorRpcTransport;
 
 const STATE_STORE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -121,10 +120,8 @@ fn test_rpc_trust() -> Arc<RpcTrust> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoordinatorApplicationErrorKind {
     DeploymentSource,
-    StateFamilyRegistration,
     StateStoreHost,
     ViewServiceOpen,
-    MvServiceOpen,
     StatisticsApplicationServiceOpen,
     CatalogApplicationServiceOpen,
     ConnectorControlHost,
@@ -796,7 +793,6 @@ pub struct CoordinatorApplicationHost {
     /// Meets the attempt contract's host obligation to return abandoned
     /// attempts; see `state_store::sweeper`.
     abandoned_attempt_sweeper: Option<crate::state_store::AbandonedAttemptSweeper>,
-    mv_repository: Option<Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>>,
     state_store_host: Option<StateStoreHost>,
     state_store_opening: Option<CoordinatorStateStoreOpening>,
     startup: Option<CoordinatorStartupInput>,
@@ -1358,14 +1354,6 @@ impl CoordinatorApplicationHost {
         native_trust: Arc<RpcTrust>,
         rpc_transport: CoordinatorRpcTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
-        let durable_families = [novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY];
-        validate_persistent_state_families(&durable_families).map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::StateFamilyRegistration,
-                error,
-            )
-        })?;
-
         // Prepare the catalog source before startup opens role resources.
         let catalog_source_input = execution.catalog_desired_state_source().clone();
         let catalog_source_mode = catalog_source_input.mode();
@@ -1459,7 +1447,6 @@ impl CoordinatorApplicationHost {
             catalog_runtime_projection,
             serving_lifecycle: Arc::new(CoordinatorServingLifecycle::new()),
             abandoned_attempt_sweeper: None,
-            mv_repository: None,
             state_store_host: None,
             state_store_opening,
             startup: Some(CoordinatorStartupInput {
@@ -1659,35 +1646,6 @@ impl CoordinatorApplicationHost {
         }
         host.catalog_role_runtime_mut().prune = Some(catalog_prune);
 
-        // Freeze the policy consumed by the role-product coordinator before
-        // constructing any product service, so no path can observe an
-        // all-in-one-only direct execution fallback.
-        match host.state_store() {
-            Some(store) => match StateStoreMvRepository::open(store, host.run_policy()).await {
-                Ok(repository) => {
-                    let repository: Arc<
-                        novarocks_mv::state_store_repository::StateStoreMvRepository,
-                    > = repository;
-                    host.mv_repository = Some(repository);
-                }
-                Err(error) => {
-                    return Err(host
-                        .cleanup_open_error(CoordinatorApplicationError::new(
-                            CoordinatorApplicationErrorKind::MvServiceOpen,
-                            error,
-                        ))
-                        .await);
-                }
-            },
-            None => {
-                return Err(host
-                    .cleanup_open_error(CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::MvServiceOpen,
-                        "coordinator MV Accelerator requires StateStore",
-                    ))
-                    .await);
-            }
-        }
         if let Err(error) = host.topology().start_heartbeat_manager().map_err(|error| {
             CoordinatorApplicationError::new(
                 CoordinatorApplicationErrorKind::ClusterWorkerOpen,
@@ -1937,22 +1895,6 @@ impl CoordinatorApplicationHost {
             Some(result) => result.map(|()| true),
             None => Ok(false),
         }
-    }
-
-    /// Transfers the repository to the immutable MV product graph. Before
-    /// this point Host owns it for startup rollback; afterwards no Host path
-    /// retains a parallel MV repository capability.
-    pub(crate) fn take_mv_repository_for_role_product_construction(
-        &mut self,
-    ) -> Result<
-        Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>,
-        CoordinatorApplicationError,
-    > {
-        self.mv_repository.take().ok_or_else(|| {
-            CoordinatorApplicationError::server(
-                "coordinator MV repository was already transferred or was never installed",
-            )
-        })
     }
 
     pub fn state_store(&self) -> Option<Arc<dyn StateStore>> {
@@ -2465,9 +2407,6 @@ impl CoordinatorApplicationHost {
         // actual instance Store/File destruction; its physical sources stay
         // with the same opening/evidence owner below.
         self.abandoned_attempt_sweeper.take();
-        trace_shutdown_stage("mv_repository_drop_started");
-        drop(self.mv_repository.take());
-        trace_shutdown_stage("mv_repository_dropped");
         if let Some(opening) = self.state_store_opening.as_mut() {
             let close = std::future::poll_fn(|cx| {
                 opening.poll_close(&mut self.state_store_host, deadline, cx)

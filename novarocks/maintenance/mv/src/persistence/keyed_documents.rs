@@ -482,20 +482,16 @@ impl MvKeyedObservedCurrentDocuments {
         self.publication.as_ref()
     }
 
-    fn accelerator_source_revision(&self) -> super::definition::MvAcceleratorSourceRevision {
-        use super::definition::{
-            MvAcceleratorCommittedVersionRevision, MvAcceleratorSourceRevision,
-        };
-        let metadata_version =
-            MvAcceleratorCommittedVersionRevision::from_committed(&self.view.metadata_version);
-        MvAcceleratorSourceRevision {
+    fn source_revision(&self) -> super::definition::MvSourceRevision {
+        use super::definition::MvSourceRevision;
+        MvSourceRevision {
             target: self.view.table.clone(),
             target_object_id: self.view.object_id.clone(),
-            metadata_version: metadata_version.clone(),
+
             definition_revision: self.versions.definition_revision(),
             interpretation_revision: self.versions.interpretation_revision(),
             publication_revision: self.publication_revision,
-            publication_output_version: self.publication_snapshot.map(|_| metadata_version),
+
             configuration_revision: self.configuration_revision,
         }
     }
@@ -1055,25 +1051,13 @@ impl MvCurrentDataEligibility {
             Self::RewriteBlocked => "REWRITE_BLOCKED",
         }
     }
-
-    pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        [
-            Self::Servable,
-            Self::NeverPublished,
-            Self::Unattributed,
-            Self::RewriteBlocked,
-        ]
-        .into_iter()
-        .find(|state| state.as_str() == value)
-        .ok_or_else(|| format!("unknown cached MV Current data eligibility {value}"))
-    }
 }
 
-/// Immutable Accelerator facts for one public view and its observed storage.
+/// Immutable statement facts for one public view and its observed storage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvKeyedDocumentProjection {
     pub(crate) public_view: MvPublicViewObservation,
-    pub(crate) source: super::definition::MvAcceleratorSourceRevision,
+    pub(crate) source: super::definition::MvSourceRevision,
     pub(crate) metadata_version: ConnectorCommittedVersion,
     pub(crate) definition: DefinitionDocument,
     pub(crate) interpretation: InterpretationDocument,
@@ -1082,9 +1066,8 @@ pub struct MvKeyedDocumentProjection {
     pub(crate) publication: Option<KeyedPublicationDocument>,
     pub(crate) publication_carrier_snapshot: Option<i64>,
     pub(crate) file_totals: SnapshotFileTotals,
-    /// None means a local projection written before this provider witness was retained.
-    pub(crate) never_published: Option<bool>,
-    pub(crate) data_eligibility: Option<MvCurrentDataEligibility>,
+    pub(crate) never_published: bool,
+    pub(crate) data_eligibility: MvCurrentDataEligibility,
 }
 impl MvKeyedDocumentProjection {
     pub fn identity(&self) -> novarocks_sql::compiler::MvIdentity {
@@ -1097,9 +1080,9 @@ impl MvKeyedDocumentProjection {
 
     pub fn try_from_current(observed: MvKeyedObservedCurrentDocuments) -> Result<Self, String> {
         if observed.scan_snapshot != observed.view.current_snapshot {
-            return Err("historical MV reads cannot install a Current projection".into());
+            return Err("historical MV reads cannot supply current refresh facts".into());
         }
-        let source = observed.accelerator_source_revision();
+        let source = observed.source_revision();
         let never_published = observed.is_never_published();
         let data_eligibility = if observed.servable_publication().is_some() {
             MvCurrentDataEligibility::Servable
@@ -1124,20 +1107,14 @@ impl MvKeyedDocumentProjection {
             publication: observed.publication,
             publication_carrier_snapshot: observed.publication_snapshot,
             file_totals: observed.view.current_snapshot_file_totals,
-            never_published: Some(never_published),
-            data_eligibility: Some(data_eligibility),
+            never_published,
+            data_eligibility,
         })
     }
     pub fn public_view(&self) -> &MvPublicViewObservation {
         &self.public_view
     }
-    pub(crate) fn has_same_current_facts(&self, other: &Self) -> bool {
-        self.source == other.source
-            && self.public_view == other.public_view
-            && self.never_published == other.never_published
-            && self.data_eligibility == other.data_eligibility
-    }
-    pub fn source_revision(&self) -> &super::definition::MvAcceleratorSourceRevision {
+    pub fn source_revision(&self) -> &super::definition::MvSourceRevision {
         &self.source
     }
     pub fn metadata_version(&self) -> &ConnectorCommittedVersion {
@@ -1179,12 +1156,12 @@ impl MvKeyedDocumentProjection {
             &self.source.target.table,
         )
     }
-    pub const fn data_eligibility(&self) -> Option<MvCurrentDataEligibility> {
+    pub const fn data_eligibility(&self) -> MvCurrentDataEligibility {
         self.data_eligibility
     }
 
     pub fn never_published(&self) -> bool {
-        self.never_published == Some(true)
+        self.never_published
     }
     /// A refresh rechecks the never-published witness at the current snapshot;
     /// an intervening empty slot-change snapshot is allowed.
@@ -1197,25 +1174,16 @@ impl MvKeyedDocumentProjection {
             return contract("MV refresh target was replaced");
         }
         match self.never_published {
-            Some(true) if !never_published(current) => {
+            true if !never_published(current) => {
                 contract("MV first-refresh witness no longer holds")
             }
-            Some(false) if current.current_snapshot != self.metadata_version.snapshot_id() => {
+            false if current.current_snapshot != self.metadata_version.snapshot_id() => {
                 contract("MV current carrier changed before refresh")
-            }
-            None if current.metadata_version != self.metadata_version => {
-                contract("MV cached current carrier requires a fresh observation")
             }
             _ => Ok(()),
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredKeyedMvProjection {
-    pub mv_id: i64,
-    pub facts: MvKeyedDocumentProjection,
-}
-
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn keyed_view_fixture(
     snapshot: Option<i64>,

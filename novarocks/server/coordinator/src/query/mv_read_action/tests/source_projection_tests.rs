@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual SQLite/QB1 refresh reader, named SourceRead gate and public receipt.
+//! Lake-backed refresh reader, named SourceRead gate and public receipt.
 //! Tiny immutable provider facts exercise FE routing, not Iceberg discovery.
 
 use super::*;
@@ -708,7 +708,7 @@ impl SourceFixture {
         host
     }
 
-    pub(super) fn ports(self: &Arc<Self>, readiness: Arc<MvReadinessPort>) -> IcebergMvCorePorts {
+    pub(super) fn ports(self: &Arc<Self>) -> IcebergMvCorePorts {
         let host = self.control_host();
         {
             let trc_catalog =
@@ -726,7 +726,7 @@ impl SourceFixture {
                 None,
                 trc_controls.clone(),
                 host,
-                readiness,
+                Default::default(),
                 self.clone(),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -1733,38 +1733,6 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
     assert_eq!(source.target_observations.load(Ordering::SeqCst), 1);
 }
 
-async fn seed(fixture: &mut Fixture, source: &SourceFixture) {
-    let state = fixture.state.as_mut().unwrap();
-    let store = state.store.as_ref().unwrap();
-    let requests = Arc::new(
-        store
-            .execution_requests(state.binding.transaction_deadline, None)
-            .unwrap(),
-    );
-    let readiness = fixture
-        .readiness_service
-        .as_ref()
-        .unwrap()
-        .in_requests(requests);
-    let mut future =
-        Box::pin(readiness.seed_projection(uuid::Uuid::now_v7(), source.projection.clone()));
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        with_original_driver(
-            &fixture.control,
-            &mut fixture.driver,
-            std::future::poll_fn(|cx| {
-                store.poll_progress(cx).unwrap();
-                state.io.as_ref().unwrap().poll_continuing(cx).unwrap();
-                future.as_mut().poll(cx)
-            }),
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_union_occurrences_prepare_once_across_a_and_b_without_splits() {
     explain_counted(false).await;
@@ -1796,7 +1764,6 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
             Some(source.clone()),
         )
         .await;
-        seed(&mut fixture, &source).await;
         let result = fixture.business().await;
         let rows = match result {
             Ok(StatementActionValue::Local(rows)) => rows,
@@ -1839,7 +1806,6 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         Some(source.clone()),
     )
     .await;
-    seed(&mut fixture, &source).await;
     let result = fixture.business().await;
     let state = fixture.state.as_ref().unwrap();
     assert!(state.local_health().is_none());

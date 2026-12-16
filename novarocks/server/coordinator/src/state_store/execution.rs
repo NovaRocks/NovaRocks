@@ -33,7 +33,7 @@ use novarocks_state_store::{
     StateStoreBlockingRequest as Request, StateStoreBlockingSlot,
     StateStoreBlockingSourceVocabulary as Vocabulary, StateStoreError, StateStoreErrorKind,
     StateStoreExecutionContext, StateStoreExecutionFailure as Failure, StateStoreExecutionPort,
-    StateStoreExecutionRequests, StateStoreReadExecution,
+    StateStoreReadExecution,
 };
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_workload_control::WorkScope;
@@ -247,7 +247,8 @@ impl StateStoreOriginalOwner {
     }
     /// Root-only request factory. Host bootstrap deliberately exposes only
     /// `read_execution`; an absent statement deadline adds no artificial cap.
-    pub(crate) fn execution_requests(
+    #[cfg(test)]
+    fn execution_requests(
         &self,
         transaction_deadline: std::time::Duration,
         statement_deadline: Option<Instant>,
@@ -267,11 +268,12 @@ impl StateStoreOriginalOwner {
 
     /// The same physical inventory borrows a previously registered metadata
     /// obligation. The request wrapper retains neither this owner nor MIO.
-    pub(crate) fn existing_obligation_requests(
+    #[cfg(test)]
+    fn existing_obligation_requests(
         &self,
         transaction_deadline: std::time::Duration,
         obligation: ExistingMetadataObligation,
-    ) -> Result<Arc<dyn StateStoreExecutionRequests>, Failure> {
+    ) -> Result<Arc<ExistingObligationRequests>, Failure> {
         if transaction_deadline.is_zero() {
             return Err(protocol(
                 "StateStore read transaction deadline must be positive",
@@ -471,16 +473,19 @@ impl StateStoreReadExecution for StateStoreOriginalReadExecution {
 }
 /// Weak request view only; the same Read tail retains every physical source.
 #[derive(Clone)]
+#[cfg(test)]
 pub(crate) struct StateStoreOriginalRequests {
     read: StateStoreOriginalReadExecution,
     policy: StateStoreRunPolicy,
 }
+#[cfg(test)]
 impl StateStoreReadExecution for StateStoreOriginalRequests {
     fn read_transaction_context(&self) -> Result<StateStoreExecutionContext, Failure> {
         self.read.read_transaction_context()
     }
 }
-impl StateStoreExecutionRequests for StateStoreOriginalRequests {
+#[cfg(test)]
+impl StateStoreOriginalRequests {
     fn write_operation_context(&self) -> Result<StateStoreExecutionContext, Failure> {
         self.read.context_for(self.policy.operation_timeout())
     }
@@ -489,6 +494,7 @@ impl StateStoreExecutionRequests for StateStoreOriginalRequests {
 /// One borrowed wrapper backs both request factories and their weak contexts.
 /// Its self-reference and physical Port reference are weak; Cells retain only
 /// the captured control, never a second owner or inventory.
+#[cfg(test)]
 struct ExistingObligationRequests {
     this: Weak<Self>,
     port: Weak<Port>,
@@ -496,6 +502,7 @@ struct ExistingObligationRequests {
     transaction_deadline: std::time::Duration,
     policy: StateStoreRunPolicy,
 }
+#[cfg(test)]
 impl ExistingObligationRequests {
     fn context_for(
         &self,
@@ -527,16 +534,19 @@ impl ExistingObligationRequests {
         Ok(StateStoreExecutionContext::new(&wrapper, deadline))
     }
 }
+#[cfg(test)]
 impl StateStoreReadExecution for ExistingObligationRequests {
     fn read_transaction_context(&self) -> Result<StateStoreExecutionContext, Failure> {
         self.context_for(self.transaction_deadline)
     }
 }
-impl StateStoreExecutionRequests for ExistingObligationRequests {
+#[cfg(test)]
+impl ExistingObligationRequests {
     fn write_operation_context(&self) -> Result<StateStoreExecutionContext, Failure> {
         self.context_for(self.policy.operation_timeout())
     }
 }
+#[cfg(test)]
 impl StateStoreExecutionPort for ExistingObligationRequests {
     fn bind_original_in(
         &self,

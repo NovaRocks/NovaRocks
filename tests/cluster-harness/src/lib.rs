@@ -52,8 +52,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_dev_controls::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
-    mv_known_committed_before_projector_cas_marker_path,
-    mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
+    mv_known_committed_marker_path, mv_known_committed_trigger_path, parse_cleanup_fault_directive,
     parse_runner_rfo_kind,
 };
 use novarocks_rpc_trust::{
@@ -3242,8 +3241,8 @@ pub trait TestClusterOwner: Send {
             phase.as_str()
         )
     }
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
-        bail!("MV known-committed projector barrier is unsupported by this server mode")
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
+        bail!("MV known-committed publication barrier is unsupported by this server mode")
     }
     /// Arms the existing FE-owned phase barrier for a runner-owned BE kill.
     /// The trigger is released by `release_be_kill_at_lifecycle_phase` after
@@ -3374,12 +3373,12 @@ impl QueryLifecycleFaultFiles {
             .join(format!("kill-query-at-{}.trigger", phase.as_str()))
     }
 
-    fn mv_known_committed_before_projector_cas_trigger_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_trigger_path(&self.root)
+    fn mv_known_committed_trigger_path(&self) -> PathBuf {
+        mv_known_committed_trigger_path(&self.root)
     }
 
-    fn mv_known_committed_before_projector_cas_marker_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_marker_path(&self.root)
+    fn mv_known_committed_marker_path(&self) -> PathBuf {
+        mv_known_committed_marker_path(&self.root)
     }
 
     fn publish_terminal_ack_drop(&self, index: usize) -> Result<String> {
@@ -3403,21 +3402,29 @@ impl QueryLifecycleFaultFiles {
         )
     }
 
-    fn publish_mv_known_committed_before_projector_cas(&self) -> Result<String> {
-        let marker = self.mv_known_committed_before_projector_cas_marker_path();
+    fn release_mv_known_committed(&self) -> Result<()> {
+        // The trigger belongs to this step. The role grant and hit records
+        // belong to the process session and survive a coordinator restart.
+        let trigger = self.mv_known_committed_trigger_path();
+        remove_fragment_failure_file(&trigger)
+            .with_context(|| format!("release MV publication trigger {}", trigger.display()))
+    }
+
+    fn publish_mv_known_committed(&self) -> Result<String> {
+        let marker = self.mv_known_committed_marker_path();
         if marker.exists() {
             remove_fragment_failure_file(&marker).with_context(|| {
                 format!(
-                    "clear stale MV projector barrier marker {}",
+                    "clear stale MV publication barrier marker {}",
                     marker.display()
                 )
             })?;
         }
         self.publish_fields(
-            self.mv_known_committed_before_projector_cas_trigger_path(),
+            self.mv_known_committed_trigger_path(),
             self.be_count,
             "phase",
-            "known-committed-before-projector-cas",
+            "known-committed",
         )
     }
 
@@ -5727,14 +5734,14 @@ impl TestClusterOwner for CrossProcessCluster {
         Ok(())
     }
 
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
         let token = self
             .query_lifecycle_fault_files
-            .publish_mv_known_committed_before_projector_cas()?;
+            .publish_mv_known_committed()?;
         println!(
-            "armed MV known-committed projector barrier token={token} trigger={}",
+            "armed MV known-committed publication barrier token={token} trigger={}",
             self.query_lifecycle_fault_files
-                .mv_known_committed_before_projector_cas_trigger_path()
+                .mv_known_committed_trigger_path()
                 .display()
         );
         Ok(())
@@ -5989,6 +5996,8 @@ impl TestClusterOwner for CrossProcessCluster {
             if !failures.is_empty() {
                 bail!(failures.join("; "));
             }
+            self.query_lifecycle_fault_files
+                .release_mv_known_committed()?;
             // Retain binding/hit/end records with their role session; future
             // predeclared tokens are independent of the actions just ended.
             return Ok(());
@@ -8621,6 +8630,15 @@ mod tests {
             format!("token={phase_token}\nphase=starting\n")
         );
 
+        let first = paths.publish_mv_known_committed().unwrap();
+        assert!(paths.publish_mv_known_committed().is_err());
+        paths.release_mv_known_committed().unwrap();
+        let second = paths.publish_mv_known_committed().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            fs::read_to_string(paths.mv_known_committed_trigger_path()).unwrap(),
+            format!("token={second}\nphase=known-committed\n")
+        );
         let duplicate = paths
             .publish_terminal_snapshot_conflict(1)
             .expect_err("an armed trigger must not be clobbered");

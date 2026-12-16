@@ -65,7 +65,7 @@ pub(crate) struct PlannedRequestedRefresh {
 
     pub(crate) can_incrementally_refresh: bool,
 
-    /// The projection installed from this request's named Current. Private
+    /// The documents derived from this request's named Current. Private
     /// aggregate work retains the same proof in its own result plan.
     pub(crate) nonaggregate_definition: Option<MvKeyedDocumentProjection>,
     pub(crate) rebuild: Option<RefreshRebuildBinding>,
@@ -2047,10 +2047,6 @@ mod partition_planning_tests {
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-        StateStoreReadExecution,
-    };
     use novarocks_workload_control::{
         ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
         WorkloadControl,
@@ -2063,21 +2059,6 @@ mod partition_planning_tests {
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request repository I/O")
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request a repository write")
-        }
-    }
     #[derive(Debug)]
     struct Wake;
     impl StatusIntakeWake for Wake {
@@ -2230,7 +2211,6 @@ mod partition_planning_tests {
                 cancellation,
                 runtime: tokio::runtime::Handle::current(),
                 wake: Arc::new(Wake),
-                requests: Arc::new(NoRepositoryIo),
             },
             io.original_result_scope(&context).unwrap(),
         ));
@@ -2245,12 +2225,6 @@ mod partition_planning_tests {
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         host.register(binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ));
         let ports = {
             let trc_catalog =
                 Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -2267,7 +2241,7 @@ mod partition_planning_tests {
                 None,
                 trc_controls.clone(),
                 host.clone(),
-                readiness,
+                Default::default(),
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),

@@ -88,7 +88,7 @@ fn mul(value: u64, count: usize) -> Result<u64> {
 fn step_restarts_fe(meta: &QueryMeta) -> bool {
     meta.restart_fe_after_step
         || meta.kill_fe_after_step
-        || meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta.kill_fe_after_mv_known_committed
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta
             .publication_catalog_fault
@@ -389,7 +389,7 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
 }
 
 pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()
@@ -613,7 +613,7 @@ pub(crate) fn build(
                     mv_parameters("document-observation", &target),
                 );
             }
-            if meta.kill_fe_after_mv_known_committed_before_projector_cas {
+            if meta.kill_fe_after_mv_known_committed {
                 let target = step_context.refresh_target(&step.sql)?;
                 add(
                     refs.get_mut(&fe_key).unwrap(),
