@@ -916,7 +916,30 @@ impl QueryControlPort for QueryApplicationControl {
         };
         let requester = cancellation.requester().clone();
         let outcome = requester.record_root_request(reason.clone())?;
+        // A queued statement has no running owner to carry the protocol
+        // cause. Store the winning receipt before waking the admission waiter.
+        let registration = match (&outcome, &reason) {
+            (WorkCancellationRequestOutcome::Requested, CancellationReason::ClientDisconnected) => {
+                Some(QueryCancellationReason::ClientDisconnected)
+            }
+            (
+                WorkCancellationRequestOutcome::Requested,
+                CancellationReason::ClientCancelRequested,
+            ) => Some(QueryCancellationReason::ClientCancelRequested),
+            _ => None,
+        }
+        .and_then(|cause| {
+            let SessionOrigin::ClientStatement(query) = &entry.origin;
+            state.client_queries.record_queued_protocol_cancellation(
+                query,
+                statement.session(),
+                cause,
+            )
+        });
         drop(state);
+        if let Some(registration) = registration {
+            registration.notify_cancellation();
+        }
         let _ = requester.request(reason);
         Ok(Some(outcome))
     }
