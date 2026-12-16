@@ -3973,7 +3973,6 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
- "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -4120,7 +4119,6 @@ dependencies = [
  "novarocks-function-types",
  "novarocks-logical-execution",
  "novarocks-physical-plan",
- "novarocks-resource-api",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
@@ -4818,9 +4816,7 @@ version = "0.1.0"
 dependencies = [
  "loom",
  "novarocks-failure-types",
- "novarocks-resource-api",
  "tokio",
- "url",
 ]
 
 [[package]]

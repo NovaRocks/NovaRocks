@@ -45,7 +45,6 @@ uuid.workspace = true
 novarocks-builtin-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-sql = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

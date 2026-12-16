@@ -16,7 +16,6 @@ novarocks-http-access.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-arrow-batch-codec.workspace = true
-novarocks-resource-api.workspace = true
 novarocks-transport-io.workspace = true
 novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
