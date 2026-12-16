@@ -89,7 +89,7 @@ code-anchors:
 - [ADR-0306](ADR-0306-resolve-sql-execution-conditions-per-case.md) — SQL 用例怎样声明有效条件、先验证完整选集并按实际 fixture 与控制代次调度（active，环境选择由 ADR-0323 部分替代，语句终页取证由 ADR-0311 补充）
 - [ADR-0304](ADR-0304-verify-declared-features-in-development.md) — 开发为何按功能和原生自有输入验证，以及同次调用证据与联合全量怎样分工（active，部分替代 ADR-0186）
 - [ADR-0300](ADR-0300-declare-functional-test-membership-at-native-owners.md) — SQL 与 System 如何共用功能词表并在原生入口校验成员归属（active）
-- [ADR-0311](ADR-0311-fund-complete-exchange-unit-byte-ranges.md) — 累计字节授信、输出缓冲留存背压与实际消费交付（active，部分替代 Exchange ADR-0306 的规则 3、4 及 ADR-0209 的位置授予）
+- [ADR-0311](ADR-0311-fund-complete-exchange-unit-byte-ranges.md) — 累计字节授信、输出缓冲留存背压与实际消费交付（active，部分替代 Exchange ADR-0306 的规则 3、4 及 ADR-0209 的位置授予）（出资部分由 ADR-0336 替代，保留顺序、授信和背压）
 - [ADR-0306](ADR-0306-exchange-consumers-publish-ordered-input-prefixes.md) — 接收方为何持有线路 Unit，消费 driver 如何按原 Work 解码、合批及在实际执行边逐流交付（active，部分替代 ADR-0209 的解码位置和槽位移交）
 - [ADR-0296](ADR-0296-bind-verification-evidence-to-one-run.md) — 验证如何按运行固定选择、共用准备并保存实际来源（active，部分替代 ADR-0181、ADR-0186 和 ADR-0189）
 
@@ -152,6 +152,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0336](ADR-0336-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
@@ -725,9 +726,10 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
+- [ADR-0336](ADR-0336-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
 - [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) — 语句如何只排队一次、何时取尽并归还许可，以及实际资源如何独立退出（active，取代 ADR-0230）
 - [ADR-0328](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md) — FE 收尾和观察发送为何退出逐次联合准入，如何隔离订阅与短读，并按参与历史处理本地拒绝（active，部分替代 ADR-0227 规则 6 和 ADR-0230 的 FE 控制预付条款）（ADR-0335 部分替代，保留控制推进和长短连接隔离）
-- [ADR-0318](ADR-0318-account-worker-memory-by-trino-query-hierarchy.md) — Worker 按节点池、QueryId 和 Task 汇总内存，首因沿本次尝试登记，晚释沿原输出或节点残留退款。原分配格式、物理观测、driver 时间片和执行词汇的其余约定保留。
+- [ADR-0318](ADR-0318-account-worker-memory-by-trino-query-hierarchy.md) — Worker 按节点池、QueryId 和 Task 汇总内存，首因沿本次尝试登记，晚释沿原输出或节点残留退款。原分配格式、物理观测、driver 时间片和执行词汇的其余约定保留。（预付与首因发布让出由 ADR-0336 替代，保留查询层级及残留）
 
 - [ADR-0298](ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md) — BE 如何按本机逻辑 QueryId 共享上限，并保留原 Work 的内存责任（active，部分替代查询内存 ADR-0282）
 
@@ -743,7 +745,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0216](ADR-0216-execution-vocabulary-participation-task-and-handles.md) — 执行词汇为何把协议记录叫 Participation、协议实例叫 Task，并且只把会到期的授予叫 Lease（active）
 - ADR-0148 — 为何采用唯一的非等待进程容量权威（active；旧余额、Arrow charge 与仲裁框架由 ADR-0166 替换，观察责任保留；全局 allocator 归属由 ADR-0167 部分替换）
 - ADR-0167 — 尺寸分段归属为何用尾部身份与计数/槽 pin 保活，并分开来源、当前责任与资金授权（active；观测 owner 由 ADR-0197 部分替代；普通交付与混合 resize 的尾部由 ADR-0282 扩展）
-- [ADR-0197](ADR-0197-observation-owner-shards-and-coverage-shadow.md) — 观测 owner 为何整组发布分片、在覆盖不可用时遮蔽外层，并隔离资金记录容量（active；部分替代 ADR-0167 规则 1、3、5、10；已治理 Work 的发布拒绝和覆盖前置条件见 ADR-0282）
+- [ADR-0197](ADR-0197-observation-owner-shards-and-coverage-shadow.md) — 观测 owner 为何整组发布分片、在覆盖不可用时遮蔽外层，并隔离资金记录容量（active；部分替代 ADR-0167 规则 1、3、5、10；已治理 Work 的发布拒绝和覆盖前置条件见 ADR-0282）（查询区命名与配比依据由 ADR-0336 更新，保留观测隔离和遮蔽）
 - ADR-0162 — 查询中间计算状态为何保持内存内，并完整退出外溢能力（active；收敛 ADR-0148 的回收动作范围，不改变容量与谱系规则）
 - ADR-0156 — Connector FE 操作控制为何不授予容量，以及 BE 为何只接受准入后的真实资源（active；不改变 ADR-0148 的 BE 容量权威）
 - ADR-0163 — 进程为何由构建期选定的 jemalloc 分配，并从本进程的 cgroup 路径得知内存上限与用量（active；物理 allocator/cgroup 合同保留，外层归属由 ADR-0167 部分替换）

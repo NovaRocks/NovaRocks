@@ -20,8 +20,7 @@
     reason = "Integration tests own and join the threads that exercise memory attribution; see ADR-0218."
 )]
 #![cfg(not(loom))]
-mod common;
-use common::*;
+use super::common::*;
 use novarocks_memory::{
     attribution::{AttributingAllocator, binding},
     lane::{CoverageError, LANE_SHARDS, ProductionState},
@@ -46,12 +45,11 @@ impl Drop for Block {
 }
 #[test]
 fn thread_shards_are_stable_distinct_members_and_stop_as_one_group() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let before = a.pressure_projection();
-    let owner = q.create_lane_shards();
+    let manager = manager();
+    let before = manager.observation_metadata_bytes();
+    let owner = manager.create_service_observation();
     assert_eq!(owner.coverage(), Ok(()));
-    assert_eq!(a.pressure_projection(), before);
+    assert!(manager.observation_metadata_bytes() > before);
     let results: Vec<_> = (0..LANE_SHARDS)
         .map(|_| {
             let owner = owner.clone();
@@ -103,7 +101,7 @@ fn thread_shards_are_stable_distinct_members_and_stop_as_one_group() {
             .records
             .iter()
             .flatten()
-            .all(|s| s.record.origin == q.id().get())
+            .all(|s| s.record.origin == 0)
     );
     // Sealing an active group must seal every shard before returning refusal.
     owner.run(|| assert_eq!(owner.stop_producing(), Err(CoverageError::ScopeRefused)));
@@ -134,12 +132,7 @@ fn thread_shards_are_stable_distinct_members_and_stop_as_one_group() {
             .flatten()
             .all(|s| s.production == ProductionState::Stopped)
     );
-    assert_eq!(q.retire(&exited()).unwrap().visited_members, LANE_SHARDS);
     assert_eq!(binding::pending_bytes(), 0);
-    let registry = a.observation_metadata_bytes();
-    let unavailable = q.create_lane_shards();
-    assert_eq!(unavailable.coverage(), Err(CoverageGap::AccountClosed));
-    assert_eq!(a.observation_metadata_bytes(), registry);
-    assert!(unavailable.snapshot().records.iter().all(Option::is_none));
-    unavailable.stop_producing().unwrap();
+    drop(owner);
+    assert_eq!(manager.observation_metadata_bytes(), before);
 }

@@ -65,7 +65,6 @@ pub fn pending_bytes() -> u64 {
 #[doc(hidden)]
 pub unsafe fn publish_small(reference: RecordRef, bytes: i64, count: i64) {
     unsafe {
-        tls::adjust_funded_bytes(reference, bytes);
         tls::add(reference, 0, bytes, count);
     }
 }

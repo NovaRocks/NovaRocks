@@ -184,7 +184,6 @@ pub(crate) unsafe fn add_tagged(source: RecordRef, bytes: i64, count: i64) {
         .unwrap_or(0);
     let charge = bytes + small_delta;
     unsafe {
-        adjust_funded_bytes(source, charge);
         add_inner(source, bytes, 0, count, charge, false);
     }
 }
@@ -207,15 +206,6 @@ pub(crate) fn with_resize_small_delta<T>(
         .try_with(|cell| Restore(cell.replace((origin, delta))))
         .ok();
     resize()
-}
-
-/// The caller holds the original record through publication of this event.
-pub(crate) unsafe fn adjust_funded_bytes(source: RecordRef, change: i64) {
-    if let Some(record) = global_store().resolve_hook(source)
-        && let Some(funding) = unsafe { record.funded_origin() }
-    {
-        funding.change_live(change);
-    }
 }
 
 /// Stable execution-thread shard. It grants no owner or allocation access.

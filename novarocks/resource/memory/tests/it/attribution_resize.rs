@@ -16,11 +16,10 @@
 // under the License.
 
 #![cfg(not(loom))]
-mod common;
 use novarocks_memory::attribution::{AttributingAllocator, binding};
 use novarocks_memory::lane::{RecordStorePin, ResponsibilityClass, global_store};
 use std::alloc::{GlobalAlloc, Layout, System};
-#[path = "common/resize.rs"]
+#[path = "../common/resize.rs"]
 mod resize;
 use resize::{AlwaysInPlace, AlwaysMoving};
 fn layout(size: usize) -> Layout {

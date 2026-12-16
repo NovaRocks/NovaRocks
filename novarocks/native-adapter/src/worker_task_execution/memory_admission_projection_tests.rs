@@ -25,9 +25,14 @@ use novarocks_memory::lane::{
 };
 
 #[test]
-fn a_real_observation_record_refusal_keeps_the_task_resource_category() {
+fn both_record_regions_keep_the_task_resource_category() {
+    for region in RecordRegion::ALL {
+        assert_record_refusal(region);
+    }
+}
+fn assert_record_refusal(region: RecordRegion) {
     let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
-    let region = RecordRegion::Observation;
+
     let (start, end) = store.store().region_bounds(region);
     let owners = (start..end)
         .map(|id| {

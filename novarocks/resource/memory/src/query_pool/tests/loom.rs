@@ -57,3 +57,41 @@ fn competing_growth_returns_the_losing_pool_credit_once() {
         assert_eq!(query.outstanding_growth_bytes(), 0);
     });
 }
+
+#[test]
+fn observation_racing_close_does_not_pin_the_owner_or_lose_a_remote_release() {
+    use crate::lane::SlotCore;
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(2);
+    model.check(|| {
+        let manager = LocalMemoryManager::for_worker(1024, 0, 512).unwrap();
+        let query = manager.open_query(ExternalRef::new(91, 2), None).unwrap();
+        let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
+        let scope = query
+            .open_scope(
+                &store,
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+                None,
+            )
+            .unwrap();
+        let record = scope.record_ref();
+        let observation = scope.observe();
+        // SAFETY: the only publication precedes handing the unique
+        // release to the other thread. It pins this exact generation.
+        unsafe { SlotCore::direct(store.store(), record, 128, 0, 1) };
+        let other = store.clone();
+        let release = loom::thread::spawn(move || {
+            unsafe { SlotCore::direct(other.store(), record, -128, 0, -1) };
+        });
+        drop(scope);
+        assert_eq!(observation.peak_bytes(), 128);
+        assert_eq!(query.accounted_bytes(), 0);
+        release.join().unwrap();
+        assert_eq!(query.pool().accounted_bytes(), 0);
+        assert_eq!(query.pool().residual_bytes(), 0);
+        assert!(store.store().reclaim_exact(record));
+        assert!(store.store().resolve(record).is_none());
+        assert_eq!(observation.peak_bytes(), 128);
+    });
+}

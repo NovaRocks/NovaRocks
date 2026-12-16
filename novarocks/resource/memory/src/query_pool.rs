@@ -441,7 +441,6 @@ mod scope;
 pub(crate) use scope::RecordRoute;
 pub use scope::{
     ActiveMemoryScope, MemoryConsumer, MemoryConsumerBytes, MemoryScope, MemoryScopeObservation,
-    PrepaidMemory, PrepaidMemoryError, WorkBackingCredit,
 };
 
 #[cfg(all(test, loom))]

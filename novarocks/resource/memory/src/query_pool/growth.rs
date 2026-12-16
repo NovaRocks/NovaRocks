@@ -16,6 +16,7 @@
 // under the License.
 
 //! A single operation owns the difference between recorded and realized growth.
+// Design: ADR-0336 (docs/adr/ADR-0336-account-query-growth-before-allocation.md)
 use super::{ExceededMemoryLimit, MemoryLimitStatus, MemoryScope};
 use crate::sync::Ordering;
 

@@ -21,8 +21,8 @@ use std::{
 };
 
 use novarocks_memory::{
-    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, PooledFundingDomain,
-    PrepaidMemoryError, QueryMemoryError, WorkBackingCredit,
+    AttemptMemoryLimit, ExternalRef, GrowthError, LocalMemoryManager, MemoryConsumer,
+    QueryMemoryError,
     attribution::{AttributingAllocator, binding},
     lane::SLOT_QUANTUM_BYTES,
 };
@@ -150,7 +150,7 @@ fn remote_free_can_precede_the_binding_threads_report() {
 }
 
 #[test]
-fn prepaid_credit_and_physical_allocation_transfer_once_on_last_owner_drop() {
+fn only_physical_allocation_transfers_to_residual_after_growth_drops() {
     let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, 2 * MIB).unwrap();
     let pool = manager.pool().unwrap();
     let query = manager.open_query(QUERY, Some(750)).unwrap();
@@ -165,7 +165,8 @@ fn prepaid_credit_and_physical_allocation_transfer_once_on_last_owner_drop() {
     assert!(!allocation.is_null());
 
     assert_eq!(query.accounted_bytes(), 520);
-    let mut prepaid = outputs.try_prepaid(200).unwrap();
+    let mut growth = outputs.growth();
+    growth.set_bytes(200).unwrap();
     assert_eq!(task.accounted_bytes(), 720);
     assert_eq!(outputs.accounted_bytes(), 720);
     assert_eq!(
@@ -173,9 +174,10 @@ fn prepaid_credit_and_physical_allocation_transfer_once_on_last_owner_drop() {
         MemoryConsumer::Named("RootResult")
     );
     assert!(matches!(
-        outputs.try_prepaid(40),
-        Err(PrepaidMemoryError::QueryLimit {
+        outputs.growth().set_bytes(40),
+        Err(GrowthError::QueryLimit {
             requested: 40,
+            required_growth: 40,
             limit: 750,
             allocated: 720,
         })
@@ -198,18 +200,19 @@ fn prepaid_credit_and_physical_allocation_transfer_once_on_last_owner_drop() {
     drop(task);
     assert_eq!(pool.residual_bytes(), 0);
     drop(outputs);
-    assert_eq!(query.accounted_bytes(), 0);
-    assert_eq!(pool.residual_bytes(), 720);
-    assert_eq!(pool.accounted_bytes(), 720);
+    assert_eq!(query.accounted_bytes(), 720);
+    assert_eq!(pool.residual_bytes(), 0);
     assert_eq!(pool.decrease_version(), version);
-    prepaid.refund(50);
+    growth.set_bytes(150).unwrap();
     #[cfg(not(miri))]
     assert_eq!(receiver.recv(&mut [0]).unwrap(), 1);
     assert_ne!(pool.decrease_version(), version);
-    assert_eq!(pool.residual_bytes(), 670);
+    assert_eq!(query.accounted_bytes(), 670);
+    drop(growth);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 520);
+    assert_eq!(pool.outstanding_growth_bytes(), 0);
     unsafe { allocator.dealloc(allocation, layout) };
-    assert_eq!(pool.residual_bytes(), 150);
-    drop(prepaid);
     assert_eq!(pool.residual_bytes(), 0);
     assert_eq!(pool.accounted_bytes(), 0);
 }
@@ -277,11 +280,11 @@ fn covered_regions_preserve_pending_bytes_until_a_large_report() {
 }
 
 #[test]
-fn reported_task_bytes_and_prepaid_credit_share_one_query_limit() {
+fn reported_task_bytes_and_growth_share_one_query_limit() {
     let limit = 4 * MIB;
     let manager = LocalMemoryManager::for_worker(16 * MIB, 0, limit).unwrap();
     let query = manager.open_query(QUERY, None).unwrap();
-    let prepaid = query
+    let operator = query
         .open_memory_scope(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
@@ -294,7 +297,8 @@ fn reported_task_bytes_and_prepaid_credit_share_one_query_limit() {
         )
         .unwrap();
     let available = 256 * 1024;
-    let credit = prepaid.try_prepaid(limit - available).unwrap();
+    let mut credit = operator.growth();
+    credit.set_bytes(limit - available).unwrap();
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(600, 8).unwrap();
     let block = ordinary.run(|| unsafe { allocator.alloc(layout) }).unwrap();
@@ -304,24 +308,26 @@ fn reported_task_bytes_and_prepaid_credit_share_one_query_limit() {
     assert_eq!(query.accounted_bytes(), allocated);
     let requested = available - backing_bytes + 1;
     assert_eq!(
-        prepaid.try_prepaid(requested).unwrap_err(),
-        PrepaidMemoryError::QueryLimit {
+        operator.growth().set_bytes(requested).unwrap_err(),
+        GrowthError::QueryLimit {
             requested,
+            required_growth: requested,
             limit,
             allocated
         },
     );
     assert_eq!(query.peak_bytes(), allocated as u64);
-    assert!(prepaid.check_limit().is_ok());
+    assert!(operator.check_limit().is_ok());
     unsafe { allocator.dealloc(block, layout) };
-    assert_eq!(prepaid.try_prepaid(available).unwrap().bytes(), available);
+    credit.set_bytes(limit).unwrap();
+    assert_eq!(credit.remaining_bytes(), limit);
     drop(credit);
     assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(query.pool().accounted_bytes(), 0);
 }
 
 #[test]
-fn root_backing_checks_the_shared_query_limit_and_keeps_the_scope_open() {
+fn independent_growth_checks_the_shared_query_limit_and_keeps_the_scope_open() {
     let manager = LocalMemoryManager::for_worker(4096, 512, 800).unwrap();
     let pool = manager.pool().unwrap();
     let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
@@ -331,26 +337,28 @@ fn root_backing_checks_the_shared_query_limit_and_keeps_the_scope_open() {
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let mut credit = WorkBackingCredit::for_scope(&scope, 700).unwrap();
+    let mut credit = scope.growth();
+    credit.set_bytes(700).unwrap();
     assert_eq!(query.accounted_bytes(), 700);
     assert_eq!(pool.accounted_bytes(), 700);
     assert_eq!(
-        credit.try_grow(101),
-        Err(PrepaidMemoryError::QueryLimit {
-            requested: 101,
+        credit.set_bytes(801),
+        Err(GrowthError::QueryLimit {
+            requested: 801,
+            required_growth: 101,
             limit: 800,
             allocated: 700,
         })
     );
     assert_eq!(query.peak_bytes(), 700);
-    credit.shrink_to(500);
+    credit.set_bytes(500).unwrap();
     assert_eq!(query.accounted_bytes(), 500);
     drop(scope);
     drop(query);
     assert_eq!(manager.live_queries(), 1);
     assert_eq!(pool.accounted_bytes(), 500);
     assert_eq!(pool.residual_bytes(), 0);
-    credit.try_grow(1).unwrap();
+    credit.set_bytes(501).unwrap();
     assert_eq!(pool.accounted_bytes(), 501);
     drop(credit);
     assert_eq!(manager.live_queries(), 0);
@@ -359,7 +367,7 @@ fn root_backing_checks_the_shared_query_limit_and_keeps_the_scope_open() {
 }
 
 #[test]
-fn sealed_prepaid_resize_refunds_the_pool_residual_without_settlement() {
+fn explicit_resize_after_growth_keeps_the_original_scope_until_the_last_owner() {
     let manager = LocalMemoryManager::for_worker(16 * MIB, 0, 2000).unwrap();
     let query = manager.open_query(ExternalRef::from_u128(7), None).unwrap();
     let owner = query
@@ -368,21 +376,22 @@ fn sealed_prepaid_resize_refunds_the_pool_residual_without_settlement() {
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let domain = PooledFundingDomain::open(&owner, "TrackedState", 708).unwrap();
+    let domain = owner.open_child("TrackedState").unwrap();
     let allocator = AttributingAllocator::new(System);
     let large = Layout::from_size_align(700, 8).unwrap();
     let small = Layout::from_size_align(160, 8).unwrap();
-    let turn = domain.prepay(708).unwrap();
+    let mut turn = domain.growth();
+    turn.set_bytes(708).unwrap();
     let backing = turn.run(|| unsafe { allocator.alloc(large) }).unwrap();
     assert!(!backing.is_null());
-    turn.check_funded().unwrap();
+    assert_eq!(turn.remaining_bytes(), 0);
     drop(turn);
     let origin = domain.explicit_owner();
-    assert_eq!(domain.seal().unwrap(), 708);
+    assert_eq!(domain.accounted_bytes(), 708);
     drop(domain);
 
-    assert_eq!(query.accounted_bytes(), 0);
-    assert_eq!(query.pool().residual_bytes(), 708);
+    assert_eq!(query.accounted_bytes(), 708);
+    assert_eq!(query.pool().residual_bytes(), 0);
     let backing = unsafe {
         origin.resize_with(large, small, || {
             let block = allocator.realloc(backing, large, small.size());
@@ -390,12 +399,15 @@ fn sealed_prepaid_resize_refunds_the_pool_residual_without_settlement() {
         })
     }
     .unwrap();
-    assert_eq!(query.pool().residual_bytes(), 160);
-    let replacement = owner.try_prepaid(2000).unwrap();
-    assert_eq!(query.accounted_bytes(), 2000);
-    assert_eq!(query.pool().accounted_bytes(), 2160);
-    unsafe { origin.deallocate_with(small, || allocator.dealloc(backing, small)) };
+    assert_eq!(query.accounted_bytes(), 160);
     assert_eq!(query.pool().residual_bytes(), 0);
+    let mut replacement = owner.growth();
+    replacement.set_bytes(1840).unwrap();
+    assert_eq!(query.accounted_bytes(), 2000);
+    assert_eq!(query.pool().accounted_bytes(), 2000);
+    unsafe { origin.deallocate_with(small, || allocator.dealloc(backing, small)) };
+    drop(origin);
+    assert_eq!(query.accounted_bytes(), 1840);
     drop(replacement);
     assert_eq!(query.pool().accounted_bytes(), 0);
 }
@@ -417,7 +429,8 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
     let sibling = query
         .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
         .unwrap();
-    let prepaid = first.try_prepaid(CREDIT).unwrap();
+    let mut growth = first.growth();
+    growth.set_bytes(CREDIT).unwrap();
     let layout = Layout::from_size_align(600, 8).unwrap();
     let allocator = AttributingAllocator::new(System);
     let both_reported = Barrier::new(2);
@@ -454,7 +467,7 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
         )
         .unwrap();
     retry.check_limit().unwrap();
-    drop(prepaid);
+    drop(growth);
     assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(query.pool().accounted_bytes(), 0);
 }
@@ -509,7 +522,7 @@ fn foreign_resize_and_release_follow_the_live_or_retired_original_scope() {
 }
 
 #[test]
-fn a_full_pool_declines_new_prepaid_backing_while_ordinary_bytes_keep_their_owner() {
+fn a_full_pool_declines_optional_growth_while_ordinary_bytes_keep_their_owner() {
     let manager = LocalMemoryManager::for_worker(4096, 3072, 1024).unwrap();
     let pool = manager.pool().unwrap();
     let original = manager.open_query(QUERY, None).unwrap();
@@ -524,11 +537,9 @@ fn a_full_pool_declines_new_prepaid_backing_while_ordinary_bytes_keep_their_owne
     let other = sibling
         .open_memory_scope(&other_attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let prepaid = first.try_prepaid(1024).unwrap();
-    assert!(matches!(
-        other.try_prepaid(1),
-        Err(PrepaidMemoryError::PoolFull)
-    ));
+    let mut growth = first.growth();
+    growth.set_bytes(1024).unwrap();
+    assert!(!other.growth().try_set_bytes(1).unwrap());
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
     let pointer = other.run(|| unsafe { allocator.alloc(layout) }).unwrap();
@@ -538,7 +549,7 @@ fn a_full_pool_declines_new_prepaid_backing_while_ordinary_bytes_keep_their_owne
     assert_eq!(original.accounted_bytes(), 1024);
     assert_eq!(pool.accounted_bytes(), 1544);
     unsafe { allocator.dealloc(pointer, layout) };
-    drop(prepaid);
+    drop(growth);
     assert_eq!(pool.accounted_bytes(), 0);
 }
 

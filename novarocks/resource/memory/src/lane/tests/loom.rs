@@ -332,11 +332,11 @@ fn l6_regions_publish_one_boundary_segment_and_never_replace_addresses() {
         // Both first dynamic positions are in segment 4, with distinct region
         // locks. There is no backing yet when the two threads start.
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
-        let funding = store.clone();
+        let query = store.clone();
         let observation = store.clone();
         let f = thread::spawn(move || {
-            let owner = funding
-                .acquire(1, ResponsibilityClass::Query, RecordRegion::Funding)
+            let owner = query
+                .acquire(1, ResponsibilityClass::Query, RecordRegion::Query)
                 .unwrap();
             let address = std::ptr::from_ref(owner.record()).addr();
             (owner, address)

@@ -26,7 +26,7 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain, memory_reason,
 };
-use novarocks_memory::{CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal};
+use novarocks_memory::{CapacityError, ExceededMemoryLimit};
 use std::num::NonZeroU16;
 
 /// A borrowed projection, not a new failure occurrence or a capacity grant.
@@ -174,52 +174,9 @@ fn fact(class: FailureClass, code: u16) -> FailureFact {
         ),
     )
 }
-fn refusal_facts(refusal: &Refusal) -> ResourceFacts {
-    ResourceFacts {
-        request_scope: None,
-        constraint_scope: (refusal.constraint_kind == ConstraintKind::ProcessCapacity)
-            .then_some(ResourceScope::Process),
-        dimension: ResourceDimension::Bytes,
-        requested: Some(refusal.requested),
-        required_growth: Some(refusal.required_growth),
-        limit: Some(refusal.limit),
-        live: None,
-        committed: Some(refusal.committed),
-    }
-}
 impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
-            CapacityError::QueryLimit(refusal) => {
-                let mut resources = refusal_facts(refusal);
-                if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
-                    resources.request_scope = Some(ResourceScope::Query);
-                    resources.constraint_scope = Some(ResourceScope::Query);
-                    if refusal.requested == 0 {
-                        resources.requested = None;
-                        resources.required_growth = None;
-                    }
-                }
-                fact(FailureClass::Resource, 1).with_resource(resources)
-            }
-            CapacityError::ImpossibleRequest(refusal) => {
-                fact(FailureClass::Resource, 2).with_resource(refusal_facts(refusal))
-            }
-            CapacityError::ShortageCandidate(refusal) => {
-                fact(FailureClass::Resource, 3).with_resource(refusal_facts(refusal))
-            }
-            CapacityError::Closed { .. } => fact(FailureClass::Control, 4),
-            CapacityError::MetadataExhausted { limit, .. } => fact(FailureClass::Resource, 5)
-                .with_resource(ResourceFacts {
-                    request_scope: None,
-                    constraint_scope: Some(ResourceScope::Process),
-                    dimension: ResourceDimension::Items,
-                    requested: None,
-                    required_growth: None,
-                    limit: Some(*limit),
-                    live: None,
-                    committed: None,
-                }),
             CapacityError::Invalid { .. } => fact(FailureClass::Invariant, 6),
         }
     }
@@ -270,19 +227,6 @@ mod tests {
         assert_eq!(resources.live, None);
     }
 
-    #[test]
-    fn metadata_limit_preserves_known_limit_without_inventing_live_usage() {
-        let cause = CapacityError::MetadataExhausted {
-            registry: novarocks_memory::MetadataRegistryLabel::Accounts,
-            limit: 7,
-        };
-        let projected = CapacityFailureProjection::new(&cause).failure_fact();
-        let resource = projected.resource().unwrap();
-        assert_eq!(resource.limit, Some(7));
-        assert_eq!(resource.requested, None);
-        assert_eq!(resource.committed, None);
-        assert_eq!(resource.live, None);
-    }
     #[test]
     fn invalid_source_diagnostic_does_not_become_a_capacity_refusal() {
         let cause = CapacityError::Invalid {

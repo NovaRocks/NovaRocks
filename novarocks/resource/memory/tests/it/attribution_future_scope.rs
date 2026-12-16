@@ -20,8 +20,7 @@
     reason = "Integration tests own and join the threads that exercise memory races; see ADR-0218."
 )]
 #![cfg(not(loom))]
-mod common;
-use common::*;
+use super::common::*;
 use novarocks_memory::{
     LaneShards,
     attribution::{AttributingAllocator, binding, future::AttributedFuture},
@@ -131,9 +130,8 @@ fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 }
 #[test]
 fn construction_poll_migration_output_and_in_place_drop_keep_their_thread_shards() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let owner = q.create_lane_shards();
+    let manager = manager();
+    let owner = manager.create_service_observation();
     let events = Arc::new(Mutex::new(Vec::new()));
     let future = Box::pin(AttributedFuture::new(owner.clone(), || {
         Probe::new(owner.clone(), events.clone(), false, false)
@@ -184,10 +182,9 @@ fn construction_poll_migration_output_and_in_place_drop_keep_their_thread_shards
 }
 #[test]
 fn unpolled_cancelled_completed_and_unwinding_destructors_restore_outer() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let outer = q.create_lane_shards();
-    let owner = q.create_lane_shards();
+    let manager = manager();
+    let outer = manager.create_service_observation();
+    let owner = manager.create_service_observation();
     for (polls, panic_poll, panic_drop) in [
         (0, false, false),
         (1, false, false),

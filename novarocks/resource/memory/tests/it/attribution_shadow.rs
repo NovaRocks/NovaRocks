@@ -16,8 +16,7 @@
 // under the License.
 
 #![cfg(not(loom))]
-mod common;
-use common::*;
+use super::common::*;
 use novarocks_memory::{
     attribution::{
         AttributingAllocator, binding,
@@ -87,88 +86,84 @@ impl Drop for ShadowFuture {
 }
 #[test]
 fn unavailable_and_sealed_owners_shadow_service_and_other_query_through_future_lifetime() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let service = a
-        .create_account(AccountKind::Service, ExternalRef::NONE)
-        .unwrap();
-    let outers = [q.create_lane_shards(), service.create_lane_shards()];
-    let closed = work(&a);
-    closed.retire(&exited()).unwrap();
-    let unavailable = closed.create_lane_shards();
-    let sealed = q.create_lane_shards();
+    let manager = manager();
+    let service = manager.create_service_observation();
+    let task = task();
+    let unavailable = uncovered();
+    let sealed = manager.create_service_observation();
     sealed.stop_producing().unwrap();
     for (owner, entry) in [
         (unavailable, OwnerEntryObservation::UncoveredShadow),
         (sealed, OwnerEntryObservation::SealedShadow),
     ] {
-        for outer in &outers {
-            outer.run(|| {
-                let mut observation = OwnerStepObservation::default();
-                let before_fault = global_store().faults.snapshot().binding_failures;
-                owner.run_observed(&mut observation, || {
-                    unassigned(tagged());
-                });
-                if entry == OwnerEntryObservation::SealedShadow {
-                    assert!(global_store().faults.snapshot().binding_failures > before_fault);
-                }
-                assert_eq!(observation.entry(), entry);
-                assert_eq!(observation.exit(), AmbientExitObservation::Restored);
-                assert_eq!(tagged(), reference(outer));
-                let explicit = outer.explicit_owner();
-                owner.run(|| {
-                    let allocator = AttributingAllocator::new(System);
-                    let pointer = explicit
-                        .allocate_with(layout(600), || {
-                            NonNull::new(unsafe { allocator.alloc(layout(600)) }).ok_or(())
-                        })
-                        .unwrap();
-                    assert_eq!(source(pointer, 600), reference(outer));
-                    unsafe {
-                        explicit.deallocate_with(layout(600), || {
-                            allocator.dealloc(pointer.as_ptr(), layout(600))
-                        });
-                    }
-                });
-                let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    owner.run(|| {
-                        unassigned(tagged());
-                        panic!("shadow unwind")
-                    })
-                }));
-                assert!(unwind.is_err());
-                assert_eq!(tagged(), reference(outer));
-                let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                let mut future = Box::pin(AttributedFuture::new(owner.clone(), || {
-                    unassigned(tagged());
-                    ShadowFuture {
-                        owner: owner.clone(),
-                        drops: drops.clone(),
-                    }
-                }));
-                assert!(
-                    future
-                        .as_mut()
-                        .poll(&mut Context::from_waker(Waker::noop()))
-                        .is_pending()
-                );
-                assert_eq!(tagged(), reference(outer));
-                drop(future);
-                assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 1);
-                assert_eq!(tagged(), reference(outer));
+        task.run(|| {
+            owner.run_service(|| unassigned(tagged()));
+            assert_eq!(tagged(), task.record_ref());
+            assert_eq!(task.accounted_bytes(), 0);
+        })
+        .unwrap();
+        let outer = &service;
+        outer.run(|| {
+            let mut observation = OwnerStepObservation::default();
+            let before_fault = global_store().faults.snapshot().binding_failures;
+            owner.run_observed(&mut observation, || {
+                unassigned(tagged());
             });
-        }
+            if entry == OwnerEntryObservation::SealedShadow {
+                assert!(global_store().faults.snapshot().binding_failures > before_fault);
+            }
+            assert_eq!(observation.entry(), entry);
+            assert_eq!(observation.exit(), AmbientExitObservation::Restored);
+            assert_eq!(tagged(), reference(outer));
+            let explicit = outer.explicit_owner();
+            owner.run(|| {
+                let allocator = AttributingAllocator::new(System);
+                let pointer = explicit
+                    .allocate_with(layout(600), || {
+                        NonNull::new(unsafe { allocator.alloc(layout(600)) }).ok_or(())
+                    })
+                    .unwrap();
+                assert_eq!(source(pointer, 600), reference(outer));
+                unsafe {
+                    explicit.deallocate_with(layout(600), || {
+                        allocator.dealloc(pointer.as_ptr(), layout(600))
+                    });
+                }
+            });
+            let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.run(|| {
+                    unassigned(tagged());
+                    panic!("shadow unwind")
+                })
+            }));
+            assert!(unwind.is_err());
+            assert_eq!(tagged(), reference(outer));
+            let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut future = Box::pin(AttributedFuture::new(owner.clone(), || {
+                unassigned(tagged());
+                ShadowFuture {
+                    owner: owner.clone(),
+                    drops: drops.clone(),
+                }
+            }));
+            assert!(
+                future
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            assert_eq!(tagged(), reference(outer));
+            drop(future);
+            assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert_eq!(tagged(), reference(outer));
+        });
     }
     assert_eq!(binding::pending_bytes(), 0);
 }
 #[test]
 fn uncovered_explicit_owner_never_borrows_ambient_during_cross_band_resize() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let ambient = q.create_lane_shards();
-    let closed = work(&a);
-    closed.retire(&exited()).unwrap();
-    let owner = closed.create_lane_shards().explicit_owner();
+    let ambient = manager().create_service_observation();
+    let owner = uncovered().explicit_owner();
     assert_eq!(owner.reference(), None);
     let allocator = AttributingAllocator::new(System);
     let mut old = layout(64);

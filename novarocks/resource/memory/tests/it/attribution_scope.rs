@@ -16,8 +16,7 @@
 // under the License.
 
 #![cfg(not(loom))]
-mod common;
-use common::*;
+use super::common::*;
 use novarocks_memory::attribution::{AttributingAllocator, binding};
 use novarocks_memory::lane::{RecordRef, global_store};
 use std::{
@@ -40,10 +39,9 @@ fn release(a: &AttributingAllocator<System>, p: NonNull<u8>) {
 }
 #[test]
 fn nested_steps_restore_bindings_and_leave_no_slot_on_unwind() {
-    let authority = authority(65_536);
-    let q = work(&authority);
-    let x = q.create_lane_shards();
-    let y = q.create_lane_shards();
+    let manager = manager();
+    let x = manager.create_service_observation();
+    let y = manager.create_service_observation();
     let a = AttributingAllocator::new(System);
     x.run(|| {
         x.run(|| {
@@ -89,36 +87,47 @@ fn nested_steps_restore_bindings_and_leave_no_slot_on_unwind() {
     release(&a, p);
 }
 #[test]
-fn funding_writer_and_observation_steps_share_facts_without_refusing_nesting() {
-    let authority = authority(65_536);
-    let q = work(&authority);
-    let d = q.create_domain(1024).unwrap();
-    let scope = d.activate(1024).unwrap();
-    let a = AttributingAllocator::new(System);
-    let p = d.lane().run(|| allocate(&a));
-    assert_eq!(source(p), d.lane().reference());
-    let receipt = scope.finish();
-    assert_eq!(receipt.accepted_live, 608);
-    release(&a, p);
+fn query_and_service_steps_restore_the_original_owner() {
+    let task = task();
+    let service = manager().create_service_observation();
+    let allocator = AttributingAllocator::new(System);
+    let block = task
+        .run(|| {
+            service.run_service(|| {
+                let p = allocate(&allocator);
+                assert_eq!(source(p), reference(&service));
+                release(&allocator, p);
+            });
+            allocate(&allocator)
+        })
+        .unwrap();
+    assert_eq!(source(block), task.record_ref());
+    assert_eq!(task.accounted_bytes(), 608);
+    release(&allocator, block);
+    assert_eq!(task.accounted_bytes(), 0);
 }
 #[test]
-fn sealed_lane_runs_with_outer_binding_and_records_coverage_failure() {
-    let authority = authority(65_536);
-    let q = work(&authority);
-    let outer = q.create_lane_shards();
-    let sealed = q.create_domain(1).unwrap();
-    sealed.seal();
-    let before = global_store().faults.snapshot();
+fn sealed_lane_shadows_the_outer_binding_and_records_coverage_failure() {
+    let manager = manager();
+    let outer = manager.create_service_observation();
+    let sealed = manager.create_service_observation();
+    sealed.stop_producing().unwrap();
     let a = AttributingAllocator::new(System);
     outer.run(|| {
-        sealed.lane().run(|| {
+        sealed.run(|| {
             let p = allocate(&a);
-            assert_eq!(source(p), reference(&outer));
+            assert_eq!(
+                global_store()
+                    .resolve(source(p))
+                    .unwrap()
+                    .responsibility_class(),
+                novarocks_memory::lane::ResponsibilityClass::Unattributed
+            );
             release(&a, p);
-        })
+        });
+        let p = allocate(&a);
+        assert_eq!(source(p), reference(&outer));
+        release(&a, p);
     });
-    let after = global_store().faults.snapshot();
-    assert_eq!(after.binding_failures, before.binding_failures + 1);
-    assert_eq!(after.scope_refusals, before.scope_refusals + 1);
     assert_eq!(binding::pending_bytes(), 0);
 }
