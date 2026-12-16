@@ -610,6 +610,8 @@ discovery.uri=https://coordinator-gateway.example/analytics
    300 秒；management `/livez` 在 drain 中仍为 200，`/readyz` 变为 503。
    Trino 拒绝新的 `POST`，已登记但尚未执行的查询在首次 `GET` 时同样得到 `SERVER_SHUTTING_DOWN`；
    执行中的查询继续响应取页、取消与心跳，直到结算或原排空期限到达。
+   到期时，已开始写出的响应按原期限关闭。仍在等待结果的无请求体 `GET` 可在最终关闭前
+   立即写出排空决定。写入阻塞即断开，响应后不再复用该连接。
 3. 为 Pod 配置 `terminationGracePeriodSeconds: 360`：300 秒 drain + 30 秒 cleanup，外加 30 秒
    orchestrator margin。不要用短于该总预算的 preStop sleep 代替本地 drain。
 4. coordinator 退出后再停止其 worker，或由外部 orchestrator 按 worker 自己的 drain 协议处理。

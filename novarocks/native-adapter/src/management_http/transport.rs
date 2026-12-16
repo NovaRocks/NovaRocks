@@ -22,7 +22,10 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -202,7 +205,10 @@ async fn serve_connection(
         }
     };
 
-    let writes = Arc::new(ConnectionWrites::default());
+    let writes = Arc::new(ConnectionWrites {
+        immediate_only: AtomicBool::new(accepted_after_deadline),
+        ..Default::default()
+    });
     let response_writes = writes.clone();
     let monitor = socket.clone();
     let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
@@ -211,19 +217,25 @@ async fn serve_connection(
         let monitor = monitor.clone();
         request.extensions_mut().insert(facts);
         async move {
-            tokio::select! {
+            // HTTP/1 polls one service future at a time. A bodyless GET
+            // may still be waiting for the outcome of the drain itself.
+            let waiting = request.method() == hyper::Method::GET
+                && hyper::body::Body::is_end_stream(request.body());
+            writes.waiting_for_get.store(waiting, Ordering::Relaxed);
+            let result = tokio::select! {
                 biased;
                 _ = monitor.disconnected() => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
                 result = router.oneshot(request.map(Body::new)) => {
                     Ok(writes.wrap(result.expect("HTTP router is infallible")))
                 }
-            }
+            };
+            writes.waiting_for_get.store(false, Ordering::Relaxed);
+            result
         }
     });
     let socket = ManagedSocket {
         stream,
         writes: writes.clone(),
-        accepted_after_deadline,
     };
     let mut connection = std::pin::pin!(
         http1::Builder::new()
@@ -240,7 +252,16 @@ async fn serve_connection(
         }
         tokio::select! {
             biased;
-            _ = write_deadline(state, accepted_after_deadline) => break Exit::WriteDeadline,
+            _ = write_deadline(state, writes.immediate_only.load(Ordering::Relaxed)) => {
+                if state.closing || !writes.waiting_for_get.load(Ordering::Relaxed) {
+                    break Exit::WriteDeadline;
+                }
+                // There is no response to cut off yet. Give the original
+                // request the same immediate writes as a newly accepted
+                // connection, without renewing the deadline or keep-alive.
+                writes.immediate_only.store(true, Ordering::Relaxed);
+                connection.as_mut().graceful_shutdown();
+            }
             _ = &mut idle => break Exit::Idle,
             _ = writes.expired() => break Exit::ResponseTimeout,
             result = &mut connection => break if result.is_ok() { Exit::Finished } else { Exit::Interrupted },
@@ -255,8 +276,8 @@ async fn serve_connection(
     exit
 }
 
-async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
-    if (state.closing || !accepted_after_deadline)
+async fn write_deadline(state: Stop, immediate_only: bool) {
+    if (state.closing || !immediate_only)
         && let Some(deadline) = state.write_deadline
     {
         tokio::time::sleep_until(deadline.into()).await;
@@ -271,6 +292,8 @@ async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
 struct ConnectionWrites {
     observer: OnceLock<Box<dyn ResponseWrites>>,
     installed: Notify,
+    waiting_for_get: AtomicBool,
+    immediate_only: AtomicBool,
 }
 
 impl ConnectionWrites {
@@ -296,17 +319,16 @@ impl ConnectionWrites {
     }
 }
 
-/// After the write deadline new connections may still complete immediate
+/// After the write deadline a connection may still complete immediate
 /// reads. A full socket does not grant another interval to finish a response.
 struct ManagedSocket {
     stream: Box<dyn HttpStream>,
     writes: Arc<ConnectionWrites>,
-    accepted_after_deadline: bool,
 }
 
 impl ManagedSocket {
     fn check_write<T>(&self, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-        if self.accepted_after_deadline && result.is_pending() {
+        if result.is_pending() && self.writes.immediate_only.load(Ordering::Relaxed) {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "management HTTP write deadline elapsed",
