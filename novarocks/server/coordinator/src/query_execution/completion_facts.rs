@@ -79,15 +79,13 @@ use crate::catalog_application::query_materializer::{
     CatalogServiceMaterializer, iceberg_table_binding_loader,
 };
 use crate::connector::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvCandidateReader;
-use crate::mv::domain::rewrite_prep::{
-    freeze_materialized_view_fact_with_ports_async, is_statement_control_failure,
-};
+use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
 use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::query_execution::provider_read_facts::{
     CoordinatorProviderReadFacts, FrozenProviderRead, ProviderCreatorMode,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+use novarocks_mv::rewrite_index::RewriteIndex;
 
 /// The owners in this process that can answer a compilation question, and the
 /// lane their synchronous calls are admitted through.
@@ -102,7 +100,7 @@ pub(crate) struct CompletionFactOwners {
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<ConnectorControlHost>,
     statistics: Arc<UnifiedStatisticsResolver>,
-    materialized_views: MvCandidateReader,
+    materialized_views: RewriteIndex,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     view_read_functions: Option<view_storage::ViewReadFunctions>,
@@ -155,7 +153,7 @@ impl CompletionFactOwners {
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<ConnectorControlHost>,
         statistics: Arc<UnifiedStatisticsResolver>,
-        materialized_views: MvCandidateReader,
+        materialized_views: RewriteIndex,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         dispatch_executor: novarocks_query::cpu::DispatchExecutor,
         blocking: ConnectorBlockingIoSupervisor,
@@ -574,44 +572,14 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
         &self,
         needs: &[MaterializedViewNeed],
     ) -> Result<Vec<MaterializedViewFact>, SqlCompileError> {
-        let candidate = match &self.scope.state_store {
-            StatementStateStore::Legacy => self.owners.materialized_views.clone(),
-            StatementStateStore::Governed(Some(requests)) => self
-                .owners
-                .materialized_views
-                .in_requests(Arc::clone(requests)),
-            StatementStateStore::Governed(None) => {
-                return Ok(needs
-                    .iter()
-                    .map(|need| {
-                        MaterializedViewFact::missing(
-                            need,
-                            "materialized-view original execution is unavailable",
-                        )
-                        .expect("a static MV capability diagnostic is non-empty")
-                    })
-                    .collect());
-            }
-        };
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
-            // MV discovery may be the first completion question. Resolve the
-            // original relation needs on the catalog fact owner's same memo.
-            // Optional discovery cannot change the error outcome of base SQL.
-            if let Err(error) = self.catalog.resolve_relations(need.relation_needs()).await {
-                if is_statement_control_failure(&error) {
-                    return Err(error);
-                }
-                tracing::debug!(%error, "skip MV rewrite without original catalog observations");
-                facts.push(MaterializedViewFact::observed(need, Vec::new()));
-                continue;
-            }
             let fact = freeze_materialized_view_fact_with_ports_async(
                 need,
-                &candidate,
-                self.owners.connector_control.as_ref(),
+                &self.owners.materialized_views,
+                self.owners.catalog_application.as_deref(),
                 &self.scope.bindings,
-                Some(self.catalog.as_ref()),
+                self.catalog.as_ref(),
                 &self.scope.connector_context,
             )
             .await?;

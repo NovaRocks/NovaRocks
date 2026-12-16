@@ -26,7 +26,46 @@ pub(super) struct CommentStorageObservation {
     documents: Box<KeyedDocumentView>,
 }
 
+pub(super) struct Rename {
+    old: ConnectorCurrentView,
+    new: novarocks_connector_types::ConnectorViewIdentity,
+}
+
 impl ControlSource {
+    pub(super) async fn index_rename(&self, body: &Body) {
+        use crate::mv::domain::rewrite_prep::admitted_runtime;
+        let Some(rename) = &body.rename else { return };
+        let pin = body.planning.as_ref().expect("prepared rename pin");
+        let ports = &body.input.ports;
+        let writer = pin.control_runtime_id();
+        let current = || admitted_runtime(ports.catalog_application(), &rename.new.instance_id);
+        let Some(ticket) = ports.readiness().index.begin_rename(
+            current(),
+            writer,
+            &rename.old.identity,
+            rename.old.version.uuid,
+            &rename.new,
+        ) else {
+            return;
+        };
+        let context = self
+            .call
+            .receiving
+            .observation()
+            .finalization_context()
+            .and_then(|context| context.as_ref().ok())
+            .cloned()
+            .unwrap_or_else(|| body.context.clone().after_external_effect());
+        match rename.read_destination(pin, context).await {
+            Ok(candidate) => {
+                ticket.install_if_unchanged(current(), writer, candidate);
+            }
+            Err(error) => {
+                tracing::debug!(target = ?rename.new, %error, "skip MV index installation after rename")
+            }
+        }
+    }
+
     pub(super) async fn prepare_public_view_ddl(
         &self,
         body: &mut Body,
@@ -375,23 +414,11 @@ impl ControlSource {
                     body.input
                         .activity
                         .protect(&documents.table, &documents.object_id);
-                    body.exact_management_target = Some(
-                        novarocks_mv::management::ManagedMvTarget::try_new(
-                            planning
-                                .binding()
-                                .catalog_handle()
-                                .map_err(connector)?
-                                .clone(),
-                            documents.table.clone(),
-                            documents.object_id.clone(),
-                        )
-                        .map_err(|error| invalid(error.to_string()))?,
-                    );
-                    body.public_view = Some(novarocks_connector_types::ConnectorCurrentView {
-                        identity: target.clone(),
-                        ..current
-                    });
                 }
+                body.rename = Some(Rename {
+                    old: current,
+                    new: target.clone(),
+                });
                 ConnectorMaterializedViewMutation::Rename {
                     view,
                     expected_uuid,
@@ -597,5 +624,39 @@ impl ControlSource {
 
     pub(in crate::query::mv_action::control) fn public_noop(&self) -> bool {
         self.loan().public_noop
+    }
+}
+
+impl Rename {
+    async fn read_destination(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        context: ConnectorRequestContext,
+    ) -> Result<
+        novarocks_mv::rewrite_index::Candidate,
+        novarocks_mv::persistence::documents::MvDocumentError,
+    > {
+        use crate::catalog_application::query_catalog::relation::{
+            NamedViewStorage, observe_public_view, observe_public_view_storage,
+        };
+        use novarocks_mv::persistence::documents::MvDocumentError;
+        let public = observe_public_view(pin, self.new.clone(), context.clone(), None)
+            .await?
+            .ok_or_else(|| MvDocumentError::Contract("renamed view is absent".into()))?;
+        let NamedViewStorage::Managed {
+            original,
+            documents,
+        } = observe_public_view_storage(pin, &public, context.clone(), None).await?
+        else {
+            return Err(MvDocumentError::Contract(
+                "renamed view has no managed storage".into(),
+            ));
+        };
+        let current = crate::mv::domain::lake_rebuild::current_from_storage_documents(
+            pin, &original, *documents, &public, context,
+        )?;
+        Ok(novarocks_mv::rewrite_index::Candidate::from_current(
+            &current,
+        ))
     }
 }

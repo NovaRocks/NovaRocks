@@ -55,7 +55,7 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_mv::activity::MvActivityRegistration;
 use novarocks_mv::persistence::keyed_documents::{
-    MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
+    MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments,
 };
 
 #[expect(
@@ -63,13 +63,6 @@ use novarocks_mv::persistence::keyed_documents::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
-    ResolveIdentity {
-        source: IcebergMvCorePorts,
-        planning: ConnectorControlPlanningPin,
-        target: novarocks_mv::management::ManagedMvTarget,
-        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
-        context: ConnectorRequestContext,
-    },
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
@@ -109,7 +102,7 @@ enum Request {
     },
     Admit {
         planning_pin: ConnectorControlPlanningPin,
-        projection: StoredKeyedMvProjection,
+        projection: MvKeyedDocumentProjection,
         id: novarocks_connector_types::LakePublicationId,
         context: ConnectorRequestContext,
     },
@@ -155,7 +148,6 @@ enum Request {
     },
 }
 enum Response {
-    ResolveIdentity(Result<i64, MvApplicationError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveAggregateState(
@@ -535,28 +527,6 @@ impl MvRefreshPreparationIo {
                             ))
                         };
                         Response::ContentStatistics(result)
-                    }
-                    Request::ResolveIdentity {
-                        source,
-                        planning,
-                        target,
-                        public,
-                        context,
-                    } => {
-                        let ready = source
-                            .readiness()
-                            .in_requests(Arc::clone(&services.requests));
-                        let identity = crate::mv::domain::lake_rebuild::IdentityObservation {
-                            planning,
-                            public,
-                            target,
-                        };
-                        Response::ResolveIdentity(
-                            ready
-                                .resolve_id(&identity, context)
-                                .await
-                                .map_err(projection_error),
-                        )
                     }
                     Request::ObserveCurrent {
                         documents,
@@ -1002,32 +972,6 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) async fn statement_projection(
-        &self,
-        source: &IcebergMvCorePorts,
-        observed: &MvKeyedObservedCurrentDocuments,
-        binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-        context: ConnectorRequestContext,
-    ) -> Result<StoredKeyedMvProjection, MvApplicationError> {
-        let facts=novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(observed.clone()).map_err(contract_error)?;
-        let Response::ResolveIdentity(id) = self
-            .exchange(Request::ResolveIdentity {
-                source: source.clone(),
-                planning: binding.planning_pin().clone(),
-                target: observed.management_target.clone(),
-                public: binding
-                    .require_public_view()
-                    .map_err(provider_error)?
-                    .clone(),
-                context,
-            })
-            .await
-        else {
-            panic!("MV identity response changed kind")
-        };
-        Ok(StoredKeyedMvProjection { mv_id: id?, facts })
-    }
-
     pub(crate) async fn observe_current(
         &self,
         documents: &ConnectorDocumentStorage,
@@ -1093,7 +1037,7 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn admit(
         &self,
         planning_pin: &ConnectorControlPlanningPin,
-        projection: &StoredKeyedMvProjection,
+        projection: &MvKeyedDocumentProjection,
         id: novarocks_connector_types::LakePublicationId,
         context: &ConnectorRequestContext,
     ) -> Result<AdmittedMvPublication, MvApplicationError> {
@@ -1481,13 +1425,6 @@ fn repository_error(error: novarocks_mv::repository::MvRepositoryError) -> MvApp
 fn query_error(error: novarocks_query::session_error::QueryServiceError) -> MvApplicationError {
     let mut result = MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string());
     if let Some(cause) = error.failure_cause() {
-        result = result.with_original_failure(cause.clone());
-    }
-    result
-}
-fn projection_error(error: novarocks_mv::readiness::MvProjectionError) -> MvApplicationError {
-    let mut result = MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string());
-    if let Some(cause) = error.original_failure() {
         result = result.with_original_failure(cause.clone());
     }
     result

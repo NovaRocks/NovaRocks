@@ -82,7 +82,7 @@ use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::schema as mv_schema;
 #[cfg(test)]
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
@@ -490,11 +490,11 @@ pub(crate) fn build_create_documents_for_prepared_target(
 /// version to compare.
 fn validate_branch_union_contract(
     target: &IcebergMvTarget,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     query_branch_count: usize,
     target_observation: &MvSchemaValidationObservation,
 ) -> Result<(), String> {
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     if interpretation.aggregates.is_empty() {
         return Err(format!(
             "iceberg branch UNION ALL aggregate MV {}.{}.{} has no aggregate interpretation; recreate the MV",
@@ -531,13 +531,13 @@ fn validate_branch_union_contract(
 /// One original relation occurrence supplies each row-preserving UNION branch.
 fn validate_union_projection_schema_contract_for_base(
     iceberg_target: &IcebergMvTarget,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     branch_count: usize,
     occurrence: &BindingOccurrence,
     base_observation: &MvSourceSchemaObservation,
     target_observation: &MvSchemaValidationObservation,
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
-    let source_count = projection.facts.binding().occurrences.len();
+    let source_count = projection.binding().occurrences.len();
     if source_count != branch_count {
         return Err(format!(
             "Iceberg UNION ALL MV {}.{}.{} has {source_count} bound source occurrences for {branch_count} branches",
@@ -891,7 +891,7 @@ mod tests {
     fn test_two_relation_projection(
         left: &TableIdentity,
         right: &TableIdentity,
-    ) -> StoredKeyedMvProjection {
+    ) -> MvKeyedDocumentProjection {
         test_two_relation_projection_with_qualifiers(left, right, "l", "r")
     }
 
@@ -900,7 +900,7 @@ mod tests {
         right: &TableIdentity,
         left_qualifier: &str,
         right_qualifier: &str,
-    ) -> StoredKeyedMvProjection {
+    ) -> MvKeyedDocumentProjection {
         let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             None,
@@ -916,10 +916,7 @@ mod tests {
             occurrence.relation_at_binding.clone_from(&table.table);
             occurrence.qualifier_at_binding = qualifier.to_string();
         }
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().expect("two-relation fixture projection"),
-        }
+        fixture.build().expect("two-relation fixture projection")
     }
 
     fn parse_select_query(sql: &str) -> ast::Query {
@@ -1217,11 +1214,11 @@ fn log_planned_iceberg_mv_affected_partitions(
 }
 
 pub(crate) fn build_refresh_state_baseline(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
 ) -> Result<RefreshStateBaseline, String> {
-    let definition = mv_definition.facts.binding();
-    let previous_sources = match mv_definition.facts.publication() {
+    let definition = mv_definition.binding();
+    let previous_sources = match mv_definition.publication() {
         None => Vec::new(),
         Some(publication) => {
             if publication.inputs.len() != definition.occurrences.len() {
@@ -1274,7 +1271,7 @@ pub(crate) fn build_refresh_state_baseline(
         target_snapshot_id: target.current_snapshot_id(),
         target_table_uuid: target.table_uuid().to_string(),
         definition_fingerprint: mv_definition_fingerprint(
-            &mv_definition.facts.definition().query.effective_sql,
+            &mv_definition.definition().query.effective_sql,
         ),
     })
 }
@@ -1294,10 +1291,9 @@ fn occurrence_table(occurrence: &BindingOccurrence) -> TableIdentity {
 /// came from. A relation named twice is two entries: two mentions of one table
 /// are two sources, and everything downstream keys them by occurrence.
 fn definition_base_refs(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
 ) -> Result<Vec<TableIdentity>, String> {
     Ok(projection
-        .facts
         .binding()
         .occurrences
         .iter()
@@ -1314,10 +1310,10 @@ fn definition_has_join(query: &ast::Query) -> bool {
 /// D's occurrences in their own order, proven to describe exactly the base
 /// locators this attempt resolved.
 fn definition_occurrences_for_base_refs<'a>(
-    projection: &'a StoredKeyedMvProjection,
+    projection: &'a MvKeyedDocumentProjection,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<&'a BindingOccurrence>, String> {
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &projection.binding().occurrences;
     if occurrences.len() != base_refs.len() {
         return Err("MV refresh base references do not retain every D occurrence".to_string());
     }
@@ -1338,7 +1334,7 @@ fn definition_occurrences_for_base_refs<'a>(
 /// The same resolution, projected to what the planning contract carries: each
 /// base relation paired with the occurrence the documents say it is.
 fn base_relation_occurrences(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<RefreshBaseRelationOccurrence>, String> {
     Ok(definition_occurrences_for_base_refs(projection, base_refs)?
@@ -1377,7 +1373,7 @@ struct PreviousRefreshLocators {
 }
 
 fn build_iceberg_refresh_plan(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     target: MvTarget,
     _stmt: &MvRefreshRequest,
     _current_catalog: Option<&str>,
@@ -1390,7 +1386,7 @@ fn build_iceberg_refresh_plan(
 ) -> RefreshPlan {
     RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision,
@@ -1589,7 +1585,7 @@ fn validate_refresh_pin_table_object_ids_against_baseline(
 /// the table -- two sides of a self-join have the same table and differ in
 /// nothing else.
 pub fn join_base_refs_for_definition<'a>(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     canonical_query: &ast::Query,
     base_refs: &'a [RefreshBaseRelationOccurrence],
 ) -> Result<
@@ -1599,7 +1595,7 @@ pub fn join_base_refs_for_definition<'a>(
     ),
     String,
 > {
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &projection.binding().occurrences;
     if occurrences.len() != 2 || base_refs.len() != 2 {
         return Err("join MV refresh requires exactly two D relation occurrences".to_string());
     }

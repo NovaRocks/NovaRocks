@@ -300,7 +300,7 @@ async fn build_coordinator_role_products(
         None => mv_readiness,
     };
     let mv_readiness = Arc::new(mv_readiness);
-    let mv_candidate_reader = mv_readiness.candidate_reader();
+    let mv_rewrite_index = mv_readiness.index.clone();
     let mv_activation = core_capabilities::mv_refresh_provider_activation(
         core_capabilities::MvRefreshProviderActivationPorts::new(
             Arc::clone(&function_catalog),
@@ -346,7 +346,7 @@ async fn build_coordinator_role_products(
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
             unified_statistics.clone(),
-            mv_candidate_reader.clone(),
+            mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -370,7 +370,7 @@ async fn build_coordinator_role_products(
                 Some(catalog_application.clone()),
                 typed_connector_control.clone(),
                 unified_statistics.clone(),
-                mv_candidate_reader.clone(),
+                mv_rewrite_index.clone(),
                 mv_storage_observation.clone(),
                 host.dispatch_executor(),
                 host.connector_blocking_io_supervisor(),
@@ -420,7 +420,7 @@ async fn build_coordinator_role_products(
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
             unified_statistics.clone(),
-            mv_candidate_reader.clone(),
+            mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),

@@ -342,9 +342,9 @@ impl CatalogServiceMaterializer<'_> {
         let observation = self
             .require_catalog_admission(catalog)
             .map_err(CatalogResolutionError::into_compile)?;
-        let Some((controls, context)) = self.loader.connector_read_context() else {
-            return Ok(None);
-        };
+        let (controls, context) = self.loader.connector_read_context().ok_or_else(|| {
+            SqlCompileError::Compilation("no connector context for MV verification".into())
+        })?;
         let planning = crate::connector::metadata_binding_typed(controls, catalog)
             .map_err(|error| CatalogResolutionError::from_connector(error).into_compile())?;
         let observed = super::super::query_catalog::relation::load_statement_public_view(

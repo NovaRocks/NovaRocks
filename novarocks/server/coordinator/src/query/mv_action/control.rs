@@ -313,6 +313,19 @@ impl MvControlStepOriginal {
                 result.map_err(|error| super::step::product_failure(error.into_product_error())),
             );
         }
+        if matches!(
+            self.request,
+            MvControlRequest::PublicView {
+                action: PublicMvDdl::Rename { .. },
+                ..
+            }
+        ) {
+            let result =
+                std::task::ready!(poll_phase(&source, &mut self.phase, Phase::IndexRename, cx));
+            return self.select(
+                result.map_err(|error| super::step::product_failure(error.into_product_error())),
+            );
+        }
         if !self.projected {
             if self.phase.is_none()
                 && let Err(error) = source

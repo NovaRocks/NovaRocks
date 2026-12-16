@@ -159,6 +159,7 @@ pub(crate) async fn observe_mv_storage_candidate_in_query(
     expected: Option<&MvHistoricalRead>,
     bindings: &QueryTableBindingStore,
     context: ConnectorRequestContext,
+    accept_storage: impl FnOnce(&novarocks_connector_types::ConnectorTableObjectId) -> bool,
 ) -> Result<Option<MvStorageReadCandidate>, SqlCompileError> {
     let Some(public) = &view.current else {
         return Ok(None);
@@ -189,6 +190,11 @@ pub(crate) async fn observe_mv_storage_candidate_in_query(
     else {
         return Ok(None);
     };
+    // A replacement is already authoritative here, even if the replacement's
+    // documents cannot subsequently establish a usable publication.
+    if !accept_storage(&pinned.documents.object_id) {
+        return Ok(None);
+    }
     if let Some(edge) = expected {
         if edge.storage_object != pinned.documents.object_id {
             return Ok(None);

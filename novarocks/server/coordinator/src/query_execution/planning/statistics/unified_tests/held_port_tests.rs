@@ -157,7 +157,7 @@ fn empty_completion_owners(
             None,
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
-            inventory.candidate_reader(),
+            inventory.index.clone(),
             Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher,
             blocking,

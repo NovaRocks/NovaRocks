@@ -891,7 +891,7 @@ impl CoordinatorSystemTableFacts {
         }
         let catalog = CoordinatorCatalogFacts::new(self.owners.clone(), self.scope.clone());
         let qualified = catalog
-            .qualify_indexed_view_storage(public)
+            .qualify_inventory_storage(public)
             .await
             .map_err(|error| {
                 use novarocks_scalar_types::CompileControlError as Control;

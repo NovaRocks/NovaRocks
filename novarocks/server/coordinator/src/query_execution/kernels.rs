@@ -314,7 +314,7 @@ impl DmlExecutionKernel {
                 self.catalog_application.clone(),
                 Arc::clone(&self.typed_connector_control),
                 Arc::clone(&self.unified_statistics),
-                self.mv_readiness.candidate_reader().clone(),
+                self.mv_readiness.index.clone(),
                 Arc::clone(&self.mv_storage_observation),
                 self.dispatch_executor()?.clone(),
                 blocking.clone(),

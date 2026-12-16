@@ -26,9 +26,9 @@ pub fn mv_definition_fingerprint(select_sql: &str) -> String {
 
 /// Project the exact catalog/namespace/table identity already retained by the lake view.
 pub(crate) fn stored_mv_identity(
-    projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
 ) -> novarocks_catalog_types::naming::TableIdentity {
-    let target = &projection.facts.source_revision().target;
+    let target = &projection.source_revision().target;
     novarocks_catalog_types::naming::TableIdentity::new(
         target.instance_id.as_str(),
         &target.namespace,

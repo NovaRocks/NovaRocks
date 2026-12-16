@@ -90,7 +90,7 @@ async fn source_in_registry(
         None,
         Arc::new(ConnectorControlHost::new()),
         Arc::new(UnifiedStatisticsResolver::default()),
-        readiness.candidate_reader(),
+        readiness.index.clone(),
         Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
         dispatcher,
         blocking,

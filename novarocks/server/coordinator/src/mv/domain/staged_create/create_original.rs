@@ -1290,6 +1290,7 @@ impl Body {
                 observation.provider_call_started(),
             )
         };
+        let noop = matches!(&outcome, Some(Ok(ExternalMutationOutcome::KnownCommitted { effect, .. })) if *effect != ExternalMutationEffect::Applied);
         let current = match outcome {
             Some(Ok(ExternalMutationOutcome::KnownCommitted {
                 effect,
@@ -1379,6 +1380,33 @@ impl Body {
                 return Err(MvApplicationError::from_connector(kind, error).into());
             }
         };
+        // Both an exact receipt and successful adjudication of the original
+        // CREATE reach here. B can precede allocation of the public UUID.
+        if !noop {
+            let storage = match &self.input.replacement {
+                Some(replacement) => Some(replacement.current.view.object_id.clone()),
+                None => self
+                    .exact_staged_target()
+                    .ok()
+                    .map(|target| target.object_id().clone()),
+            };
+            if let Some(storage) = storage {
+                let candidate = novarocks_mv::rewrite_index::Candidate::from_binding(
+                    &current.identity,
+                    current.version.uuid,
+                    &storage,
+                    &self.input.plan.binding_document,
+                );
+                self.input.ports.readiness().index.write(
+                    crate::mv::domain::rewrite_prep::admitted_runtime(
+                        self.input.ports.catalog_application(),
+                        &current.identity.instance_id,
+                    ),
+                    self.input.planning.control_runtime_id(),
+                    candidate,
+                );
+            }
+        }
         self.committed_public_view = Some(current);
         Ok(())
     }
@@ -2742,12 +2770,9 @@ mod original_stage_tests {
         // same stored-source author used by refresh preparation and EXPLAIN.
         // This remains a component test, not Provider publication or a
         // REFRESH execution.
-        let projection = novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: create_projection(&plan, &target, &documents, &reloaded),
-        };
+        let projection = create_projection(&plan, &target, &documents, &reloaded);
         assert_eq!(
-            projection.facts.definition().query.effective_sql.as_bytes(),
+            projection.definition().query.effective_sql.as_bytes(),
             expected_source.as_bytes()
         );
         let refreshed =

@@ -9,7 +9,6 @@
 //! unavailable target never falls back to a retained projection, so SHOW,
 //! rewrite, and scheduling cannot accidentally consume stale lake facts.
 
-use novarocks_mv::activity::CanonicalMvTarget;
 use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedCandidateReader as ProductCandidateReader,
     MvKeyedCurrentProjectionSource, MvKeyedProjectionInstallOutcome,
@@ -34,6 +33,7 @@ use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 /// Governed callers borrow the product service through their original request.
 /// The development wipe uses its own synchronous adapter.
 pub struct MvReadinessPort {
+    pub(crate) index: novarocks_mv::rewrite_index::RewriteIndex,
     service: MvKeyedReadinessService,
     activity: novarocks_mv::activity::MvActivityGate,
     #[cfg(any(test, novarocks_dev_controls))]
@@ -87,6 +87,7 @@ impl MvReadinessPort {
     ) -> Self {
         Self {
             service,
+            index: Default::default(),
             activity,
             #[cfg(any(test, novarocks_dev_controls))]
             handle,
@@ -211,24 +212,6 @@ impl MvReadinessPort {
 }
 
 impl MvReadinessExecution {
-    pub(crate) async fn resolve_id(
-        &self,
-        source: &super::lake_rebuild::IdentityObservation,
-        context: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<i64, MvProjectionError> {
-        let table = source.target.table();
-        let target = CanonicalMvTarget::from_parts(
-            Some(table.instance_id.as_str()),
-            &table.namespace,
-            &table.table,
-        );
-        let request =
-            MvCurrentProjectionRequest::try_new(source.target.catalog().clone(), target, context)?;
-        self.service
-            .resolve_current_id(request, source.target.object_id(), source)
-            .await
-    }
-
     #[cfg(test)]
     pub(crate) fn candidate_reader(&self) -> MvCandidateReader {
         self.candidate_reader.clone()
@@ -697,114 +680,6 @@ mod original_request_tests {
         assert!(
             error.original_failure().is_some(),
             "keep the whole repository cause"
-        );
-        // Mint the need through the public SQL completion author, never by
-        // constructing its private occurrence identity or an execution Root.
-        use novarocks_sql::compiler::{
-            DEFAULT_COMPLETION_LIMITS, MaterializedViewOutcome, SessionOptimizerSettings,
-            SqlCompileControl, SqlCompileIntent, SqlCompileProgress, SqlCompiler, SqlFactBatch,
-            SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment, SqlSessionContext,
-            SqlStatementInput, builtin_sql_function_catalog,
-        };
-        let control = SqlCompileControl::unbounded();
-        let query =
-            novarocks_sql_parser::parser::parse_query("select order_key from orders").unwrap();
-        let request = SqlFinalPlanCompileRequest::new(
-            novarocks_physical_plan::PlanVersionId::try_new([17; 16]).unwrap(),
-            SqlStatementInput::parsed_query(Box::new(query)),
-            SqlCompileIntent::Query,
-            SqlSessionContext {
-                sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-                current_catalog: Some("ice".into()),
-                current_database: "db".into(),
-                optimizer_settings: SessionOptimizerSettings {
-                    enable_materialized_view_rewrite: Some(true),
-                    ..SessionOptimizerSettings::default()
-                },
-            },
-            SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::application::test_constant_policy(),
-            control.clone(),
-            novarocks_physical_plan::PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
-            DEFAULT_COMPLETION_LIMITS,
-        );
-        let SqlCompileProgress::Incomplete(compilation) =
-            SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap()
-        else {
-            panic!("MV-enabled external query must ask its original optional need");
-        };
-        let need = match compilation.needs() {
-            SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
-            other => panic!("expected the original MV need, got {other:?}"),
-        };
-        let connector_control = novarocks_catalog::ConnectorControlHost::new();
-        let bindings =
-            crate::catalog_application::query_bindings::QueryTableBindingStore::try_new().unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
-        let connector_request = crate::connector::connector_request_context(stop.view()).unwrap();
-        let fact = crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async(
-            &need,
-            &original,
-            &connector_control,
-            &bindings,
-            None,
-            &connector_request,
-        )
-        .await
-        .unwrap();
-        assert_eq!(fact.id(), need.id());
-        match fact.outcome() {
-            MaterializedViewOutcome::Missing { reason } => assert_eq!(
-                reason.as_ref(),
-                "materialized-view rewrite inventory is unavailable",
-            ),
-            other => panic!("actual inventory refusal must become Missing, got {other:?}"),
-        }
-        let SqlCompileProgress::Incomplete(base) = SqlCompiler::finish(
-            compilation,
-            SqlFactBatch::MaterializedViews(vec![fact].into_boxed_slice()),
-            &control,
-        )
-        .unwrap() else {
-            panic!("missing optional inventory must continue the base query");
-        };
-        match base.needs() {
-            SqlNeedBatch::CatalogRelations(needs) if needs.len() == 1 => {
-                assert_eq!(needs[0].relation().fqn(), "ice.db.orders");
-            }
-            other => panic!("expected the original base relation need, got {other:?}"),
-        }
-        assert_eq!(
-            Arc::strong_count(&owner),
-            1,
-            "optional facts must not invent an execution owner"
-        );
-        assert!(
-            original.list_candidate_definitions().is_err(),
-            "sync original must refuse before block_in_place"
-        );
-        let cloned = original.clone();
-        assert_eq!(
-            cloned
-                .list_candidate_definitions_async()
-                .await
-                .unwrap_err()
-                .failure_fact(),
-            error.failure_fact()
-        );
-        // Selecting a request must not mutate the role-local legacy facade.
-        assert!(
-            legacy
-                .list_candidate_definitions_async()
-                .await
-                .unwrap()
-                .is_empty()
         );
         let execution = port.in_execution(&context);
         assert_eq!(

@@ -167,10 +167,20 @@ impl ControlSource {
 
     pub(super) async fn retire_public_drop_storage(&self, body: &Body) {
         let drop = body.public_drop.as_ref().expect("exact public DROP");
+        let planning = body.planning.as_ref().expect("exact public DROP pin");
+        let ports = &body.input.ports;
+        ports.readiness().index.clear_if_view(
+            crate::mv::domain::rewrite_prep::admitted_runtime(
+                ports.catalog_application(),
+                &drop.view.identity.instance_id,
+            ),
+            planning.control_runtime_id(),
+            &drop.view.identity,
+            drop.view.version.uuid,
+        );
         let Some(storage) = &drop.storage else {
             return;
         };
-        let planning = body.planning.as_ref().expect("exact public DROP pin");
         let context = self
             .call
             .receiving

@@ -873,7 +873,7 @@ mod tests {
         };
         use novarocks_catalog_types::naming::TableIdentity;
         use novarocks_mv::persistence::identity::{DocumentRevision, PartitionSpecVersion};
-        use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+
         use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
         let source = ConnectorTableObjectId::try_new(Bytes::from_static(b"source")).unwrap();
@@ -882,7 +882,7 @@ mod tests {
                 .build()
                 .unwrap();
         MvFirstRefreshLogicalContext {
-            mv_definition: StoredKeyedMvProjection { mv_id: 1, facts },
+            mv_definition: facts,
             rebuild_layout: None,
             base_refs: vec![TableIdentity::new("ice", "db", "base")],
             pin: vec![MvRewriteSourceSnapshot {

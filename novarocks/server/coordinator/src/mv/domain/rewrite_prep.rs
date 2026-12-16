@@ -17,7 +17,7 @@
 
 //! Application-side freezing for optional materialized-view rewrite.
 //!
-//! Repository enumeration and connector metadata reads belong here. The SQL
+//! Index lookup and connector metadata reads belong here. The SQL
 //! compiler receives the resulting immutable definition index and owns all
 //! candidate parse/analyze/statistics/selection work.
 
@@ -28,15 +28,17 @@ use std::{
 
 use crate::catalog_application::query_bindings::{QueryTableBindingKey, QueryTableBindingStore};
 use crate::catalog_application::query_catalog::CatalogResolutionError;
-use crate::mv::domain::readiness::MvCandidateReader;
 use crate::mv::domain::refresh::definition::read_stored_mv_query;
 use crate::query_execution::completion_facts::CoordinatorCatalogFacts;
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_mv::persistence::{
     documents::MvDocumentError, exact_revision::restore_exact_query_revision,
-    keyed_documents::MvKeyedObservedCurrentDocuments, keyed_documents::StoredKeyedMvProjection,
+    keyed_documents::MvKeyedObservedCurrentDocuments,
 };
+use novarocks_mv::rewrite_index::{RewriteHit, RewriteIndex};
+use novarocks_sql::compiler::MvIdentity;
 use novarocks_sql::compiler::{
     MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlMvDefinitionResolutionContext,
     SqlMvRelationOccurrenceId, SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts,
@@ -44,78 +46,117 @@ use novarocks_sql::compiler::{
     SqlMvRewriteSourceOccurrenceFacts,
 };
 
-/// Freeze the optional rewrite facts for exactly one SQL completion need.
-///
-/// The repository can only enumerate a request-local inventory, so this
-/// function filters it before any connector or storage observation. A
-/// definition is relevant only when all of its base relations occur in the
-/// need: SQL rejects a fact containing an unrequested base relation, and a
-/// partial match would otherwise make that compiler contract ambiguous.
-///
-/// Optional inventory or candidate failures leave the original SQL plan
-/// available. Statement control and resource failures keep their typed outcome.
+pub(crate) fn admitted_runtime(
+    application: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
+    catalog: &ConnectorInstanceId,
+) -> Option<ConnectorControlRuntimeId> {
+    match application?.admit_catalog_configuration(catalog) {
+        novarocks_catalog::CatalogConfigurationAdmission::Ready(facts) => {
+            Some(facts.control_runtime_id)
+        }
+        _ => None,
+    }
+}
+
+// Match the StarRocks default candidate limit. Count names before any lake
+// reads, including ineligible names and aliases for the same public UUID.
+const MAX_REWRITE_NAMES: usize = 16;
+
+fn visible_names(
+    hits: Vec<RewriteHit>,
+    mut admit: impl FnMut(&ConnectorInstanceId) -> Option<ConnectorControlRuntimeId>,
+) -> Vec<RewriteHit> {
+    let mut current = std::collections::HashMap::new();
+    for hit in &hits {
+        let catalog = &hit.candidate.public_name.instance_id;
+        current
+            .entry(catalog.clone())
+            .or_insert_with(|| admit(catalog));
+    }
+    hits.into_iter()
+        .filter(|hit| hit.is_visible(current[&hit.candidate.public_name.instance_id]))
+        .take(MAX_REWRITE_NAMES)
+        .collect()
+}
+
+struct AnswerSpace {
+    remaining: u64,
+    delivered: HashSet<MvIdentity>,
+}
+
+impl AnswerSpace {
+    fn admit(
+        &mut self,
+        id: &MvIdentity,
+        size: impl FnOnce() -> Result<u64, SqlCompileError>,
+    ) -> Result<bool, SqlCompileError> {
+        if self.delivered.contains(id) {
+            return Ok(false);
+        }
+        let bytes = size()?;
+        let Some(remaining) = self.remaining.checked_sub(bytes) else {
+            tracing::debug!(
+                ?id,
+                bytes,
+                remaining = self.remaining,
+                "skip MV rewrite candidate exceeding completion answer space"
+            );
+            return Ok(false);
+        };
+        self.remaining = remaining;
+        self.delivered.insert(id.clone());
+        Ok(true)
+    }
+}
+
+/// Snapshot local hints only after SQL has resolved the original query.
+/// Each candidate is independently verified under this statement's pins.
 pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     need: &MaterializedViewNeed,
-    candidate_reader: &MvCandidateReader,
-    _connector_control: &novarocks_catalog::ConnectorControlHost,
+    index: &RewriteIndex,
+    application: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
     bindings: &QueryTableBindingStore,
-    catalog_facts: Option<&CoordinatorCatalogFacts>,
+    catalog_facts: &CoordinatorCatalogFacts,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaterializedViewFact, SqlCompileError> {
     check_rewrite_request(context)?;
-    let definitions = candidate_reader.list_candidate_definitions_async().await;
-    let definitions = match definitions {
-        Ok(definitions) => definitions,
-        Err(error) => {
-            if let Some(cause) = error.original_failure()
-                && matches!(
-                    cause.failure_fact().class(),
-                    FailureClass::Control | FailureClass::Resource
-                )
-            {
-                return Err(SqlCompileError::CompilationSource(cause.clone()));
-            }
-            check_rewrite_request(context)?;
-            tracing::debug!(error = %error, "skip MV rewrite discovery because the inventory is unavailable");
-            return Ok(MaterializedViewFact::missing(
-                need,
-                "materialized-view rewrite inventory is unavailable",
-            )
-            .expect("a static MV inventory diagnostic is non-empty"));
-        }
-    };
-    check_rewrite_request(context)?;
-    let requested_relations = need
-        .referenced_relations()
-        .iter()
-        .map(novarocks_catalog_types::naming::TableIdentity::fqn)
-        .collect::<HashSet<_>>();
+    let requested_relations: HashSet<_> = need.referenced_relations().iter().cloned().collect();
     let mut requested_physical = requested_relations.clone();
     {
         let observed = bindings.mv_view_reads.lock().await;
         for relation in need.referenced_relations() {
             if let Some(Some(read)) = observed.get(relation) {
                 let physical = &read.current.view.table;
-                requested_physical.insert(format!(
-                    "{}.{}.{}",
+                requested_physical.insert(TableIdentity::new(
                     physical.instance_id.as_str(),
-                    physical.namespace,
-                    physical.table
+                    &physical.namespace,
+                    &physical.table,
                 ));
             }
         }
     }
-    let relevant = definitions.into_iter().filter(|definition| {
-        candidate_base_tables_are_requested(&definition_base_names(definition), &requested_physical)
+    let visible = visible_names(index.snapshot_hits(&requested_physical), |catalog| {
+        admitted_runtime(application, catalog)
     });
+    let mut space = AnswerSpace {
+        remaining: need.definition_budget(),
+        delivered: HashSet::new(),
+    };
     let mut accepted = Vec::new();
-    for definition in relevant {
-        let identity = definition.mv_id.to_string();
+    for hit in visible {
+        check_rewrite_request(context)?;
+        let identity = format!("{:?}", hit.candidate.public_name);
         if let Some(facts) = accept_mv_rewrite_candidate(
             &identity,
-            freeze_mv_rewrite_definition_async(catalog_facts, definition, &requested_relations)
-                .await,
-        )? {
+            freeze_mv_rewrite_definition_async(
+                catalog_facts,
+                &hit,
+                &requested_relations,
+                &requested_physical,
+            )
+            .await,
+        )? && space.admit(facts.identity(), || facts.completion_retained_bytes())?
+        {
             accepted.push(facts);
         }
     }
@@ -238,25 +279,15 @@ fn accept_mv_rewrite_candidate(
     }
 }
 
-fn candidate_base_tables_are_requested(
-    base_table_refs: &[String],
-    requested_relations: &HashSet<String>,
+pub(crate) fn binding_sources_requested(
+    binding: &novarocks_mv::persistence::codec::BindingDocument,
+    requested: &HashSet<TableIdentity>,
 ) -> bool {
-    !base_table_refs.is_empty()
-        && base_table_refs
+    !binding.occurrences.is_empty()
+        && binding
+            .occurrences
             .iter()
-            .all(|base_table| requested_relations.contains(base_table))
-}
-
-fn definition_base_names(projection: &StoredKeyedMvProjection) -> Vec<String> {
-    projection
-        .facts
-        .binding()
-        .occurrences
-        .iter()
-        .map(occurrence_table)
-        .map(|table| table.fqn())
-        .collect()
+            .all(|source| requested.contains(&occurrence_table(source)))
 }
 
 fn occurrence_table(
@@ -270,20 +301,20 @@ fn occurrence_table(
 }
 
 async fn freeze_mv_rewrite_definition_async(
-    catalog: Option<&CoordinatorCatalogFacts>,
-    projection: StoredKeyedMvProjection,
-    original_requests: &HashSet<String>,
+    catalog: &CoordinatorCatalogFacts,
+    hit: &RewriteHit,
+    original_requests: &HashSet<TableIdentity>,
+    physical: &HashSet<TableIdentity>,
 ) -> Result<SqlMvRewriteDefinitionFacts, MvRewriteDefinitionError> {
-    let indexed = projection.facts.public_view();
-    let catalog = catalog.ok_or("MV rewrite has no original catalog fact owner")?;
+    let indexed = &hit.candidate;
     let read = catalog
-        .qualify_indexed_view_storage(indexed)
+        .qualify_indexed_view_storage(hit, physical)
         .await?
         .ok_or("MV publication is ineligible for this read")?;
     let frozen = &read.current;
     let public = &frozen.public_view;
-    if frozen.view.object_id != projection.facts.source_revision().target_object_id
-        || public.version.uuid != indexed.version.uuid
+    if frozen.view.object_id != indexed.storage_object_id
+        || public.version.uuid != indexed.view_uuid
     {
         return Err("MV rewrite inventory and current public object differ".into());
     }
@@ -324,7 +355,7 @@ async fn freeze_mv_rewrite_definition_async(
     let definition = &frozen.definition;
     if requested_relations
         .iter()
-        .any(|relation| !original_requests.contains(&relation.fqn()))
+        .any(|relation| !original_requests.contains(relation))
     {
         return Err("MV definition sources do not belong to the original catalog needs".into());
     }
@@ -342,7 +373,7 @@ async fn freeze_mv_rewrite_definition_async(
         freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(&read.sources))?;
     let target = &frozen.view.table;
     let definition_facts = SqlMvRewriteDefinitionFacts::try_new(
-        projection.mv_id,
+        indexed.identity(),
         *frozen.versions.definition_revision().as_bytes(),
         query,
         SqlMvDefinitionResolutionContext::try_new(
@@ -527,9 +558,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use super::{
-        MvRewriteDefinitionError, accept_mv_rewrite_candidate, candidate_base_tables_are_requested,
-    };
+    use super::{MvRewriteDefinitionError, accept_mv_rewrite_candidate};
 
     #[test]
     fn rewrite_requires_the_exact_original_view_declaration() {
@@ -674,27 +703,100 @@ mod tests {
     }
 
     #[test]
-    fn completion_need_filters_out_partial_mv_base_matches() {
-        let requested = HashSet::from([
-            "iceberg.sales.orders".to_string(),
-            "iceberg.sales.customers".to_string(),
-        ]);
+    fn a_single_name_limit_applies_after_runtime_admission_and_before_verification() {
+        use novarocks_catalog_types::naming::TableIdentity;
+        use novarocks_connector_types::{
+            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableObjectId,
+            ConnectorViewIdentity,
+        };
+        use novarocks_mv::persistence::identity::ObjectIdentity;
+        use novarocks_mv::rewrite_index::{Candidate, RewriteIndex, SourceRef};
+        let index = RewriteIndex::default();
+        let runtime = ConnectorControlRuntimeId::from_bytes([1; 16]);
+        let base = TableIdentity::new("raw", "sales", "orders");
+        for catalog in ["reporting", "mart", "cold", "absent"] {
+            for ordinal in (0..10).rev() {
+                let public_name = ConnectorViewIdentity {
+                    instance_id: ConnectorInstanceId::parse(catalog).unwrap(),
+                    namespace: "db".into(),
+                    view: format!("v{ordinal}").into(),
+                };
+                index
+                    .write(
+                        Some(runtime),
+                        runtime,
+                        Candidate {
+                            public_name,
+                            view_uuid: [ordinal; 16],
+                            storage_object_id: ConnectorTableObjectId::try_new(
+                                bytes::Bytes::from_static(b"s"),
+                            )
+                            .unwrap(),
+                            sources: vec![SourceRef {
+                                occurrence_id: 0,
+                                table: base.clone(),
+                                object_id: ObjectIdentity::try_new(vec![7]).unwrap(),
+                            }],
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        for failures in [4, 16, 16] {
+            let mut admissions = HashSet::new();
+            let hits =
+                super::visible_names(index.snapshot_hits(&HashSet::from([base.clone()])), |id| {
+                    assert!(admissions.insert(id.clone()));
+                    match id.as_str() {
+                        "cold" => Some(ConnectorControlRuntimeId::from_bytes([2; 16])),
+                        "absent" => None,
+                        _ => Some(runtime),
+                    }
+                });
+            assert_eq!(admissions.len(), 4);
+            let mut space = super::AnswerSpace {
+                remaining: 100,
+                delivered: HashSet::new(),
+            };
+            let mut reads = Vec::new();
+            for (position, hit) in hits.iter().enumerate() {
+                let id = hit.candidate.identity();
+                reads.push((id.catalog.as_str().to_owned(), id.view_uuid[0]));
+                if position >= failures {
+                    assert!(space.admit(&id, || Ok(1)).unwrap());
+                }
+            }
+            let expected = (0..10)
+                .map(|i| ("mart".to_string(), i))
+                .chain((0..6).map(|i| ("reporting".to_string(), i)))
+                .collect::<Vec<_>>();
+            assert_eq!(reads, expected);
+            assert_eq!(space.delivered.len(), 16 - failures);
+        }
+    }
 
-        assert!(candidate_base_tables_are_requested(
-            &[
-                "iceberg.sales.orders".to_string(),
-                "iceberg.sales.customers".to_string(),
-            ],
-            &requested,
+    #[test]
+    fn only_delivered_definitions_reserve_identity_and_answer_space() {
+        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_sql::compiler::{MvIdentity, SqlCompileError};
+        let identity =
+            |catalog: &str| MvIdentity::new(ConnectorInstanceId::parse(catalog).unwrap(), [7; 16]);
+        let mut space = super::AnswerSpace {
+            remaining: 9,
+            delivered: HashSet::new(),
+        };
+        let id = identity("mart");
+        assert!(!space.admit(&id, || Ok(10)).unwrap());
+        assert!(space.admit(&id, || Ok(4)).unwrap());
+        assert!(!space.admit(&id, || panic!("already delivered")).unwrap());
+        let other = identity("reporting");
+        assert!(matches!(
+            space.admit(&other, || Err(SqlCompileError::ResourceExhausted)),
+            Err(SqlCompileError::ResourceExhausted)
         ));
-        assert!(!candidate_base_tables_are_requested(
-            &[
-                "iceberg.sales.orders".to_string(),
-                "iceberg.sales.lineitem".to_string(),
-            ],
-            &requested,
-        ));
-        assert!(!candidate_base_tables_are_requested(&[], &requested));
+        assert!(space.admit(&other, || Ok(5)).unwrap());
+        assert_eq!(space.remaining, 0);
+        assert_eq!(space.delivered.len(), 2);
     }
 
     #[test]

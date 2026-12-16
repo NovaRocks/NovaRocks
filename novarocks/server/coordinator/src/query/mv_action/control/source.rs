@@ -69,6 +69,7 @@ use std::{
 pub(super) enum Phase {
     Prepare,
     RetirePublicStorage,
+    IndexRename,
     CarryCommentPublication,
     Project,
 }
@@ -106,6 +107,7 @@ struct Body {
     planning: Option<ConnectorControlPlanningPin>,
     public_noop: bool,
     public_drop: Option<public_drop::PublicDrop>,
+    rename: Option<public_ddl::Rename>,
     comment_storage: Option<public_ddl::CommentStorageObservation>,
     public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
@@ -228,6 +230,7 @@ impl ControlSource {
                 planning: None,
                 public_noop: false,
                 public_drop: None,
+                rename: None,
                 comment_storage: None,
                 public_view: None,
                 exact_management_target: None,
@@ -323,23 +326,16 @@ impl ControlSource {
         let mut body = self.loan();
         match phase {
             Phase::Prepare => self.prepare(&mut body).await,
+            Phase::IndexRename => {
+                self.index_rename(&body).await;
+                Ok(())
+            }
             Phase::RetirePublicStorage => {
                 self.retire_public_drop_storage(&body).await;
                 Ok(())
             }
             Phase::CarryCommentPublication => self.carry_comment_publication(&mut body).await,
             Phase::Project => {
-                // A foreign view has no local storage projection to rename.
-                if matches!(
-                    self.request,
-                    MvControlRequest::PublicView {
-                        action: PublicMvDdl::Rename { .. },
-                        ..
-                    }
-                ) && body.exact_management_target.is_none()
-                {
-                    return Ok(());
-                }
                 let context = self
                     .finite
                     .get()
@@ -482,7 +478,7 @@ impl ControlSource {
                         Some(finalization_failure(needed.effect(), error.clone()))
                 }
             }
-            // DROP still removes its stale local projection after actual Applied,
+            // DROP still retires its public name after actual Applied,
             // even when Provider necessary finalization reports failure.
             return Poll::Ready(Ok(()));
         }

@@ -409,7 +409,6 @@ impl SqlImvTargetColumnsFacts {
 pub struct SqlImvRewriteSnapshotBuilder {
     target: novarocks_catalog_types::naming::TableIdentity,
     target_binding: SqlTableBindingId,
-    mv_id: i64,
     base_snapshots: Vec<SqlImvBaseSnapshotFacts>,
     target_columns: Option<SqlImvTargetColumnsFacts>,
     refresh_history: Option<SqlImvRefreshHistoryFacts>,
@@ -418,24 +417,19 @@ pub struct SqlImvRewriteSnapshotBuilder {
 }
 
 impl SqlImvRewriteSnapshotBuilder {
-    pub fn try_new(
+    pub fn new(
         target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
-        mv_id: i64,
-    ) -> Result<Self, String> {
-        if mv_id < 0 {
-            return Err("IMV rewrite snapshot has an invalid MV identity".to_string());
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             target,
             target_binding,
-            mv_id,
             base_snapshots: Vec::new(),
             target_columns: None,
             refresh_history: None,
             schema_contract: None,
             aggregate_execution: None,
-        })
+        }
     }
 
     pub fn add_base_snapshot(&mut self, base: SqlImvBaseSnapshotFacts) -> Result<(), String> {
@@ -459,10 +453,6 @@ impl SqlImvRewriteSnapshotBuilder {
 
     pub fn target_binding(&self) -> SqlTableBindingId {
         self.target_binding
-    }
-
-    pub fn mv_id(&self) -> i64 {
-        self.mv_id
     }
 
     pub fn base_count(&self) -> usize {
@@ -537,7 +527,6 @@ impl SqlImvRewriteSnapshotBuilder {
         let snapshot = SqlImvRewriteSnapshot::from_frozen_parts(
             self.target,
             self.target_binding,
-            self.mv_id,
             base_snapshots,
             history.previous_snapshot_ids,
             history.previous_table_object_ids,
@@ -1705,11 +1694,6 @@ pub(crate) struct SqlImvRewriteSnapshot {
     /// target-locator scan produced by the rewrite carries this token, so
     /// preparation cannot silently reacquire a newer target generation.
     pub(crate) target_binding: SqlTableBindingId,
-    #[allow(
-        dead_code,
-        reason = "Retained for staged SQL planner migration consumers and test helpers."
-    )]
-    pub(crate) mv_id: i64,
     pub(crate) base_snapshots: Arc<[SqlImvBaseSnapshot]>,
     pub(crate) previous_snapshot_ids: BTreeMap<SqlMvRelationOccurrenceId, i64>,
     #[allow(
@@ -1743,7 +1727,6 @@ impl SqlImvRewriteSnapshot {
     pub(crate) fn from_frozen_parts(
         target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
-        mv_id: i64,
         base_snapshots: Arc<[SqlImvBaseSnapshot]>,
         previous_snapshot_ids: BTreeMap<SqlMvRelationOccurrenceId, i64>,
         previous_table_object_ids: BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
@@ -1801,7 +1784,6 @@ impl SqlImvRewriteSnapshot {
         Ok(Self {
             target,
             target_binding,
-            mv_id,
             base_snapshots,
             previous_snapshot_ids,
             previous_table_object_ids,
@@ -1877,7 +1859,6 @@ pub(crate) fn test_incremental_snapshot() -> Arc<SqlImvRewriteSnapshot> {
         SqlImvRewriteSnapshot::from_frozen_parts(
             target,
             test_target_binding(),
-            1,
             Arc::from(vec![SqlImvBaseSnapshot {
                 occurrence_id: SqlMvRelationOccurrenceId::new(7),
                 table: base,
@@ -2417,7 +2398,6 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
         SqlImvRewriteSnapshot::from_frozen_parts(
             novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv"),
             test_target_binding(),
-            42,
             Arc::from(vec![
                 SqlImvBaseSnapshot {
                     occurrence_id: SqlMvRelationOccurrenceId::new(7),
@@ -2603,16 +2583,12 @@ pub(crate) fn test_region_join_snapshot() -> Arc<SqlImvRewriteSnapshot> {
     Arc::new(snapshot)
 }
 
-/// The maximum number of successfully prepared candidates considered by one
-/// statement. Failed or stale definitions do not consume this budget.
-pub(crate) const MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES: usize = 16;
-
 /// An optional-rewrite failure recorded by the SQL kernel. The application
 /// owns logging policy and may render these diagnostics without handing the
 /// compiler an ambient logger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlMvRewriteDiagnostic {
-    pub(crate) mv_id: Option<i64>,
+    pub(crate) identity: super::MvIdentity,
     pub(crate) message: String,
 }
 
@@ -2734,7 +2710,7 @@ impl SqlMvRewriteSourceOccurrenceFacts {
 /// receipts remain a separate query-owned proof, never persisted in this value.
 #[derive(Clone, Debug)]
 pub struct SqlMvRewriteDefinitionFacts {
-    mv_id: i64,
+    identity: super::MvIdentity,
     definition_revision: [u8; 32],
     select_query: Query,
     resolution: SqlMvDefinitionResolutionContext,
@@ -2757,7 +2733,7 @@ struct PublicMvOutputMapping {
 
 impl SqlMvRewriteDefinitionFacts {
     pub fn try_new(
-        mv_id: i64,
+        identity: super::MvIdentity,
         definition_revision: [u8; 32],
         select_query: Query,
         resolution: SqlMvDefinitionResolutionContext,
@@ -2765,10 +2741,7 @@ impl SqlMvRewriteDefinitionFacts {
         target: Option<novarocks_catalog_types::naming::TableIdentity>,
         sources: Vec<SqlMvRewriteSourceOccurrenceFacts>,
     ) -> Result<Self, String> {
-        if mv_id < 0
-            || definition_revision == [0; 32]
-            || storage_engine.trim().is_empty()
-            || sources.is_empty()
+        if definition_revision == [0; 32] || storage_engine.trim().is_empty() || sources.is_empty()
         {
             return Err("MV rewrite definition facts are incomplete".to_string());
         }
@@ -2787,7 +2760,7 @@ impl SqlMvRewriteDefinitionFacts {
             return Err("MV rewrite target identity is incomplete".to_string());
         }
         Ok(Self {
-            mv_id,
+            identity,
             definition_revision,
             select_query,
             resolution,
@@ -2918,9 +2891,10 @@ impl SqlMvRewriteDefinitionFacts {
         self
     }
 
-    pub(super) fn completion_retained_bytes(&self) -> Result<u64, SqlCompileError> {
+    pub fn completion_retained_bytes(&self) -> Result<u64, SqlCompileError> {
         let mut bytes = CompletionRetainedBytes::default();
         bytes.add(std::mem::size_of::<Self>());
+        bytes.add(self.identity.catalog.as_str().len());
         bytes.add_query(&self.select_query);
         bytes.add(self.resolution.default_catalog.capacity());
         bytes.add(self.resolution.default_namespace.capacity());
@@ -2996,45 +2970,17 @@ impl SqlMvRewriteDefinitionFacts {
         bytes.finish()
     }
 
-    pub(super) const fn completion_mv_id(&self) -> i64 {
-        self.mv_id
+    pub fn identity(&self) -> &super::MvIdentity {
+        &self.identity
     }
 
-    pub(super) fn completion_base_table_refs(&self) -> Vec<String> {
-        if let Some(mapping) = &self.public_output_mapping {
-            return mapping
-                .requested_relations
-                .iter()
-                .map(novarocks_catalog_types::naming::TableIdentity::fqn)
-                .collect();
-        }
-        self.sources
-            .iter()
-            .map(|source| source.table.fqn())
-            .collect()
-    }
-
-    pub(super) fn completion_query_semantics_supported(&self) -> bool {
-        // This is the existing default replay policy, not inferred durable
-        // metadata. Visible unsupported hints make this optional candidate
-        // ineligible before completion requests any of its catalog relations.
-        crate::sql_mode::validate_persisted_query_semantics(
-            &self.select_query,
-            &crate::sql_mode::SqlSemanticSettings::default(),
-        )
-        .is_ok()
-    }
-
-    pub(super) fn completion_catalog_relations(
+    pub(super) fn completion_base_table_refs(
         &self,
-    ) -> Vec<novarocks_catalog_types::naming::TableIdentity> {
+    ) -> Vec<&novarocks_catalog_types::naming::TableIdentity> {
         if let Some(mapping) = &self.public_output_mapping {
-            return mapping.definition_relations.clone();
+            return mapping.requested_relations.iter().collect();
         }
-        self.sources
-            .iter()
-            .map(|source| source.table.clone())
-            .collect()
+        self.sources.iter().map(|source| &source.table).collect()
     }
 }
 
@@ -3834,7 +3780,7 @@ pub(super) struct SqlMvCandidateNormalization {
     pub(super) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 }
 
-/// Prepare optional MV rewrite candidates from one immutable, repository-order
+/// Prepare optional MV rewrite candidates from one immutable, public-name ordered
 /// definition index. This is deliberately SQL-owned: application admission
 /// freezes definitions and base-table observations, while parse/analyze,
 /// descriptor construction and catalog materialization happen before the
@@ -3863,20 +3809,8 @@ pub(super) fn analyze_candidates(
 
     let mut entries = Vec::with_capacity(definitions.definitions().len());
     let mut candidate_factory = factory.clone();
-    let mut materialized_candidates = 0usize;
     for definition in definitions.definitions() {
         control.check()?;
-        if materialized_candidates >= MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES {
-            entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
-                SqlMvRewriteDiagnostic {
-                    mv_id: None,
-                    message: format!(
-                        "mv rewrite: candidate cap {MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES} reached, rest skipped"
-                    ),
-                },
-            ));
-            break;
-        }
         if definition.storage_engine != "iceberg"
             || !definition
                 .sources
@@ -3890,7 +3824,7 @@ pub(super) fn analyze_candidates(
         // the consumer before analyzing any optional candidate.
         if consumer_has_non_default_computation_semantics {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(SqlMvRewriteDiagnostic {
-                mv_id: Some(definition.mv_id),
+                identity: definition.identity.clone(),
                 message: "mv rewrite: persisted definition is ineligible with non-default computation semantics".to_string(),
             }));
             continue;
@@ -3901,7 +3835,7 @@ pub(super) fn analyze_candidates(
         ) {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!("mv rewrite: ineligible persisted definition: {error}"),
                 },
             ));
@@ -3910,7 +3844,7 @@ pub(super) fn analyze_candidates(
         let Some(_) = definition.selection.as_ref() else {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!(
                         "mv rewrite: skipping frozen candidate without publication proof: {}",
                         definition
@@ -3933,7 +3867,6 @@ pub(super) fn analyze_candidates(
         ) {
             Ok(Some(candidate)) => {
                 candidate_factory = candidate.factory_after_analysis.clone();
-                materialized_candidates += 1;
                 entries.push(SqlMvRewriteAnalysisEntry::Candidate(candidate));
             }
             Ok(None) => entries.push(SqlMvRewriteAnalysisEntry::Ignored),
@@ -3944,7 +3877,7 @@ pub(super) fn analyze_candidates(
             ) => return Err(error),
             Err(error) => entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!("mv rewrite: skipping frozen candidate: {error}"),
                 },
             )),
@@ -4411,7 +4344,10 @@ mod tests {
             })
         }
         let mut definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                [1; 16],
+            ),
             [11; 32],
             build::query(values(1, 1)),
             test_resolution(),
@@ -4490,7 +4426,10 @@ mod tests {
         ));
         select.modifiers.order_by = Some(novarocks_sql_parser::build::order_by(items).unwrap());
         let definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                [1; 16],
+            ),
             [11; 32],
             query,
             test_resolution(),
@@ -4528,7 +4467,10 @@ mod tests {
             None,
         );
         let definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                [1; 16],
+            ),
             [11; 32],
             query,
             test_resolution(),
@@ -4644,7 +4586,10 @@ mod tests {
         };
         MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
-                1,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    [1; 16],
+                ),
                 [11; 32],
                 test_query("select k from iceberg.db.base"),
                 test_resolution(),
@@ -4733,7 +4678,10 @@ mod tests {
             })
             .collect();
         SqlMvRewriteDefinitionFacts::try_new(
-            1,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                [1; 16],
+            ),
             [11; 32],
             test_query("select k from iceberg.db.base"),
             test_resolution(),
@@ -5277,7 +5225,10 @@ mod tests {
     fn sqlx1_mv_rewrite_definition_index_preserves_application_order() {
         let index = MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
-                7,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    [7; 16],
+                ),
                 [11; 32],
                 test_query("select 1"),
                 test_resolution(),
@@ -5289,7 +5240,10 @@ mod tests {
             )
             .expect("valid first frozen definition"),
             SqlMvRewriteDefinitionFacts::try_new(
-                3,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    [3; 16],
+                ),
                 [11; 32],
                 test_query("select 2"),
                 test_resolution(),
@@ -5307,15 +5261,10 @@ mod tests {
             index
                 .definitions()
                 .iter()
-                .map(|definition| definition.mv_id)
+                .map(|definition| definition.identity.view_uuid)
                 .collect::<Vec<_>>(),
-            vec![7, 3]
+            vec![[7; 16], [3; 16]]
         );
-    }
-
-    #[test]
-    fn sqlx2_mv_candidate_limit_is_sixteen_successes() {
-        assert_eq!(MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES, 16);
     }
 
     #[test]
@@ -5499,6 +5448,53 @@ mod tests {
     }
 
     #[test]
+    fn one_bad_definition_does_not_truncate_the_eleven_remaining_candidates() {
+        let catalog = CandidateCatalog::new();
+        let (logical, factory) = main_candidate_query(&catalog);
+        let template = candidate_index().definitions()[0].clone();
+        let mut index = candidate_index();
+        index.definitions = (5..=16)
+            .map(|position| {
+                let mut item = template.clone();
+                item.identity.view_uuid = [position; 16];
+                if position == 5 {
+                    item.select_query = test_query("select missing_column from iceberg.db.base");
+                }
+                item
+            })
+            .collect();
+        let analysis = analyze_candidates(
+            &index,
+            &catalog,
+            &logical,
+            &factory,
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+            false,
+        )
+        .unwrap();
+        let statistics = crate::planning::dml::DmlStatisticsSnapshot::from_evidence([
+            crate::planning::dml::DmlStatisticsEvidence::Missing {
+                binding: SqlTableBindingId::new_for_test(2),
+                label: "iceberg.db.mv_target".to_string(),
+                reason: "target statistics unavailable".to_string(),
+            },
+        ]);
+        let (prepared, _) = attach_candidate_statistics(
+            analysis,
+            &statistics,
+            &mut SqlStatisticsPlan::empty(),
+            factory,
+        )
+        .unwrap();
+        assert_eq!(prepared.diagnostics.len(), 1);
+        assert_eq!(prepared.diagnostics[0].identity.view_uuid, [5; 16]);
+        assert_eq!(prepared.candidates.len(), 11);
+    }
+
+    #[test]
     fn missing_publication_proof_is_diagnostic_and_never_materializes_a_candidate() {
         let catalog = CandidateCatalog::new();
         let (logical, factory) = main_candidate_query(&catalog);
@@ -5651,8 +5647,7 @@ mod tests {
         );
 
         let mut builder =
-            SqlImvRewriteSnapshotBuilder::try_new(target, SqlTableBindingId::new_for_test(1), 7)
-                .expect("valid sealed snapshot builder");
+            SqlImvRewriteSnapshotBuilder::new(target, SqlTableBindingId::new_for_test(1));
         builder
             .add_base_snapshot(
                 SqlImvBaseSnapshotFacts::try_new(
@@ -5687,9 +5682,7 @@ mod tests {
     fn sealed_snapshot_builder_accepts_complete_value_only_facts() {
         let target = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "mv");
         let base = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base");
-        let mut builder =
-            SqlImvRewriteSnapshotBuilder::try_new(target.clone(), test_target_binding(), 7)
-                .expect("builder");
+        let mut builder = SqlImvRewriteSnapshotBuilder::new(target.clone(), test_target_binding());
         builder
             .add_base_snapshot(
                 SqlImvBaseSnapshotFacts::try_new(

@@ -221,7 +221,7 @@ pub(crate) struct PrivateAggregateRefreshRequest {
     pub(crate) target_binding: MvTargetBinding,
     pub(crate) target_schema_observation: MvSchemaValidationObservation,
     pub(crate) target_binding_key: ConnectorProviderBindingKey,
-    pub(crate) mv_definition: StoredKeyedMvProjection,
+    pub(crate) mv_definition: MvKeyedDocumentProjection,
     pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
     pub(crate) result_baseline: RefreshStateBaseline,
@@ -279,7 +279,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         return Ok(PlannedRequestedRefresh {
             plan: RefreshPlan {
                 contract: RefreshPlanContract {
-                    mv_id: Some(input.mv_definition.mv_id),
+                    identity: input.mv_definition.identity(),
                     target: input.target,
                     storage_engine: MvStorageEngine::Iceberg,
                     decision,
@@ -804,7 +804,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     Ok(PlannedRequestedRefresh {
         plan: RefreshPlan {
             contract: RefreshPlanContract {
-                mv_id: Some(input.mv_definition.mv_id),
+                identity: input.mv_definition.identity(),
                 target: input.target,
                 storage_engine: MvStorageEngine::Iceberg,
                 decision,

@@ -123,15 +123,11 @@ fn rewrite_catalog_dependencies_follow_the_executable_view_closure() {
         TableLookupMode::SchemaOnly,
         0,
     )
-    .unwrap()
-    .with_deferred_rewrite_relations(vec![
-        novarocks_catalog_types::naming::TableIdentity::new("ice", "test", "optional"),
-    ]);
+    .unwrap();
     let [root] = state.needs() else {
         panic!("expected the executable query root");
     };
     assert_eq!(root.relation().table, "v0");
-    assert!(state.is_query_catalog_round());
 
     let root = CatalogRelationFact::view(root, definition(root, "SELECT x FROM v1")).unwrap();
     state
@@ -141,29 +137,25 @@ fn rewrite_catalog_dependencies_follow_the_executable_view_closure() {
         panic!("expected the executable view expansion");
     };
     assert_eq!(child.relation().table, "v1");
-    assert!(state.is_query_catalog_round());
 
     let child = CatalogRelationFact::view(child, definition(child, "SELECT 1 AS x")).unwrap();
     state
         .accept_facts(vec![child].into_boxed_slice(), &control)
         .unwrap();
-    let [optional] = state.needs() else {
-        panic!("expected the optional rewrite relation after completing the query");
-    };
-    assert_eq!(optional.relation().table, "optional");
-    assert!(!state.is_query_catalog_round());
-
-    let optional =
-        CatalogRelationFact::view(optional, definition(optional, "SELECT x FROM v1")).unwrap();
-    state
-        .accept_facts(vec![optional].into_boxed_slice(), &control)
-        .unwrap();
+    assert!(state.needs().is_empty());
+    assert!(state.rewrite_relations().is_empty());
+    let catalog = state.rewrite_catalog().unwrap();
     assert!(
-        state.needs().is_empty(),
-        "reuse the executable view's exact child key"
+        crate::catalog::PlannerTableProvider::resolve_view_for_analysis(
+            &catalog,
+            Some("ice"),
+            "test",
+            "v0"
+        )
+        .is_err(),
+        "a session view is never a qualified definition source"
     );
 }
-
 #[test]
 fn discovery_credit_never_bypasses_distinct_needs_or_current_exchange_bytes() {
     let compilation = start(CompletionLimits::try_new(1, 2, 32 * 1024 * 1024).unwrap());

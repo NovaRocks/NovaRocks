@@ -856,7 +856,7 @@ pub(crate) struct MvPublicationAdmissionReceiving {
 
 struct MvPublicationAdmissionInput {
     planning: ConnectorControlPlanningPin,
-    projection: novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    projection: novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     publication_id: LakePublicationId,
     context: ConnectorRequestContext,
 }
@@ -976,7 +976,7 @@ impl MvPublicationAdmissionReceiving {
 
 pub(crate) fn admit_mv_publication_in(
     planning: &ConnectorControlPlanningPin,
-    projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     publication_id: LakePublicationId,
     context: &ConnectorRequestContext,
     receiving: &MvPublicationAdmissionReceiving,
@@ -1002,7 +1002,7 @@ pub(crate) fn admit_mv_publication_in(
                 MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
             })?
             .clone();
-        let source = input.projection.facts.source_revision();
+        let source = input.projection.source_revision();
         input
             .context
             .original_operation_control()
@@ -1044,12 +1044,11 @@ pub(crate) fn admit_mv_publication_in(
             source_revision: source.clone(),
             previous_logical_rows: input
                 .projection
-                .facts
                 .publication()
                 .map_or(Some(0), |publication| publication.logical_result_rows),
-            interpretation: input.projection.facts.interpretation().clone(),
-            versions: input.projection.facts.versions().clone(),
-            public_view: input.projection.facts.public_view().clone(),
+            interpretation: input.projection.interpretation().clone(),
+            versions: input.projection.versions().clone(),
+            public_view: input.projection.public_view().clone(),
             configuration_slot_update: None,
         };
         receiving

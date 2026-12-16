@@ -420,6 +420,16 @@ async fn invoke_identified(
         effects.completed = effects.disposition();
         effects.current = Some(receiving.clone());
     }
+    let public_drop = match &operation {
+        ConnectorCatalogMutationOperation::MaterializedView(
+            ConnectorMaterializedViewMutation::Drop {
+                view,
+                expected_uuid,
+                ..
+            },
+        ) => Some((view.clone(), *expected_uuid)),
+        _ => None,
+    };
     let call = crate::connector::mutation::invoke_catalog_mutation_once_with_lease_async_in(
         &input.lease,
         operation_id,
@@ -482,6 +492,20 @@ async fn invoke_identified(
     };
     let finalization = observed.finalization_context().cloned();
     drop(observed);
+    // The public effect survives a later finalization or private cleanup failure.
+    if let Some((view, uuid)) = public_drop
+        && matches!(&result, ResolvedCatalogMutation::KnownCommitted(completed) if completed.effect == ExternalMutationEffect::Applied)
+    {
+        input.executor.mv_readiness().index.clear_if_view(
+            crate::mv::domain::rewrite_prep::admitted_runtime(
+                input.executor.original_catalog_application().as_deref(),
+                &view.instance_id,
+            ),
+            input.pin.control_runtime_id(),
+            &view,
+            uuid,
+        );
+    }
     let completed = present_catalog_mutation_command_result(result)?;
     Ok(Committed {
         effect: completed.effect,

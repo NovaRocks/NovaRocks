@@ -1087,6 +1087,14 @@ pub struct MvKeyedDocumentProjection {
     pub(crate) data_eligibility: Option<MvCurrentDataEligibility>,
 }
 impl MvKeyedDocumentProjection {
+    pub fn identity(&self) -> novarocks_sql::compiler::MvIdentity {
+        let public = self.public_view();
+        novarocks_sql::compiler::MvIdentity::new(
+            public.identity.instance_id.clone(),
+            public.version.uuid,
+        )
+    }
+
     pub fn try_from_current(observed: MvKeyedObservedCurrentDocuments) -> Result<Self, String> {
         if observed.scan_snapshot != observed.view.current_snapshot {
             return Err("historical MV reads cannot install a Current projection".into());

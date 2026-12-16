@@ -348,7 +348,7 @@ impl CoordinatorQueryCompiler {
             self.query.catalog_application().cloned(),
             Arc::clone(self.query.typed_connector_control()),
             Arc::clone(self.query.unified_statistics()),
-            self.mv_readiness.candidate_reader(),
+            self.mv_readiness.index.clone(),
             Arc::clone(&self.mv_storage_observation),
             self.dispatch_executor.clone(),
             self.connector_blocking_io.clone(),
