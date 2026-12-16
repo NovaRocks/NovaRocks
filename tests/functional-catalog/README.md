@@ -1524,6 +1524,8 @@ Runtime query memory attribution and retention
 
 **System primary**
 
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
+- `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
 - `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
@@ -1894,6 +1896,7 @@ SQL session configuration and property semantics
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2108,6 +2111,8 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System secondary**
 
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
+- `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

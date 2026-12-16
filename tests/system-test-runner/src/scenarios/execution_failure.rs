@@ -40,6 +40,9 @@ use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
+mod cluster_memory;
+mod cluster_memory_limits;
+mod cluster_memory_pressure;
 mod heterogeneous;
 
 const BACKENDS: usize = 3;
@@ -63,6 +66,8 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ResourceRecoveryPolicy::default()),
         Box::new(heterogeneous::NodeQueryLimits::default()),
+        Box::new(cluster_memory::ClusterMemory::new(true)),
+        Box::new(cluster_memory::ClusterMemory::new(false)),
     ]
 }
 

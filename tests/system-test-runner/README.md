@@ -395,3 +395,9 @@ Expected row values follow the fixed integer-key three-valued oracle in
 SQL NULL and checks supported/rejected clauses. These are functional lifecycle
 assets, not performance evidence. Scenario evidence and independent teardown must
 both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
+
+### 集群查询内存
+
+`execution-failure/cluster-memory-pressure` 和 `execution-failure/cluster-memory-limits` 为显式 1FE+3BE 场景。每次独占三个本地 REST 仓库，需要 Docker 和启动前的语句观察授权。前者要求只有 A 满池，Q1 在 A 上占用较多，Q2 的集群占用更大。后者要求单节点占用低于会话限额，跨节点合计超过限额，撤销覆盖后读完全部结果。
+
+场景用独立 Control 读取核对实际放置和余额，再按同一 FE 版本重算集群合计及满池合计。材料目录的 `effective-memory.json` 记录节点池容量、上限和进程身份，`memory-*.json` 保存客户端结果、原查询详情、独立取样、仲裁轮及退出观察。单独运行时使用 `--cluster-size 3` 和相应的 `--only`。
