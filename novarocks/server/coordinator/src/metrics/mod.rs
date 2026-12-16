@@ -359,6 +359,7 @@ fn ensure_coordinator_metric_label_families() {
         let _ = BACKEND_HEARTBEAT_TOTAL.get_metric_with_label_values(&[outcome]);
     }
 }
+
 #[cfg(test)]
 pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access::Authenticator> {
     use novarocks_http_security::{PreparedAuthentication, config::*};

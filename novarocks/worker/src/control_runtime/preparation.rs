@@ -20,10 +20,7 @@
 //! conditions. No host call or opaque Drop runs locked.
 
 use super::actors::{WorkerAction, WorkerActor};
-use crate::{
-    control_admission::Dimension,
-    task_port::{TaskPendingNotice, TaskStopSignal},
-};
+use crate::task_port::{TaskPendingNotice, TaskStopSignal};
 use novarocks_control_runtime::{
     actor_turn::{ActorRuntime, ActorTurnError, EffectTicket},
     completion::ReportSlot,
@@ -31,7 +28,7 @@ use novarocks_control_runtime::{
     transaction::{RuntimeError, ScopeHandle},
 };
 use novarocks_control_runtime_core::{
-    capacity::{ReservationResources, ResourceVector},
+    capacity::ReservationResources,
     completion::ConsumerKind,
     fair_queue::{FairQueueError, FairWorkQueue},
     identity::{ConsumerId, ScopeId, WorkId},
@@ -54,6 +51,7 @@ type Key = (ScopeId, WorkId);
 type PanicPayload = ManuallyDrop<Box<dyn Any + Send>>;
 
 struct State {
+    usage: Option<super::node_metrics::ObservedPreparation>,
     work: Option<WorkObligation>,
     capacity: Option<ReservationObligation>,
     body_exited: bool,
@@ -76,7 +74,6 @@ struct Custody {
     state: Arc<Mutex<State>>,
     body_report: ReportSlot,
     exit_report: ReportSlot,
-    preparing: ResourceVector,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
     retained: Mutex<Option<Arc<Self>>>,
@@ -259,7 +256,6 @@ impl std::error::Error for PreparationStorageSplitError {
 /// the bounded host subtree below; it has no causal input, cut, reply, or RPC role.
 pub(crate) const PREPARATION_STORAGE: crate::control_runtime_policy::StorageNeed =
     crate::control_runtime_policy::StorageNeed {
-        requests: 0,
         inputs: 0,
         batches: 0,
         effects: 0,
@@ -290,6 +286,18 @@ fn revoke_unbound_report(report: &ReportSlot) {
     assert!(report.try_retire().expect("unused report retirement"));
 }
 impl PreparationCustody {
+    pub(super) fn submitted(&self) {
+        if let Some(usage) = self
+            .0
+            .state
+            .lock()
+            .expect("preparation custody")
+            .usage
+            .as_mut()
+        {
+            usage.submitted();
+        }
+    }
     /// Adopt the original, still-unbound Accepted guard directly from its
     /// committed batch. Report headers are installed before binding a payload;
     /// an admission/failure race rolls back only unused headers and that guard.
@@ -365,7 +373,7 @@ impl PreparationCustody {
     }
     /// All work, storage and both reports were admitted before attaching this
     /// input. The capacity is the same Accepted reservation from the Core step.
-    /// The Task owner receives it back, with preparation charges removed, only
+    /// The Task owner receives it back, only
     /// after real whole exit and report retirement.
     pub(crate) fn from_admitted(
         binding: PreparationBinding,
@@ -378,19 +386,8 @@ impl PreparationCustody {
         // Task role storage remains unused until its unique Task transfer.
         work.bind_owned_captures(&mut capacity, 1)
             .expect("the Accepted role declares its original input capture");
-        let resources = capacity
-            .resources()
-            .expect("live original Accepted reservation");
-        assert_eq!(resources.quota.get(Dimension::PreparingTasks.id()), 1);
-        let preparing = ResourceVector::new([
-            (Dimension::PreparingTasks.id(), 1),
-            (
-                Dimension::PreparingBytes.id(),
-                resources.quota.get(Dimension::PreparingBytes.id()),
-            ),
-        ])
-        .expect("fixed preparation release dimensions");
         let state = Arc::new(Mutex::new(State {
+            usage: None,
             work: Some(work),
             capacity: Some(capacity),
             body_exited: false,
@@ -419,7 +416,6 @@ impl PreparationCustody {
             state,
             body_report,
             exit_report,
-            preparing,
             pending: binding.pending,
             health: binding.health,
             retained: Mutex::new(None),
@@ -668,8 +664,7 @@ impl PreparationCustody {
         self.0.pending.pending();
         Ok(true)
     }
-    /// Transfer the original bundle once. Only P/count/bytes leave the ledger;
-    /// Remaining Task role storage stays in the same original bundle.
+    /// Transfer the original Task storage once both reports retire.
     pub(crate) fn take_after_exit(&self) -> Result<Option<ReservationObligation>, RuntimeError> {
         let mut state = self.0.state.lock().expect("preparation custody lock");
         if state.transferred || !state.exit_published || state.unresolved {
@@ -684,8 +679,9 @@ impl PreparationCustody {
         if !state.body_report_retired || !state.exit_report_retired {
             return Ok(None);
         }
-        let capacity = state.capacity.as_mut().expect("original Accepted bundle");
-        capacity.release_quota(&self.0.preparing)?;
+        if let Some(usage) = state.usage.take() {
+            usage.exited();
+        }
         let capacity = state.capacity.take();
         let work = state.work.take();
         state.transferred = true;
@@ -717,6 +713,13 @@ impl PreparationJob {
         }
     }
 
+    pub(super) fn observe_handoff(&self, usage: super::node_metrics::ObservedPreparation) {
+        let mut state = self.custody.0.state.lock().expect("preparation custody");
+        assert!(state.usage.replace(usage).is_none());
+    }
+    pub(super) fn custody(&self) -> PreparationCustody {
+        self.custody.clone()
+    }
     pub(super) fn key(&self) -> Key {
         self.custody.key()
     }
@@ -784,6 +787,17 @@ impl PreparationJob {
                 ) && let Some(children) = self.custody.host_children()
                 {
                     children.body_never_invoked();
+                }
+                if matches!(outcome, PreparationOutcome::TaskStopped)
+                    && let Some(usage) = &self
+                        .custody
+                        .0
+                        .state
+                        .lock()
+                        .expect("preparation custody")
+                        .usage
+                {
+                    usage.withdrawn();
                 }
                 self.custody.observe_body(true);
                 outcome
@@ -921,28 +935,14 @@ pub(crate) struct RunningPreparation<J: QueuedPreparation = PreparationJob> {
 }
 impl<J: QueuedPreparation> PreparationQueue<J> {
     pub(crate) fn new(jobs: usize, per_group: usize, workers: usize) -> Self {
-        Self::with_queue(
-            FairWorkQueue::new(jobs, per_group),
-            jobs,
-            per_group,
-            workers,
-        )
+        assert!(jobs > 0 && per_group > 0);
+        Self::with_queue(FairWorkQueue::new(jobs, per_group), workers)
     }
-    pub(crate) fn eligible_fifo(jobs: usize, per_group: usize, workers: usize) -> Self {
-        Self::with_queue(
-            FairWorkQueue::eligible_fifo(jobs, per_group),
-            jobs,
-            per_group,
-            workers,
-        )
+    pub(crate) fn eligible_fifo(workers: usize) -> Self {
+        Self::with_queue(FairWorkQueue::unbounded_eligible_fifo(), workers)
     }
-    fn with_queue(
-        fair: FairWorkQueue<HostFairnessGroup, Key>,
-        jobs: usize,
-        per_group: usize,
-        workers: usize,
-    ) -> Self {
-        assert!(jobs > 0 && per_group > 0 && workers > 0);
+    fn with_queue(fair: FairWorkQueue<HostFairnessGroup, Key>, workers: usize) -> Self {
+        assert!(workers > 0);
         Self(Arc::new(Queue {
             state: Mutex::new(QueueState {
                 fair,

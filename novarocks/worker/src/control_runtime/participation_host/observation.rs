@@ -159,23 +159,17 @@ pub(crate) struct ParticipationObservation {
     fanout_complete: bool,
 }
 impl ParticipationObservation {
-    /// The source uses the original request positions and individual frame limit.
     pub(crate) fn new(
         participation: ParticipationRef,
         runtime: &ActorRuntime<WorkerActor>,
         registration: &ActorRegistration,
-        shared_request_positions: NonZeroUsize,
         max_frame_bytes: NonZeroUsize,
     ) -> Result<Self, ParticipationObservationError> {
         runtime
             .validate_registration(registration)
             .map_err(ParticipationObservationError::ActorTurn)?;
         Ok(Self {
-            source: ObservationSource::new(
-                participation,
-                shared_request_positions.get(),
-                max_frame_bytes.get(),
-            ),
+            source: ObservationSource::new(participation, max_frame_bytes.get()),
             owner: Arc::new(()),
             runtime: runtime.clone(),
             registration: registration.clone(),
@@ -490,8 +484,6 @@ impl super::ParticipationHostRecord {
             self.identity,
             &self.control_runtime,
             self.registration(),
-            NonZeroUsize::new(self.resources.observation_positions)
-                .expect("admitted original R geometry"),
             projection.max_frame_bytes,
         )?;
         self.resources.observation = Some(source);

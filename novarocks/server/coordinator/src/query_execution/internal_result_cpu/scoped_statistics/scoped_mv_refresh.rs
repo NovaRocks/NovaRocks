@@ -36,7 +36,7 @@ impl InternalResultCpu {
         &self,
         turn: MvRefreshCpuTurn,
         window: ResultWindowAlias,
-        source: InternalCpuActionSource,
+        source: WorkScope,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,

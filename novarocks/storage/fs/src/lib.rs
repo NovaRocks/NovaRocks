@@ -75,10 +75,8 @@ pub use access::{
 pub use aliyun_ecs_credentials::{AliyunEcsRamRoleConfig, AliyunEcsStorageScope};
 pub use cache::{
     BlockCache, BlockCacheOptions, CacheBlockRead, CacheDomain, CacheInputStream, CacheKey,
-    CacheOptions, DataCacheIoOptions, DataCacheManager, DataCacheMetricsRecorder,
-    DataCachePageCache, DataCachePageCacheOptions, DataCachePageKey, DataCachePolicy,
-    ExternalDataCacheRangeOptions, PageCache, PageCacheStats, PageCacheValue, PagePin,
-    ParquetCacheOptions, get_block_cache, init_block_cache, init_parquet_cache,
+    CacheOptions, DataCacheIoOptions, DataCacheMetricsRecorder, DataCachePolicy,
+    ExternalDataCacheRangeOptions, FileCache, FileCacheScope, get_block_cache, init_block_cache,
     validate_datacache_priority, validate_evict_probability, validate_non_negative_i64,
 };
 pub use catalog_properties::{

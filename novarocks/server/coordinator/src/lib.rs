@@ -27,16 +27,13 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 mod workload;
-pub use workload::{
-    CoordinatorCapacityInputs, CoordinatorWorkloadCapacityConfig,
-    CoordinatorWorkloadCapacityProfile,
-};
+pub use workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
 
 pub(crate) mod application;
 pub use application::{
     CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
-    CoordinatorQueryControlTimeouts, CoordinatorResultCapacityProfile,
+    CoordinatorQueryControlTimeouts,
 };
 pub(crate) mod capabilities;
 mod catalog_application;
@@ -48,10 +45,6 @@ mod mv;
 mod rpc;
 pub use query_execution::package_freeze::CompiledPackageCarrier;
 
-/// Known metadata facts of the original closed Internal CPU job factory.
-pub use query_execution::internal_result_cpu::{
-    InternalCpuActionQuote, InternalCpuMetadataGeometry,
-};
 #[cfg(novarocks_dev_controls)]
 mod preparation_diagnostics;
 pub(crate) mod query;

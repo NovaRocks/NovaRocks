@@ -383,10 +383,15 @@ impl RpcTestControls {
                     | "registry-hold"
                     | "preparation-hold"
                     | "prepared-failure-exit-hold"
+                    | "unused-create-disposal-hold"
                     | "participation-owner-panic-on-renew"
             ) {
-                let preparation =
-                    matches!(action, "preparation-hold" | "prepared-failure-exit-hold");
+                let preparation = matches!(
+                    action,
+                    "preparation-hold"
+                        | "prepared-failure-exit-hold"
+                        | "unused-create-disposal-hold"
+                );
                 let mut keys = if preparation {
                     vec![
                         "action",
@@ -409,7 +414,10 @@ impl RpcTestControls {
                         "coordinator_process_id",
                     ]
                 };
-                if action == "participation-owner-panic-on-renew" {
+                if matches!(
+                    action,
+                    "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+                ) {
                     keys.push("trigger_operation");
                 }
                 if parameters.len() != keys.len()
@@ -471,7 +479,10 @@ impl RpcTestControls {
                 } else {
                     None
                 };
-                let trigger_operation = if action == "participation-owner-panic-on-renew" {
+                let trigger_operation = if matches!(
+                    action,
+                    "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+                ) {
                     let values = parameters["trigger_operation"]
                         .as_array()
                         .filter(|values| values.len() == 16)
@@ -1436,18 +1447,26 @@ impl RpcTestControls {
         &self,
         identity: TaskIdentity,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_task_hold("preparation-hold", identity)
+        self.claim_task_hold("preparation-hold", identity, None)
     }
     pub(crate) fn claim_prepared_failure_exit_hold(
         &self,
         identity: TaskIdentity,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_task_hold("prepared-failure-exit-hold", identity)
+        self.claim_task_hold("prepared-failure-exit-hold", identity, None)
+    }
+    pub(crate) fn claim_unused_create_hold(
+        &self,
+        identity: TaskIdentity,
+        operation: novarocks_execution_types::TaskOperationId,
+    ) -> Result<Option<RpcHoldClaim>, String> {
+        self.claim_task_hold("unused-create-disposal-hold", identity, Some(operation))
     }
     fn claim_task_hold(
         &self,
         action: &str,
         identity: TaskIdentity,
+        operation: Option<novarocks_execution_types::TaskOperationId>,
     ) -> Result<Option<RpcHoldClaim>, String> {
         let mut held_once = self
             .held_once
@@ -1457,6 +1476,7 @@ impl RpcTestControls {
             if held_once.contains(&index)
                 || grant.action != action
                 || grant.execution != identity.query_execution_id()
+                || grant.trigger_operation != operation
                 || grant.task != Some((identity.stage_id().get(), identity.task_id().get()))
                 || grant.handle.cancellation().process()
                     != ProcessBinding::Worker(identity.worker_process_id())
@@ -1722,7 +1742,10 @@ pub(crate) mod tests {
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
         let mut parameters = if matches!(action, "ingress-hold" | "registry-hold") {
             serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"coordinator_process_id":coordinator.to_string()})
-        } else if matches!(action, "preparation-hold" | "prepared-failure-exit-hold") {
+        } else if matches!(
+            action,
+            "preparation-hold" | "prepared-failure-exit-hold" | "unused-create-disposal-hold"
+        ) {
             serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"stage_id":1,"task_id":2})
         } else {
             serde_json::json!({"action":action,"root":directory.path(),"backend_index":0,"statement_run_token":token,"target_session_id":"rpc-tests"})
@@ -1754,6 +1777,7 @@ pub(crate) mod tests {
                     | "registry-hold"
                     | "preparation-hold"
                     | "prepared-failure-exit-hold"
+                    | "unused-create-disposal-hold"
             ));
             let mut second = parameters;
             second["statement_run_token"] = serde_json::json!(format!("{token}-next"));

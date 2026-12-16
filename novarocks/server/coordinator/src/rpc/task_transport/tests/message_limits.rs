@@ -19,7 +19,7 @@ use super::*;
 use crate::task_execution::creation::{
     AttemptTopology, CreateTaskIntent, TaskCreationFacts, TaskCreationSeed, TaskTopologyView,
 };
-use crate::task_execution::intent::{RequestWindows, TaskOperationQueuePreparation};
+use crate::task_execution::intent::RequestWindows;
 use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 use novarocks_rpc_codec::TransportMessageLimits;
 use prost::Message;
@@ -55,7 +55,6 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
         ),
         identity,
         parts,
-        None,
     ))
 }
 
@@ -165,9 +164,9 @@ fn minimum_windows(limits: TransportMessageLimits) -> TransportBudget {
         initial.batch_target_encoded_bytes(),
         limits,
         initial.max_query_backend_queued_operations(),
-        windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes,
+        windows.ordinary_queued_max_bytes,
         initial.max_backend_queued_operations(),
-        windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes,
+        windows.ordinary_queued_max_bytes,
         initial.coordinator_queue_residence(),
     )
     .unwrap()
@@ -368,10 +367,8 @@ async fn wire_limit_is_checked_before_any_queue_reservation() {
     let transport = minimum_windows(limits);
     let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
     let before = fixture.runtime.task_transport_supervisor().snapshot();
-    let mut preparation = TaskOperationQueuePreparation::new();
-    let TaskOperationQueueAdmission::Rejected(error) = fixture
-        .sink
-        .try_reserve_queue(intent.queue_request(), &mut preparation)
+    let TaskOperationQueueAdmission::Rejected(error) =
+        fixture.sink.try_reserve_queue(intent.queue_request())
     else {
         panic!("an indivisible operation must fail before reserving its queue");
     };
@@ -381,7 +378,6 @@ async fn wire_limit_is_checked_before_any_queue_reservation() {
         before
     );
     assert!(fixture.loopback.peer.applied().is_empty());
-    drop(preparation);
     close(fixture).await;
 }
 
@@ -399,9 +395,8 @@ async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original
         Ok(100),
     );
     let before = fixture.runtime.task_transport_supervisor().snapshot();
-    let mut preparation = TaskOperationQueuePreparation::new();
     assert!(matches!(
-        fixture.sink.try_reserve_queue(request, &mut preparation),
+        fixture.sink.try_reserve_queue(request),
         TaskOperationQueueAdmission::Rejected(_)
     ));
     assert_eq!(
@@ -409,7 +404,6 @@ async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original
         before
     );
     assert!(fixture.loopback.peer.applied().is_empty());
-    drop(preparation);
     close(fixture).await;
 }
 

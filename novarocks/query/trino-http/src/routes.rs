@@ -23,14 +23,17 @@ use crate::{
 use axum::{
     Extension, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Path, RawQuery, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures::StreamExt;
 use novarocks_http_access::{
     AccessLevel, HttpAccess, ImpersonationDenied, PublicOrigin, RequestIdentity,
+};
+use novarocks_query::query_control::{
+    ClientQueryTime, KillClientQueryError, ManagementCancellationRequest,
 };
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -44,6 +47,7 @@ struct StatementState {
 const STATEMENT: &str = "/v1/statement";
 const EXECUTING: &str = "/v1/statement/executing/:id/:slug/:token";
 const QUERY_DETAIL: &str = "/v1/query/:id";
+const KILL_QUERY: &str = "/v1/query/:id/killed";
 
 pub(crate) fn routes(
     registry: Arc<TrinoQueryRegistry>,
@@ -70,13 +74,20 @@ pub(crate) fn routes(
             get(next).delete(cancel).head(heartbeat),
         )
         .with_state(Arc::clone(&registry));
+    let detail = access.route(
+        Router::new(),
+        QUERY_DETAIL,
+        AccessLevel::Statement,
+        get(query).delete(manage_query),
+    );
     let detail = access
         .route(
-            Router::new(),
-            QUERY_DETAIL,
+            detail,
+            KILL_QUERY,
             AccessLevel::Statement,
-            get(query),
+            put(manage_query),
         )
+        .layer(DefaultBodyLimit::disable())
         .with_state(registry);
     submission.merge(continuation).merge(detail)
 }
@@ -197,6 +208,46 @@ async fn query(
     };
     query_detail::response(registry.control(), &identity.user, &id, pruned)
 }
+
+async fn manage_query(
+    State(registry): State<Arc<TrinoQueryRegistry>>,
+    Path(id): Path<String>,
+    Extension(identity): Extension<RequestIdentity>,
+    request: axum::extract::Request,
+) -> Response {
+    let user = Arc::<str>::from(identity.user);
+    let delete = request.method() == axum::http::Method::DELETE;
+    let action = if delete {
+        ManagementCancellationRequest::Cancel { user }
+    } else {
+        // Read the original UTF-8 message only after listener and user checks.
+        let message = match String::from_request(request, &()).await {
+            Ok(message) => message.into_boxed_str(),
+            Err(error) => return error.into_response(),
+        };
+        ManagementCancellationRequest::Kill { user, message }
+    };
+    match registry
+        .control()
+        .request_query_cancellation(&id, action, ClientQueryTime::now())
+    {
+        Ok(_) | Err(KillClientQueryError::NotRunning | KillClientQueryError::NotFound)
+            if delete =>
+        {
+            StatusCode::NO_CONTENT
+        }
+        Ok(_) => StatusCode::ACCEPTED,
+        Err(KillClientQueryError::NotRunning) => StatusCode::CONFLICT,
+        Err(KillClientQueryError::NotFound) => StatusCode::GONE,
+        Err(KillClientQueryError::PermissionDenied) => StatusCode::FORBIDDEN,
+        Err(KillClientQueryError::InvalidId) => StatusCode::BAD_REQUEST,
+        Err(KillClientQueryError::UnknownRequester | KillClientQueryError::Work(_)) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+    .into_response()
+}
+
 async fn cancel(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path((id, slug, token)): Path<(String, String, String)>,
@@ -221,7 +272,7 @@ async fn heartbeat(
         return StatusCode::NOT_FOUND;
     };
     if let Some(entry) = registry.lookup(&id, &slug, token)
-        && registry.heartbeat(&entry).await
+        && registry.heartbeat(&entry, token).await
     {
         StatusCode::OK
     } else {

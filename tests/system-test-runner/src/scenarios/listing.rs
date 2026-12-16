@@ -93,13 +93,6 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
         coordinator.len() == 1,
         "listing requires one effective coordinator config"
     );
-    ensure!(
-        effective_unsigned(
-            coordinator[0],
-            "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"
-        )? == 201326592,
-        "listing coordinator must retain the declared 192 MiB Client budget"
-    );
     let backends = roles
         .iter()
         .filter(|role| role["role"] == "worker")
@@ -139,12 +132,6 @@ fn listing_fixture_launch_config() -> ScenarioLaunchConfig {
 
 fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
     let mut config = listing_fixture_launch_config();
-    config.config_overlay.set(
-        RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
-        "201326592",
-    );
     config.config_overlay.set(
         RoleTarget::AllBe,
         RoleFile::Sidecar,
@@ -292,7 +279,10 @@ impl Scenario for CatalogListing {
                 let name_bytes = views.iter().map(String::len).sum::<usize>();
                 ensure!(
                     views.len() == 257
-                        && views[..256].iter().all(|name| name.len() == 65536)
+                        && views[..256].iter().enumerate().all(|(index,name)| {
+                            let prefix = format!("cl_{index:06}_");
+                            name.len() == 65536 && name.strip_prefix(&prefix).is_some_and(|suffix|suffix.bytes().all(|b|b == b'n'))
+                        })
                         && views.last().map(String::as_str) == Some("x")
                         && name_bytes == 16777217,
                     "view names beyond the former byte quota were incomplete: {} rows, {name_bytes} name bytes",
@@ -1214,23 +1204,14 @@ mod snapshot_configuration_tests {
     use super::*;
 
     #[test]
-    fn cancellation_overlay_keeps_the_snapshot_budget_and_original_worker_override() {
+    fn cancellation_overlay_keeps_the_original_worker_override() {
         let root = tempfile::tempdir().unwrap();
         let scenario = CatalogListingCancellation::default();
         let launch = scenario.launch_config(root.path()).unwrap();
-        let fe = crate::scenario::override_values(
-            &launch.config_overlay,
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-        );
         let be = crate::scenario::override_values(
             &launch.config_overlay,
             RoleTarget::AllBe,
             RoleFile::Sidecar,
-        );
-        assert_eq!(
-            fe["novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"],
-            Some("201326592")
         );
         assert_eq!(
             be["novarocks.runtime.result-retained-bytes-per-root"],

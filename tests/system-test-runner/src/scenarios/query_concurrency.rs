@@ -56,7 +56,6 @@ use tokio::task::JoinHandle;
 const REQUIRED_BACKENDS: usize = 3;
 const TIERS: [usize; 3] = [16, 64, 256];
 const CONCURRENCY_LIMIT: usize = 3;
-const CONTROL_READY_LIMIT: usize = 256;
 const WAITING_LIMIT: usize = 512;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 // The role can start a small bounded worker wave as its network fan-in grows.
@@ -79,6 +78,8 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(QueryConcurrency),
         Box::new(WarehouseAdmission),
+        Box::new(GroupAdmission::Single),
+        Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),
         Box::new(RemoteCleanupRetires::default()),
         Box::new(LateParticipationLeaseExpiry::default()),
@@ -208,7 +209,7 @@ impl Scenario for TerminalReleasesSlot {
         await_coordinator_state(context, "observe q2 waiting behind q1", |state| {
             state.workload.active.statement == 2
                 && state.workload.governance.admitted_queries == 1
-                && state.workload.governance.waiting_records > 0
+                && state.workload.governance.queued_queries > 0
         })?;
         context.action("observed q2 in the sole warehouse admission queue");
 
@@ -216,7 +217,7 @@ impl Scenario for TerminalReleasesSlot {
         let state =
             await_coordinator_state(context, "observe q1 terminal releases its slot", |state| {
                 state.workload.governance.admitted_queries == 1
-                    && state.workload.governance.waiting_records == 0
+                    && state.workload.governance.queued_queries == 0
             })?;
         ensure!(
             query_resources(context)? != baseline_resources,
@@ -327,7 +328,6 @@ impl Scenario for RemoteCleanupRetires {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
                     && governance.obligations <= baseline_governance.obligations
-                    && governance.unknown_creates <= baseline_governance.unknown_creates
                     && governance.obligations_tracking_ended_remote_unknown
                         > baseline_governance.obligations_tracking_ended_remote_unknown
             },
@@ -342,9 +342,8 @@ impl Scenario for RemoteCleanupRetires {
             "finite FE retirement required replacing BE[{target}]"
         );
         context.action(format!(
-            "retired q1 remote observation with obligations={} unknown_creates={} and remote_unknown_endings={} while BE[{target}] remained live",
+            "retired q1 remote observation with obligations={} and remote_unknown_endings={} while BE[{target}] remained live",
             retired.workload.governance.obligations,
-            retired.workload.governance.unknown_creates,
             retired.workload.governance.obligations_tracking_ended_remote_unknown,
         ));
 
@@ -529,6 +528,7 @@ impl Scenario for QueryConcurrency {
 
 #[derive(Debug, Deserialize)]
 struct CoordinatorState {
+    schema_version: u8,
     workload: CoordinatorWorkload,
 }
 
@@ -550,15 +550,14 @@ struct Governance {
     admitted_queries: usize,
     preparation: usize,
     execution: usize,
-    unknown_creates: usize,
     obligations: usize,
     obligations_settled_with_evidence: usize,
     obligations_tracking_ended_remote_unknown: usize,
-    waiting_records: usize,
-    peak_waiting_records: usize,
-    result_window_positions: Option<[usize; 4]>,
-    control_ready: usize,
-    control_inflight: usize,
+    queued_queries: usize,
+    peak_queued_queries: usize,
+    result_window_positions: [usize; 4],
+    result_bytes: [u64; 5],
+    peak_result_bytes: [u64; 5],
 }
 
 impl CoordinatorState {
@@ -566,7 +565,7 @@ impl CoordinatorState {
         let workload = &self.workload;
         let governance = &workload.governance;
         format!(
-            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} unknown_creates={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?} control_ready={} control_inflight={}",
+            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?}",
             workload.active.statement,
             workload.active.background,
             governance.root_responsibilities,
@@ -574,13 +573,10 @@ impl CoordinatorState {
             governance.preparation,
             governance.execution,
             governance.obligations,
-            governance.unknown_creates,
             governance.obligations_settled_with_evidence,
             governance.obligations_tracking_ended_remote_unknown,
-            governance.waiting_records,
+            governance.queued_queries,
             governance.result_window_positions,
-            governance.control_ready,
-            governance.control_inflight,
         )
     }
 }
@@ -612,7 +608,7 @@ fn run_tier(
         assert_bounds(&observed, tier)?;
         context.action(format!(
             "tier {tier} reached exact root admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
-            observed.execution, observed.waiting_records, observed.peak_waiting_records, observed.result_window_positions
+            observed.execution, observed.queued_queries, observed.peak_queued_queries, observed.result_window_positions
         ));
         if verify_zero_timeout {
             verify_zero_timeout_with_occupied_permits(context, &runtime, &readers, tier)?;
@@ -665,7 +661,7 @@ fn verify_zero_timeout_with_occupied_permits(
     let queue_occupied = |state: &CoordinatorState| {
         state.workload.active.statement == tier
             && state.workload.governance.admitted_queries == CONCURRENCY_LIMIT
-            && state.workload.governance.waiting_records == tier - CONCURRENCY_LIMIT
+            && state.workload.governance.queued_queries == tier - CONCURRENCY_LIMIT
     };
     let reader_exited = || readers.iter().any(|reader| reader.is_finished());
     let await_queue = |context: &mut ScenarioContext, operation| {
@@ -815,7 +811,13 @@ fn coordinator_state(context: &mut ScenarioContext) -> Result<CoordinatorState> 
         "Coordinator workload state returned HTTP {}",
         response.status
     );
-    Ok(serde_json::from_str(&response.body)?)
+    let state: CoordinatorState = serde_json::from_str(&response.body)?;
+    ensure!(
+        state.schema_version == 7,
+        "unexpected cluster management schema {}",
+        state.schema_version
+    );
+    Ok(state)
 }
 
 fn await_governance(
@@ -864,23 +866,21 @@ fn assert_bounds(snapshot: &Governance, tier: usize) -> Result<()> {
         snapshot.admitted_queries
     );
     ensure!(
-        snapshot.waiting_records <= WAITING_LIMIT && snapshot.peak_waiting_records <= WAITING_LIMIT,
-        "tier {tier} exceeded waiting-record bound"
+        snapshot.queued_queries <= WAITING_LIMIT && snapshot.peak_queued_queries <= WAITING_LIMIT,
+        "tier {tier} exceeded resource group queue limit"
     );
     ensure!(
-        snapshot.peak_waiting_records > 0,
+        snapshot.peak_queued_queries > 0,
         "tier {tier} created no governed wait"
     );
-    let positions = snapshot
-        .result_window_positions
-        .context("FE must expose actual result-window positions")?;
-    // This scenario runs the frozen V1 host profile, not an allocation wallet.
-    for (class, (held, limit)) in positions.into_iter().zip([320, 16, 4, 64]).enumerate() {
-        ensure!(
-            held <= limit,
-            "tier {tier} exceeded V1 result class {class}: {held} > {limit}"
-        );
-    }
+    ensure!(
+        snapshot
+            .result_bytes
+            .iter()
+            .zip(snapshot.peak_result_bytes)
+            .all(|(held, peak)| *held <= peak),
+        "tier {tier} observed more retained bytes than its peak"
+    );
     Ok(())
 }
 
@@ -889,10 +889,10 @@ fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
         let state = coordinator_state(context)?;
         if state.workload.active.statement == 0
             && state.workload.governance.root_responsibilities == 0
-            && state.workload.governance.waiting_records == 0
+            && state.workload.governance.queued_queries == 0
             && state.workload.governance.obligations == 0
-            && state.workload.governance.unknown_creates == 0
-            && state.workload.governance.result_window_positions == Some([0; 4])
+            && state.workload.governance.result_window_positions == [0; 4]
+            && state.workload.governance.admitted_queries == 0
         {
             return Ok(());
         }
@@ -959,24 +959,23 @@ fn bounded_io_timeout(context: &ScenarioContext, operation: &str) -> Result<Dura
 }
 
 fn workload_overlay(concurrency_limit: usize) -> CrossProcessConfigOverlay {
+    group_overlay(concurrency_limit, WAITING_LIMIT)
+}
+fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessConfigOverlay {
     let mut overlay = CrossProcessConfigOverlay::default();
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "query.max-concurrent-queries",
+        concurrency_limit.to_string(),
+    );
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "query.max-queued-queries",
+        queue_limit.to_string(),
+    );
     for (key, value) in [
-        (
-            "novarocks.runtime.coordinator-workload.concurrency-limit",
-            concurrency_limit,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.waiting-limit",
-            WAITING_LIMIT,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.control-inflight-limit",
-            concurrency_limit,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.control-ready-limit",
-            CONTROL_READY_LIMIT,
-        ),
         (
             "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
             concurrency_limit,
@@ -1364,4 +1363,330 @@ fn await_backend_revoked_for_future_admission(
                 .min(Duration::from_millis(25)),
         );
     }
+}
+
+enum GroupAdmission {
+    Single,
+    Many,
+}
+const OPEN_QUERIES: usize = 257;
+
+impl Scenario for GroupAdmission {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("query.admission")
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!()).with_workers(REQUIRED_BACKENDS)
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Single => "query-concurrency/full-queue-management",
+            Self::Many => "query-concurrency/257-admitted-statements",
+        }
+    }
+    fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut overlay = match self {
+            Self::Single => group_overlay(1, 1),
+            Self::Many => group_overlay(OPEN_QUERIES, 1),
+        };
+        if matches!(self, Self::Single) {
+            overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "query.client.timeout",
+                "6s",
+            );
+        }
+        Ok(ScenarioLaunchConfig {
+            config_overlay: overlay,
+            ..Default::default()
+        })
+    }
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let actor = crate::actors::trino_protocol::TrinoClient::new(
+            context.trino_port(),
+            context.sql_user(),
+            context.deadline(),
+            &context.scenario_root().join("group"),
+        )?;
+        let result = match self {
+            Self::Single => single_group(context, &actor),
+            Self::Many => many_statements(context, &actor),
+        };
+        result?;
+        await_convergence(context)?;
+        let retired = coordinator_state(context)?;
+        context.action(format!("after group retirement: {}", retired.diagnostic()));
+        super::trino_protocol::success(&actor, "SELECT 1")?;
+        context
+            .action("observed statement and queue retirement, followed by independent SQL success");
+        Ok(())
+    }
+}
+
+fn single_group(
+    context: &mut ScenarioContext,
+    actor: &crate::actors::trino_protocol::TrinoClient,
+) -> Result<()> {
+    use super::trino_protocol::{query_observation::with_original_query, require_error, terminal};
+    use serde_json::json;
+    const MISSING: &str = "SELECT * FROM system.runtime.cpa_missing";
+    const MULTI: &str = "SELECT sequential_number, rpad('', 600000, 'z') FROM TABLE(sequence(1, 4)) ORDER BY sequential_number";
+    let full = |sql: &str| -> Result<()> {
+        let pages = actor.execute(sql)?;
+        require_error(
+            terminal(&pages)?,
+            (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
+        )?;
+        Ok(())
+    };
+    let occupied = |context: &mut ScenarioContext, queued| -> Result<()> {
+        await_coordinator_state(context, "observe exact group occupancy", |state| {
+            let g = &state.workload.governance;
+            g.admitted_queries == 1 && g.queued_queries == queued
+        })?;
+        Ok(())
+    };
+    with_original_query(actor, MULTI, |holder| {
+        let mut count = 0usize;
+        let consume =
+            |page: serde_json::Value, count: &mut usize| -> Result<()> {
+                if let Some(rows) = page["data"].as_array() {
+                    for row in rows {
+                        *count += 1;
+                        ensure!(
+                            row[0] == *count
+                                && row[1].as_str().is_some_and(|value| value.len() == 600000
+                                    && value.bytes().all(|b| b == b'z')),
+                            "missing or damaged row {}",
+                            *count
+                        );
+                    }
+                }
+                Ok(())
+            };
+        while count == 0 {
+            consume(holder.get(actor)?.assert_success()?, &mut count)?;
+            ensure!(holder.open, "holder ended before pause");
+        }
+        ensure!(count < 4);
+        occupied(context, 0)?;
+        with_original_query(actor, MISSING, |waiting| {
+            let queued = waiting.get(actor)?.assert_success()?;
+            ensure!(queued["stats"]["state"] == "QUEUED" && waiting.open);
+            occupied(context, 1)?;
+            let info = waiting.details.read(None)?.assert_success()?;
+            ensure!(
+                info["resourceGroupId"] == json!(["global"])
+                    && info["nova"]["queuedAt"].is_string()
+                    && info["nova"]["grantedAt"].is_null()
+                    && info["queryStats"]["executionStartTime"].is_null(),
+                "queued statement was already running: {info}"
+            );
+            full(MISSING)?;
+            full(&format!(
+                "CALL system.runtime.kill_query(query_id => '{}')",
+                holder.id
+            ))?;
+            holder.heartbeat(actor)?;
+            ensure!(
+                actor
+                    .request(
+                        reqwest::Method::PUT,
+                        &format!("{}/killed", waiting.details.uri()),
+                        Some("full queue"),
+                        &[]
+                    )?
+                    .status
+                    == 202
+            );
+            require_error(
+                &waiting.get(actor)?,
+                (38, "ADMINISTRATIVELY_KILLED", "USER_ERROR"),
+            )?;
+            occupied(context, 0)
+        })?;
+        context.action("queued an unresolved table, refused both SQL and CALL with 131074 and killed the waiter through management");
+        with_original_query(actor, "SELECT 2", |withdrawn| {
+            withdrawn.get(actor)?.assert_success()?;
+            occupied(context, 1)?;
+            ensure!(actor.delete(withdrawn.details.uri())?.status == 204);
+            require_error(&withdrawn.get(actor)?, (3, "USER_CANCELED", "USER_ERROR"))?;
+            occupied(context, 0)
+        })?;
+        holder.heartbeat(actor)?;
+        let timed = actor.with_session(&[("x-trino-session", "query_max_run_time=2s")]);
+        with_original_query(&timed, "SELECT 3", |expired| {
+            expired.get(&timed)?.assert_success()?;
+            occupied(context, 1)?;
+            loop {
+                let page = expired.get(&timed)?;
+                if !expired.open {
+                    require_error(
+                        &page,
+                        (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
+                    )?;
+                    break;
+                }
+            }
+            occupied(context, 0)
+        })?;
+        holder.heartbeat(actor)?;
+        with_original_query(actor, "SELECT 4", |abandoned| {
+            abandoned.get(actor)?.assert_success()?;
+            occupied(context, 1)?;
+            loop {
+                context.remaining("wait for original uncontacted queued query")?;
+                holder.heartbeat(actor)?;
+                let detail = abandoned.details.read(None)?.json()?;
+                if detail["state"] == "FAILED" {
+                    ensure!(
+                        detail["errorCode"]["name"] == "ABANDONED_QUERY",
+                        "wrong waiter failure: {detail}"
+                    );
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            // The first GET claimed this cursor. Its original terminal
+            // failure remains available even though the waiting slot is gone.
+            require_error(&abandoned.get(actor)?, (2, "ABANDONED_QUERY", "USER_ERROR"))?;
+            occupied(context, 0)
+        })?;
+        context.action("withdrew, timed out and abandoned three queued statements while HEAD retained the multi-page holder");
+        with_original_query(actor, MISSING, |waiting| {
+            waiting.get(actor)?.assert_success()?;
+            occupied(context, 1)?;
+            while count < 4 {
+                consume(holder.get(actor)?.assert_success()?, &mut count)?;
+                ensure!(holder.open, "expected the separate terminal URI");
+            }
+            ensure!(count == 4);
+            loop {
+                let reply = waiting.get(actor)?;
+                if !waiting.open {
+                    require_error(&reply, (46, "TABLE_NOT_FOUND", "USER_ERROR"))?;
+                    break;
+                }
+                reply.assert_success()?;
+            }
+            let detail = waiting.details.read(None)?.json()?;
+            ensure!(
+                detail["nova"]["grantedAt"].is_string()
+                    && detail["nova"]["releasedAt"].is_string()
+                    && detail["nova"]["resourceGroupWaitMillis"]
+                        .as_u64()
+                        .is_some_and(|ms| ms > 0)
+            );
+            let history = holder.details.read(None)?.assert_success()?;
+            ensure!(
+                history["state"] == "FINISHED" && history["nova"]["releasedAt"].is_string(),
+                "last data page did not release the group: {history}"
+            );
+            context.action("observed queued lookup and original TABLE_NOT_FOUND after all four complete rows and before the terminal GET");
+            Ok(())
+        })?;
+        let end = holder.get(actor)?.assert_success()?;
+        ensure!(end["stats"]["state"] == "FINISHED" && !holder.open);
+        Ok(())
+    })
+}
+
+fn many_statements(
+    context: &mut ScenarioContext,
+    actor: &crate::actors::trino_protocol::TrinoClient,
+) -> Result<()> {
+    let runtime = bounded_client_runtime()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()?;
+    let mut clients = Vec::new();
+    for index in 0..OPEN_QUERIES {
+        clients.push(TierClient::new(
+            client.clone(),
+            context.trino_port(),
+            context.sql_user().to_owned(),
+            context.remaining("admit all held statements")?,
+            context.deadline(),
+            context.scenario_root().join(format!("admitted-{index:03}")),
+        )?);
+    }
+    let mut held = runtime.block_on(async move {
+        let mut jobs = tokio::task::JoinSet::new();
+        let mut held = Vec::new();
+        // Match the eight ordinary running RPCs in the deployed BE defaults.
+        // Only the initial POST and GET are paced. Every granted statement
+        // stays open until both full-occupancy samples have been collected.
+        const STARTS_IN_FLIGHT: usize = 8;
+        for mut client in clients {
+            if jobs.len() == STARTS_IN_FLIGHT {
+                held.push(jobs.join_next().await.expect("a first GET is pending"));
+            }
+            jobs.spawn(async move {
+                let result = client.start_hold().await;
+                (client, result)
+            });
+        }
+        while let Some(joined) = jobs.join_next().await {
+            held.push(joined);
+        }
+        held
+    });
+    let check = (|| -> Result<()> {
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in &held {
+            let (_, result) = entry.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let id = result.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            ensure!(ids.insert(id));
+        }
+        ensure!(ids.len() == OPEN_QUERIES);
+        let occupancy = |context: &mut ScenarioContext| -> Result<()> {
+            let state = coordinator_state(context)?;
+            ensure!(
+                state.workload.governance.admitted_queries == OPEN_QUERIES
+                    && state.workload.governance.queued_queries == 0,
+                "expected 257 simultaneous grants, got {}",
+                state.diagnostic()
+            );
+            Ok(())
+        };
+        occupancy(context)?;
+        for id in ids {
+            let info = actor
+                .get(&format!("{}/v1/query/{id}", actor.base()))?
+                .assert_success()?;
+            ensure!(
+                info["queryId"] == id.as_str()
+                    && info["resourceGroupId"] == serde_json::json!(["global"])
+                    && info["nova"]["grantedAt"].is_string()
+                    && info["nova"]["releasedAt"].is_null(),
+                "missing original active grant for {id}: state={}, error={}",
+                info["state"],
+                info["errorCode"]
+            );
+        }
+        occupancy(context)?;
+        context
+            .action("verified all 257 distinct original grants between two full occupancy samples");
+        Ok(())
+    })();
+    let mut errors = Vec::new();
+    for (client, _) in held.iter_mut().flatten() {
+        for outcome in [runtime.block_on(client.cancel()), client.persist()] {
+            if let Err(error) = outcome {
+                errors.push(format!("{error:#}"));
+            }
+        }
+    }
+    super::paimon::scan_statement_actor::combine(
+        check,
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("held query cleanup: {errors:?}"))
+        },
+    )
 }

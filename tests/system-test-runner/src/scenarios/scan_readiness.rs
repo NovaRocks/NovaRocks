@@ -163,16 +163,14 @@ fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<Scen
             .insert(variable.into(), value.clone());
         launch.child_environment.be.insert(variable.into(), value);
     }
-    // With the caches off, the proxy observes every object read even after
+    // With the file cache off, the proxy observes every object read even after
     // another catalog reads the same file.
     for (key, value) in [
         (
             "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
             "1",
         ),
-        ("novarocks.runtime.cache.page-cache-enable", "false"),
-        ("novarocks.runtime.cache.parquet-meta-cache-enable", "false"),
-        ("novarocks.runtime.cache.parquet-page-cache-enable", "false"),
+        ("novarocks.runtime.cache.page-cache-capacity", "0"),
     ] {
         launch
             .config_overlay

@@ -29,10 +29,10 @@ pub use client_lifecycle::{
     ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryState,
     ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime,
     KillClientQueryError, ManagementCancellationCut, ManagementCancellationReceipt,
-    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
-    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
-    StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
-    StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
+    ManagementCancellationRequest, StatementDetailAttempt, StatementDetailEdge,
+    StatementDetailMissingReason, StatementDetailOperators, StatementDetailPlan,
+    StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind,
+    StatementDetailStage, StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
     StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
     StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
     StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
@@ -68,7 +68,7 @@ struct QueryControlState {
     statement_progress: std::sync::Weak<crate::session_control::StatementProgressSlot>,
     statement_actions_open: bool,
     statement_progress_installed: bool,
-    statement_sources: Box<[Option<Arc<crate::session_control::StatementActionSource>>]>,
+    statement_sources: BTreeMap<usize, Arc<crate::session_control::StatementActionSource>>,
     sessions: BTreeMap<ClientSessionKey, SessionEntry>,
     by_client_query: BTreeMap<ClientQueryId, ClientSessionKey>,
     client_queries: ClientQueries,
@@ -410,15 +410,7 @@ impl QueryControlPort for QueryApplicationControl {
     fn attach_statement_progress(
         &self,
         slot: &Arc<crate::session_control::StatementProgressSlot>,
-        source_slots: std::num::NonZeroUsize,
     ) -> Result<(), QueryControlError> {
-        // One serial pre-Ready allocation, paid by the same profile's N slots.
-        // Allocate before locking; publication never grows this original array.
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(source_slots.get())
-            .map_err(|_| QueryControlError::StatementActionCapacity)?;
-        rows.resize_with(source_slots.get(), || None);
-        let rows = rows.into_boxed_slice();
         let mut state = self.lock();
         if state.statement_progress_installed
             || state.sessions.values().any(|entry| {
@@ -430,7 +422,6 @@ impl QueryControlPort for QueryApplicationControl {
         {
             return Err(QueryControlError::StatementBusy);
         }
-        state.statement_sources = rows;
         state.statement_progress = Arc::downgrade(slot);
         state.statement_actions_open = true;
         state.statement_progress_installed = true;
@@ -462,11 +453,6 @@ impl QueryControlPort for QueryApplicationControl {
         if !state.statement_actions_open {
             return Err(QueryControlError::StatementBusy);
         }
-        let row = state
-            .statement_sources
-            .iter()
-            .position(Option::is_none)
-            .ok_or(QueryControlError::StatementActionCapacity)?;
         let entry = state
             .sessions
             .get_mut(&token.session().key())
@@ -484,28 +470,23 @@ impl QueryControlPort for QueryApplicationControl {
         };
         source.install(owner, action, cancellation);
         active.action = Some(Arc::clone(source));
-        state.statement_sources[row] = Some(Arc::clone(source));
+        // The registry keeps the allocation live until removal. New sources
+        // also signal the next turn if inserted behind the current cursor.
+        state
+            .statement_sources
+            .insert(Arc::as_ptr(source).addr(), Arc::clone(source));
         Ok(())
     }
     fn next_statement_action(
         &self,
         after: Option<usize>,
-    ) -> Option<(
-        usize,
-        Option<Arc<crate::session_control::StatementActionSource>>,
-    )> {
-        let state = self.lock();
-        let next = match after {
-            Some(previous) => previous.checked_add(1)?,
-            None => 0,
-        };
-        // Empty original rows consume the same finite turn budget as occupied
-        // ones. Do not scan an arbitrary N-row suffix under the registry lock
-        // inside a single source step.
-        state
+    ) -> Option<(usize, Arc<crate::session_control::StatementActionSource>)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.lock()
             .statement_sources
-            .get(next)
-            .map(|source| (next, source.as_ref().map(Arc::clone)))
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .next()
+            .map(|(&key, value)| (key, Arc::clone(value)))
     }
     fn retire_statement_action_source(
         &self,
@@ -516,13 +497,10 @@ impl QueryControlPort for QueryApplicationControl {
             if !source.can_retire() {
                 return false;
             }
-            let Some(row) = state.statement_sources.iter_mut().find(|row| {
-                row.as_ref()
-                    .is_some_and(|original| Arc::ptr_eq(original, source))
-            }) else {
+            let Some(retired) = state.statement_sources.remove(&Arc::as_ptr(source).addr()) else {
                 return false;
             };
-            row.take()
+            retired
         };
         // The polling caller still owns the same Source; no foreign Drop under State.
         drop(retired);
@@ -597,7 +575,7 @@ impl QueryControlPort for QueryApplicationControl {
     fn close_statement_actions(&self) {
         let mut state = self.lock();
         state.statement_actions_open = false;
-        for source in state.statement_sources.iter().flatten() {
+        for source in state.statement_sources.values() {
             source.stop();
         }
     }
@@ -606,12 +584,11 @@ impl QueryControlPort for QueryApplicationControl {
     ) -> Option<Arc<crate::session_control::StatementActionFailure>> {
         self.lock()
             .statement_sources
-            .iter()
-            .flatten()
+            .values()
             .find_map(|source| source.failure())
     }
     fn has_statement_actions(&self) -> bool {
-        self.lock().statement_sources.iter().any(Option::is_some)
+        !self.lock().statement_sources.is_empty()
     }
 
     fn register_session(
@@ -871,7 +848,14 @@ impl QueryControlPort for QueryApplicationControl {
         if active.success_visibility_sealed {
             return QueryCancelOutcome::NoActiveStatement;
         }
-        active.cancellation.request(reason)
+        let outcome = active.cancellation.request(reason.clone());
+        if matches!(outcome, QueryCancelOutcome::Requested) {
+            let SessionOrigin::ClientStatement(query) = &entry.origin;
+            state
+                .client_queries
+                .record_queued_protocol_cancellation(query, session, reason);
+        }
+        outcome
     }
 
     fn cancel_all(&self, reason: QueryCancellationReason) {
@@ -1161,7 +1145,7 @@ mod tests {
 
     #[test]
     fn nonqueued_result_admission_rolls_back_registration_failure_and_retains_aliases() {
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass, WorkClass};
+        use novarocks_workload_control::{ResultWindowClass, WorkClass};
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new(
@@ -1176,16 +1160,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1, 2, 1, 1],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let session = register(&control, "root");
         let other = register(&control, "root");
@@ -1210,12 +1185,11 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         let second = begin(other).unwrap();
         let third = register(&control, "root");
-        assert!(matches!(
-            begin(third),
-            Err(GovernedQueryStatementBeginError::Admission(_))
-        ));
-        assert_eq!(workload.snapshot().root_responsibilities, 2);
-        assert_eq!(workload.snapshot().businesses, 2);
+        let concurrent = begin(third).unwrap();
+        assert_eq!(capacity.snapshot().held_positions, [0, 3, 0, 0]);
+        assert_eq!(workload.snapshot().root_responsibilities, 3);
+        assert_eq!(workload.snapshot().businesses, 3);
+        drop(concurrent);
         assert_eq!(workload.snapshot().admitted_queries, 0);
         let alias = statement.result_window_alias().unwrap();
         drop(statement);
@@ -1226,7 +1200,7 @@ mod tests {
         drop(alias);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
-        // The failed capacity admission did not start a protocol generation.
+        // After exit the same session can start a new statement.
         drop(begin(third).unwrap());
         assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
@@ -1237,9 +1211,7 @@ mod tests {
     #[tokio::test]
     async fn internal_statement_custody_does_not_take_another_compute_position() {
         use futures::FutureExt;
-        use novarocks_workload_control::{
-            ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        };
+        use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new_counted(WorkloadConfig {
@@ -1248,17 +1220,7 @@ mod tests {
         })
         .unwrap()
         .owner;
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                all_objects_bytes: [64; 4],
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let (busy, physical) = workload
             .root_admission()
@@ -1297,11 +1259,13 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let data = queued.result_window_alias().unwrap();
         assert!(data.is_root_backed_internal());
-        assert!(data.internal_manifest_binding().unwrap().is_none());
-        assert!(data.backend_action_authority().is_err());
-        let receipt = data.reserve_payload_bytes(40).unwrap();
+        let receipt = data.track_payload_bytes(40).unwrap();
         let backing = vec![0u8; 40];
-        assert!(data.reserve_payload_bytes(25).is_err());
+        let extra = data.track_payload_bytes(25).unwrap();
+        assert_eq!(capacity.snapshot().retained_bytes, 65);
+        drop(extra);
+        assert_eq!(capacity.snapshot().retained_bytes, 40);
+        assert_eq!(capacity.snapshot().peak_retained_bytes, 65);
         drop(queued);
         drop(nonqueued);
         assert_eq!(workload.snapshot().admitted_queries, 0);
@@ -1319,7 +1283,7 @@ mod tests {
 
     #[tokio::test]
     async fn result_statement_takes_its_window_with_the_permit_and_keeps_it_for_aliases() {
-        use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+        use novarocks_workload_control::ResultWindowClass;
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let workload = WorkloadControl::try_new(
@@ -1334,16 +1298,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let session = register(&control, "root");
         let mut statement = service
@@ -1633,10 +1588,6 @@ mod tests {
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
         );
         assert_eq!(workload.snapshot().root_responsibilities, 0);
-        assert!(
-            workload.next_control().is_none(),
-            "an unstarted read has no logical-execution owner left to acknowledge cancellation"
-        );
     }
 
     #[test]
@@ -1679,7 +1630,6 @@ mod tests {
                 _ => drop(statement),
             }
             assert_eq!(workload.snapshot().root_responsibilities, 0);
-            assert!(workload.next_control().is_none());
         }
     }
 
@@ -1700,7 +1650,6 @@ mod tests {
 
         statement.complete_execution();
         assert_eq!(workload.snapshot().root_responsibilities, 1);
-        assert!(workload.next_control().is_none());
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
@@ -2041,11 +1990,7 @@ mod tests {
             let session = register(&control, "root");
             let foreign_session = register(&control, "root");
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let mut owner = Some(
                 service
                     .begin_governed_query_statement(
@@ -2090,7 +2035,7 @@ mod tests {
                 .unwrap();
             drive_original_statement_actions(&slot);
             assert!(outcomes.lock().unwrap().is_empty());
-            let source = control.next_statement_action(None).unwrap().1.unwrap();
+            let source = control.next_statement_action(None).unwrap().1;
             assert!(Arc::ptr_eq(
                 &source,
                 control.lock().sessions[&session.key()]
@@ -2264,11 +2209,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
                 .begin_governed_query_statement(
@@ -2347,11 +2288,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
                 .begin_governed_query_statement(
@@ -2460,11 +2397,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observer: Observer = Arc::new(std::sync::Mutex::new(None));
@@ -2538,7 +2471,7 @@ mod tests {
             1,
             "a poisoned source is never repolled"
         );
-        let source = control.next_statement_action(None).unwrap().1.unwrap();
+        let source = control.next_statement_action(None).unwrap().1;
         drop(failure);
         source.dispose_poisoned_for_test(&service);
         drop(source);
@@ -2599,11 +2532,7 @@ mod tests {
             let (control, service, workload) = governed_control();
             let session = register(&control, "root");
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let polls = Arc::new(AtomicUsize::new(0));
             let drops = Arc::new(AtomicUsize::new(0));
             let cause_drops = Arc::new(AtomicUsize::new(0));
@@ -2678,7 +2607,7 @@ mod tests {
             drop(observer);
             drive_original_statement_actions(&slot);
             assert_eq!(polls.load(Ordering::SeqCst), 1);
-            let source = control.next_statement_action(None).unwrap().1.unwrap();
+            let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
             source.dispose_poisoned_for_test(&service);
             drop(source);
@@ -2711,11 +2640,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
                 .begin_governed_query_statement(
@@ -2826,11 +2751,7 @@ mod tests {
             let (control, service, workload) = governed_control();
             let session = register(&control, "root");
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let polls = Arc::new(AtomicUsize::new(0));
             let drops = Arc::new(AtomicUsize::new(0));
             let mut owner = Some(
@@ -2881,7 +2802,7 @@ mod tests {
             drop(observer.take());
             drive_original_statement_actions(&slot);
             assert_eq!(polls.load(Ordering::SeqCst), 1);
-            let source = control.next_statement_action(None).unwrap().1.unwrap();
+            let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
             source.dispose_poisoned_for_test(&service);
             drop(source);
@@ -2922,11 +2843,7 @@ mod tests {
             let (control, service, workload) = governed_control();
             let session = register(&control, "root");
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let mut owner = Some(
                 service
                     .begin_governed_query_statement(
@@ -2982,11 +2899,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
                 .begin_governed_query_statement(
@@ -3105,11 +3018,7 @@ mod tests {
         let workload = Arc::new(workload);
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         let wake = Arc::new(PanicOnce {
             cause: Mutex::new(Some(CleanupCause(Arc::clone(&drops)))),
@@ -3158,9 +3067,6 @@ mod tests {
         drop(receiver.take());
         // Settle the original cancellation delivery so the waiter below arms
         // for the true completion callback rather than an older ready intent.
-        while let Some(permit) = workload.next_control() {
-            permit.acknowledge();
-        }
         drive_original_statement_actions(&slot);
         let failure = slot.failure().expect("actual cleanup wake preserved");
         assert!(failure.panic_payload().unwrap().is::<CleanupCause>());
@@ -3173,7 +3079,7 @@ mod tests {
             control.finish_governed_statement(token),
             GovernedStatementFinishOutcome::Stale
         );
-        let source = control.next_statement_action(None).unwrap().1.unwrap();
+        let source = control.next_statement_action(None).unwrap().1;
         assert!(
             !source.is_settled(),
             "partial cleanup is not a terminal receipt"
@@ -3293,9 +3199,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(novarocks_workload_control::ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         (workload, capacity)
     }
@@ -3448,11 +3352,7 @@ mod tests {
         };
         let previously_admitted = usize::from(hold_permit);
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let session = register(&control, "root");
         let mut owner = Some(
             service
@@ -3648,11 +3548,7 @@ mod tests {
         let service = QueryControlService::new(control.clone());
         let (workload, capacity) = local_workload();
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
         let (release, gate) = futures::channel::oneshot::channel();
         let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3701,11 +3597,7 @@ mod tests {
         let service = QueryControlService::new(control.clone());
         let (workload, capacity) = local_workload();
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
         let token = owner.as_ref().unwrap().token();
         let (release, gate) = futures::channel::oneshot::channel();
@@ -3837,11 +3729,11 @@ mod tests {
         use crate::session_control::{
             GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
         };
-        use novarocks_workload_control::{
-            ResultCapacityConfig, ResultWindowAlias, ResultWindowClass, WorkClass,
-        };
+        use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass};
         use std::sync::atomic::{AtomicUsize, Ordering};
+        type DuringRetirement = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
         struct Tail {
+            during_retirement: DuringRetirement,
             gate: futures::channel::oneshot::Receiver<()>,
             dropped: Arc<AtomicUsize>,
             control: std::sync::Weak<QueryApplicationControl>,
@@ -3861,6 +3753,9 @@ mod tests {
                         .is_ok(),
                     "retirement poll outside registry lock"
                 );
+                if let Some(observe) = self.during_retirement.lock().unwrap().take() {
+                    observe();
+                }
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("actual retirement sender");
@@ -3917,13 +3812,9 @@ mod tests {
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
         let config = WorkloadConfig {
-            root_limit: 2,
-            business_limit: 2,
             query_concurrency_limit: 1,
-            scope_records_limit: 2,
             ..WorkloadConfig::default()
         };
-        let source_slots = std::num::NonZeroUsize::new(config.scope_records_limit).unwrap();
         let workload = WorkloadControl::try_new(
             config,
             ResourceConfig {
@@ -3933,42 +3824,36 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig {
-                positions: [1; 4],
-                client_compute_positions: 1,
-                client_short_tail_positions: 0,
-                supported_cancel_burst: 0,
-                sustained_cancels_per_second: 0,
-                ..ResultCapacityConfig::V1
-            })
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(service.clone(), source_slots).unwrap();
+        slot.install(service.clone()).unwrap();
         let session = register(&control, "root");
         let action_drops = Arc::new(AtomicUsize::new(0));
         let tail_drops = Arc::new(AtomicUsize::new(0));
         let mut releases = Vec::new();
-        for index in 0..2 {
+        let mut ready_during_retirement = false;
+        for index in 0..3 {
             let mut owner = Some(
                 service
-                    .begin_governed_statement_with_result(
+                    .begin_queued_governed_query_statement_with_result(
                         session,
                         &workload.root_admission(),
-                        WorkClass::Management,
                         None,
                         None,
                         None,
                         ResultWindowClass::Local,
                     )
+                    .await
                     .expect("same session can start its next real statement"),
             );
             let (release, gate) = futures::channel::oneshot::channel();
             releases.push(release);
+            let during_retirement = DuringRetirement::default();
             let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Action {
                 window: owner.as_ref().unwrap().result_window_alias(),
                 tail: Some(Box::new(Tail {
+                    during_retirement: during_retirement.clone(),
                     gate,
                     dropped: tail_drops.clone(),
                     control: Arc::downgrade(&control),
@@ -3997,10 +3882,32 @@ mod tests {
                 .unwrap()
                 .finish()
                 .unwrap();
+            // Let the first business observer run exactly while the supervisor
+            // holds the pending residual. The residual may need client progress
+            // before it can send its own next wake.
+            let (send, receive) = futures::channel::oneshot::channel();
+            if index == 0 {
+                let mut observer = waiter.take().unwrap();
+                *during_retirement.lock().unwrap() = Some(Box::new(move || {
+                    use futures::FutureExt;
+                    let observed = (&mut observer).now_or_never();
+                    assert!(send.send((observer, observed)).is_ok());
+                }));
+            }
             drive_original_statement_actions(&slot);
             assert_eq!(action_drops.load(Ordering::SeqCst), index + 1);
             assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
-            let receipt = waiter.take().unwrap().await.unwrap();
+            let receipt = match waiter {
+                Some(observer) => observer.await.unwrap(),
+                None => {
+                    let (observer, observed) = receive.await.unwrap();
+                    ready_during_retirement = observed.is_some();
+                    match observed {
+                        Some(receipt) => receipt.unwrap(),
+                        None => observer.await.unwrap(),
+                    }
+                }
+            };
             let mut ready = None;
             receipt
                 .take_ready_in(&mut ready)
@@ -4023,25 +3930,7 @@ mod tests {
             drive_original_statement_actions(&slot);
             assert!(slot.has_sources());
         }
-        assert_eq!(
-            control.lock().statement_sources.iter().flatten().count(),
-            source_slots.get()
-        );
-        assert!(
-            matches!(
-                service.begin_governed_statement_with_result(
-                    session,
-                    &workload.root_admission(),
-                    WorkClass::Management,
-                    None,
-                    None,
-                    None,
-                    ResultWindowClass::Local,
-                ),
-                Err(GovernedQueryStatementBeginError::Admission(_))
-            ),
-            "actual original N is exhausted, not silently enlarged"
-        );
+        assert_eq!(control.lock().statement_sources.len(), 3);
         control.unregister_session(session);
         assert!(
             slot.has_sources(),
@@ -4050,12 +3939,12 @@ mod tests {
         slot.close();
         drive_original_statement_actions(&slot);
         assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 2);
+        assert_eq!(workload.snapshot().root_responsibilities, 3);
         for release in releases {
             release.send(()).unwrap();
         }
         drive_original_statement_actions(&slot);
-        assert_eq!(tail_drops.load(Ordering::SeqCst), 2);
+        assert_eq!(tail_drops.load(Ordering::SeqCst), 3);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
         assert!(
             !slot.has_sources(),
@@ -4064,7 +3953,11 @@ mod tests {
         workload.close_admission();
         assert!(
             workload.shutdown().is_ok(),
-            "same WC must actually drain after both real tails"
+            "same WC must actually drain after all three real tails"
+        );
+        assert!(
+            ready_during_retirement,
+            "a pending retirement cannot block a closed business result"
         );
     }
 
@@ -4125,11 +4018,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
                 .begin_governed_query_statement(
@@ -4189,7 +4078,7 @@ mod tests {
         drop(waiter.take());
         drive_original_statement_actions(&slot);
         assert_eq!(polls.load(Ordering::SeqCst), 1);
-        let source = control.next_statement_action(None).unwrap().1.unwrap();
+        let source = control.next_statement_action(None).unwrap().1;
         source.dispose_poisoned_for_test(&service);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert_eq!(workload.snapshot().root_responsibilities, 0);
@@ -4269,11 +4158,7 @@ mod tests {
             let service = QueryControlService::new(control.clone());
             let (workload, capacity) = local_workload();
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
             let session = owner.as_ref().unwrap().token().session();
             let polls = Arc::new(AtomicUsize::new(0));
@@ -4328,7 +4213,7 @@ mod tests {
             assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
             assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
             assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
-            let source = control.next_statement_action(None).unwrap().1.unwrap();
+            let source = control.next_statement_action(None).unwrap().1;
             if deliver_business {
                 let receipt = waiter
                     .take()
@@ -4415,11 +4300,7 @@ mod tests {
         let service = QueryControlService::new(control.clone());
         let (workload, capacity) = local_workload();
         let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(
-            service.clone(),
-            std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-        )
-        .unwrap();
+        slot.install(service.clone()).unwrap();
         let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
         let original_token = owner.as_ref().unwrap().token();
         let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(CommittedCount));
@@ -4534,11 +4415,7 @@ mod tests {
             let service = QueryControlService::new(control.clone());
             let (workload, capacity) = local_workload();
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
             let token = owner.as_ref().unwrap().token();
             let mut action: Option<Box<dyn GovernedStatementAction>> =
@@ -4619,11 +4496,11 @@ mod tests {
                 SharedFailureCause::new(failure)
             } else {
                 let failure = window
-                    .check_backing_total(u64::MAX)
+                    .track_payload_bytes(u64::MAX)
                     .expect_err("actual original backing envelope refuses overflow");
                 assert_eq!(
                     failure,
-                    novarocks_workload_control::WorkError::Capacity("result backing envelope")
+                    novarocks_workload_control::WorkError::ArithmeticOverflow
                 );
                 let _ = protocol.fail();
                 SharedFailureCause::new(failure)
@@ -4716,11 +4593,7 @@ mod tests {
             let service = QueryControlService::new(control.clone());
             let (workload, capacity) = local_workload();
             let slot = crate::session_control::StatementProgressSlot::empty();
-            slot.install(
-                service.clone(),
-                std::num::NonZeroUsize::new(WorkloadConfig::default().scope_records_limit).unwrap(),
-            )
-            .unwrap();
+            slot.install(service.clone()).unwrap();
             let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
             let root = owner.as_ref().unwrap().scope().clone();
             let last_alias = owner.as_ref().unwrap().result_window_alias().unwrap();

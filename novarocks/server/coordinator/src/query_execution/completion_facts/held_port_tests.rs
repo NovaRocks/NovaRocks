@@ -169,7 +169,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
             class,
         ))
         .unwrap();
-    runtime.block_on(fixture.bind_local_root(owner.execution_owner_slot().as_ref().unwrap()));
     let original_id = owner.scope().id();
     let cancel = owner
         .execution_owner_slot()
@@ -187,7 +186,6 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
         assert!(retention.is_for_scope(owner.scope()));
         assert!(retention.is_root_backed_internal());
         assert_eq!(retention.class(), ResultWindowClass::Internal);
-        assert!(retention.internal_manifest_binding().unwrap().is_none());
         assert_eq!(observation.snapshot().result_windows.held_positions, [0; 4]);
     }
     let calls = Arc::new(AtomicUsize::new(0));

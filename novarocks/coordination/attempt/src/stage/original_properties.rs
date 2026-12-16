@@ -29,7 +29,7 @@ use crate::{
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
 use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
-use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
+use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::{
     CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
     OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
@@ -206,7 +206,7 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
                 .collect(),
         )
         .unwrap();
-        let create = task.release_create(MonotonicInstant::ORIGIN).unwrap();
+        let create = task.release_create().unwrap();
         task.on_create_ack(
             &accepted(
                 &create,
@@ -216,7 +216,6 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
                     TaskStatus::created(seed.identity()).with_installed(),
                 ))),
             ),
-            MonotonicInstant::ORIGIN,
             true,
         )
         .unwrap();

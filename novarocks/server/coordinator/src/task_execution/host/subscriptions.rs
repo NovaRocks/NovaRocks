@@ -20,8 +20,6 @@
 //! generation selection remain in the pure attempt owner.
 
 use super::observations::{ObservationError, OrderedObservationInput, StreamKey};
-#[cfg(test)]
-use crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort;
 use crate::rpc::task_transport::wire::{self, CoveredEventValidationError};
 use novarocks_attempt::{
     input::{
@@ -324,19 +322,15 @@ pub(crate) enum SubscriptionSourceError {
 }
 impl<A: Actor> SubscriptionSource<A> {
     #[cfg(test)]
-    pub(crate) fn from_cohort(
+    pub(crate) fn from_parent(
         participation: ParticipationRef,
         parent: &WorkScope,
-        cohort: &BackendSourceCohort,
         ingress: OrderedObservationInput<A>,
     ) -> Result<Arc<Self>, SubscriptionSourceError> {
-        let mut owner = None;
-        let notification = cohort
-            .take_child_in(parent, &mut owner)
+        let owner = parent
+            .child_inherited()
             .map_err(SubscriptionSourceError::Work)?;
-        let source = Self::from_owner(participation, owner.expect("original WC child"), ingress);
-        notification.notify();
-        Ok(source)
+        Ok(Self::from_owner(participation, owner, ingress))
     }
 
     pub(crate) fn from_owner(

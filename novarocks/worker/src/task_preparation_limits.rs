@@ -22,87 +22,32 @@ use std::time::Duration;
 /// Minimum interval between metric-only publications; lifecycle facts publish immediately.
 pub const METRIC_PUBLISH_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Static preparation limits owned by the backend Worker. These bound queued
-/// and running jobs, independently of active Task and completion limits.
+/// Number of real preparation threads in this Worker process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TaskPreparationLimits {
-    per_participation: usize,
-    tasks: usize,
-    bytes: usize,
-    workers: usize,
+    workers: std::num::NonZeroUsize,
 }
-
 impl TaskPreparationLimits {
-    pub fn try_new(
-        per_participation: usize,
-        tasks: usize,
-        bytes: usize,
-        workers: usize,
-    ) -> Result<Self, String> {
-        if per_participation == 0 || tasks == 0 || bytes == 0 || workers == 0 {
-            return Err("preparation limits must be nonzero".to_owned());
-        }
-        if per_participation > tasks {
-            return Err(
-                "per-participation preparation task limit must not exceed the backend task limit"
-                    .to_owned(),
-            );
-        }
-        if workers > tasks {
-            return Err(
-                "preparation worker limit must not exceed the backend task limit".to_owned(),
-            );
-        }
-        Ok(Self {
-            per_participation,
-            tasks,
-            bytes,
-            workers,
-        })
-    }
-    pub const fn per_participation(self) -> usize {
-        self.per_participation
-    }
-    pub const fn tasks(self) -> usize {
-        self.tasks
-    }
-    pub const fn bytes(self) -> usize {
-        self.bytes
+    pub fn try_new(workers: usize) -> Result<Self, String> {
+        let workers = std::num::NonZeroUsize::new(workers)
+            .ok_or_else(|| "preparation worker count must be positive".to_owned())?;
+        Ok(Self { workers })
     }
     pub const fn workers(self) -> usize {
-        self.workers
+        self.workers.get()
     }
 }
-
 impl Default for TaskPreparationLimits {
     fn default() -> Self {
-        Self {
-            per_participation: 4096,
-            tasks: 32768,
-            bytes: 256 * 1024 * 1024,
-            workers: 4,
-        }
+        Self::try_new(4).expect("positive worker count")
     }
 }
-
 #[cfg(test)]
-mod preparation_limit_tests {
-    use super::TaskPreparationLimits;
+mod tests {
+    use super::*;
     #[test]
-    fn deployable_preparation_limits_reject_inverted_positions_and_zero_values() {
-        for args in [
-            (0, 2, 128, 1),
-            (1, 0, 128, 1),
-            (1, 2, 0, 1),
-            (1, 2, 128, 0),
-            (3, 2, 128, 1),
-            (1, 2, 128, 3),
-        ] {
-            assert!(
-                TaskPreparationLimits::try_new(args.0, args.1, args.2, args.3).is_err(),
-                "{args:?}"
-            );
-        }
-        assert!(TaskPreparationLimits::try_new(1, 2, 128, 1).is_ok());
+    fn physical_threads_must_be_positive() {
+        assert!(TaskPreparationLimits::try_new(0).is_err());
+        assert_eq!(TaskPreparationLimits::try_new(5).unwrap().workers(), 5);
     }
 }

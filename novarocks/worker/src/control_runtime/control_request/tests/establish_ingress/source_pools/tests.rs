@@ -40,7 +40,7 @@ fn wait_original_ready(f: &Fixture, input: InputId) {
 pub(super) fn original_fees(f: &Fixture) -> [u64; 3] {
     let actual = f.root.resources().scope.snapshot().unwrap();
     [
-        f.ledger.used(Dimension::Requests.id()),
+        f.root.request_ready().registered() as u64,
         actual.work as u64,
         actual.storage as u64,
     ]
@@ -114,7 +114,7 @@ fn only_the_original_root_source_pools_can_take_getter_and_disposal_jobs() {
     pools.finish();
     foreign_pools.finish();
     let retired = f.root.reap_ready_requests(8).unwrap();
-    let charged = f.ledger.used(Dimension::Requests.id());
+    let charged = f.root.request_ready().registered() as u64;
     f.finish();
     foreign.finish();
     assert!(repeated_refused);

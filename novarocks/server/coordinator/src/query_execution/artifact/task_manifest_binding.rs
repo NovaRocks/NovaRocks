@@ -874,7 +874,7 @@ impl TaskManifestBinding {
                 prepared.execution_anchor
             )));
         }
-        validate_root_backend_support(schedule.root, &endpoint_by_process)?;
+        validate_root_backend_process(schedule.root, &endpoint_by_process)?;
 
         validate_scan_assignments(&prepared, &fragment_tasks, &fragment_scan_assignments)?;
         let bound_edges = validate_edges(
@@ -996,10 +996,7 @@ impl TaskManifestBinding {
         &self.tasks
     }
 
-    /// Finite facts for actual participant participations, not all eligible members.
-    /// Both original endpoints are projected; the original paid builder performs
-    /// canonical union/dedup. This iterator allocates no second backend list,
-    /// invokes no network/callback, and carries no admission authority.
+    #[cfg(test)]
     pub(crate) fn selected_network_origins<'a>(
         &'a self,
         transport: &'a novarocks_native_adapter::CoordinatorRpcTransport,
@@ -1696,28 +1693,16 @@ fn validate_edges(
         .collect())
 }
 
-/// Require support from the root's original frozen process before activation
-/// can obtain Connector capabilities or initialize an execution attempt.
-/// Other snapshot candidates cannot lend their support to this placement.
-fn validate_root_backend_support(
+fn validate_root_backend_process(
     root: TaskIdentity,
     backends: &BTreeMap<WorkerProcessId, BoundManifestBackend>,
 ) -> Result<(), DistributedQueryError> {
     let process = root.worker_process_id();
-    let backend = backends.get(&process).ok_or_else(|| {
+    backends.get(&process).ok_or_else(|| {
         contract_error(format!(
             "attempt manifest root backend process {process} is absent from its frozen snapshot"
         ))
     })?;
-    backend
-        .target()
-        .descriptor()
-        .require_bounded_root_support()
-        .map_err(|error| {
-            contract_error(format!(
-                "attempt manifest root backend process {process} cannot serve bounded root results: {error}"
-            ))
-        })?;
     Ok(())
 }
 
@@ -1937,7 +1922,7 @@ fn protocol_fixture_material(
                         "protocol fixture placement differs from its actual backend endpoint",
                     ));
                 }
-                // Preserve control endpoint, node version, bounded-root support
+                // Preserve control endpoint, node version, installation identity
                 // and all other actual peer descriptor facts without rebuilding.
                 descriptor.clone()
             } else {
@@ -1947,28 +1932,19 @@ fn protocol_fixture_material(
                 });
                 let control_endpoint = RuntimeEndpoint::new("127.0.0.1", 11000 + index as i32)
                     .expect("declared protocol control endpoint");
-                let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
+                novarocks_execution_types::WorkerProcessDescriptor::try_new(
                     process,
                     endpoint,
                     control_endpoint.clone(),
                     "test-deployment",
                     "test-build",
                     novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    4096,
                     Some(
                         novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),
                     ),
                 )
-                .map_err(|error| contract_error(error.to_string()))?;
-                descriptor
-                    .with_bounded_root_support(
-                        novarocks_execution_types::result_support::BoundedRootSupport::new(
-                            control_endpoint,
-                            novarocks_result_types::RootProfileId::V1,
-                        ),
-                    )
-                    .map_err(|error| contract_error(error.to_string()))?
+                .map_err(|error| contract_error(error.to_string()))?
             };
             Ok(LiveWorkerTarget::new(
                 index,
@@ -2003,7 +1979,7 @@ mod tests {
         BoundManifestFrozenUnits, BoundManifestPartitionKind, FrozenAttemptTopology,
         PreparedManifestFacts, PreparedScanSource, ProjectedEdge, ProjectedScanAssignment,
         ProjectedTask, derive_and_record_task_key, validate_backend_snapshot, validate_edges,
-        validate_frozen_unit_cover, validate_root_backend_support, validate_scan_assignments,
+        validate_frozen_unit_cover, validate_root_backend_process, validate_scan_assignments,
         validate_schedule_execution, validate_task_identity,
     };
     use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
@@ -2116,7 +2092,6 @@ mod tests {
             "test-deployment",
             "test-build",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor");
@@ -2295,21 +2270,6 @@ mod tests {
         }
     }
 
-    fn full_bind_supported(target: LiveWorkerTarget) -> LiveWorkerTarget {
-        let descriptor = target.descriptor().clone();
-        let support = novarocks_execution_types::result_support::BoundedRootSupport::new(
-            descriptor.control_endpoint().clone(),
-            novarocks_result_types::RootProfileId::V1,
-        );
-        LiveWorkerTarget::new(
-            target.backend_idx(),
-            descriptor
-                .with_bounded_root_support(support)
-                .expect("exact root capability"),
-            target.admission_epoch_capability(),
-        )
-    }
-
     fn full_bind_schedule(
         execution: QueryExecutionId,
         backend: WorkerProcessId,
@@ -2428,71 +2388,27 @@ mod tests {
     }
 
     #[test]
-    fn full_manifest_bind_refuses_missing_root_support_for_both_purposes() {
+    fn full_manifest_bind_accepts_exact_root_and_retains_other_candidate() {
         for purpose in [FullBindPurpose::ClientRows, FullBindPurpose::CountOnly] {
             let execution = execution();
-            let legacy = live_target(
+            let supported = live_target(
                 0,
                 novarocks_cluster_types::testkit::worker_process_id(),
                 19010,
             );
-            let process = legacy.descriptor().process_id();
-            let supported_peer = full_bind_supported(live_target(
-                1,
-                novarocks_cluster_types::testkit::worker_process_id(),
-                19011,
-            ));
-            let snapshot = WorkerTopologySnapshot::try_new(83, vec![legacy, supported_peer])
-                .expect("original snapshot preserves the supported non-root candidate");
-            let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
-                .expect("legacy descriptors are representable before selected-root use")
-                .into_parts();
-            let template = full_bind_template(execution, purpose);
-            let schedule = full_bind_schedule(execution, process, &template);
-            let error = super::TaskManifestBinding::bind_facts(
-                template,
-                execution,
-                schedule,
-                revision,
-                backends,
-                eligible_backends,
-            )
-            .expect_err("the production bind call must refuse the exact unsupported root");
-            assert_eq!(
-                error.kind(),
-                crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation
-            );
-            assert!(
-                error
-                    .message()
-                    .contains("cannot serve bounded root results")
-            );
-            assert!(error.message().contains(&process.to_string()));
-        }
-    }
-
-    #[test]
-    fn full_manifest_bind_accepts_supported_root_and_retains_unsupported_non_root_candidate() {
-        for purpose in [FullBindPurpose::ClientRows, FullBindPurpose::CountOnly] {
-            let execution = execution();
-            let supported = full_bind_supported(live_target(
-                0,
-                novarocks_cluster_types::testkit::worker_process_id(),
-                19010,
-            ));
             let process = supported.descriptor().process_id();
-            let legacy = live_target(
+            let other = live_target(
                 1,
                 novarocks_cluster_types::testkit::worker_process_id(),
                 19011,
             );
-            let legacy_process = legacy.descriptor().process_id();
-            let snapshot = WorkerTopologySnapshot::try_new(84, vec![supported, legacy])
-                .expect("one supported root and one legacy non-root candidate");
+            let other_process = other.descriptor().process_id();
+            let snapshot = WorkerTopologySnapshot::try_new(84, vec![supported, other])
+                .expect("selected root and another eligible candidate");
             let frozen = FrozenAttemptTopology::capture(snapshot).expect("original snapshot");
             let original_eligible = frozen.eligible_backends().as_ptr();
             let expected_eligible = frozen.eligible_backends().to_vec();
-            assert!(frozen.eligible_backends().contains(&legacy_process));
+            assert!(frozen.eligible_backends().contains(&other_process));
             let (revision, backends, eligible_backends) = frozen.into_parts();
             let template = full_bind_template(execution, purpose);
             let schedule = full_bind_schedule(execution, process, &template);
@@ -2521,7 +2437,7 @@ mod tests {
             assert_eq!(manifest.participations().len(), 1);
             assert_eq!(manifest.eligible_backends(), expected_eligible);
             assert_eq!(manifest.eligible_backends().as_ptr(), original_eligible);
-            assert!(manifest.eligible_backends().contains(&legacy_process));
+            assert!(manifest.eligible_backends().contains(&other_process));
             assert_eq!(manifest.edges().len(), 1);
             assert_eq!(
                 manifest
@@ -2557,25 +2473,17 @@ mod tests {
             assert_eq!(edge.destinations(), &[root]);
             assert_eq!(edge.sender_count().get(), 1);
             assert_eq!(manifest.participations()[0].backend().process_id(), process);
-            assert!(
-                manifest.participations()[0]
-                    .backend()
-                    .target()
-                    .descriptor()
-                    .require_bounded_root_support()
-                    .is_ok()
-            );
         }
     }
 
     #[test]
     fn bound_manifest_keeps_original_eligibility_exclusions_and_unplaced_candidates() {
         let execution = execution();
-        let selected = full_bind_supported(live_target(
+        let selected = live_target(
             0,
             novarocks_cluster_types::testkit::worker_process_id(),
             19010,
-        ));
+        );
         let process = selected.descriptor().process_id();
         let other = live_target(
             1,
@@ -2639,11 +2547,11 @@ mod tests {
     #[test]
     fn full_manifest_bind_cannot_borrow_supported_backend_for_a_foreign_root_identity() {
         let execution = execution();
-        let supported = full_bind_supported(live_target(
+        let supported = live_target(
             0,
             novarocks_cluster_types::testkit::worker_process_id(),
             19010,
-        ));
+        );
         let process = supported.descriptor().process_id();
         let snapshot = WorkerTopologySnapshot::try_new(85, vec![supported]).expect("snapshot");
         let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(snapshot)
@@ -2679,8 +2587,8 @@ mod tests {
     }
 
     #[test]
-    fn manifest_root_cannot_borrow_support_from_another_frozen_backend() {
-        let legacy = live_target(
+    fn either_frozen_process_may_serve_as_root() {
+        let other = live_target(
             0,
             novarocks_cluster_types::testkit::worker_process_id(),
             19010,
@@ -2690,45 +2598,19 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
             19011,
         );
-        let descriptor = supported.descriptor().clone();
-        let support = novarocks_execution_types::result_support::BoundedRootSupport::new(
-            descriptor.control_endpoint().clone(),
-            novarocks_result_types::RootProfileId::V1,
-        );
-        let supported = LiveWorkerTarget::new(
-            1,
-            descriptor.with_bounded_root_support(support).unwrap(),
-            supported.admission_epoch_capability(),
-        );
-        let (legacy_root, _) = task(execution(), 1, 1, legacy.descriptor().process_id());
+        let (other_root, _) = task(execution(), 1, 1, other.descriptor().process_id());
         let (supported_root, _) = task(execution(), 1, 2, supported.descriptor().process_id());
-        let snapshot = WorkerTopologySnapshot::try_new(71, vec![legacy, supported]).unwrap();
+        let snapshot = WorkerTopologySnapshot::try_new(71, vec![other, supported]).unwrap();
         let (_, backends, _) = FrozenAttemptTopology::capture(snapshot)
             .unwrap()
             .into_parts();
 
-        let error = validate_root_backend_support(legacy_root, &backends)
-            .expect_err("a supported peer cannot authorize a legacy root placement");
-        assert_eq!(
-            error.kind(),
-            crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation
-        );
-        assert!(
-            error
-                .message()
-                .contains(&legacy_root.worker_process_id().to_string())
-        );
-        assert!(
-            error
-                .message()
-                .contains("cannot serve bounded root results")
-        );
-        validate_root_backend_support(supported_root, &backends)
-            .expect("an unsupported non-root candidate does not change the selected root contract");
+        validate_root_backend_process(other_root, &backends).unwrap();
+        validate_root_backend_process(supported_root, &backends).unwrap();
     }
 
     #[test]
-    fn manifest_root_support_requires_the_exact_frozen_process() {
+    fn manifest_root_requires_the_exact_frozen_process() {
         let present = live_target(
             0,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2744,7 +2626,7 @@ mod tests {
         let (_, backends, _) = FrozenAttemptTopology::capture(snapshot)
             .unwrap()
             .into_parts();
-        let error = validate_root_backend_support(foreign_root, &backends)
+        let error = validate_root_backend_process(foreign_root, &backends)
             .expect_err("root support must come from its original process");
         assert!(error.message().contains("absent from its frozen snapshot"));
     }
@@ -3292,11 +3174,11 @@ mod tests {
                 .get(template.template.compiled_template.root())
                 .unwrap(),
         );
-        let supported = full_bind_supported(live_target(
+        let supported = live_target(
             0,
             novarocks_cluster_types::testkit::worker_process_id(),
             19010,
-        ));
+        );
         let process = supported.descriptor().process_id();
         let schedule = full_bind_schedule(execution, process, &template);
         let (revision, backends, eligible_backends) = FrozenAttemptTopology::capture(
@@ -3362,15 +3244,14 @@ mod tests {
             "test-deployment",
             "test-build",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
-        let selected = full_bind_supported(LiveWorkerTarget::new(
+        let selected = LiveWorkerTarget::new(
             0,
             descriptor,
             AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-        ));
+        );
         let unplaced = live_target(
             1,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -3432,9 +3313,7 @@ mod tests {
         let targets = processes
             .iter()
             .enumerate()
-            .map(|(index, &process)| {
-                full_bind_supported(live_target(index, process, 19010 + index as u16))
-            })
+            .map(|(index, &process)| live_target(index, process, 19010 + index as u16))
             .collect();
         let topology =
             FrozenAttemptTopology::capture(WorkerTopologySnapshot::try_new(91, targets).unwrap())

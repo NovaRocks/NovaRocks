@@ -122,7 +122,11 @@ impl ControlRpc {
             grant.execution.get() == Some(&execution) && grant.permission.cancellation().is_active()
         })
     }
-    pub(crate) fn refuse_create(&self, identity: TaskIdentity, operation: TaskOperationId) -> bool {
+    pub(crate) fn close_create_gate(
+        &self,
+        identity: TaskIdentity,
+        operation: TaskOperationId,
+    ) -> bool {
         let execution = identity.query_execution_id();
         let Some(grant) = self
             .grant(execution)

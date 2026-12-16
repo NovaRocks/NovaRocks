@@ -140,7 +140,6 @@ pub(crate) struct WritePublicationCall {
     poll_poisoned: bool,
     drop_completed: bool,
     taken: bool,
-    production_settled: bool,
     health: novarocks_query::api::StatementBackendHealthFailure,
     // Retires last, after both outcomes and the actual future.
     session: Arc<ConnectorWriteSession>,
@@ -203,7 +202,6 @@ impl WritePublicationCall {
             poll_poisoned: false,
             drop_completed: false,
             taken: false,
-            production_settled: false,
             health: novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
                 "write publication local exit is unproven",
                 Arc::new(PublicationExitUnproven),
@@ -287,9 +285,6 @@ impl WritePublicationCall {
                         self.session.release_terminal_storage_resolver();
                     }
                 }
-                if self.settle_actual_productions().is_pending() {
-                    return Poll::Pending;
-                }
                 self.drop_completed = true;
                 self.poll_poisoned = false;
                 Poll::Ready(())
@@ -297,51 +292,6 @@ impl WritePublicationCall {
         }
     }
 
-    fn settle_actual_productions(&mut self) -> Poll<()> {
-        if !self.production_settled
-            && matches!(
-                self.publication_disposition(),
-                Some(
-                    novarocks_connector_types::LakePublicationDisposition::KnownCommitted
-                        | novarocks_connector_types::LakePublicationDisposition::KnownUncommitted
-                )
-            )
-        {
-            let receivable = match self.session.has_unreceived_productions() {
-                Ok(receivable) => !receivable,
-                Err(cause) => {
-                    self.health =
-                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
-                            "write production observation failed",
-                            Arc::new(cause),
-                        );
-                    return Poll::Pending;
-                }
-            };
-            let notice = match if receivable {
-                self.session.settle_received_productions_in()
-            } else {
-                Ok(None)
-            } {
-                Ok(notice) => notice,
-                Err(cause) => {
-                    self.health =
-                        novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
-                            "write production disposition could not be installed",
-                            Arc::new(cause),
-                        );
-                    return Poll::Pending;
-                }
-            };
-            // The actual verdict and cohort release are stable before
-            // any foreign progress callback, including wake panic.
-            self.production_settled = true;
-            if let Some(notice) = notice {
-                notice.notify();
-            }
-        }
-        Poll::Ready(())
-    }
     fn receive_finalization_context(&mut self) {
         if self.inflight_outcome.finalization_context.get().is_some() {
             return;
@@ -426,9 +376,6 @@ impl WritePublicationCall {
         }
         self.poll_poisoned = true;
         self.receive_finalization_context();
-        if self.settle_actual_productions().is_pending() {
-            return Poll::Pending;
-        }
         self.needed_polled = true;
         self.poll_poisoned = false;
         Poll::Ready(())

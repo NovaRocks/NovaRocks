@@ -112,7 +112,6 @@ impl Fixture {
             core: ControlCore::new(
                 participation(1, 1).worker_process_id(),
                 ControlConfig {
-                    max_pending_requests: 2,
                     step_budget: ControlCore::MAX_STEP_WORK,
                 },
                 AdmissionTicketConfig::DEFAULT,

@@ -24,7 +24,7 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
-use novarocks_execution_types::{QueryExecutionId, result_support::ResultSupportGeometry};
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_rpc_codec::{
     FieldPath,
@@ -222,7 +222,7 @@ async fn run(
     let slots = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
         CoordinatorRpcLane::Observation,
     );
-    let streams = usize::try_from(ResultSupportGeometry::V1.transport_streams_per_connection)?;
+    let streams = novarocks_native_adapter::rpc_lane::STREAMS_PER_CONNECTION;
     let capacity = slots * streams;
     publish(
         root,

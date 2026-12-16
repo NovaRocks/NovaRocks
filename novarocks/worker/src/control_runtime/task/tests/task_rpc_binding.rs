@@ -85,7 +85,7 @@ fn original_rpc_roles(
 fn closing_task_rpc_admission_returns_new_originals_and_keeps_the_existing_cut_alive() {
     let mut f = Fixture::new();
     let identity = task(f.identity, 1);
-    let mut host = f.adopt_task_host(identity, 4);
+    let mut host = f.adopt_task_host(identity);
     let original_scope = f.scope.clone();
     let initial_open = host.request_admission_open() && host.task_id() == identity;
     let (admitted, sources) = original_rpc_roles(&f.scope, host.resources.lifetime.work());

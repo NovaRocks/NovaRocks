@@ -640,26 +640,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         if session.is_none() && self.backend_tail.is_none() {
             return Ok(());
         }
-        // The original session checks accepted ownership, not a public error
-        // classification. A later accepted/Unknown publication retains its
-        // complete envelope. QA Drops this entire Action before polling residual.
-        let formation = match session.as_ref() {
-            Some(session) => {
-                if session.has_no_accepted_formation().map_err(|error| {
-                    StatementBackendHealthFailure::actual_exit_unproven(
-                        "write formation ownership could not be established",
-                        Arc::new(error),
-                    )
-                })? {
-                    self.computation.refused_formation_bytes()
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
         let mut residual = Box::new(WriteCleanupResidual {
-            formation,
             publication: None,
             backend_tail: None,
             continuation_error: None,
@@ -696,7 +677,6 @@ fn health(detail: &'static str) -> StatementBackendHealthFailure {
 struct WriteCleanupResidual {
     // Original stage amount only; never a new grant. Consumed after actual
     // Action destruction and Provider/MIO retirement, before unknown custody.
-    formation: Option<u64>,
     publication: Option<StatementPublication>,
     backend_tail: Option<StatementTail>,
     continuation_error: Option<WorkError>,
@@ -746,22 +726,6 @@ impl GovernedStatementResidual for WriteCleanupResidual {
                 Poll::Ready(Ok(())) => {}
             }
         }
-        if self.formation.is_some() {
-            let Some(io) = self.io.as_ref() else {
-                return Poll::Ready(Err(health("write formation lost its original IO owner")));
-            };
-            let notice = match io.retire_unaccepted_formation_in(&mut self.formation) {
-                Ok(notice) => notice,
-                Err(WorkError::NotReady) => return Poll::Pending,
-                Err(error) => {
-                    self.continuation_error = Some(error);
-                    return Poll::Ready(Err(self.health.clone()));
-                }
-            };
-            if let Some(notice) = notice {
-                notice.notify();
-            }
-        }
         match self
             .session
             .as_ref()
@@ -792,7 +756,6 @@ pub(super) mod tests {
         tail: StatementTail,
     ) -> Box<dyn GovernedStatementResidual> {
         Box::new(WriteCleanupResidual {
-            formation: None,
             publication: None,
             backend_tail: Some(tail),
             continuation_error: None,
@@ -874,7 +837,6 @@ pub(super) mod tests {
         );
         let same = Arc::downgrade(&fixture.session);
         let mut residual = WriteCleanupResidual {
-            formation: None,
             publication: None,
             backend_tail: None,
             continuation_error: None,

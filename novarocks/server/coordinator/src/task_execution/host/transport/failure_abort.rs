@@ -23,17 +23,14 @@ use super::{
     send_source::control_work_resources,
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
 };
-use crate::{
-    rpc::apply_send_owner::RegistrationFailure,
-    task_execution::{
-        host::custody::{
-            CustodyRefusal, OriginalTransportJoinObligation, TransportRetirement,
-            TransportRetirementError, TransportRetirementStep,
-        },
-        host::failure_supervisor::{FailureCleanupPort, FailureCleanupRequest},
-        intent::{AckPayload, OperationAcknowledgement, OperationIntent},
-        operation::OperationDispatchResult,
+use crate::task_execution::{
+    host::custody::{
+        CustodyRefusal, OriginalTransportJoinObligation, TransportRetirement,
+        TransportRetirementError, TransportRetirementStep,
     },
+    host::failure_supervisor::{FailureCleanupPort, FailureCleanupRequest},
+    intent::{AckPayload, OperationAcknowledgement, OperationIntent},
+    operation::OperationDispatchResult,
 };
 use novarocks_attempt::input::SendGeneration;
 use novarocks_cluster_types::WorkerProcessId;
@@ -50,7 +47,7 @@ use novarocks_execution_types::{
 };
 use novarocks_workload_control::WorkError;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     convert::Infallible,
     future::{Future, poll_fn},
     num::NonZeroU64,
@@ -90,7 +87,6 @@ impl AbortReceipt {
 pub(crate) struct SingleSendResult {
     pub(crate) receipt: Option<AbortReceipt>,
     pub(crate) body: Option<BodyOutcome>,
-    pub(crate) rejected_attachment: Option<RegistrationFailure>,
     pub(crate) handoff_failure: Option<PanicPayload>,
     pub(crate) join_failure: Option<JoinError>,
     pub(crate) work_panic: Option<PanicPayload>,
@@ -138,17 +134,6 @@ impl std::fmt::Debug for SingleSendError {
                 use TransportRetirementError::*;
                 match error {
                     Custody(error) => f.debug_tuple("RetireCustody").field(error).finish(),
-                    JoinFunding(error, _) => {
-                        f.debug_tuple("RetireJoinFunding").field(error).finish()
-                    }
-                    BackendJoin(..) => f.write_str("RetireBackendJoin"),
-                    MissingCleanup(..) => f.write_str("RetireMissingCleanup"),
-                    StartCleanup(error, _) => f
-                        .debug_tuple("RetireStartCleanup")
-                        .field(&error.error)
-                        .finish(),
-                    BackendCleanup(..) => f.write_str("RetireBackendCleanup"),
-                    Physical(..) => f.write_str("RetirePhysical"),
                     ReportInput(error) => f.debug_tuple("RetireReportInput").field(error).finish(),
                 }
             }
@@ -293,11 +278,7 @@ impl BackendAbortSender<'_> {
             generation: gates.generation,
             deadline,
         };
-        let retirement = Box::new(TransportRetirement::new(
-            owner,
-            VecDeque::new(),
-            ctx.observer,
-        ));
+        let retirement = Box::new(TransportRetirement::new(owner));
         let _ = launch.spawn(self.executor, exit, |exit, _| {
             control.run(TransportLeg {
                 exit,
@@ -321,7 +302,6 @@ async fn finish_abort(
     let mut result = SingleSendResult {
         receipt: None,
         body: None,
-        rejected_attachment: None,
         handoff_failure: None,
         join_failure: None,
         work_panic: None,
@@ -332,10 +312,6 @@ async fn finish_abort(
     let drive = async {
         loop {
             let step = poll_fn(|cx| retirement.poll_step(executor, cx)).await;
-            result.rejected_attachment = result
-                .rejected_attachment
-                .take()
-                .or_else(|| retirement.take_rejected_attachment());
             result.handoff_failure = result
                 .handoff_failure
                 .take()

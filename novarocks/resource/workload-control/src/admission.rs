@@ -18,34 +18,133 @@
 use crate::{
     CancellationReason, QueryConcurrencyPermit, ResultWindowClass, ResultWindowGrant, WorkError,
     WorkId, WorkScope,
-    result_window::{adopt_window, count_window, uncount_window, window_room},
+    result_window::{adopt_window, count_window, uncount_window},
     scope::{Inner, State, WorkloadConfig},
 };
 use std::{
     future::Future,
     ops::Bound::{Excluded, Unbounded},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 use tokio::time::Instant;
 
 mod delivery;
 pub(crate) use delivery::{drain_wakes, has_pending_wakes};
 
+/// Selected by the coordinator before planning the original statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceGroup {
+    Global,
+}
+
+impl ResourceGroup {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+        }
+    }
+}
+
+/// Read-only admission facts. History may retain these without keeping a root,
+/// a permit or a wake target alive. The authority writes the decision once,
+/// under the same lock that transfers the running place.
+#[derive(Clone, Debug)]
+pub struct StatementAdmission {
+    group: ResourceGroup,
+    queued_at: Option<Instant>,
+    events: Arc<AdmissionEvents>,
+    usage: Arc<crate::result_window::retained_bytes::Usage>,
+}
+
+#[derive(Debug, Default)]
+struct AdmissionEvents {
+    decision: OnceLock<Decision>,
+    released: OnceLock<Instant>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Decision {
+    Granted(Instant),
+    Rejected(Instant),
+}
+
+/// Live and peak byte observations. A reference to a replayed page may
+/// overlap a response in flight.
+#[derive(Clone, Copy, Debug)]
+pub struct StatementResultBytes {
+    pub retained: u64,
+    pub peak_retained: u64,
+    pub current: [u64; 5],
+    pub peak: [u64; 5],
+}
+
+impl StatementAdmission {
+    pub fn result_bytes(&self) -> StatementResultBytes {
+        let bytes = self.usage.snapshot(Default::default());
+        StatementResultBytes {
+            retained: bytes.retained_bytes,
+            peak_retained: bytes.peak_retained_bytes,
+            current: bytes.current_bytes,
+            peak: bytes.peak_bytes,
+        }
+    }
+
+    pub fn group(&self) -> ResourceGroup {
+        self.group
+    }
+
+    pub fn queued_at(&self) -> Option<Instant> {
+        self.queued_at
+    }
+
+    pub fn dequeued_at(&self) -> Option<Instant> {
+        self.queued_at?;
+        match *self.events.decision.get()? {
+            Decision::Granted(at) | Decision::Rejected(at) => Some(at),
+        }
+    }
+
+    pub fn granted_at(&self) -> Option<Instant> {
+        match *self.events.decision.get()? {
+            Decision::Granted(at) => Some(at),
+            Decision::Rejected(_) => None,
+        }
+    }
+
+    pub fn released_at(&self) -> Option<Instant> {
+        self.events.released.get().copied()
+    }
+
+    pub(crate) fn record_release(&self) {
+        self.events
+            .released
+            .set(Instant::now())
+            .expect("one return per grant");
+    }
+
+    pub fn wait_duration(&self, now: Instant) -> Duration {
+        self.queued_at.map_or(Duration::ZERO, |start| {
+            self.dequeued_at()
+                .unwrap_or(now)
+                .saturating_duration_since(start)
+        })
+    }
+
+    fn decide(&self, decision: Decision) {
+        self.events
+            .decision
+            .set(decision)
+            .expect("one statement admission decision");
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Preparation,
     Execution,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct StageRequest {
-    pub stage: Stage,
-    /// Actual retained capacity attributed to this waiting request. Shared
-    /// objects must be charged by one owner. This policy declaration does not
-    /// replace an allocation charge from the local resource authority.
-    pub retained_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -55,18 +154,8 @@ pub(crate) enum AdmissionState {
     Rejected(WorkError),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AdmissionKind {
-    Query,
-    Stage(Stage),
-}
-
 pub(crate) struct PendingAdmission {
     pub work: WorkId,
-    pub root: WorkId,
-    pub kind: AdmissionKind,
-    pub bytes: u64,
-    pub wait_deadline: Instant,
     pub state: AdmissionState,
     pub waker: Option<Waker>,
     // Logical receipt does not reclaim a row whose callback is still alive.
@@ -79,53 +168,23 @@ pub(crate) struct PendingAdmission {
     pub window_counted: bool,
 }
 
-fn capacity(state: &State, config: &WorkloadConfig, root: WorkId, kind: AdmissionKind) -> bool {
-    match kind {
-        AdmissionKind::Query => state.admitted_queries < config.query_concurrency_limit,
-        AdmissionKind::Stage(Stage::Preparation) => state.preparation < config.preparation_limit,
-        AdmissionKind::Stage(Stage::Execution) => {
-            state.execution < config.execution_limit
-                && state.nodes[&root].root_executions < config.executions_per_root
-        }
-    }
+fn release(state: &mut State, root: WorkId) {
+    state.nodes[&root]
+        .statement_admission
+        .as_ref()
+        .expect("granted statement")
+        .record_release();
+    state.admitted_queries -= 1;
+    state.nodes.get_mut(&root).unwrap().query_admitted = false;
 }
 
-fn grant(state: &mut State, root: WorkId, kind: AdmissionKind) {
-    match kind {
-        AdmissionKind::Query => {
-            state.admitted_queries += 1;
-            state.nodes.get_mut(&root).unwrap().query_admitted = true;
-        }
-        AdmissionKind::Stage(Stage::Preparation) => state.preparation += 1,
-        AdmissionKind::Stage(Stage::Execution) => {
-            state.execution += 1;
-            state.nodes.get_mut(&root).unwrap().root_executions += 1;
-        }
-    }
-}
-
-fn release(state: &mut State, work: WorkId, root: WorkId, kind: AdmissionKind) {
-    match kind {
-        AdmissionKind::Query => {
-            state.admitted_queries -= 1;
-            state.nodes.get_mut(&root).unwrap().query_admitted = false;
-        }
-        AdmissionKind::Stage(Stage::Preparation) => state.preparation -= 1,
-        AdmissionKind::Stage(Stage::Execution) => {
-            state.execution -= 1;
-            state.nodes.get_mut(&root).unwrap().root_executions -= 1;
-        }
-    }
-    if let AdmissionKind::Stage(stage) = kind {
-        state.nodes.get_mut(&work).unwrap().stages.remove(&stage);
-    }
-}
-
-fn remove_queue(state: &mut State, root: WorkId, id: u64, kind: AdmissionKind) {
-    match kind {
-        AdmissionKind::Query => state.query_queue.remove(root, id),
-        AdmissionKind::Stage(Stage::Preparation) => state.preparation_queue.remove(root, id),
-        AdmissionKind::Stage(Stage::Execution) => state.execution_queue.remove(root, id),
+fn remove_queue(state: &mut State, root: WorkId, id: u64) {
+    if state.query_queue.remove(&id) {
+        state.nodes[&root]
+            .statement_admission
+            .as_ref()
+            .unwrap()
+            .decide(Decision::Rejected(Instant::now()));
     }
 }
 
@@ -142,113 +201,71 @@ pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
             .check(&state.cancellations)
             .err()
             .or_else(|| {
-                (Instant::now() >= request.wait_deadline).then_some(WorkError::CapacityWaitTimeout)
+                (matches!(request.state, AdmissionState::Waiting)
+                    && state.root_admission_is_closed())
+                .then_some(WorkError::Closed)
             })
         else {
             continue;
         };
         let request = &state.requests[&id];
-        let (work, root, kind, granted, window) = (
-            request.work,
-            request.root,
-            request.kind,
-            matches!(request.state, AdmissionState::Granted),
-            request.window.filter(|_| request.window_counted),
-        );
-        remove_queue(state, root, id, kind);
+        let root = request.work;
+        let granted = matches!(request.state, AdmissionState::Granted);
+        let window = request.window.filter(|_| request.window_counted);
+        remove_queue(state, root, id);
         if granted {
-            release(state, work, root, kind);
+            release(state, root);
             if let Some(class) = window {
                 uncount_window(state, root, class);
                 state.requests.get_mut(&id).unwrap().window_counted = false;
             }
-        } else if let AdmissionKind::Stage(stage) = kind {
-            state.nodes.get_mut(&work).unwrap().stages.remove(&stage);
         }
         let request = state.requests.get_mut(&id).unwrap();
         request.state = AdmissionState::Rejected(error);
     }
-    for kind in [
-        AdmissionKind::Query,
-        AdmissionKind::Stage(Stage::Preparation),
-        AdmissionKind::Stage(Stage::Execution),
-    ] {
-        loop {
-            let available = match kind {
-                AdmissionKind::Query => state.admitted_queries < config.query_concurrency_limit,
-                AdmissionKind::Stage(Stage::Preparation) => {
-                    state.preparation < config.preparation_limit
-                }
-                AdmissionKind::Stage(Stage::Execution) => state.execution < config.execution_limit,
-            };
-            if !available {
-                break;
-            }
-            let nodes = &state.nodes;
-            let capacity = (&state.result_capacity, &state.result_windows);
-            // A query whose result window class is full stays queued without
-            // taking the permit; others behind it may still proceed.
-            let ready = |root: WorkId| match kind {
-                AdmissionKind::Query => nodes[&root]
-                    .pending_query_window
-                    .is_none_or(|class| window_room(capacity.0, capacity.1, class)),
-                AdmissionKind::Stage(Stage::Execution) => {
-                    nodes[&root].root_executions < config.executions_per_root
-                }
-                AdmissionKind::Stage(Stage::Preparation) => true,
-            };
-            let next = match kind {
-                AdmissionKind::Query => state.query_queue.pop_runnable(ready),
-                AdmissionKind::Stage(Stage::Preparation) => {
-                    state.preparation_queue.pop_runnable(ready)
-                }
-                AdmissionKind::Stage(Stage::Execution) => state.execution_queue.pop_runnable(ready),
-            };
-            let Some(id) = next else {
-                break;
-            };
-            let root = state.requests[&id].root;
-            grant(state, root, kind);
-            // Permit and complete window are one transaction: room was
-            // checked by `ready` under this same authority lock.
-            if let Some(class) = state.requests[&id].window {
-                count_window(state, root, class).expect("ready checked complete window room");
-                state.requests.get_mut(&id).unwrap().window_counted = true;
-            }
-            let request = state.requests.get_mut(&id).unwrap();
-            request.state = AdmissionState::Granted;
-        }
+    while !state.root_admission_is_closed()
+        && state.admitted_queries < config.query_concurrency_limit
+    {
+        let Some(id) = state.query_queue.pop_first() else {
+            break;
+        };
+        grant_query(state, id);
     }
+}
+
+fn grant_query(state: &mut State, id: u64) {
+    let root = state.requests[&id].work;
+    state.admitted_queries += 1;
+    let node = state.nodes.get_mut(&root).unwrap();
+    node.query_admitted = true;
+    node.statement_admission
+        .as_ref()
+        .unwrap()
+        .decide(Decision::Granted(Instant::now()));
+    if let Some(class) = state.requests[&id].window {
+        count_window(state, root, class).expect("admitted Root has a live data holder");
+        state.requests.get_mut(&id).unwrap().window_counted = true;
+    }
+    state.requests.get_mut(&id).unwrap().state = AdmissionState::Granted;
 }
 
 fn take_request(state: &mut State, id: u64, receive: bool) {
     let request = state.requests.get_mut(&id).unwrap();
     assert!(!request.retired, "an admission has one logical receipt");
     request.retired = true;
-    let (work, root, kind, admission, window) = (
-        request.work,
-        request.root,
-        request.kind,
-        request.state.clone(),
-        request.window.filter(|_| request.window_counted),
-    );
-    let node = state.nodes.get_mut(&work).unwrap();
-    if kind == AdmissionKind::Query {
-        node.pending_query = false;
-        node.pending_query_window = None;
-    }
+    let root = request.work;
+    let window = request.window.filter(|_| request.window_counted);
+    let admission = request.state.clone();
+    state.nodes.get_mut(&root).unwrap().pending_query = false;
     match admission {
         AdmissionState::Granted if !receive => {
-            release(state, work, root, kind);
+            release(state, root);
             if let Some(class) = window {
                 uncount_window(state, root, class);
             }
         }
         AdmissionState::Waiting => {
-            remove_queue(state, root, id, kind);
-            if let AdmissionKind::Stage(stage) = kind {
-                state.nodes.get_mut(&work).unwrap().stages.remove(&stage);
-            }
+            remove_queue(state, root, id);
         }
         _ => {}
     }
@@ -265,7 +282,6 @@ fn finish_retired(state: &mut State, id: u64) -> bool {
         return false;
     }
     let request = state.requests.remove(&id).unwrap();
-    state.waiting_bytes -= request.bytes;
     state
         .nodes
         .get_mut(&request.work)
@@ -276,199 +292,49 @@ fn finish_retired(state: &mut State, id: u64) -> bool {
 }
 
 impl WorkScope {
-    /// Creates a scope-bound lifecycle marker without queueing or reserving
-    /// FE capacity. Query concurrency is admitted once at the warehouse
-    /// boundary; execution keeps this marker only to retain the existing
-    /// ownership checks while the legacy stage quota is removed.
+    /// Keep the real stage visible through its final owner. A child never
+    /// queues or consumes a second statement permit.
     pub fn track_stage(&self, stage: Stage) -> Result<StagePermit, WorkError> {
-        let root = self.inner.update(|state| {
-            let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
-            node.check(&state.cancellations)?;
-            Ok(node.root)
-        })?;
-        Ok(StagePermit {
-            scope: Some(self.clone()),
-            root,
-            stage,
-            capacity_admission: false,
-        })
-    }
-
-    /// Queue a stage without holding another stage or a business object lock.
-    /// For two-condition acquisition, try the other condition without waiting;
-    /// on failure drop the stage permit and requeue. Product locks stay external.
-    pub fn acquire(&self, request: StageRequest) -> Result<StageAdmission, WorkError> {
-        let cancellation = self.cancellation()?;
-        let wait_deadline = Instant::now()
-            .checked_add(self.inner.config.capacity_wait_timeout)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        let mut pending = StageAdmission {
-            scope: self.clone(),
-            id: None,
-            cancelled: Box::pin(async move { cancellation.cancelled().await }),
-            capacity_timeout: Box::pin(
-                async move { tokio::time::sleep_until(wait_deadline).await },
-            ),
-        };
         self.inner.update(|state| {
-            let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
+            let node = state.nodes.get_mut(&self.id).ok_or(WorkError::Released)?;
             node.check(&state.cancellations)?;
-            if node.stages.contains(&request.stage) {
+            if !node.stages.insert(stage) {
                 return Err(WorkError::AlreadyAdmitted);
             }
-            let root = node.root;
-            if state.waiting_records() >= self.inner.config.waiting_limit {
-                return Err(WorkError::Capacity("waiting entries"));
+            match stage {
+                Stage::Preparation => state.preparation += 1,
+                Stage::Execution => state.execution += 1,
             }
-            let bytes = state
-                .waiting_bytes
-                .checked_add(request.retained_bytes)
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            if bytes > self.inner.config.waiting_bytes {
-                return Err(WorkError::Capacity("waiting bytes"));
-            }
-            let id = state.next_id()?;
-            state.requests.insert(
-                id,
-                PendingAdmission {
-                    work: self.id,
-                    root,
-                    kind: AdmissionKind::Stage(request.stage),
-                    bytes: request.retained_bytes,
-                    wait_deadline,
-                    state: AdmissionState::Waiting,
-                    waker: None,
-                    retired: false,
-                    delivery_in_flight: false,
-                    registration_in_flight: false,
-                    window: None,
-                    window_counted: false,
-                },
-            );
-            state.waiting_bytes = bytes;
-            state.peak_waiting = state.peak_waiting.max(state.requests.len());
-            state.record_waiting_peak();
-            state.peak_waiting_bytes = state.peak_waiting_bytes.max(bytes);
-            let node = state.nodes.get_mut(&self.id).unwrap();
-            node.stages.insert(request.stage);
-            node.pending_admissions += 1;
-            match request.stage {
-                Stage::Preparation => state.preparation_queue.push(root, id),
-                Stage::Execution => state.execution_queue.push(root, id),
-            }
-            pending.id = Some(id);
-            Ok(())
-        })?;
-        Ok(pending)
-    }
-
-    /// Non-blocking acquisition never jumps ahead of an existing queue.
-    pub fn try_acquire(&self, stage: Stage) -> Result<StagePermit, WorkError> {
-        self.inner.update(|state| {
-            let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
-            node.check(&state.cancellations)?;
-            if node.stages.contains(&stage) {
-                return Err(WorkError::AlreadyAdmitted);
-            }
-            let root = node.root;
-            let queue_empty = match stage {
-                Stage::Preparation => state.preparation_queue.is_empty(),
-                Stage::Execution => state.execution_queue.is_empty(),
-            };
-            if !queue_empty
-                || !capacity(state, &self.inner.config, root, AdmissionKind::Stage(stage))
-            {
-                return Err(WorkError::Capacity("stage admission"));
-            }
-            grant(state, root, AdmissionKind::Stage(stage));
-            state.nodes.get_mut(&self.id).unwrap().stages.insert(stage);
             Ok(StagePermit {
-                scope: Some(self.clone()),
-                root,
+                scope: self.clone(),
                 stage,
-                capacity_admission: true,
             })
         })
     }
-}
 
-/// Dropping an unreceived grant returns its stage capacity exactly once.
-#[must_use = "A stage admission must be awaited or dropped"]
-pub struct StageAdmission {
-    scope: WorkScope,
-    id: Option<u64>,
-    cancelled: Pin<Box<dyn Future<Output = CancellationReason> + Send>>,
-    capacity_timeout: Pin<Box<dyn Future<Output = ()> + Send>>,
-}
-
-impl Future for StageAdmission {
-    type Output = Result<StagePermit, WorkError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let id = self.id.expect("Stage admission polled after completion");
-        if let Poll::Ready(reason) = self.cancelled.as_mut().poll(cx) {
-            self.id = None;
-            self.scope.inner.update(|state| {
-                take_request(state, id, false);
-            });
-            return Poll::Ready(Err(WorkError::Cancelled(reason)));
-        }
-        if self.capacity_timeout.as_mut().poll(cx).is_ready() {
-            self.id = None;
-            self.scope.inner.update(|state| {
-                take_request(state, id, false);
-            });
-            return Poll::Ready(Err(WorkError::CapacityWaitTimeout));
-        }
-        let inner = Arc::clone(&self.scope.inner);
-        let mut registration = delivery::Registration::new(&inner, id, cx.waker());
-        let mut receipt = None;
-        inner.update(|state| {
-            let request = state.requests.get_mut(&id).unwrap();
-            let result = match &request.state {
-                AdmissionState::Waiting => {
-                    registration.install(request);
-                    return;
-                }
-                AdmissionState::Granted => match request.kind {
-                    AdmissionKind::Stage(stage) => Ok((request.root, stage)),
-                    AdmissionKind::Query => Err(WorkError::Conflict),
-                },
-                AdmissionState::Rejected(error) => Err(error.clone()),
-            }
-            .and_then(|grant| {
-                state.nodes[&self.scope.id].check(&state.cancellations)?;
-                if Instant::now() >= state.requests[&id].wait_deadline {
-                    return Err(WorkError::CapacityWaitTimeout);
-                }
-                Ok(grant)
-            });
-            take_request(state, id, result.is_ok());
-            self.id = None;
-            // The original permit exists before post-State callbacks. Unwind
-            // destroys it outside State and returns its actual grant once.
-            receipt = Some(result.map(|(root, stage)| StagePermit {
-                scope: Some(self.scope.clone()),
-                root,
-                stage,
-                capacity_admission: true,
-            }));
-        });
-        receipt.map_or(Poll::Pending, Poll::Ready)
-    }
-}
-
-impl WorkScope {
-    /// Await the warehouse-wide slot for this registered compute-producing
-    /// root. The scope must be the root, so scalar children and preparation
-    /// steps cannot create a nested queue entry while their parent is running.
     pub fn admit_query(&self) -> Result<QueryAdmission, WorkError> {
-        self.queue_query(None)
+        self.admit_statement(ResourceGroup::Global)
     }
 
-    /// Await the warehouse slot together with one complete result window of
-    /// `class`. Both are taken in the same dequeue transaction, before any
-    /// dispatch; neither is held while waiting for the other.
+    /// Only an original statement root can queue. Child work inherits its
+    /// parent's grant, including while the parent is waiting on that work.
+    pub fn admit_statement(&self, group: ResourceGroup) -> Result<QueryAdmission, WorkError> {
+        self.queue_query(group, None)
+    }
+
+    pub fn statement_admission(&self) -> Option<StatementAdmission> {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .nodes
+            .get(&self.id)?
+            .statement_admission
+            .clone()
+    }
+
+    /// Await the statement permit, attaching result observations of
+    /// `class` at grant. The result class is not an admission condition.
     pub fn admit_query_with_result(
         &self,
         class: ResultWindowClass,
@@ -477,24 +343,26 @@ impl WorkScope {
             return Err(WorkError::Conflict);
         }
         Ok(ResultQueryAdmission {
-            inner: self.queue_query(Some(class))?,
+            inner: self.queue_query(ResourceGroup::Global, Some(class))?,
         })
     }
 
-    fn queue_query(&self, window: Option<ResultWindowClass>) -> Result<QueryAdmission, WorkError> {
+    // Design: ADR-0335 (docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)
+    fn queue_query(
+        &self,
+        group: ResourceGroup,
+        window: Option<ResultWindowClass>,
+    ) -> Result<QueryAdmission, WorkError> {
         let cancellation = self.cancellation()?;
-        let wait_deadline = Instant::now()
-            .checked_add(self.inner.config.capacity_wait_timeout)
-            .ok_or(WorkError::ArithmeticOverflow)?;
         let mut pending = QueryAdmission {
             scope: self.clone(),
             id: None,
             cancelled: Box::pin(async move { cancellation.cancelled().await }),
-            capacity_timeout: Box::pin(
-                async move { tokio::time::sleep_until(wait_deadline).await },
-            ),
         };
         self.inner.update(|state| {
+            // Expiry can precede the timer's poll. Transfer available places
+            // to older live waiters before considering this new statement.
+            dispatch(state, &self.inner.config);
             let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
             node.check(&state.cancellations)?;
             if node.parent.is_some()
@@ -516,21 +384,31 @@ impl WorkScope {
             if node.pending_query {
                 return Err(WorkError::Conflict);
             }
-            if window.is_some() && state.result_capacity.is_none() {
-                return Err(WorkError::NotReady);
-            }
-            if state.waiting_records() >= self.inner.config.waiting_limit {
-                return Err(WorkError::Capacity("waiting entries"));
+            let config = &self.inner.config;
+            let runnable = state.admitted_queries < config.query_concurrency_limit;
+            let refusal = if state.root_admission_is_closed() {
+                Some(WorkError::Closed)
+            } else if !runnable && state.query_queue.len() >= config.waiting_limit {
+                Some(WorkError::QueryQueueFull(group))
+            } else {
+                None
+            };
+            let admission = StatementAdmission {
+                group,
+                queued_at: (!runnable && refusal.is_none()).then(Instant::now),
+                events: Arc::default(),
+                usage: Arc::clone(&node.result_usage),
+            };
+            if let Some(error) = refusal {
+                admission.decide(Decision::Rejected(Instant::now()));
+                state.nodes.get_mut(&self.id).unwrap().statement_admission = Some(admission);
+                return Err(error);
             }
             let id = state.next_id()?;
             state.requests.insert(
                 id,
                 PendingAdmission {
                     work: self.id,
-                    root: self.id,
-                    kind: AdmissionKind::Query,
-                    bytes: 0,
-                    wait_deadline,
                     state: AdmissionState::Waiting,
                     waker: None,
                     retired: false,
@@ -541,28 +419,30 @@ impl WorkScope {
                 },
             );
             state.peak_waiting = state.peak_waiting.max(state.requests.len());
-            state.record_waiting_peak();
             let node = state.nodes.get_mut(&self.id).unwrap();
             node.pending_admissions += 1;
             node.pending_query = true;
-            node.pending_query_window = window;
-            state.query_queue.push(self.id, id);
+            node.statement_admission = Some(admission);
             pending.id = Some(id);
+            if runnable {
+                grant_query(state, id);
+            } else {
+                state.query_queue.insert(id);
+                state.peak_queued_queries = state.peak_queued_queries.max(state.query_queue.len());
+            }
             Ok(())
         })?;
         Ok(pending)
     }
 }
 
-/// A pending warehouse query admission. Its cancellation and timeout rules
-/// match stage admission, but it grants a lifetime permit rather than a stage
-/// permit.
+/// A pending statement observes the original cancellation and deadline.
+/// Withdrawal returns a waiting place or an unreceived grant exactly once.
 #[must_use = "A query admission must be awaited or dropped"]
 pub struct QueryAdmission {
     scope: WorkScope,
     id: Option<u64>,
     cancelled: Pin<Box<dyn Future<Output = CancellationReason> + Send>>,
-    capacity_timeout: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl Future for QueryAdmission {
@@ -616,13 +496,6 @@ impl QueryAdmission {
             });
             return Poll::Ready(Err(WorkError::Cancelled(reason)));
         }
-        if self.capacity_timeout.as_mut().poll(cx).is_ready() {
-            self.id = None;
-            self.scope.inner.update(|state| {
-                take_request(state, id, false);
-            });
-            return Poll::Ready(Err(WorkError::CapacityWaitTimeout));
-        }
         let inner = Arc::clone(&self.scope.inner);
         let mut registration = delivery::Registration::new(&inner, id, cx.waker());
         let mut receipt = None;
@@ -637,30 +510,14 @@ impl QueryAdmission {
                 AdmissionState::Granted => Ok(()),
                 AdmissionState::Rejected(error) => Err(error.clone()),
             }
-            .and_then(|grant| {
-                state.nodes[&self.scope.id].check(&state.cancellations)?;
-                if Instant::now() >= state.requests[&id].wait_deadline {
-                    return Err(WorkError::CapacityWaitTimeout);
-                }
-                Ok(grant)
-            });
+            .and_then(|()| state.nodes[&self.scope.id].check(&state.cancellations));
             take_request(state, id, result.is_ok());
             self.id = None;
             receipt = Some(result.map(|()| AdmittedQuery {
                 permit: QueryConcurrencyPermit {
                     scope: Some(self.scope.clone()),
                 },
-                window: window.map(|class| {
-                    let config = state
-                        .result_capacity
-                        .expect("a counted window has its capacity profile");
-                    adopt_window(
-                        state,
-                        &self.scope,
-                        class,
-                        config.all_objects_bytes[class.index()],
-                    )
-                }),
+                window: window.map(|class| adopt_window(state, &self.scope, class)),
             }));
         });
         receipt.map_or(Poll::Pending, Poll::Ready)
@@ -677,28 +534,15 @@ impl Drop for QueryAdmission {
     }
 }
 
-impl Drop for StageAdmission {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.scope.inner.update(|state| {
-                take_request(state, id, false);
-            });
-        }
-    }
-}
-
-/// Permission to advance one stage. Release is not a Task stop or allocation
-/// release; those facts remain represented by their own obligations/charges.
+/// Scope-bound stage registration. Its release does not settle remote work.
 pub struct StagePermit {
-    scope: Option<WorkScope>,
-    root: WorkId,
+    scope: WorkScope,
     stage: Stage,
-    capacity_admission: bool,
 }
 
 impl StagePermit {
     pub fn check(&self, scope: &WorkScope, required: Stage) -> Result<(), WorkError> {
-        let owner = self.scope.as_ref().unwrap();
+        let owner = &self.scope;
         if !Arc::ptr_eq(&owner.inner, &scope.inner) || owner.id != scope.id {
             return Err(WorkError::ForeignAuthority);
         }
@@ -718,60 +562,20 @@ impl StagePermit {
 
 impl Drop for StagePermit {
     fn drop(&mut self) {
-        if let Some(scope) = self.scope.take() {
-            if !self.capacity_admission {
-                return;
+        self.scope.inner.update(|state| {
+            let node = state.nodes.get_mut(&self.scope.id).expect("live stage");
+            assert!(node.stages.remove(&self.stage));
+            match self.stage {
+                Stage::Preparation => state.preparation -= 1,
+                Stage::Execution => state.execution -= 1,
             }
-            scope.inner.update(|state| {
-                release(state, scope.id, self.root, AdmissionKind::Stage(self.stage));
-                state.collect(scope.id);
-            });
-        }
+            state.collect(self.scope.id);
+        });
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
-
-    #[tokio::test]
-    async fn a_query_without_a_result_window_has_one_pending_request_and_reply() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        control.mark_ready().unwrap();
-        let blocker = control
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let blocker_permit = blocker.owner.scope().admit_query().unwrap().await.unwrap();
-        let queued = control
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = queued.owner.scope();
-        let pending = scope.admit_query().unwrap();
-        assert!(matches!(scope.admit_query(), Err(WorkError::Conflict)));
-        assert_eq!(control.snapshot().admission_records, 1);
-        drop(pending);
-        assert_eq!(control.snapshot().admission_records, 0);
-        let replacement = scope.admit_query().unwrap();
-        assert!(matches!(scope.admit_query(), Err(WorkError::Conflict)));
-        drop(blocker_permit);
-        let admitted = replacement.await.unwrap();
-        assert!(matches!(
-            scope.admit_query(),
-            Err(WorkError::AlreadyAdmitted)
-        ));
-        assert_eq!(control.snapshot().admission_records, 0);
-        blocker.owner.complete();
-        queued.owner.complete();
-        drop(admitted);
-        assert_eq!(control.snapshot().root_responsibilities, 0);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod delivery_tests;

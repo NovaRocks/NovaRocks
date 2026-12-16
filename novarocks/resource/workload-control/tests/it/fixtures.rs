@@ -16,24 +16,11 @@
 // under the License.
 
 use novarocks_workload_control::*;
-use std::time::Duration;
 
 pub(crate) fn config() -> WorkloadConfig {
     WorkloadConfig {
-        root_limit: 8,
-        business_limit: 8,
         query_concurrency_limit: 2,
-        preparation_limit: 2,
-        execution_limit: 2,
-        executions_per_root: 4,
         waiting_limit: 4,
-        waiting_bytes: 256,
-        capacity_wait_timeout: Duration::from_secs(30),
-        unknown_creates_limit: 2,
-        scope_records_limit: 32,
-        obligation_records_limit: 16,
-        control_inflight_limit: 2,
-        control_ready_limit: 2,
     }
 }
 

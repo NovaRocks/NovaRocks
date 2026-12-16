@@ -15,26 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed poll backing within the original control inventory.
-//!
-//! This substrate quotes its frame/container storage only. It does not
-//! provide a complete role profile, reserve input pointees, or activate Server.
-
 pub(crate) mod ingress;
 mod ready_queue;
 use ingress::{MountedInput, SharedIngress};
 use ready_queue::ReadyQueue;
 
-use crate::{
-    WorkError, WorkId, WorkOwner, WorkloadControl,
-    control_storage::{SlotId, SlotPhase, arc_bytes},
-    scope::Inner,
-};
+use crate::{WorkError, WorkId, WorkOwner, WorkloadControl, scope::Inner};
+use std::collections::BTreeMap;
 use std::{
-    alloc::Layout,
     any::Any,
     future::Future,
-    mem::size_of,
     num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
@@ -46,181 +36,9 @@ use std::{
 };
 use tokio::sync::{Notify, futures::OwnedNotified};
 
-/// Requested backing owned by the application's SAME role source. This
-/// storage-only fact grants no Work, dispatch, payload or distributed qualification.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PollRoleSourceBacking {
-    per_slot: usize,
-    shared: usize,
-}
-impl PollRoleSourceBacking {
-    /// Original layout authors provide independent allocations only. A handle
-    /// already inside an inline source is not charged a second time here.
-    pub fn from_layouts(per_slot: &[Layout], shared: &[Layout]) -> Result<Self, WorkError> {
-        let sum = |layouts: &[Layout]| {
-            layouts.iter().try_fold(0usize, |n, l| {
-                n.checked_add(l.size()).ok_or(WorkError::ArithmeticOverflow)
-            })
-        };
-        Ok(Self {
-            per_slot: sum(per_slot)?,
-            shared: sum(shared)?,
-        })
-    }
-    pub(crate) fn bytes(self, slots: usize) -> Result<usize, WorkError> {
-        self.per_slot
-            .checked_mul(slots)
-            .and_then(|n| n.checked_add(self.shared))
-            .ok_or(WorkError::ArithmeticOverflow)
-    }
-}
-
-/// Pure layout facts for the actual factory's fixed frames and containers.
-///
-/// This is neither a capacity reservation nor installation authority. Independent
-/// input/output/context/factory pointees, service tasks and complete role custody remain
-/// the composing owner's responsibility.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PollRoleGeometry {
-    per_slot: usize,
-    shared: usize,
-    failure_custody: Layout,
-    completion_custody: Layout,
-}
-impl PollRoleGeometry {
-    /// Derive facts from the same concrete factory used by the real bank.
-    /// This does not invoke the factory or construct its input or owner.
-    pub fn for_factory<I, F: Future, M: Fn(WorkOwner, I) -> F>(
-        make: &M,
-    ) -> Result<Self, WorkError> {
-        Self::for_factory_with_context::<I, F, M, ()>(make)
-    }
-    /// Derive the same facts with context retained outside the actual future.
-    /// This does not construct, clone or invoke the context or the factory.
-    pub fn for_factory_with_context<I, F: Future, M: Fn(WorkOwner, I) -> F, C>(
-        _: &M,
-    ) -> Result<Self, WorkError> {
-        let per_slot = size_of::<Position<F, C>>()
-            .checked_add(size_of::<Option<MountedInput<I, C>>>())
-            .ok_or(WorkError::ArithmeticOverflow)?
-            .checked_add(size_of::<Option<F>>())
-            .and_then(|n| n.checked_add(size_of::<PollBacking>()))
-            .and_then(|n| n.checked_add(size_of::<Option<Arc<PollWake>>>()))
-            .and_then(|n| n.checked_add(arc_bytes::<PollWake>().ok()?))
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        let shared = size_of::<RolePollBank<I, F, M, C>>()
-            .checked_add(arc_bytes::<SharedIngress<I, C>>()?)
-            .and_then(|n| n.checked_add(arc_bytes::<Notify>().ok()?))
-            .and_then(|n| n.checked_add(arc_bytes::<ReadyQueue>().ok()?))
-            .and_then(|n| n.checked_add(size_of::<OwnedNotified>()))
-            // Pinned macOS mutex backing: input cells, ready ring and Notify wait list.
-            .and_then(|n| n.checked_add(if cfg!(target_os = "macos") { 192 } else { 0 }))
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        Ok(Self {
-            per_slot,
-            shared,
-            failure_custody: Layout::new::<PollOutput<PollFailure<F::Output>>>(),
-            completion_custody: Layout::new::<PollTurnCompletion<C, F::Output>>(),
-        })
-    }
-    /// Include original application source allocations in the SAME fixed
-    /// role base. The bank installer must consume this identical fact.
-    pub fn with_source_backing(mut self, source: PollRoleSourceBacking) -> Result<Self, WorkError> {
-        self.per_slot = self
-            .per_slot
-            .checked_add(source.per_slot)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        self.shared = self
-            .shared
-            .checked_add(source.shared)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        Ok(self)
-    }
-
-    /// Fixed bank backing for the actual number of original inventory slots,
-    /// including only the independent sources explicitly added by their author.
-    /// Unquoted pointees and variable payload still require original funding.
-    pub fn bytes(self, slots: usize) -> Result<usize, WorkError> {
-        self.per_slot
-            .checked_mul(slots)
-            .and_then(|n| n.checked_add(self.shared))
-            .ok_or(WorkError::ArithmeticOverflow)
-    }
-
-    /// One Box request for the whole original failure packet, including footer.
-    /// This is a separate layout fact, not an amount already included in bytes().
-    /// Payload pointees and retained-first/incoming overlap must be funded by
-    /// the actual receiving owner before that owner can install a complete role.
-    pub fn failure_custody_layout(&self) -> &Layout {
-        &self.failure_custody
-    }
-
-    /// The actual outer completion, including context and its original Wake
-    /// alias. This independent receiving layout is not included in bytes() or
-    /// the stripped failure packet layout; the caller funds its real overlap.
-    pub fn completion_custody_layout(&self) -> &Layout {
-        &self.completion_custody
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PollPhase {
-    Free,
-    Mounted,
-    Retired,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RegistrationPhase {
-    Absent,
-    Installed,
-    Stopping,
-}
-
-pub(crate) struct PollBacking {
-    geometry: PollRoleGeometry,
-    wake: Arc<PollWake>,
-    pub(crate) phase: PollPhase,
-    registration: RegistrationPhase,
-    registration_generation: u64,
-    ingress_exported: bool,
-}
-impl PollBacking {
-    pub(crate) fn is_installed(&self) -> bool {
-        self.registration == RegistrationPhase::Installed
-    }
-    pub(crate) fn try_reap(&mut self) -> bool {
-        if self.phase != PollPhase::Retired {
-            return false;
-        }
-        let Some(wake) = Arc::get_mut(&mut self.wake) else {
-            return false;
-        };
-        wake.queued.store(false, Ordering::Relaxed);
-        if self.registration != RegistrationPhase::Installed {
-            wake.changed = Weak::new();
-        }
-        self.phase = PollPhase::Free;
-        true
-    }
-    pub(crate) fn new(geometry: PollRoleGeometry, slot: SlotId) -> Self {
-        Self {
-            geometry,
-            wake: Arc::new(PollWake {
-                queued: AtomicBool::new(false),
-                slot,
-                changed: Weak::new(),
-            }),
-            phase: PollPhase::Free,
-            registration: RegistrationPhase::Absent,
-            registration_generation: 0,
-            ingress_exported: false,
-        }
-    }
-}
 struct PollWake {
     queued: AtomicBool,
-    slot: SlotId,
+    work: WorkId,
     changed: Weak<ReadyQueue>,
 }
 impl Wake for PollWake {
@@ -254,26 +72,18 @@ struct Footer {
 }
 struct MountPin {
     inner: Arc<Inner>,
-    slot: SlotId,
-    generation: u64,
     work: WorkId,
     role: usize,
+    registration: Arc<()>,
 }
 impl Drop for MountPin {
     fn drop(&mut self) {
-        {
-            let mut state = self.inner.state.lock().unwrap();
-            let slot = &mut state.cancellations.slots[self.slot.0];
-            assert_eq!(slot.generation, self.generation);
-            assert_eq!(slot.phase, SlotPhase::Node(self.work));
-            let role = &mut slot.polls[self.role];
-            assert_eq!(role.phase, PollPhase::Mounted);
-            role.phase = PollPhase::Retired;
-            state.cancellations.retired_polls += 1;
-            state.advance_progress_revision();
+        self.inner.update_facts(|state| {
+            let node = state.nodes.get_mut(&self.work).expect("mounted work");
+            assert!(node.mounted);
+            node.mounted = false;
             state.collect(self.work);
-        }
-        self.inner.notify_reclaim_progress();
+        });
     }
 }
 
@@ -347,19 +157,6 @@ impl<C, O> PollTurnCompletion<C, O> {
         (context, completion)
     }
 }
-#[cfg(test)]
-pub(crate) struct MountRejected<I, C = ()> {
-    pub(crate) owner: WorkOwner,
-    pub(crate) input: I,
-    // Retain the original association on refusal until the receiving caller drops it.
-    pub(crate) _context: C,
-    pub(crate) error: WorkError,
-}
-
-/// Only the unique workload owner can install this bank in fixed storage. It has no
-/// independent admission queue, free list, public mount guard, or capacity decision.
-/// The composing application separately owns complete-profile validation and
-/// the root task's actual exit; this generic bank certifies neither.
 pub struct RolePollBank<I, F: Future, M, C = ()> {
     inner: Arc<Inner>,
     role: usize,
@@ -367,24 +164,9 @@ pub struct RolePollBank<I, F: Future, M, C = ()> {
     changed: Arc<Notify>,
     ready: Arc<ReadyQueue>,
     waiter: Pin<Box<OwnedNotified>>,
-    positions: Vec<Position<F, C>>,
+    positions: BTreeMap<WorkId, Position<F, C>>,
     // The original receiving cells/registration leave after every root field.
     shared: Arc<SharedIngress<I, C>>,
-}
-impl<I, F: Future, M: Fn(WorkOwner, I) -> F> RolePollBank<I, F, M> {
-    /// Unit-context convenience for existing factories; this is the same bank.
-    pub fn install(control: &mut WorkloadControl, role: usize, make: M) -> Result<Self, WorkError> {
-        Self::install_with_context(control, role, make)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mount_owned(
-        &mut self,
-        owner: WorkOwner,
-        input: I,
-    ) -> Result<(), MountRejected<I>> {
-        self.mount_owned_with_context(owner, input, ())
-    }
 }
 impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
     pub fn install_with_context(
@@ -392,167 +174,50 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
         role: usize,
         make: M,
     ) -> Result<Self, WorkError> {
-        Self::install_with_context_and_source_backing(
-            control,
-            role,
-            make,
-            PollRoleSourceBacking::default(),
-        )
-    }
-
-    /// Install the actual factory and the same original source backing fact
-    /// used by fixed storage. Any mismatch refuses before allocation/mutation.
-    pub fn install_with_context_and_source_backing(
-        control: &mut WorkloadControl,
-        role: usize,
-        make: M,
-        source: PollRoleSourceBacking,
-    ) -> Result<Self, WorkError> {
-        // Only the original unique startup owner can install. No shared Inner
-        // entry point can allocate competing banks against the same paid base.
         let inner = &control.inner;
-        let geometry = PollRoleGeometry::for_factory_with_context::<I, F, M, C>(&make)?
-            .with_source_backing(source)?;
-        let validate = |state: &mut crate::scope::State| -> Result<(usize, u64), WorkError> {
-            if state.ready
-                || state.root_admission_is_closed()
-                || !state.cancellations.fixed
-                || !state.nodes.is_empty()
-            {
+        {
+            let mut state = inner.state.lock().unwrap();
+            if state.ready || state.closed || !state.roles.insert(role) {
                 return Err(WorkError::Conflict);
             }
-            let generation = state
-                .cancellations
-                .slots
-                .first()
-                .and_then(|slot| slot.polls.get(role))
-                .ok_or(WorkError::NotReady)?
-                .registration_generation;
-            let next_generation = generation
-                .checked_add(1)
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            for slot in &mut state.cancellations.slots {
-                let backing = slot.polls.get_mut(role).ok_or(WorkError::NotReady)?;
-                if slot.phase != SlotPhase::Free
-                    || backing.registration != RegistrationPhase::Absent
-                    || backing.registration_generation != generation
-                    || backing.ingress_exported
-                    || backing.phase != PollPhase::Free
-                    || backing.geometry != geometry
-                    || Arc::get_mut(&mut backing.wake).is_none()
-                {
-                    return Err(WorkError::Conflict);
-                }
-            }
-            Ok((state.cancellations.slots.len(), next_generation))
-        };
-        let (count, generation) = validate(&mut inner.state.lock().unwrap())?;
+        }
         let changed = Arc::new(Notify::new());
-        {
-            let mut notified = std::pin::pin!(changed.notified());
-            notified.as_mut().enable();
-        }
-        let ready = ReadyQueue::new(count, Arc::clone(&changed))?;
-        let mut waiter = Box::pin(Arc::clone(&changed).notified_owned());
-        waiter.as_mut().enable();
-        let mut positions = Vec::new();
-        positions
-            .try_reserve_exact(count)
-            .map_err(|_| WorkError::Capacity("fixed role positions"))?;
-        for _ in 0..count {
-            positions.push(Position {
-                frame: None,
-                output: None,
-                context: None,
-                footer: None,
-                retained: None,
-            });
-        }
-        let mut inputs = Vec::new();
-        inputs
-            .try_reserve_exact(count)
-            .map_err(|_| WorkError::Capacity("fixed role input cells"))?;
-        inputs.resize_with(count, || None);
-        let inputs = std::sync::Mutex::new(inputs);
-        // Materialize the original platform mutex before publishing registration.
-        drop(inputs.lock().unwrap());
-        // This is startup registration, with all backing already funded by
-        // the original fixed base. It executes no runtime notification callback.
-        inner.update_facts_silent(|state| {
-            let (_, current_generation) = validate(state)?;
-            assert_eq!(current_generation, generation);
-            for slot in &mut state.cancellations.slots {
-                let backing = &mut slot.polls[role];
-                Arc::get_mut(&mut backing.wake).unwrap().changed = Arc::downgrade(&ready);
-                backing.registration = RegistrationPhase::Installed;
-                backing.registration_generation = generation;
-            }
-            Ok::<(), WorkError>(())
-        })?;
+        let ready = ReadyQueue::new(changed.clone());
         let shared = Arc::new(SharedIngress {
-            inner: Arc::clone(inner),
+            inner: inner.clone(),
             role,
-            generation,
-            ready: Arc::clone(&ready),
-            inputs,
+            ready: ready.clone(),
+            inputs: Default::default(),
+            stopped: AtomicBool::new(false),
             _registration: BankRegistration {
-                inner: Arc::clone(inner),
+                inner: inner.clone(),
                 role,
-                generation,
+                live: Arc::new(()),
             },
         });
         Ok(Self {
-            inner: Arc::clone(inner),
+            inner: inner.clone(),
             role,
             make,
-            changed,
             ready,
-            waiter,
-            positions,
+            waiter: Box::pin(changed.clone().notified_owned()),
+            changed,
+            positions: Default::default(),
             shared,
         })
     }
-
     pub fn retirement_observer(&self) -> RoleBackingRetirementObserver {
         RoleBackingRetirementObserver {
-            inner: Arc::downgrade(&self.inner),
-            role: self.role,
-            generation: self.shared.generation,
+            live: Arc::downgrade(&self.shared._registration.live),
         }
     }
-
-    /// Exporting an ingress permanently forbids pre-ready reinstallation of
-    /// this role on the same authority. The original process/client owner keeps
-    /// its weak header until clients actually exit; this is not hot restart.
     pub fn ingress(&self) -> Result<ingress::RoleIngress<I, C>, WorkError> {
-        self.shared.export()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mount_owned_with_context(
-        &mut self,
-        owner: WorkOwner,
-        input: I,
-        context: C,
-    ) -> Result<(), MountRejected<I, C>> {
-        let mut owner = Some(owner);
-        let mut input = Some(input);
-        let mut context = Some(context);
-        // This exclusive bank borrow keeps the original shared value alive.
-        // A refused sender cannot be its last Arc and run registration cleanup.
-        let result = self
-            .shared
-            .attempt(&mut owner, &mut input, &mut context)
-            .finish();
-        match result {
-            Ok(()) => Ok(()),
-            Err(error) => Err(MountRejected {
-                owner: owner.take().unwrap(),
-                input: input.take().unwrap(),
-                _context: context.take().unwrap(),
-                error,
-            }),
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(WorkError::Closed);
         }
+        Ok(ingress::RoleIngress {
+            shared: Arc::downgrade(&self.shared),
+        })
     }
 
     /// Retain a declined, still-whole completion in its SAME original position.
@@ -576,55 +241,21 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
         if footer._pin.role != self.role {
             return Err(WorkError::Conflict);
         }
-        // Preserve the sole original State -> input lock order. Failed/cancelled
-        // work, stopped admission and a closed driver still need a receiver.
-        let state = self.inner.state.lock().unwrap();
-        let slot_id = footer._pin.slot;
-        let slot = state
-            .cancellations
-            .slots
-            .get(slot_id.0)
-            .ok_or(WorkError::Conflict)?;
-        let backing = slot.polls.get(self.role).ok_or(WorkError::Conflict)?;
-        let node = state
-            .nodes
-            .get(&footer._pin.work)
-            .ok_or(WorkError::Released)?;
-        if slot.generation != footer._pin.generation
-            || slot.phase != SlotPhase::Node(footer._pin.work)
-            || node.cancellation != slot_id
-            || backing.phase != PollPhase::Mounted
-            || backing.registration_generation != self.shared.generation
-            || !matches!(
-                backing.registration,
-                RegistrationPhase::Installed | RegistrationPhase::Stopping
-            )
-            || !Arc::ptr_eq(&backing.wake, &footer.wake)
+        if !Arc::ptr_eq(&footer._pin.registration, &self.shared._registration.live)
+            || self.positions.contains_key(&footer._pin.work)
         {
             return Err(WorkError::Conflict);
         }
-        let inputs = self.shared.inputs.lock().unwrap();
-        if inputs.get(slot_id.0).is_none_or(Option::is_some) {
-            return Err(WorkError::Conflict);
-        }
-        let position = self
-            .positions
-            .get_mut(slot_id.0)
-            .ok_or(WorkError::Conflict)?;
-        if position.context.is_some()
-            || position.footer.is_some()
-            || position.output.is_some()
-            || position.retained.is_some()
-            || position
-                .frame
-                .as_ref()
-                .is_some_and(|frame| frame.as_ref().get_ref().is_some())
-        {
-            return Err(WorkError::Conflict);
-        }
-        // Every destination and original fence is checked before this silent
-        // move. There is no old value to destroy, including on either refusal.
-        position.retained = source.take();
+        self.positions.insert(
+            footer._pin.work,
+            Position {
+                frame: None,
+                output: None,
+                context: None,
+                footer: None,
+                retained: source.take(),
+            },
+        );
         Ok(())
     }
 
@@ -635,31 +266,13 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
     /// Observes only sources still owned by this bank after its ingress cut.
     /// This excludes PollOutput packets already handed to a receiving owner,
     /// stale Wakers, sender tails and the root task itself. It is not a reclaim
-    /// proof; join the root and observe retirement separately. A frame's empty
-    /// prepaid Box is retained storage, not a live source.
+    /// proof. Join the root and observe retirement separately.
     pub fn has_owned_sources_after_stop(&self) -> Result<bool, WorkError> {
-        // Keep the original publication/take lock order. No user destructor,
-        // future poll or notification executes under either metadata lock.
-        let state = self.inner.state.lock().unwrap();
-        if state.cancellations.slots.iter().any(|slot| {
-            let role = &slot.polls[self.role];
-            role.registration_generation != self.shared.generation
-                || role.registration != RegistrationPhase::Stopping
-        }) {
+        let inputs = self.shared.inputs.lock().unwrap();
+        if !self.shared.stopped.load(Ordering::Acquire) {
             return Err(WorkError::NotReady);
         }
-        let inputs = self.shared.inputs.lock().unwrap();
-        Ok(inputs.iter().any(Option::is_some)
-            || self.positions.iter().any(|position| {
-                position.footer.is_some()
-                    || position.retained.is_some()
-                    || position.context.is_some()
-                    || position.output.is_some()
-                    || position
-                        .frame
-                        .as_ref()
-                        .is_some_and(|frame| frame.as_ref().get_ref().is_some())
-            }))
+        Ok(!inputs.is_empty() || !self.positions.is_empty())
     }
 
     /// Level-triggered readiness. Register before reading the real queue;
@@ -691,8 +304,26 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
             let Some(wake) = self.ready.pop() else {
                 break;
             };
-            let mounted = self.shared.take_input(wake.slot);
-            let position = &mut self.positions[wake.slot.0];
+            let mounted = self.shared.take_input(wake.work);
+            if mounted.is_some() {
+                assert!(
+                    self.positions
+                        .insert(
+                            wake.work,
+                            Position {
+                                frame: None,
+                                output: None,
+                                footer: None,
+                                context: None,
+                                retained: None
+                            }
+                        )
+                        .is_none()
+                );
+            }
+            let Some(position) = self.positions.get_mut(&wake.work) else {
+                continue;
+            };
             let input = mounted.map(
                 |MountedInput {
                      owner,
@@ -720,8 +351,6 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
             );
             let construction = if let Some((owner, input)) = input {
                 catch_unwind(AssertUnwindSafe(|| {
-                    // Materialize this original prepaid slot only on first use.
-                    // Keep the same Box through every later reset and reuse.
                     let frame = position.frame.get_or_insert_with(|| Box::pin(None));
                     frame.as_mut().set(Some((self.make)(owner, input)))
                 }))
@@ -758,6 +387,7 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
             if primary.is_none() {
                 primary = cleanup.take();
             }
+            let mut position = self.positions.remove(&wake.work).unwrap();
             let context = position.context.take().unwrap();
             let footer = position.footer.take().unwrap();
             let context_backing = Arc::clone(&footer.wake);
@@ -788,8 +418,6 @@ impl<I, F: Future, M: Fn(WorkOwner, I) -> F, C> RolePollBank<I, F, M, C> {
 
 impl<I, F: Future, M, C> Drop for RolePollBank<I, F, M, C> {
     fn drop(&mut self) {
-        // Stop before any make/frame/input destruction. Shared registration
-        // remains until root fields and every original sender tail truly exit.
         self.shared.stop();
     }
 }
@@ -797,121 +425,24 @@ impl<I, F: Future, M, C> Drop for RolePollBank<I, F, M, C> {
 struct BankRegistration {
     inner: Arc<Inner>,
     role: usize,
-    generation: u64,
+    live: Arc<()>,
 }
 impl Drop for BankRegistration {
     fn drop(&mut self) {
-        {
-            let mut state = self.inner.state.lock().unwrap();
-            for slot in &mut state.cancellations.slots {
-                let role = &mut slot.polls[self.role];
-                assert_eq!(role.registration, RegistrationPhase::Stopping);
-                assert_eq!(role.registration_generation, self.generation);
-                if let Some(wake) = Arc::get_mut(&mut role.wake) {
-                    // A Weak retains the old Notify allocation after its value
-                    // exits. Destroy it before a replacement bank may allocate.
-                    wake.changed = Weak::new();
-                }
-                role.registration = RegistrationPhase::Absent;
-            }
-            state.advance_progress_revision();
-        }
-        // Original inventory/driver survives this bank, including external
-        // PollOutput and silent stale Wakers that still retain its old slot.
-        self.inner.notify_reclaim_progress();
+        self.inner
+            .update_facts(|state| assert!(state.roles.remove(&self.role)));
     }
 }
-
-/// Non-owning proof for one original role bank's backing only. The caller must
-/// separately retain and join its actual root task: this proof does not cover
-/// the registration notification tail or the root future that contained it.
-/// Exported ingress Weak headers remain with their process/client owner. They
-/// forbid reinstallation, and this observer does not prove those headers free.
-/// This finite, allocation-free scan is intended for shutdown observation.
+/// The observation covers the bank, sender tails and delivered packets.
+/// The caller joins the actual root independently.
 pub struct RoleBackingRetirementObserver {
-    inner: Weak<Inner>,
-    role: usize,
-    generation: u64,
+    live: Weak<()>,
 }
 impl RoleBackingRetirementObserver {
     pub fn is_reclaimed(&self) -> Result<bool, WorkError> {
-        let inner = self.inner.upgrade().ok_or(WorkError::Released)?;
-        let state = inner.state.lock().unwrap();
-        if !state.cancellations.fixed {
-            return Err(WorkError::NotReady);
-        }
-        let generation = state
-            .cancellations
-            .slots
-            .first()
-            .and_then(|slot| slot.polls.get(self.role))
-            .ok_or(WorkError::Conflict)?
-            .registration_generation;
-        if generation < self.generation {
-            return Err(WorkError::Conflict);
-        }
-        let mut reclaimed = true;
-        for slot in &state.cancellations.slots {
-            let backing = slot.polls.get(self.role).ok_or(WorkError::Conflict)?;
-            if backing.registration_generation != generation {
-                return Err(WorkError::Conflict);
-            }
-            reclaimed &= backing.registration == RegistrationPhase::Absent
-                && backing.phase == PollPhase::Free;
-        }
-        // A later registration can be minted only after every old Wake has
-        // really reset and the previous bank's fields have left. MAX refuses
-        // installation instead of wrapping this original registration epoch.
-        Ok(generation > self.generation || reclaimed)
+        Ok(self.live.strong_count() == 0)
     }
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod source_backing_tests {
-    use super::*;
-    #[test]
-    fn same_source_fact_is_required_at_original_bank_install() {
-        let make = |_: WorkOwner, (): ()| async {};
-        let raw = PollRoleGeometry::for_factory(&make).unwrap();
-        let backing =
-            PollRoleSourceBacking::from_layouts(&[Layout::new::<[u64; 4]>()], &[]).unwrap();
-        let actual = raw.with_source_backing(backing).unwrap();
-        assert_eq!(
-            actual.bytes(4).unwrap() - raw.bytes(4).unwrap(),
-            4 * Layout::new::<[u64; 4]>().size()
-        );
-        let (mut control, _handle, mut driver) =
-            crate::scope::fixed_control_storage_tests::prototype_profile_with_roles(
-                4,
-                1,
-                1,
-                1,
-                &[actual],
-            );
-        assert!(matches!(
-            RolePollBank::install(&mut control, 0, make),
-            Err(WorkError::Conflict)
-        ));
-        let bank = RolePollBank::<_, _, _, ()>::install_with_context_and_source_backing(
-            &mut control,
-            0,
-            make,
-            backing,
-        )
-        .unwrap();
-        drop(bank);
-        control.close_admission();
-        for _ in 0..1000 {
-            if matches!(
-                driver.step(),
-                crate::joint_admission::JointProgress::Idle(_)
-            ) {
-                break;
-            }
-        }
-        assert!(control.shutdown().is_ok());
-    }
-}

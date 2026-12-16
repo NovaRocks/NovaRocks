@@ -46,9 +46,6 @@ use std::{
 
 #[derive(Clone, Copy, Debug)]
 pub struct ControlConfig {
-    /// Derived from the original admitted ingress R inventory. Exceeding this
-    /// count is an owner invariant violation, never protocol resource refusal.
-    pub max_pending_requests: usize,
     pub step_budget: usize,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -407,7 +404,6 @@ pub struct ControlCore {
     // Bound once by this Worker process's original composition. A ticket from
     // another process cannot turn an address mismatch into ordinary absence.
     backend: WorkerProcessId,
-    config: ControlConfig,
     now: MonotonicInstant,
     admission: AdmissionCore,
     directory: BTreeMap<ParticipationRef, DirectoryRecord>,
@@ -446,12 +442,11 @@ impl ControlCore {
         issuer: [u8; 8],
         now: MonotonicInstant,
     ) -> Result<Self, CoreError> {
-        if config.step_budget != Self::MAX_STEP_WORK || config.max_pending_requests == 0 {
+        if config.step_budget != Self::MAX_STEP_WORK {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(Self {
             backend,
-            config,
             now,
             admission: AdmissionCore::new(admission, issuer),
             directory: BTreeMap::new(),
@@ -851,11 +846,6 @@ impl ControlCore {
             if self.directory.contains_key(participation) {
                 // No Root operation cache proves the current credential or
                 // closing state. Each new RPC must ask the actual entity owner.
-                if !now.has_reached(request.deadline)
-                    && self.requests.len() >= self.config.max_pending_requests
-                {
-                    return Err(CoreError::IllegalFact);
-                }
                 let refusal = now
                     .has_reached(request.deadline)
                     .then_some(RequestResult::TimeoutWhileAccepted);
@@ -973,9 +963,6 @@ impl ControlCore {
                     RequestResult::Outcome(outcome),
                 )],
             });
-        }
-        if self.requests.len() >= self.config.max_pending_requests {
-            return Err(CoreError::IllegalFact);
         }
         let joined = self.request_operations.contains_key(&operation);
         let shape = match &input {

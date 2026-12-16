@@ -94,7 +94,6 @@ impl From<ActorTurnError> for CausalError {
 impl From<IngressError> for CausalError {
     fn from(error: IngressError) -> Self {
         match error {
-            IngressError::Geometry => Self::IngressGeometry,
             IngressError::WrongTask => Self::WrongTask,
             IngressError::Cut(error) => Self::Cut(error),
             IngressError::Source(error) => Self::Source(error),
@@ -628,6 +627,22 @@ impl TaskCausalInbox {
     ) -> Result<(CutId, TaskCausalSender), CausalAdmissionRefusal> {
         self.admit_original_author(CausalEventKind::Input, work, consumers, pending, admission)
     }
+    pub(crate) fn admit_feedback(
+        &mut self,
+        work: &WorkObligation,
+        consumers: u64,
+        pending: Arc<dyn TaskPendingNotice>,
+        admission: CutSourceAdmission,
+    ) -> Result<(CutId, TaskCausalSender), CausalAdmissionRefusal> {
+        self.admit_author(
+            CausalEventKind::Input,
+            work,
+            consumers,
+            pending,
+            admission,
+            CausalInputObligation::reserve_owned,
+        )
+    }
     fn admit_original_author(
         &mut self,
         kind: CausalEventKind,
@@ -636,7 +651,31 @@ impl TaskCausalInbox {
         pending: Arc<dyn TaskPendingNotice>,
         admission: CutSourceAdmission,
     ) -> Result<(CutId, TaskCausalSender), CausalAdmissionRefusal> {
-        let inputs = match CausalInputObligation::reserve_admitted(
+        self.admit_author(
+            kind,
+            work,
+            consumers,
+            pending,
+            admission,
+            CausalInputObligation::reserve_admitted,
+        )
+    }
+    fn admit_author(
+        &mut self,
+        kind: CausalEventKind,
+        work: &WorkObligation,
+        consumers: u64,
+        pending: Arc<dyn TaskPendingNotice>,
+        admission: CutSourceAdmission,
+        reserve: impl FnOnce(
+            &ActorRuntime<WorkerActor>,
+            &ActorRegistration,
+            ActorId,
+            InputClass,
+            &WorkObligation,
+        ) -> Result<CausalInputObligation<WorkerActor>, ActorTurnError>,
+    ) -> Result<(CutId, TaskCausalSender), CausalAdmissionRefusal> {
+        let inputs = match reserve(
             &self.runtime,
             &self.registration,
             self.source,
@@ -672,7 +711,7 @@ impl TaskCausalInbox {
                 admission,
             });
         }
-        let inputs = match CausalInputObligation::reserve_admitted(
+        let inputs = match CausalInputObligation::reserve_owned(
             &self.runtime,
             &self.registration,
             self.source,
@@ -1618,14 +1657,7 @@ impl TaskCausalInbox {
         stage: &ScopePublicationsDrained<'_>,
         route: crate::task_proposal_ingress::PairRoute,
         ordinal: usize,
-    ) -> Result<
-        Option<
-            novarocks_execution_types::RetainedTaskSource<
-                novarocks_execution::runtime::task::ExecutionFailure,
-            >,
-        >,
-        CausalError,
-    > {
+    ) -> Result<Option<novarocks_execution::runtime::task::ExecutionFailure>, CausalError> {
         self.validate_failure_target(stage)?;
         self.ingress.fail();
         self.ingress

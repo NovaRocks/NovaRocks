@@ -19,70 +19,23 @@
 //!
 //! Source identity and lifecycle readiness do not grant resource capacity.
 
-use crate::query_execution::internal_result_cpu::{
-    CoordinatorResultCapacityProfile, InternalResultCpu,
-};
+use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::rpc::transport_capacity::TransportCapacityFacts;
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_workload_control::{WorkError, WorkloadConfig};
-use std::num::NonZeroUsize;
-use std::time::Duration;
-
-/// Actual global scope inventory and responsibility-service scheduling.
-#[derive(Clone, Debug)]
-pub struct CoordinatorWorkloadCapacityConfig {
-    scope_limit: usize,
-    turn_budget: NonZeroUsize,
-    recheck_interval: Duration,
-}
-impl CoordinatorWorkloadCapacityConfig {
-    pub fn try_new(
-        scope_records_limit: usize,
-        turn_budget: NonZeroUsize,
-        recheck_interval: Duration,
-    ) -> Result<Self, WorkError> {
-        if scope_records_limit == 0 || recheck_interval.is_zero() {
-            return Err(WorkError::InvalidConfig(
-                "coordinator workload runtime configuration",
-            ));
-        }
-        Ok(Self {
-            scope_limit: scope_records_limit,
-            turn_budget,
-            recheck_interval,
-        })
-    }
-    pub const fn scope_limit(&self) -> usize {
-        self.scope_limit
-    }
-    pub const fn turn_budget(&self) -> NonZeroUsize {
-        self.turn_budget
-    }
-    pub const fn recheck_interval(&self) -> Duration {
-        self.recheck_interval
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct CoordinatorCapacityInputs {
-    policy: CoordinatorWorkloadCapacityConfig,
     cpu_capacity: CoordinatorCpuExecutorConfig,
-    rpc: Option<ProcessCapacitySources>,
+    pub(crate) rpc: Option<ProcessCapacitySources>,
 }
 impl CoordinatorCapacityInputs {
-    pub fn try_new(
-        policy: CoordinatorWorkloadCapacityConfig,
-        cpu_capacity: CoordinatorCpuExecutorConfig,
-    ) -> Result<Self, WorkError> {
-        Ok(Self {
-            policy,
+    pub fn new(cpu_capacity: CoordinatorCpuExecutorConfig) -> Self {
+        Self {
             cpu_capacity,
             rpc: None,
-        })
-    }
-    pub const fn policy(&self) -> &CoordinatorWorkloadCapacityConfig {
-        &self.policy
+        }
     }
     pub const fn cpu_capacity(&self) -> CoordinatorCpuExecutorConfig {
         self.cpu_capacity
@@ -96,9 +49,8 @@ impl CoordinatorCapacityInputs {
         workload: &WorkloadConfig,
         cpu_capacity: CoordinatorCpuExecutorConfig,
     ) -> Result<(), WorkError> {
-        if workload.scope_records_limit != self.policy.scope_limit()
-            || cpu_capacity != self.cpu_capacity
-        {
+        workload.validate()?;
+        if cpu_capacity != self.cpu_capacity {
             return Err(WorkError::InvalidConfig(
                 "coordinator actual source configuration",
             ));
@@ -108,62 +60,30 @@ impl CoordinatorCapacityInputs {
     pub(crate) fn capture_sources(
         &self,
         workload: &WorkloadConfig,
-        result: CoordinatorResultCapacityProfile,
         internal_cpu: &InternalResultCpu,
-    ) -> Result<CoordinatorCapacitySources, WorkError> {
+    ) -> Result<(), WorkError> {
         self.validate_pool_declarations(workload, internal_cpu.configured_capacity())?;
-        Ok(CoordinatorCapacitySources {
-            rpc: self.rpc,
-            cpu_capacity: internal_cpu.configured_capacity(),
-            result: result.declared(),
-            internal_cpu: internal_cpu.clone(),
-        })
+        #[cfg(not(test))]
+        if self.rpc.is_none() {
+            return Err(WorkError::NotReady);
+        }
+        Ok(())
     }
 }
 
-/// These original-owner observations are neither a capacity grant nor a byte quote.
-pub(crate) struct CoordinatorCapacitySources {
-    pub(crate) rpc: Option<ProcessCapacitySources>,
-    pub(crate) cpu_capacity: CoordinatorCpuExecutorConfig,
-    pub(crate) result: novarocks_workload_control::ResultCapacityConfig,
-    pub(crate) internal_cpu: InternalResultCpu,
-}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessCapacitySources {
-    pub(crate) apply_records: usize,
     pub(crate) transport: TransportCapacityFacts,
-    #[cfg(test)]
-    pub(crate) physical: novarocks_native_adapter::rpc_transport_admission::AdmissionDimensions,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn global_scope_inventory_is_not_split_into_class_quotas() {
-        let budget = NonZeroUsize::new(7).unwrap();
-        assert_eq!(
-            CoordinatorWorkloadCapacityConfig::try_new(8192, budget, Duration::from_millis(25))
-                .unwrap()
-                .scope_limit(),
-            8192
-        );
-        assert!(
-            CoordinatorWorkloadCapacityConfig::try_new(0, budget, Duration::from_millis(25))
-                .is_err()
-        );
-        assert!(CoordinatorWorkloadCapacityConfig::try_new(8192, budget, Duration::ZERO).is_err());
-    }
+    use std::num::NonZeroUsize;
     #[test]
     fn one_cpu_worker_has_one_physical_queue_position() {
         let config = CoordinatorCpuExecutorConfig::for_workers(NonZeroUsize::new(1).unwrap());
-        let policy = CoordinatorWorkloadCapacityConfig::try_new(
-            8192,
-            NonZeroUsize::new(7).unwrap(),
-            Duration::from_millis(25),
-        )
-        .unwrap();
-        let inputs = CoordinatorCapacityInputs::try_new(policy, config).unwrap();
+        let inputs = CoordinatorCapacityInputs::new(config);
         assert_eq!(inputs.cpu_capacity(), config);
         assert_eq!(inputs.cpu_capacity().queue_capacity().get(), 1);
     }

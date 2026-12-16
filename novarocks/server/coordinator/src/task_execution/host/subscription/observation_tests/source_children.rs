@@ -17,7 +17,7 @@
 
 //! Original stable WC Source children; no generation, future or RPC is started.
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests as wc;
+use crate::query_execution::backend_execution_adapter::child_tests as wc;
 use crate::task_execution::host::subscriptions::{SubscriptionSource, SubscriptionSourceError};
 use novarocks_workload_control::{WorkClass, WorkError, WorkRequest};
 
@@ -30,14 +30,11 @@ async fn backend_subscription_responsibility_keeps_the_original_workload_class()
         WorkClass::Management,
     ] {
         let f = Fixture::new(8, 4);
-        let (control, mut driver, capacity) = wc::fixture();
+        let (control, capacity) = wc::fixture();
         let root = control.try_begin_root(WorkRequest::new(class)).unwrap();
         let parent = root.owner.scope();
-        wc::bind(&parent, &mut driver);
-        let cohort = wc::cohort(&parent, 1, &mut driver);
         let source =
-            SubscriptionSource::from_cohort(f.key.participation, &parent, &cohort, f.input.clone())
-                .unwrap();
+            SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
         let child = source.scope().unwrap();
         let snapshot = control.snapshot();
         let actual = snapshot
@@ -55,7 +52,6 @@ async fn backend_subscription_responsibility_keeps_the_original_workload_class()
                 .count(),
             1
         );
-        assert_eq!(cohort.remaining(), 0);
         assert!(child.check().is_ok());
         assert!(
             matches!(
@@ -66,73 +62,37 @@ async fn backend_subscription_responsibility_keeps_the_original_workload_class()
         );
         source.close_new_jobs();
         source.close_after_jobs().unwrap();
-        wc::drive(&mut driver);
         tokio::time::timeout(std::time::Duration::from_secs(2), child.wait_released())
             .await
             .unwrap();
         assert!(matches!(child.check(), Err(WorkError::Released)));
-        drop((source, child, cohort, parent, capacity));
-        wc::finish(control, root, driver);
+        drop((source, child, parent, capacity));
+        wc::finish(control, root);
         f.finish();
     }
 }
 
 #[tokio::test]
-async fn subscription_refuses_exhausted_cohort_without_individual_admission() {
+async fn subscription_uses_independent_child_while_another_child_is_live() {
     let f = Fixture::new(8, 4);
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let parent = root.owner.scope();
-    wc::bind(&parent, &mut driver);
-    let cohort = wc::cohort(&parent, 1, &mut driver);
-    let mut original = None;
-    cohort
-        .take_child_in(&parent, &mut original)
-        .unwrap()
-        .notify();
-    original
-        .take()
-        .unwrap()
-        .complete_after_terminal_cancel_settled();
-    wc::drive(&mut driver);
-    assert_eq!(cohort.remaining(), 0);
-    let before = control.snapshot().scopes.len();
-    let refused = match SubscriptionSource::from_cohort(
-        f.key.participation,
-        &parent,
-        &cohort,
-        f.input.clone(),
-    ) {
-        Err(error) => error,
-        Ok(source) => {
-            source.close_new_jobs();
-            source.close_after_jobs().unwrap();
-            panic!("an exhausted original cohort cannot mint another Source child");
-        }
-    };
-    assert!(matches!(
-        refused,
-        SubscriptionSourceError::Work(WorkError::Capacity("backend Source cohort exhausted"))
-    ));
-    assert_eq!(cohort.remaining(), 0);
-    assert_eq!(
-        control.snapshot().scopes.len(),
-        before,
-        "refusal cannot switch to individual admission"
-    );
-    assert_eq!(
-        control
-            .snapshot()
-            .scopes
-            .iter()
-            .filter(|row| row.parent == Some(parent.id()))
-            .count(),
-        0
-    );
-    drop((cohort, parent, capacity));
-    wc::finish(control, root, driver);
+    let original = parent.child_inherited().unwrap();
+    let source =
+        SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
+    let child = source.scope().unwrap();
+    assert_ne!(child.id(), original.scope().id());
+    assert_eq!(control.snapshot().scopes.len(), 3);
+    original.complete();
+    child.check().unwrap();
+    source.close_new_jobs();
+    source.close_after_jobs().unwrap();
+    assert_eq!(control.snapshot().scopes.len(), 1);
+    drop((parent, capacity));
+    wc::finish(control, root);
     f.finish();
 }
 
@@ -155,16 +115,13 @@ async fn original_unused_generation(close_before_future: bool) {
         }
     }
     let f = Fixture::new(8, 4);
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let parent = root.owner.scope();
-    wc::bind(&parent, &mut driver);
-    let cohort = wc::cohort(&parent, 1, &mut driver);
     let source =
-        SubscriptionSource::from_cohort(f.key.participation, &parent, &cohort, f.input.clone())
-            .unwrap();
+        SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(2).unwrap();
     let phase = f.phase(2);
@@ -198,21 +155,15 @@ async fn original_unused_generation(close_before_future: bool) {
         child.check().is_ok(),
         "a free generation is not the stable Source's close"
     );
-    assert_eq!(
-        cohort.remaining(),
-        0,
-        "the original stable child has no second issuer"
-    );
     source.close_new_jobs();
     source.close_after_jobs().unwrap();
-    wc::drive(&mut driver);
     tokio::time::timeout(std::time::Duration::from_secs(2), child.wait_released())
         .await
         .unwrap();
     assert!(matches!(child.check(), Err(WorkError::Released)));
     assert_eq!(opens.load(Ordering::SeqCst), 0);
-    drop((request, phase, source, child, cohort, parent, capacity));
-    wc::finish(control, root, driver);
+    drop((request, phase, source, child, parent, capacity));
+    wc::finish(control, root);
     f.finish();
 }
 #[tokio::test]

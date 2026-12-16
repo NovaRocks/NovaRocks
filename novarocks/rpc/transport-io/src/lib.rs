@@ -18,6 +18,8 @@
 //! Shared transport lifetime custody. A guard does not grant capacity; its
 //! original owner decides admission and retains any independent join proof.
 
+pub mod accept;
+
 use std::{
     any::Any,
     fmt, io,

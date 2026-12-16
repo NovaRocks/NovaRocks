@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The same owned P=1 stage across actual Relay/consumer work and its Join.
+//! The same owned internal stage across actual Relay/consumer work and its Join.
 //! Finite protocol peer; no Worker execution, Backend M5 or extra Root is claimed.
 //! The existing Statistics/CountOnly description exercises the common P1 owner;
 //! Read/Client/Scalar carrier and class assertions remain separate QA tests.
@@ -44,18 +44,14 @@ use novarocks_query::{
     execution_error::ExecutionFailureInput,
 };
 use novarocks_workload_control::{
-    ResultCapacityConfig, RootWork, WorkClass, WorkOwner, WorkRequest, WorkRetirementObserver,
-    joint_admission as joint,
+    RootWork, WorkClass, WorkOwner, WorkRequest, WorkRetirementObserver,
 };
 use std::{
-    future::Future,
-    num::NonZeroU64,
-    pin::Pin,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -133,26 +129,12 @@ impl Drop for ReleaseConsumer {
         self.0.release.notify_one();
     }
 }
-#[derive(Default)]
-struct PaidChildConstruction {
-    pending: Option<joint::JointAdmission>,
-    ready: Option<joint::JointGrantedBatch>,
-    error: Option<joint::JointAdmissionFailure>,
-}
-// This complete record is actually instantiated before its own metadata quote.
 // The process, recipe, consumer and Backend work remain separate original owners.
 #[derive(Default)]
 struct P1Custody {
     root: Option<RootWork>,
-    payload: Option<joint::RetainedPayloadGrant>,
-    initial: Option<joint::RootDomainInitialAdmission>,
     first_stage: Option<WorkOwner>,
     first_retired: Option<WorkRetirementObserver>,
-    child: PaidChildConstruction,
-    first_pending: Option<joint::RootStageAdmission>,
-    first_ready: Option<joint::RootStageReady>,
-    first_error: Option<joint::JointAdmissionFailure>,
-    computation: Option<joint::InternalComputationGrant>,
 }
 #[derive(Default)]
 struct CaseState {
@@ -160,14 +142,7 @@ struct CaseState {
     binding: Option<QueryResultCapacityBinding>,
     logical: Option<ActualLogicalCase>,
     claims: Option<AttemptHandoffClaimPort>,
-    cohort: Option<
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
-    >,
     next_stage: Option<WorkOwner>,
-    next: Option<joint::RootStageAdmission>,
-    next_ready: Option<joint::RootStageReady>,
-    next_error: Option<joint::JointAdmissionFailure>,
-    next_compute: Option<joint::InternalComputationGrant>,
     receiving: Option<ExecutionOutputObligation>,
 }
 struct OriginalRun {
@@ -189,46 +164,7 @@ impl Drop for Retained {
         }
     }
 }
-fn drive(driver: &mut joint::JointProgressDriver) {
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(driver);
-}
-fn paid_child(
-    construction: &mut PaidChildConstruction,
-    destination: &mut Option<WorkOwner>,
-    scope: &novarocks_workload_control::WorkScope,
-    driver: &mut joint::JointProgressDriver,
-) {
-    construction.pending = Some(scope.request_joint_child().unwrap());
-    drive(driver);
-    match Pin::new(construction.pending.as_mut().unwrap())
-        .poll(&mut Context::from_waker(Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => construction.ready = Some(ready),
-        Poll::Ready(Err(error)) => construction.error = Some(error),
-        Poll::Pending => (),
-    }
-    assert!(
-        construction.error.is_none() && construction.ready.is_some(),
-        "same original paid child must be available"
-    );
-    construction
-        .ready
-        .as_mut()
-        .unwrap()
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_child_in(scope, destination)
-        .unwrap()
-        .notify();
-    drop(construction.ready.take());
-    drop(construction.pending.take());
-    drive(driver);
-    assert!(destination.is_some());
-}
-fn paid_originals(run: &mut OriginalRun) {
-    // The returned bootstrap and this SAME record are already in the whole-run
-    // guard before any new Root, paid constructor or positive grant exists.
+fn start_originals(run: &mut OriginalRun) {
     let bootstrap = run.bootstrap.as_mut().unwrap();
     let c = &mut run.state;
     c.custody.root = Some(
@@ -238,103 +174,11 @@ fn paid_originals(run: &mut OriginalRun) {
             .unwrap(),
     );
     let scope = c.custody.root.as_ref().unwrap().owner.scope();
-    let domains = scope.prepare_root_domains().unwrap();
-    let source = domains
-        .initial_payload_source(&scope, joint::JointLane::Custody)
-        .unwrap();
-    let mut proposal = match source
-        .try_begin(
-            NonZeroU64::new(u64::try_from(std::mem::size_of::<P1Custody>()).unwrap()).unwrap(),
-            NonZeroU64::new(u64::try_from(BYTES).unwrap()).unwrap(),
-        )
-        .unwrap()
-    {
-        joint::JointTryBegin::Started(proposal) => proposal,
-        joint::JointTryBegin::Full(_) => panic!("same original Root has no previous constructor"),
-    };
-    proposal
-        .push_dependency(&novarocks_resource_api::SharedDependency::LocalHost)
-        .unwrap();
-    c.custody.initial = Some(proposal.submit().unwrap());
-    drive(&mut bootstrap.joint);
-    match c.custody.initial.as_mut().unwrap().poll_install_in(
-        &mut Context::from_waker(Waker::noop()),
-        &scope,
-        &mut c.custody.payload,
-    ) {
-        Poll::Ready(Ok(notice)) => notice.notify(),
-        _ => panic!("same original Root payload must install"),
-    }
-    drop(c.custody.initial.take());
-    paid_child(
-        &mut c.custody.child,
-        &mut c.custody.first_stage,
-        &scope,
-        &mut bootstrap.joint,
-    );
-    c.custody.first_retired = Some(
-        c.custody
-            .first_stage
-            .as_ref()
-            .unwrap()
-            .retirement_observer()
-            .unwrap(),
-    );
-    let mut batch = c
-        .custody
-        .payload
-        .as_ref()
-        .unwrap()
-        .root_stage_source(&scope, c.custody.first_stage.as_ref().unwrap())
-        .unwrap()
-        .begin(u64::try_from(BYTES).unwrap(), joint::JointLane::Foreground)
-        .unwrap();
-    batch.end_payload().unwrap();
-    batch.end_stage().unwrap();
-    c.custody.first_pending = Some(batch.submit().unwrap());
-    drive(&mut bootstrap.joint);
-    match Pin::new(c.custody.first_pending.as_mut().unwrap())
-        .poll(&mut Context::from_waker(Waker::noop()))
-    {
-        Poll::Ready(Ok(ready)) => c.custody.first_ready = Some(ready),
-        Poll::Ready(Err(error)) => c.custody.first_error = Some(error),
-        Poll::Pending => (),
-    }
-    assert!(
-        c.custody.first_error.is_none() && c.custody.first_ready.is_some(),
-        "same original P=1 stage"
-    );
-    c.custody
-        .first_ready
-        .as_mut()
-        .unwrap()
-        .install_in(
-            &scope,
-            c.custody.payload.as_ref().unwrap(),
-            c.custody.first_stage.as_ref().unwrap(),
-            &mut c.custody.computation,
-        )
-        .unwrap()
-        .notify();
-    drop(c.custody.first_ready.take());
-    drop(c.custody.first_pending.take());
-    QueryResultCapacityBinding::from_owned_internal_computation_in(
-        &scope,
-        c.custody.first_stage.as_ref().unwrap(),
-        c.custody.payload.as_ref().unwrap(),
-        &mut c.custody.computation,
-        &mut c.binding,
-    )
-    .unwrap();
-    assert!(
-        c.custody.computation.is_none(),
-        "one original positive grant moves into same activity cell"
-    );
-    drive(&mut bootstrap.joint);
-    assert_eq!(
-        scope.result_capacity().unwrap().snapshot().held_positions,
-        [0, 0, 1, 0]
-    );
+    let stage = scope.child_inherited().unwrap();
+    c.custody.first_retired = Some(stage.retirement_observer().unwrap());
+    c.binding =
+        Some(QueryResultCapacityBinding::from_internal_computation(&scope, &stage).unwrap());
+    c.custody.first_stage = Some(stage);
 }
 fn original_domain_error() -> QueryExecutionError {
     // Preserve the original supervisor fixture's typed fact/site/detail.
@@ -363,20 +207,16 @@ async fn run(domain_error: bool) {
             .peer
             .as_ref()
             .unwrap()
-            .bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
-        let mut result = ResultCapacityConfig::V1;
-        result.positions[2] = 1;
-        result.all_objects_bytes[2] = u64::try_from(BYTES).unwrap();
+            .descriptor(novarocks_cluster_types::testkit::worker_process_id());
         run.bootstrap = Some(prepare_original_recipe_process_with_budgets(
             &run.data,
             descriptor,
             novarocks_control_runtime::history::HistoryCapture::new(65_536),
-            result,
             None,
             Duration::from_secs(1),
             Duration::from_secs(10),
         ));
-        paid_originals(run);
+        start_originals(run);
     }
     let OriginalRun {
         data,
@@ -388,17 +228,6 @@ async fn run(domain_error: bool) {
     let scope = c.custody.root.as_ref().unwrap().owner.scope();
     let binding = c.binding.as_ref().unwrap();
     let tail = binding.try_clone().unwrap();
-    let old = binding.try_window_alias().unwrap();
-    let old_manifest = old.internal_manifest_binding().unwrap().unwrap().clone();
-    let old_authority = old.backend_action_authority().unwrap();
-    let quote = joint::RpcAsyncActionQuote::for_original_rpc_transport(
-        NonZeroU64::MIN,
-        NonZeroU64::MIN,
-        NonZeroU64::MIN,
-        NonZeroU64::MIN,
-        NonZeroU64::MIN,
-        NonZeroU64::MIN,
-    );
     let signals = Arc::new(CountSignals::default());
     let _release_consumer = ReleaseConsumer(signals.clone());
     let original_error = domain_error.then(original_domain_error);
@@ -409,10 +238,9 @@ async fn run(domain_error: bool) {
     let (offers, claims) = attempt_handoff_mailbox();
     c.claims = Some(claims);
     let (description, plan) = count_description();
-    let (logical, cohort, ()) = install_original_recipe(
+    let (logical, ()) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
-            joint: &mut bootstrap.joint,
             process: &bootstrap.process,
             data,
             clock: &bootstrap.clock,
@@ -434,7 +262,6 @@ async fn run(domain_error: bool) {
     // Shared installation transferred the SAME first owner through its own
     // original contract; stabilize returned pieces before any new assertion.
     c.logical = Some(logical);
-    c.cohort = Some(cohort);
     let gate = Arc::new(ReadCloseGate::default());
     let _release_read = gate.release_guard();
     *c.logical
@@ -444,17 +271,8 @@ async fn run(domain_error: bool) {
         .read_close_gate
         .lock()
         .unwrap() = Some(gate.clone());
-    paid_child(
-        &mut c.custody.child,
-        &mut c.next_stage,
-        &scope,
-        &mut bootstrap.joint,
-    );
     let logical = c.logical.as_ref().unwrap();
-    let installed = bootstrap
-        .fixture
-        .activate_attempt(logical, &mut bootstrap.joint, false)
-        .await;
+    let installed = bootstrap.fixture.activate_attempt(logical, (), false).await;
     let root = logical.probe.root.lock().unwrap().unwrap();
     let activation = logical.probe.activation.lock().unwrap().unwrap();
     peer.as_ref()
@@ -467,7 +285,6 @@ async fn run(domain_error: bool) {
         let ready = c.logical.as_mut().unwrap().ready.as_mut().unwrap();
         drive_until(
             &bootstrap.process,
-            &mut bootstrap.joint,
             ready.as_mut(),
             Instant::now() + Duration::from_secs(5),
         )
@@ -531,7 +348,6 @@ async fn run(domain_error: bool) {
     // the next Root domain stage; publication of Ready does not poll that F.
     let accepted_observed = drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
         async {
             while !signals.accepted.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
@@ -555,93 +371,35 @@ async fn run(domain_error: bool) {
         !signals.frame_dropped.load(Ordering::SeqCst),
         "Ready cannot retire the actual original consumer F"
     );
-    // Match the original P1 test: genuine Ready/consumer accept precedes the
-    // next Root-domain proposal. Submitting it before initial Backend work
-    // serializes that work behind the position it is itself waiting to free.
-    let mut batch = c
-        .custody
-        .payload
-        .as_ref()
-        .unwrap()
-        .root_stage_source(&scope, c.next_stage.as_ref().unwrap())
-        .unwrap()
-        .begin(u64::try_from(BYTES).unwrap(), joint::JointLane::Foreground)
-        .unwrap();
-    batch.end_payload().unwrap();
-    batch.end_stage().unwrap();
-    c.next = Some(batch.submit().unwrap());
-    drive(&mut bootstrap.joint);
-    match Pin::new(c.next.as_mut().unwrap()).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(Ok(ready)) => c.next_ready = Some(ready),
-        Poll::Ready(Err(error)) => c.next_error = Some(error),
-        Poll::Pending => (),
-    }
-    assert!(
-        c.next_ready.is_none() && c.next_error.is_none(),
-        "SAME next stage initially waits behind original P=1"
-    );
-    let next = c.next.as_mut().unwrap();
-    let premature = drive_until(
-        &bootstrap.process,
-        &mut bootstrap.joint,
-        std::future::poll_fn(|cx| Pin::new(&mut *next).poll(cx)),
-        Instant::now() + Duration::from_millis(20),
+    // A second computation may start while the first consumer still owns
+    // its accepted result and its real exit is pending.
+    assert!(!signals.frame_dropped.load(Ordering::SeqCst));
+    c.next_stage = Some(scope.child_inherited().unwrap());
+    let next = QueryResultCapacityBinding::from_internal_computation(
+        &scope,
+        c.next_stage.as_ref().unwrap(),
     )
-    .await;
-    if let Some(result) = premature {
-        match result {
-            Ok(ready) => c.next_ready = Some(ready),
-            Err(error) => c.next_error = Some(error),
-        }
-    }
-    assert!(
-        c.next_ready.is_none() && c.next_error.is_none(),
-        "SAME next stage stays pending while actual consumer F lives"
-    );
-    assert_eq!(
-        scope.result_capacity().unwrap().snapshot().held_positions,
-        [0, 0, 1, 0]
-    );
+    .unwrap();
+    let next_activity = next.begin_result_activity().unwrap();
     signals.release.notify_one();
-    let next = c.next.as_mut().unwrap();
-    let same = drive_until(
+    drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
-        std::future::poll_fn(|cx| Pin::new(&mut *next).poll(cx)),
+        async {
+            while !signals.frame_dropped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        },
         Instant::now() + Duration::from_secs(5),
     )
     .await
-    .unwrap();
-    match same {
-        Ok(ready) => c.next_ready = Some(ready),
-        Err(error) => c.next_error = Some(error),
-    }
-    assert!(c.next_error.is_none());
+    .expect("the first computation exits independently");
     assert!(signals.frame_dropped.load(Ordering::SeqCst));
     assert_eq!(
         *signals.returned.lock().unwrap(),
         Some(original_error.clone().map_or(Ok(()), Err))
     );
-    c.next_ready
-        .as_mut()
-        .unwrap()
-        .install_in(
-            &scope,
-            c.custody.payload.as_ref().unwrap(),
-            c.next_stage.as_ref().unwrap(),
-            &mut c.next_compute,
-        )
-        .unwrap()
-        .notify();
-    drop(c.next_ready.take());
-    drop(c.next.take());
-    assert_eq!(
-        scope.result_capacity().unwrap().snapshot().held_positions,
-        [0, 0, 1, 0]
-    );
     let entered = drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
         async {
             while !gate.entered() {
                 tokio::task::yield_now().await;
@@ -661,34 +419,24 @@ async fn run(domain_error: bool) {
             .unwrap()
             .poll_exit(cx)))
         .is_pending(),
-        "actual Cleanup remains independently held after SAME P=1 stage progressed"
+        "actual Cleanup remains independently held after SAME internal stage progressed"
     );
     assert_eq!(
         c.receiving.as_ref().unwrap().ready_token(),
         Some(&token),
         "late ordinary domain verdict cannot rewrite accepted Ready"
     );
-    assert!(old_manifest.try_begin().is_err());
-    assert!(
-        old_authority
-            .action_source(joint::JointLane::Foreground, quote)
-            .is_err()
+    drop(
+        tail.try_window_alias()
+            .unwrap()
+            .track_payload_bytes(u64::try_from(BYTES).unwrap())
+            .unwrap(),
     );
-    assert!(
-        old_authority
-            .action_source(joint::JointLane::Settlement, quote)
-            .is_err()
-    );
-    tail.try_window_alias()
-        .unwrap()
-        .check_backing_total(u64::try_from(BYTES).unwrap())
-        .unwrap();
     gate.release();
     drop(c.receiving.take());
     let mut exit = c.logical.as_mut().unwrap().exit.take().unwrap();
     let actual = drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
         Instant::now() + Duration::from_secs(5),
     )
@@ -699,24 +447,10 @@ async fn run(domain_error: bool) {
         "ordinary domain refusal is not unproven physical exit"
     );
     assert!(*installed.fixture_exit.observe_actual_exit().borrow());
-    drop((
-        actual,
-        exit,
-        installed,
-        tail,
-        old,
-        old_manifest,
-        old_authority,
-    ));
-    drop((
-        c.logical.take(),
-        c.claims.take(),
-        c.cohort.take(),
-        c.binding.take(),
-    ));
+    drop((actual, exit, installed, tail));
+    drop((c.logical.take(), c.claims.take(), c.binding.take()));
     let shutdown = drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
         bootstrap
             .supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(5)),
@@ -730,14 +464,13 @@ async fn run(domain_error: bool) {
         .close_original_host_registration_for_fixture();
     bootstrap.fixture.finish().await;
     let cleanup_deadline = Instant::now() + Duration::from_secs(5);
-    drop(c.next_compute.take());
+    drop((next_activity, next));
     c.next_stage.take().unwrap().complete();
     // Actual exit can be visible before the first stage's final backing reset.
     // Observe that exact reset while the original payload and Root stay held.
     let first_retired = c.custody.first_retired.as_ref().unwrap();
     drive_until(
         &bootstrap.process,
-        &mut bootstrap.joint,
         std::future::poll_fn(|_| {
             if first_retired.is_reclaimed().unwrap() {
                 Poll::Ready(())
@@ -749,24 +482,12 @@ async fn run(domain_error: bool) {
     )
     .await
     .expect("the original first stage must be reclaimed before payload and Root release");
-    drop(c.custody.payload.take());
     let root = c.custody.root.take().unwrap();
     root.business.release();
     root.owner.complete();
-    drive(&mut bootstrap.joint);
-    tokio::time::timeout_at(cleanup_deadline.into(), async {
-        let released = scope.wait_released();
-        tokio::pin!(released);
-        loop {
-            drive(&mut bootstrap.joint);
-            if let Poll::Ready(()) = futures::poll!(released.as_mut()) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout_at(cleanup_deadline.into(), scope.wait_released())
+        .await
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     data.drain_original_apply_until(deadline).await.unwrap();
     data.drain_rpc_outgoing_until(deadline).await.unwrap();
@@ -774,13 +495,8 @@ async fn run(domain_error: bool) {
     assert!(bootstrap.process.original_registries_empty_for_fixture());
     drop(scope);
     let OriginalRun { bootstrap, .. } = *retained.0.take().unwrap();
-    let PreparedOriginalRecipeProcess {
-        workload,
-        mut joint,
-        ..
-    } = bootstrap.unwrap();
+    let PreparedOriginalRecipeProcess { workload, .. } = bootstrap.unwrap();
     workload.close_admission();
-    drive(&mut joint);
     if let Err(failure) = workload.shutdown() {
         let (error, same_owner) = failure.into_parts();
         // Every original child/source above has actual exit; retain only the
@@ -796,10 +512,10 @@ async fn run(domain_error: bool) {
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn count_only_ready_retains_p1_until_actual_consumer_and_pump_exit() {
+async fn count_only_ready_allows_another_stage_before_consumer_and_pump_exit() {
     run(false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn count_only_late_domain_error_releases_p1_after_actual_consumer_exit() {
+async fn count_only_late_domain_error_releases_only_the_exited_consumer() {
     run(true).await;
 }

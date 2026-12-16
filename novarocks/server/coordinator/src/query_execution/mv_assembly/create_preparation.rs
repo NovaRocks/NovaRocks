@@ -410,11 +410,7 @@ mod tests {
     };
     use crate::wake::StatusIntakeWake;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_workload_control::{
-        ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-        joint_admission::{JointProgress, ResponsibilityConfig},
-    };
+    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         num::NonZeroUsize,
         task::Poll,
@@ -434,54 +430,22 @@ mod tests {
         }
     }
 
-    async fn with_driver<F: std::future::Future>(
-        control: &WorkloadControl,
-        driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-        future: F,
-    ) -> F::Output {
-        // Same event-driven responsibility owner used by the existing Current
-        // and domain CPU components. A later QB admission changes this revision
-        // even when it has not yet installed a consumer waker.
-        tokio::pin!(future);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                match driver.step() {
-                    JointProgress::More => tokio::task::yield_now().await,
-                    JointProgress::Idle(revision) => tokio::select! {
-                        biased;
-                        result = &mut future => return result,
-                        _ = control.wait_progress(revision) => {},
-                    },
-                }
-            }
-        })
-        .await
-        .expect("original CREATE CPU/component watchdog")
+    async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), future)
+            .await
+            .expect("original component watchdog")
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_create_keeps_the_original_typed_result_until_the_real_cpu_footer() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: 8,
-            business_limit: 8,
             query_concurrency_limit: 8,
-            scope_records_limit: 8,
             ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(8, &[]))
-            .unwrap();
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
@@ -497,17 +461,13 @@ mod tests {
             .unwrap();
         let scope = root.owner.scope();
         let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        with_driver(
-            &control,
-            &mut driver,
-            std::future::poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            }),
-        )
+        component_watchdog(std::future::poll_fn(|cx| {
+            if io.poll_progress(&root.owner, cx).unwrap() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }))
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
@@ -623,14 +583,10 @@ mod tests {
         assert!(turn.install_preparation(source.clone()).is_ok());
         // Stop only after the original input/reader and its strong owner exist.
         stop.request_stop();
-        with_driver(
-            &control,
-            &mut driver,
-            std::future::poll_fn(|cx| {
-                wake.0.register(cx.waker());
-                turn.poll_ready(cx)
-            }),
-        )
+        component_watchdog(std::future::poll_fn(|cx| {
+            wake.0.register(cx.waker());
+            turn.poll_ready(cx)
+        }))
         .await
         .unwrap();
         assert!(turn.local_health_failure().is_none());
@@ -649,13 +605,9 @@ mod tests {
             ConnectorErrorKind::Cancelled
         );
         assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
-        with_driver(
-            &control,
-            &mut driver,
-            std::future::poll_fn(|cx| turn.poll_closed(cx)),
-        )
-        .await
-        .unwrap();
+        component_watchdog(std::future::poll_fn(|cx| turn.poll_closed(cx)))
+            .await
+            .unwrap();
         assert!(!source.foreign_exit_unproven());
         // The receiving keeps the same result independently of Source retirement.
         let retained = cause.clone();
@@ -664,11 +616,9 @@ mod tests {
         drop(gate);
         drop(result);
         assert_eq!(retained.failure_fact().class(), FailureClass::Control);
-        let _ = with_driver(
-            &control,
-            &mut driver,
-            std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
-        )
+        let _ = component_watchdog(std::future::poll_fn(|cx| {
+            io.poll_actual_quiescent_continuing(cx)
+        }))
         .await
         .unwrap();
         drop(window);
@@ -677,7 +627,6 @@ mod tests {
         drop(scope);
         root.owner.complete();
         root.business.release();
-        drop(driver);
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

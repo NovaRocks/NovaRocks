@@ -18,8 +18,8 @@
 //! Original client IDs, control receipts and SQL history in 1FE+3BE.
 
 use super::{
-    await_idle, failed_query, require_error, require_original_statement_held, success,
-    temporal_result,
+    await_idle, failed_query, require_error, require_original_statement_held,
+    result_rows_and_columns, success,
 };
 use crate::{
     actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient},
@@ -73,15 +73,15 @@ pub(super) fn apply_history_overrides(
     );
 }
 
-struct OriginalQuery {
-    id: String,
-    details: QueryDetails,
-    uri: String,
-    open: bool,
+pub(in crate::scenarios) struct OriginalQuery {
+    pub(in crate::scenarios) id: String,
+    pub(in crate::scenarios) details: QueryDetails,
+    pub(in crate::scenarios) uri: String,
+    pub(in crate::scenarios) open: bool,
 }
 
 impl OriginalQuery {
-    fn get(&mut self, actor: &TrinoClient) -> Result<RawResponse> {
+    pub(in crate::scenarios) fn get(&mut self, actor: &TrinoClient) -> Result<RawResponse> {
         let page = actor.get(&self.uri)?;
         if page.status == 200 {
             if let Some(uri) = page.next_uri()? {
@@ -95,7 +95,7 @@ impl OriginalQuery {
         Ok(page)
     }
 
-    fn heartbeat(&self, actor: &TrinoClient) -> Result<()> {
+    pub(in crate::scenarios) fn heartbeat(&self, actor: &TrinoClient) -> Result<()> {
         let response = actor.head(&self.uri)?;
         ensure!(
             response.status == 200 && response.body.is_empty(),
@@ -106,7 +106,7 @@ impl OriginalQuery {
         Ok(())
     }
 
-    fn cancel(&self, actor: &TrinoClient) -> Result<()> {
+    pub(in crate::scenarios) fn cancel(&self, actor: &TrinoClient) -> Result<()> {
         let response = actor.delete(&self.uri)?;
         ensure!(
             response.status == 204,
@@ -117,7 +117,7 @@ impl OriginalQuery {
     }
 }
 
-fn with_original_query<T>(
+pub(in crate::scenarios) fn with_original_query<T>(
     actor: &TrinoClient,
     sql: &str,
     body: impl FnOnce(&mut OriginalQuery) -> Result<T>,
@@ -231,7 +231,7 @@ fn sql_string(value: &str) -> String {
 fn observe_where(actor: &TrinoClient, predicate: &str) -> Result<Option<QueryRow>> {
     let select = QUERY_COLUMNS.map(|name| format!(r#""{name}""#)).join(", ");
     let sql = format!("SELECT {select} FROM system.runtime.queries WHERE {predicate}");
-    let (columns, mut rows) = temporal_result(actor, &sql)?;
+    let (columns, mut rows) = result_rows_and_columns(actor, &sql)?;
     let contents = columns
         .as_array()
         .context("query system table omitted column metadata")?;
@@ -503,7 +503,7 @@ fn finishing_delivery(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
                 let body = page.assert_success()?;
                 ensure!(
                     query.open,
-                    "insertion settled delivery before acknowledging its count row"
+                    "insertion omitted the terminal continuation for its count row"
                 );
                 if let Some(data) = body.get("data") {
                     ensure!(
@@ -513,16 +513,38 @@ fn finishing_delivery(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
                     break;
                 }
             }
-            let finishing = await_state(context, actor, &query.id, "FINISHING", |_| true)?;
+            let finishing = await_state(context, actor, &query.id, "FINISHED", |_| true)?;
+            expect_terminal(&finishing, "FINISHED", None)?;
+            let detail = super::require_detail_state(&query.details, "FINISHED")?;
             ensure!(
-                finishing["end"].is_null() && finishing["error_code"].is_null(),
+                detail["resourceGroupId"] == json!(["global"])
+                    && detail["nova"]["releaseReason"] == "FINISHED"
+                    && detail["nova"]["releasedAt"].is_string(),
+                "committed statement did not release its group: {detail}"
+            );
+            ensure!(
+                finishing["resource_group_id"] == json!(["global"])
+                    && finishing["queued_time_ms"].is_u64(),
                 "{finishing:?}"
             );
             failed_query(actor, &kill_sql(&query.id, None), NOT_SUPPORTED)?;
-            query.cancel(actor)?;
-            require_error(&query.get(actor)?, (3, "USER_CANCELED", "USER_ERROR"))?;
-            expect_terminal(&present(actor, &query.id)?, "FAILED", Some("USER_CANCELED"))?;
-            let (_, rows) = temporal_result(
+            ensure!(
+                actor
+                    .request(
+                        reqwest::Method::PUT,
+                        &format!("{}/killed", query.details.uri()),
+                        Some("late kill"),
+                        &[]
+                    )?
+                    .status
+                    == 409,
+                "completed write accepted administrative kill"
+            );
+            ensure!(actor.delete(query.details.uri())?.status == 204);
+            let terminal = query.get(actor)?.assert_success()?;
+            ensure!(terminal["stats"]["state"] == "FINISHED" && !query.open);
+            expect_terminal(&present(actor, &query.id)?, "FINISHED", None)?;
+            let (_, rows) = result_rows_and_columns(
                 actor,
                 "SELECT id FROM trc1_catalog.first.items WHERE id = 91",
             )?;
@@ -530,7 +552,7 @@ fn finishing_delivery(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
                 rows == [json!([91])],
                 "DELETE overturned the sealed Iceberg insert"
             );
-            context.action("rejected management cancellation in FINISHING and preserved a sealed Iceberg insert through failed HTTP delivery");
+            context.action("verified early permit release, immutable success and one published insert across late management cancellation");
             Ok(())
         },
     )

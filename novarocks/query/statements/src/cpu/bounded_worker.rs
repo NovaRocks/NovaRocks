@@ -38,7 +38,6 @@ use std::{
     time::Instant,
 };
 
-use novarocks_workload_control::joint_admission::JointLocalGrant;
 use tokio::sync::{Notify, oneshot};
 
 use super::queue_slots::{
@@ -316,61 +315,31 @@ struct LegacyQueuedJob<R> {
     completion: oneshot::Sender<Result<R, BoundedWorkerError>>,
     queue_slot: CpuQueuePermit,
 }
-struct JointQueuedJob<R> {
-    prepared: ManuallyDrop<BoundedWorkerPrepared<R>>,
-    physical: ManuallyDrop<JointLocalGrant<super::CpuQueueReservation>>,
-}
-impl<R> Drop for JointQueuedJob<R> {
-    fn drop(&mut self) {
-        // Unexpected destruction cannot let ordinary field cleanup refund the
-        // physical guard if destruction of its original call unwinds.
-        // SAFETY: these fields are initialized once and never independently
-        // moved on this destructor path. A prepared-field unwind deliberately
-        // leaves the physical field undropped and charged.
-        unsafe {
-            ManuallyDrop::drop(&mut self.prepared);
-            ManuallyDrop::drop(&mut self.physical);
-        }
-    }
-}
-/// An ordinary queue reservation does not carry a workload grant. The stable
-/// original receiver outside this row remains responsible for source custody.
-#[cfg(test)]
 struct OrdinaryQueuedJob<R> {
     prepared: BoundedWorkerPrepared<R>,
     reservation: BoundedWorkerReservation,
 }
 enum QueuedJob<R> {
     Legacy(LegacyQueuedJob<R>),
-    #[cfg(test)]
     Ordinary(OrdinaryQueuedJob<R>),
-    Joint(JointQueuedJob<R>),
 }
 enum PendingRecord<'a, R> {
     Legacy(&'a mut Option<LegacyQueuedJob<R>>),
-    #[cfg(test)]
     Ordinary {
         prepared: &'a mut Option<BoundedWorkerPrepared<R>>,
         reservation: &'a mut Option<super::CpuQueueReservation>,
-    },
-    Joint {
-        prepared: &'a mut Option<BoundedWorkerPrepared<R>>,
-        physical: &'a mut Option<JointLocalGrant<super::CpuQueueReservation>>,
     },
 }
 impl<R> PendingRecord<'_, R> {
     fn call_type(&self) -> TypeId {
         match self {
             Self::Legacy(row) => row.as_ref().unwrap().job.call_type,
-            #[cfg(test)]
             Self::Ordinary { prepared, .. } => prepared.as_ref().unwrap().job.call_type,
-            Self::Joint { prepared, .. } => prepared.as_ref().unwrap().job.call_type,
         }
     }
     fn take(&mut self) -> QueuedJob<R> {
         match self {
             Self::Legacy(row) => QueuedJob::Legacy(row.take().unwrap()),
-            #[cfg(test)]
             Self::Ordinary {
                 prepared,
                 reservation,
@@ -378,20 +347,13 @@ impl<R> PendingRecord<'_, R> {
                 prepared: prepared.take().unwrap(),
                 reservation: reservation.take().unwrap().inner,
             }),
-            Self::Joint { prepared, physical } => QueuedJob::Joint(JointQueuedJob {
-                prepared: ManuallyDrop::new(prepared.take().unwrap()),
-                physical: ManuallyDrop::new(physical.take().unwrap()),
-            }),
         }
     }
 }
 
-/// A teardown panic carries the same guard into this worker's original join
-/// entry. This is only the existing worker failure, not a new failure registry.
 pub(crate) struct WorkerRetirementFailure {
     cause: ManuallyDrop<BoundedWorkerError>,
     notification: ManuallyDrop<[Option<BoundedWorkerError>; 2]>,
-    physical: ManuallyDrop<Option<JointLocalGrant<super::CpuQueueReservation>>>,
 }
 impl WorkerRetirementFailure {
     pub(crate) fn cause(&self) -> &BoundedWorkerError {
@@ -408,7 +370,6 @@ impl Drop for WorkerRetirementFailure {
         unsafe {
             ManuallyDrop::drop(&mut self.cause);
             ManuallyDrop::drop(&mut self.notification);
-            ManuallyDrop::drop(&mut self.physical);
         }
     }
 }
@@ -426,7 +387,6 @@ pub(crate) fn worker_entry_layout() -> std::alloc::Layout {
 
 struct QueueState<R> {
     closed_factory: Option<TypeId>,
-    closed_factory_queue_bytes: Option<std::num::NonZeroU64>,
     closed: bool,
     jobs: VecDeque<QueuedJob<R>>,
     running: usize,
@@ -485,7 +445,6 @@ impl<R: Send + 'static> BoundedWorkerOwner<R> {
         let shared = Arc::new(Shared {
             state: Mutex::new(QueueState {
                 closed_factory: None,
-                closed_factory_queue_bytes: None,
                 closed: false,
                 jobs: VecDeque::with_capacity(queue_capacity),
                 running: 0,
@@ -709,11 +668,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
     pub(crate) fn bind_internal_result_closed_factory_for_composition(
         &self,
         call: TypeId,
-        physical_queue_bytes: std::num::NonZeroU64,
-    ) -> Result<
-        novarocks_workload_control::joint_admission::InternalResultClosedFactoryDescriptor,
-        novarocks_workload_control::WorkError,
-    > {
+    ) -> Result<super::InternalCpuFactoryBinding, novarocks_workload_control::WorkError> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed
             || state.closed_factory.is_some()
@@ -724,17 +679,18 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
             return Err(novarocks_workload_control::WorkError::Conflict);
         }
         state.closed_factory = Some(call);
-        state.closed_factory_queue_bytes = Some(physical_queue_bytes);
-        Ok(novarocks_workload_control::joint_admission::InternalResultClosedFactoryDescriptor::for_composition(self.source(), call, physical_queue_bytes))
+        Ok(super::InternalCpuFactoryBinding {
+            pool: self.source(),
+            call,
+        })
     }
-    pub(crate) fn closed_factory_descriptor(
-        &self,
-    ) -> Option<novarocks_workload_control::joint_admission::InternalResultClosedFactoryDescriptor>
-    {
+    pub(crate) fn closed_factory_descriptor(&self) -> Option<super::InternalCpuFactoryBinding> {
         let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let call = state.closed_factory?;
-        let physical_queue_bytes = state.closed_factory_queue_bytes?;
-        Some(novarocks_workload_control::joint_admission::InternalResultClosedFactoryDescriptor::for_composition(self.source(), call, physical_queue_bytes))
+        Some(super::InternalCpuFactoryBinding {
+            pool: self.source(),
+            call,
+        })
     }
     pub(crate) fn accepts_call_type(&self, call: TypeId) -> bool {
         self.shared
@@ -825,43 +781,11 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
             exit,
         )
     }
-    pub(crate) fn publish_joint_in(
-        &self,
-        prepared: &mut Option<BoundedWorkerPrepared<R>>,
-        physical: &mut Option<JointLocalGrant<super::CpuQueueReservation>>,
-    ) -> Result<BoundedWorkerPublication<R>, QueuePublishRefusal> {
-        let Some(job) = prepared.as_ref() else {
-            return Err(QueuePublishRefusal::Empty);
-        };
-        let Some(guard) = physical.as_mut() else {
-            return Err(QueuePublishRefusal::Empty);
-        };
-        let source = self.source();
-        if !Weak::ptr_eq(&job.source, &source)
-            || !Weak::ptr_eq(&guard.physical_mut().inner.source, &source)
-        {
-            return Err(QueuePublishRefusal::ForeignPool);
-        }
-        match self.closed_factory_descriptor() {
-            Some(descriptor) if !guard.matches_internal_result_closed_factory(&descriptor) => {
-                return Err(QueuePublishRefusal::FactoryMismatch);
-            }
-            None if guard.is_internal_result_closed_factory() => {
-                return Err(QueuePublishRefusal::FactoryMismatch);
-            }
-            _ => {}
-        }
-        if job.completion.is_closed() {
-            return Err(QueuePublishRefusal::ReceiptClosed);
-        }
-        self.publish_record(&mut PendingRecord::Joint { prepared, physical })
-    }
-    #[cfg(test)]
     pub(crate) fn publish_ordinary_in(
         &self,
         prepared: &mut Option<BoundedWorkerPrepared<R>>,
         reservation: &mut Option<super::CpuQueueReservation>,
-        call: TypeId,
+        expected: Option<TypeId>,
     ) -> Result<BoundedWorkerPublication<R>, QueuePublishRefusal> {
         let job = prepared.as_ref().ok_or(QueuePublishRefusal::Empty)?;
         let reserved = reservation.as_ref().ok_or(QueuePublishRefusal::Empty)?;
@@ -872,7 +796,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
         if reserved.inner.queue_slot.is_none() {
             return Err(QueuePublishRefusal::Empty);
         }
-        if job.job.call_type != call {
+        if expected.is_some_and(|call| call != job.job.call_type) {
             return Err(QueuePublishRefusal::FactoryMismatch);
         }
         if job.completion.is_closed() {
@@ -892,12 +816,6 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return Err(QueuePublishRefusal::Closed);
-        }
-        // Ordinary publication cannot borrow a finite factory's stamp, even
-        // when its erased call happens to have the same Rust type.
-        #[cfg(test)]
-        if matches!(pending, PendingRecord::Ordinary { .. }) && state.closed_factory.is_some() {
-            return Err(QueuePublishRefusal::FactoryMismatch);
         }
         if state
             .closed_factory
@@ -982,7 +900,7 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
                 state = shared.ready.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let (job, completion, physical, exit) = match queued {
+        let (job, completion, exit) = match queued {
             QueuedJob::Legacy(LegacyQueuedJob {
                 job,
                 completion,
@@ -990,9 +908,8 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
             }) => {
                 // Preserve the legacy queue-only reservation semantics.
                 drop(queue_slot);
-                (job, completion, None, None)
+                (job, completion, None)
             }
-            #[cfg(test)]
             QueuedJob::Ordinary(OrdinaryQueuedJob {
                 prepared,
                 mut reservation,
@@ -1007,35 +924,10 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
                 // independent exit header still covers the actual call and
                 // result/destructor path on this original worker.
                 drop(reservation.queue_slot.take());
-                (job, completion, None, Some(exit))
-            }
-            QueuedJob::Joint(row) => {
-                let mut row = ManuallyDrop::new(row);
-                // SAFETY: suppress the row destructor and move each initialized
-                // original field exactly once into this same worker's custody.
-                let (prepared, mut guard) = unsafe {
-                    (
-                        ManuallyDrop::take(&mut row.prepared),
-                        ManuallyDrop::take(&mut row.physical),
-                    )
-                };
-                let BoundedWorkerPrepared {
-                    job,
-                    completion,
-                    exit,
-                    ..
-                } = prepared;
-                // The original FIFO no longer retains this queue position.
-                // Its separate execution/source guard remains through actual
-                // call/result teardown; a running job is bounded by workers.
-                drop(guard.physical_mut().inner.queue_slot.take());
-                (job, completion, Some(guard), Some(exit))
+                (job, completion, Some(exit))
             }
         };
-        let mut physical = physical;
         let cleanup = if cancelling && exit.is_some() {
-            // The original worker disposes an unexecuted received call. Any
-            // joint guard stays outside this catch and cannot unwind away.
             match catch_unwind(AssertUnwindSafe(|| drop(job))) {
                 Ok(()) => catch_unwind(AssertUnwindSafe(|| {
                     if let Err(original) = completion.send(Err(BoundedWorkerError::ExecutorClosed))
@@ -1050,13 +942,7 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
                     }))
                     .err()
                     .map(BoundedWorkerError::panicked);
-                    retire_failed_worker(
-                        &shared,
-                        physical.take(),
-                        exit.as_deref(),
-                        cause,
-                        notification,
-                    );
+                    retire_failed_worker(&shared, exit.as_deref(), cause, notification);
                 }
             }
         } else {
@@ -1072,7 +958,6 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
             if exit.is_some() {
                 retire_failed_worker(
                     &shared,
-                    physical.take(),
                     exit.as_deref(),
                     BoundedWorkerError::panicked(original),
                     None,
@@ -1087,21 +972,11 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
         }
         // The call, result-send and any undelivered destructor have returned,
         // and the original running record is gone. No owner lock is held.
-        if let Err(original) = catch_unwind(AssertUnwindSafe(|| drop(physical.take()))) {
-            retire_failed_worker_after_running(
-                &shared,
-                None,
-                exit.as_deref(),
-                BoundedWorkerError::panicked(original),
-                None,
-            );
-        }
         if let Some(exit) = exit
             && let Some(original) = exit.publish(1, None)
         {
             retire_failed_worker_after_running(
                 &shared,
-                None,
                 Some(&exit),
                 BoundedWorkerError::panicked(original),
                 None,
@@ -1111,7 +986,6 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
 }
 fn retire_failed_worker<R>(
     shared: &Shared<R>,
-    physical: Option<JointLocalGrant<super::CpuQueueReservation>>,
     exit: Option<&BoundedWorkerActualExit>,
     cause: BoundedWorkerError,
     notification: Option<BoundedWorkerError>,
@@ -1120,11 +994,10 @@ fn retire_failed_worker<R>(
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.running -= 1;
     }
-    retire_failed_worker_after_running(shared, physical, exit, cause, notification)
+    retire_failed_worker_after_running(shared, exit, cause, notification)
 }
 fn retire_failed_worker_after_running<R>(
     shared: &Shared<R>,
-    physical: Option<JointLocalGrant<super::CpuQueueReservation>>,
     exit: Option<&BoundedWorkerActualExit>,
     cause: BoundedWorkerError,
     notification: Option<BoundedWorkerError>,
@@ -1146,7 +1019,6 @@ fn retire_failed_worker_after_running<R>(
     let failure = WorkerRetirementFailure {
         cause: ManuallyDrop::new(cause),
         notification: ManuallyDrop::new([notification, secondary]),
-        physical: ManuallyDrop::new(physical),
     };
     std::panic::resume_unwind(Box::new(failure));
 }
@@ -1184,10 +1056,6 @@ fn close_queue<R>(shared: &Shared<R>) {
             let row = state.jobs.pop_front().unwrap();
             match row {
                 QueuedJob::Legacy(row) => legacy.push(row),
-                // Same original FIFO/storage: workers perform the cancelled
-                // joint call's real destruction under its physical guard.
-                QueuedJob::Joint(row) => state.jobs.push_back(QueuedJob::Joint(row)),
-                #[cfg(test)]
                 QueuedJob::Ordinary(row) => state.jobs.push_back(QueuedJob::Ordinary(row)),
             }
         }

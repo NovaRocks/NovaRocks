@@ -96,10 +96,6 @@ fn core() -> ParticipationCore {
         Generation::new(1).unwrap(),
         original(),
         ParticipationConfig {
-            max_creation_waiters: 8,
-            max_pending_requests: 8,
-            max_preparing: 2,
-            max_task_bytes: 1024,
             step_budget: ParticipationCore::MAX_STEP_WORK,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: Duration::from_millis(100),

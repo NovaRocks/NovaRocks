@@ -20,6 +20,11 @@
 //! for the Root to consume its already accepted backchannel input.
 
 mod comparison;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REFUSE_NEXT_ROUTE_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 use comparison::ComparisonState;
 pub(crate) use comparison::EstablishComparisonJob;
 
@@ -64,7 +69,6 @@ use std::sync::{
 };
 
 pub(crate) const PARTICIPATION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1,
     batches: 1,
     effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
@@ -75,7 +79,6 @@ pub(crate) const PARTICIPATION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
     replies: 0,
 };
 pub(crate) const ROOT_ROUTE_RETURN_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 1,
     batches: 1,
     effects: ControlCore::MAX_STEP_WORK,
@@ -98,7 +101,6 @@ pub(crate) enum EstablishRouteError {
     TargetRemoved,
     WrongEffect,
     WrongPhase,
-    Capacity,
     ComparisonUnresolved,
     HeaderReady(HeaderReadyError),
 }
@@ -113,7 +115,6 @@ impl std::fmt::Display for EstablishRouteError {
             Self::TargetRemoved => f.write_str("Establish route target was removed"),
             Self::WrongEffect => f.write_str("Establish route received a different effect"),
             Self::WrongPhase => f.write_str("Establish route phase does not allow this transition"),
-            Self::Capacity => f.write_str("Establish route original storage is unavailable"),
             Self::ComparisonUnresolved => f.write_str("Establish route comparison is unresolved"),
         }
     }
@@ -305,7 +306,7 @@ impl EstablishRouteCustody {
         {
             return Err(EstablishRouteError::WrongPhase);
         }
-        root.permit = Some(self.runtime.reserve_admitted_input(
+        root.permit = Some(self.runtime.reserve_owned_input(
             self.root,
             self.actor,
             InputClass::Control,
@@ -406,8 +407,12 @@ impl EstablishRouteCustody {
             return Err(EstablishRouteError::WrongPhase);
         }
         self.runtime.validate_registration(&self.registration)?;
+        #[cfg(test)]
+        if REFUSE_NEXT_ROUTE_INPUT.replace(false) {
+            return Err(ActorTurnError::ActorFailed.into());
+        }
         leg.permit = Some(
-            self.runtime.reserve_admitted_input_for(
+            self.runtime.reserve_owned_input_for(
                 &self.registration,
                 self.root,
                 InputClass::Control,

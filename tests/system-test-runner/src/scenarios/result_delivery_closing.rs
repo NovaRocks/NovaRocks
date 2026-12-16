@@ -24,6 +24,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_result_types::RootProfileV1;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -92,8 +93,39 @@ impl Scenario for Closing {
         let mut phases = Vec::new();
         let primary = (|| -> Result<()> {
             if matches!(self, Self::Interrupted) {
+                let before = observation(context, "segmented-before")?;
+                let (page, _) = advance(&actor, &large_sql(17), &mut live)?;
+                let names: Vec<_> = (0..17).map(|i| format!("c{i}")).collect();
+                assert_row(
+                    &page,
+                    &names.iter().map(String::as_str).collect::<Vec<_>>(),
+                    b'q',
+                )?;
+                let terminal =
+                    actor.get(live.as_deref().context("missing wide row continuation")?)?;
+                ensure!(
+                    terminal.assert_success()?["stats"]["state"] == "FINISHED"
+                        && terminal.next_uri()?.is_none(),
+                    "wide row missing its terminal page"
+                );
+                live = None;
+                drop(page);
+                let after =
+                    await_observation(context, "segmented-after", |state| state.active == 0)?;
+                ensure!(
+                    after.complete == before.complete + 1 && after.failed == before.failed,
+                    "the segmented row did not settle exactly once"
+                );
+
+                // A complete encoded row must include JSON quotes and separators
+                // in addition to the cell data filling the original profile.
                 let before = observation(context, "oversized-before")?;
-                let (response, _) = advance(&actor, &large_sql(17), &mut live)?;
+                let cells = RootProfileV1::ROW_PAYLOAD_BYTES as usize / CELL_BYTES;
+                let (response, _) = advance(&actor, &large_sql(cells), &mut live)?;
+                ensure!(
+                    response.json()?.get("data").is_none(),
+                    "oversized row leaked data"
+                );
                 require_error(&response, OVERSIZED)?;
                 let after =
                     await_observation(context, "oversized-after", |state| state.active == 0)?;
@@ -102,13 +134,13 @@ impl Scenario for Closing {
                         && after.complete == before.complete
                         && after.client_cancel == before.client_cancel
                         && after.abandoned == before.abandoned,
-                    "original seventeen-column row did not settle one resource failure"
+                    "row exceeding the encoded profile did not settle one resource failure"
                 );
             }
             let before = observation(context, "closing-before")?;
             let (sql, names, byte) = match self {
                 Self::Unread => (
-                    "SELECT rpad('', 1048576, 'x') AS payload FROM TABLE(sequence(1, 1))"
+                    "SELECT rpad('', 1048576, 'x') AS payload FROM TABLE(sequence(1, 3))"
                         .to_owned(),
                     vec!["payload"],
                     b'x',

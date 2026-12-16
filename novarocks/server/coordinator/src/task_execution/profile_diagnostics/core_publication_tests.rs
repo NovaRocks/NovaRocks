@@ -529,7 +529,6 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
 
 async fn drive_profile_original<F: std::future::Future>(
     fixture: &mut crate::fixtures::CoordinatorFixture,
-    joint: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
     clock: &crate::task_execution::clock::ManualClock,
     allow_original_clock: bool,
     original: F,
@@ -538,7 +537,6 @@ async fn drive_profile_original<F: std::future::Future>(
     let mut original = Box::pin(original);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(joint);
         if let std::task::Poll::Ready(result) = futures::poll!(original.as_mut()) {
             return result;
         }
@@ -572,27 +570,23 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     use crate::query_execution::internal_consumer::profile::profile_computation_consumer;
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-    };
+    use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     use std::sync::atomic::Ordering;
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
-    let descriptor =
-        peer.bounded_root_descriptor(novarocks_cluster_types::testkit::worker_process_id());
+    let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
     let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
         clock,
-        mut joint,
         workload,
         mut supervisor,
         client,
         capacity,
         handle,
         descriptor,
-    } = prepare_original_recipe_process(&data, descriptor, history, ResultCapacityConfig::V1, None);
+    } = prepare_original_recipe_process(&data, descriptor, history, None);
     let root_work = workload
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -603,10 +597,9 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         .unwrap();
     let (description, plan) = count_description();
     let (consumer, offers, output) = profile_computation_consumer(&description, plan).unwrap();
-    let (mut logical, cohort, mut output) = install_original_recipe(
+    let (mut logical, mut output) = install_original_recipe(
         OriginalRecipeContext {
             fixture: &mut fixture,
-            joint: &mut joint,
             process: &process,
             data: &data,
             clock: &clock,
@@ -629,7 +622,7 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         .probe
         .profile_capture_requested
         .store(true, Ordering::Release);
-    let installed = fixture.activate_attempt(&logical, &mut joint, false).await;
+    let installed = fixture.activate_attempt(&logical, (), false).await;
     let root = logical.probe.root.lock().unwrap().unwrap();
     let mut collector = logical
         .probe
@@ -647,7 +640,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     logical.probe.release_activation();
     let mut original = drive_profile_original(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         false,
         logical.ready.take().unwrap(),
@@ -769,7 +761,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     drop((received, original));
     let receipt = drive_profile_original(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
@@ -785,12 +776,9 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         (true, 1),
         "original End/ACK is independent of component publication"
     );
-    drop((
-        receipt, exit, installed, logical, output, cohort, window, capacity,
-    ));
+    drop((receipt, exit, installed, logical, output, window, capacity));
     drive_profile_original(
         &mut fixture,
-        &mut joint,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
@@ -802,13 +790,11 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     fixture.finish().await;
     drop(fixture);
     business.release();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
         .await
         .unwrap();
     drop(scope);
     workload.close_admission();
-    crate::query_execution::backend_execution_adapter::source_cohort::tests::drive(&mut joint);
     assert!(workload.shutdown().is_ok());
     data.drain_original_apply_until(std::time::Instant::now() + Duration::from_secs(5))
         .await

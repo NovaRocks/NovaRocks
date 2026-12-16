@@ -638,6 +638,130 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
 }
 
 #[tokio::test]
+async fn management_routes_use_the_original_query_without_opening_a_session() {
+    use novarocks_query::query_control::{ClientQueryHistoryConfig, QueryApplicationControl};
+
+    let control = QueryControlService::new(Arc::new(
+        QueryApplicationControl::with_client_query_history(
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            ClientQueryHistoryConfig::default(),
+        ),
+    ));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
+        control,
+        Duration::from_secs(60),
+    );
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let local = access
+        .finish(routes(
+            Arc::clone(&registry),
+            QueryTextLimit::default(),
+            access,
+        ))
+        .layer(Extension(auth()));
+    for (method, code, name, accepted) in [
+        (
+            Method::PUT,
+            38,
+            "ADMINISTRATIVELY_KILLED",
+            StatusCode::ACCEPTED,
+        ),
+        (Method::DELETE, 3, "USER_CANCELED", StatusCode::NO_CONTENT),
+    ] {
+        let submission = Request::post(STATEMENT)
+            .header(HOST, "localhost:18080")
+            .header("x-trino-user", "root")
+            .body(Body::from("SELECT 1"))
+            .unwrap();
+        let page = json(local.clone().oneshot(submission).await.unwrap()).await;
+        let id = page["id"].as_str().unwrap();
+        let request = |target: &str, host: &str, user: &str| {
+            let suffix = if method == Method::PUT { "/killed" } else { "" };
+            Request::builder()
+                .method(method.clone())
+                .uri(format!("/v1/query/{target}{suffix}"))
+                .header(HOST, host)
+                .header("x-trino-user", user)
+                .body(Body::from("  stop π\n"))
+                .unwrap()
+        };
+        let mut denied = request(id, "localhost", "operator");
+        denied
+            .headers_mut()
+            .insert("x-trino-original-user", "root".parse().unwrap());
+        assert_eq!(
+            local.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        // The default query policy permits cross-user management. Report
+        // the effective caller even when the target belongs to someone else.
+        for (router, target, host, user, expected) in [
+            (
+                &local,
+                "Bad_ID",
+                "localhost",
+                "root",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                &local,
+                "missing",
+                "localhost",
+                "root",
+                if method == Method::PUT {
+                    StatusCode::GONE
+                } else {
+                    StatusCode::NO_CONTENT
+                },
+            ),
+            (&local, id, "localhost", "operator", accepted),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(target, host, user))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                expected,
+                "{method} {target} {host} {user}"
+            );
+        }
+        let get = Request::get(page["nextUri"].as_str().unwrap())
+            .header(HOST, "localhost:18080")
+            .body(Body::empty())
+            .unwrap();
+        let terminal = json(local.clone().oneshot(get).await.unwrap()).await;
+        assert_eq!(terminal["id"], id);
+        assert_eq!(terminal["error"]["errorCode"], code);
+        assert_eq!(terminal["error"]["errorName"], name);
+        let message = terminal["error"]["message"].as_str().unwrap();
+        assert!(message.contains("operator"), "{message}");
+        if method == Method::PUT {
+            assert!(message.ends_with("Message:   stop π\n"), "{message:?}");
+        }
+        let repeated = local
+            .clone()
+            .oneshot(request(id, "localhost", "root"))
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated.status(),
+            if method == Method::PUT {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::NO_CONTENT
+            }
+        );
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
 async fn head_and_submit_select_the_transport_and_denials_never_register() {
     let opened = Arc::new(AtomicUsize::new(0));
     let registry = registry(Arc::clone(&opened));

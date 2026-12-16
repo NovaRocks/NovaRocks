@@ -57,7 +57,7 @@ impl CoordinatorQuerySession {
             TrinoDescriptionKind::Input => StatementKind::DescribeInput,
             TrinoDescriptionKind::Output => StatementKind::DescribeOutput,
         };
-        let plan = CommandPlan::management(kind, StatementOutputShape::ResultSet);
+        let plan = CommandPlan::local(kind, StatementOutputShape::ResultSet);
         let result = match self
             .start_trino_command(
                 source.sql(),
@@ -492,6 +492,7 @@ async fn run_description(
         );
         let prepared = cpu
             .query_session_properties(QuerySessionPropertyCpuInput {
+                phase: super::super::session_property_computation::PropertyPhase::All,
                 source: source.clone(),
                 parameters: Some(job.parameters.clone()),
                 statement: super::super::query_session_action::QueryFamily::Read(Box::new(query)),
@@ -976,19 +977,14 @@ mod tests {
     use super::*;
     use arrow::array::Array;
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
 
     fn with_producer<T>(run: impl FnOnce(&LocalResultProducer) -> T) -> T {
-        with_local_capacity(
-            ResultCapacityConfig::V1.all_objects_bytes[1],
-            |producer, _| run(producer),
-        )
+        with_local_window(|producer, _| run(producer))
     }
 
-    fn with_local_capacity<T>(
-        local_bytes: u64,
+    fn with_local_window<T>(
         run: impl FnOnce(&LocalResultProducer, &novarocks_workload_control::ResultWindowAlias) -> T,
     ) -> T {
         let host = WorkloadControl::try_new(
@@ -1000,9 +996,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut result_capacity = ResultCapacityConfig::V1;
-        result_capacity.all_objects_bytes[1] = local_bytes;
-        host.configure_result_capacity(result_capacity).unwrap();
+
         host.mark_ready().unwrap();
         let (root, window) = host
             .root_admission()
@@ -1159,8 +1153,8 @@ mod tests {
     }
 
     #[test]
-    fn description_refuses_unfunded_directory_and_refunds_the_prepared_prefix() {
-        with_local_capacity(32 * 1024, |producer, window| {
+    fn description_retains_the_complete_directory_until_release() {
+        with_local_window(|producer, window| {
             let column_type = FunctionValueType::new(DataType::Int32, false);
             let fields = (0..65_537)
                 .map(|ordinal| SqlDescribedColumn {
@@ -1171,13 +1165,11 @@ mod tests {
                     aliased: false,
                 })
                 .collect();
-            let error = output_result(producer, fields, TrinoJsonFacts::default()).unwrap_err();
-            assert!(matches!(
-                    error.failure_cause().and_then(|cause| cause
-                        .downcast_ref::<novarocks_workload_control::WorkError>(
-                    )),
-                    Some(novarocks_workload_control::WorkError::Capacity(_))
-                ));
+            let (result, backing) =
+                output_result(producer, fields, TrinoJsonFacts::default()).unwrap();
+            assert_eq!(result.row_count(), 65537);
+            assert!(window.retained_payload_bytes() > 32768);
+            drop((result, backing));
             assert_eq!(window.retained_payload_bytes(), 0);
         });
     }

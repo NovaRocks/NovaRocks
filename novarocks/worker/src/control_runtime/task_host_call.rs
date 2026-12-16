@@ -55,7 +55,6 @@ use std::{
 };
 
 pub(crate) const HOST_CALL_STORAGE: StorageNeed = StorageNeed {
-    requests: 0,
     inputs: 0,
     batches: 0,
     effects: 0,
@@ -593,7 +592,14 @@ impl TaskHostCall {
         let sender = state.sender.take().expect("original unissued host return");
         state.handoff = CallHandoff::Issued;
         if state.capture.is_none() {
-            state.capture = Some(ManuallyDrop::new(port));
+            state.capture = Some(ManuallyDrop::new(port.clone()));
+        }
+        drop(state);
+        // Both the original Stop effect and drained failure publication
+        // arrive here after committing the conclusion. Generation changes
+        // may delay the callback but cannot retract that conclusion.
+        if self.0.kind == TaskHostCallKind::Stop {
+            port.signal_stopped();
         }
         Ok(TaskHostCallJob {
             owner: self.clone(),
@@ -887,7 +893,7 @@ impl TaskHostCallJob {
                 let port = ManuallyDrop::into_inner(port);
                 let result = catch_unwind(AssertUnwindSafe(|| match self.owner.0.kind {
                     TaskHostCallKind::Stop => {
-                        port.notify_stopped();
+                        port.notify_stop_observers();
                         TaskHostCallOutcome::Completed
                     }
                     TaskHostCallKind::RetireBorrowing => {

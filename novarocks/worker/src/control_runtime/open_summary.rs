@@ -45,7 +45,6 @@ use std::{mem::ManuallyDrop, sync::Arc};
 /// no additional Work or report, and source positions are paid separately.
 pub(crate) const OPEN_SUMMARY_STORAGE: crate::control_runtime_policy::StorageNeed =
     crate::control_runtime_policy::StorageNeed {
-        requests: 0,
         inputs: 1,
         batches: 1,
         effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
@@ -568,7 +567,7 @@ mod tests {
 
     fn admitted(f: &mut Fixture) -> (TaskHostResources, TaskOpenSummaryInbox) {
         let task = task(f.identity, 1);
-        let mut host = f.adopt_task_host(task, 1);
+        let mut host = f.adopt_task_host(task);
         host.admit_open_summary(&f.runtime).unwrap();
         assert!(host.open_summary_mut().is_some());
         let count = f

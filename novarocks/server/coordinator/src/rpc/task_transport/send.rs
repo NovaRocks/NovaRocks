@@ -23,8 +23,6 @@ use super::*;
 pub(super) struct ApplySend {
     pub(super) client: Client,
     pub(super) receipts: AcceptedOperationReceipts,
-    pub(super) physical: Option<RpcCallSource>,
-    pub(super) action_tail: Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     pub(super) reply_plan: novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan,
 }
 
@@ -38,7 +36,6 @@ pub(super) struct ApplySend {
 pub(super) struct AcceptedOperationReceipts {
     pub(super) acks: TaskAckIntakeHandle,
     pub(super) pending: VecDeque<SentOperation>,
-    pub(super) canonical: Option<crate::rpc::apply_send_owner::OriginalReplyPublisher>,
 }
 
 impl AcceptedOperationReceipts {
@@ -46,25 +43,10 @@ impl AcceptedOperationReceipts {
         Self {
             acks,
             pending: sent.into(),
-            canonical: None,
         }
     }
-    pub(super) fn new_canonical(
-        acks: TaskAckIntakeHandle,
-        sent: Vec<SentOperation>,
-        canonical: crate::rpc::apply_send_owner::OriginalReplyPublisher,
-    ) -> Self {
-        Self {
-            acks,
-            pending: sent.into(),
-            canonical: Some(canonical),
-        }
-    }
-    pub(super) fn publish_canonical(&self, ack: OperationAcknowledgement) {
-        let ack = match &self.canonical {
-            Some(publisher) => publisher.canonicalize(ack),
-            None => ack,
-        };
+
+    pub(super) fn publish_receipt(&self, ack: OperationAcknowledgement) {
         self.acks.publish(ack);
     }
 
@@ -117,23 +99,13 @@ impl AcceptedOperationReceipts {
             ack.operation_id(),
             "an accepted response must settle the request at the queue head"
         );
-        self.publish_canonical(ack);
-    }
-
-    pub(super) fn publish_recorded_dispatch_rejection(&mut self) {
-        assert!(
-            self.canonical
-                .as_ref()
-                .is_some_and(|p| p.dispatch_rejected())
-        );
-        // The original typed fact precedes every acknowledgement and wake.
-        self.publish_uniform(OperationDispatchResult::NonWorkerRejected);
+        self.publish_receipt(ack);
     }
 
     pub(super) fn publish_uniform(&mut self, result: OperationDispatchResult) {
         while let Some(item) = self.pending.pop_front() {
             observe_dispatch_result(item.kind, item.lease_renewal, result);
-            self.publish_canonical(OperationAcknowledgement::from_dispatch_result(
+            self.publish_receipt(OperationAcknowledgement::from_dispatch_result(
                 item.operation_id,
                 item.kind,
                 result,
@@ -149,7 +121,7 @@ impl AcceptedOperationReceipts {
                 .pop_front()
                 .expect("accepted batch count cannot exceed pending operations");
             observe_dispatch_result(item.kind, item.lease_renewal, result);
-            self.publish_canonical(OperationAcknowledgement::from_dispatch_result(
+            self.publish_receipt(OperationAcknowledgement::from_dispatch_result(
                 item.operation_id,
                 item.kind,
                 result,
@@ -166,17 +138,7 @@ impl Drop for AcceptedOperationReceipts {
                 operations = self.pending.len(),
                 "accepted task operation send dropped before settlement"
             );
-            let result = if self
-                .canonical
-                .as_ref()
-                .is_some_and(|p| p.dispatch_rejected())
-            {
-                // A wake/Drop unwind cannot erase the already installed
-                // whole-batch no-RPC fact or authorize an Unknown replay.
-                OperationDispatchResult::NonWorkerRejected
-            } else {
-                OperationDispatchResult::TransportUnknown
-            };
+            let result = OperationDispatchResult::TransportUnknown;
             self.publish_uniform(result);
         }
     }
@@ -188,25 +150,6 @@ pub(super) async fn apply_operations(
     requests: Vec<EncodedMethodBatch>,
     submitted_at: tokio::time::Instant,
 ) {
-    let last_expiry = requests
-        .iter()
-        .map(|batch| batch.expires_at(submitted_at))
-        .max()
-        .expect("the original Apply has at least one encoded method run");
-    let frozen = {
-        let publisher = send
-            .receipts
-            .canonical
-            .as_ref()
-            .expect("governed Dispatch retains its original canonical backing");
-        publisher.freeze_dispatch(last_expiry).await
-    };
-    if let Err(()) = frozen {
-        send.receipts.publish_recorded_dispatch_rejection();
-        return;
-    }
-    // The same original F crosses the atomic dispatch cut before any RPC
-    // body poll. Every run keeps its own unchanged absolute deadline.
     for batch in requests {
         let expires_at = batch.expires_at(submitted_at);
         let establishes = send.receipts.prefix_establishes(batch.items);
@@ -216,8 +159,6 @@ pub(super) async fn apply_operations(
             expires_at,
             &send.receipts.acks,
             &establishes,
-            &mut send.physical,
-            &mut send.action_tail,
             send.reply_plan,
         )
         .await
@@ -279,45 +220,16 @@ pub(super) async fn send_operations_in(
     expires_at: tokio::time::Instant,
     intake: &TaskAckIntakeHandle,
     establishes: &[(TaskOperationId, ParticipationRef)],
-    selected: &mut Option<RpcCallSource>,
-    action_tail: &mut Option<novarocks_resource_api::ExistingOwnerRetentionPin>,
     reply_plan: novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan,
 ) -> Result<proto::ApplyTaskOperationsResponse, OperationDispatchResult> {
     let method = match &request {
         EncodedMethodRequest::Ordinary(_) => RpcMethod::ApplyTaskOperations,
         EncodedMethodRequest::Control(_) => RpcMethod::ApplyTaskControlOperations,
     };
-    let source = selected
-        .take()
-        .ok_or(OperationDispatchResult::NonWorkerRejected)?;
-    let (reserved, acquired) = match source {
-        RpcCallSource::Warm { acquired, call } => (call, acquired),
-        RpcCallSource::Cold(handoff) => {
-            let acquired = match handoff {
-                crate::rpc::transport::RpcDialHandoff::Ready(acquired) => acquired,
-                crate::rpc::transport::RpcDialHandoff::Reserved(dial) => {
-                    let mut acquired = None;
-                    tokio::time::timeout_at(expires_at, dial.connect_in(&mut acquired))
-                        .await
-                        .map_err(|_| OperationDispatchResult::TransportUnknown)?
-                        .map_err(|error| classify_channel_error(&error))?;
-                    acquired.ok_or(OperationDispatchResult::NonWorkerRejected)?
-                }
-            };
-            // A fresh connection's first local stream/Buffer is attempted once.
-            // No async wait holds an admitted Joint vector for another local
-            // physical position. Refusal proves no Apply was dispatched.
-            let call = std::future::poll_fn(|cx| {
-                Poll::Ready(acquired.channel().select_local_call().try_reserve(cx))
-            })
-            .await;
-            let call = match call {
-                Poll::Ready(Ok(call)) => call,
-                _ => return Err(OperationDispatchResult::NonWorkerRejected),
-            };
-            (call, acquired)
-        }
-    };
+    let (reserved, acquired) = client
+        .ready_call(method, expires_at)
+        .await
+        .map_err(|error| classify_channel_error(&error))?;
     let mut grpc = client.grpc_for_reserved_call(reserved, method);
     let remaining = expires_at.saturating_duration_since(tokio::time::Instant::now());
     if remaining.is_zero() {
@@ -327,25 +239,16 @@ pub(super) async fn send_operations_in(
         client.invalidate_channel_if_current(method, &acquired);
         return Err(OperationDispatchResult::TransportUnknown);
     }
-    // Reconstruct the pure plan from the now-formed DTO and require the same
-    // source bound used before its first clone. No Joint refund occurs here.
     let encoding_plan =
         novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
             request.encoded_len(),
         )
-        .expect("one nonempty original unary method run fits its source invoice");
+        .expect("one nonempty original unary method run fits the method limit");
     let call = async {
         match request {
             EncodedMethodRequest::Ordinary(request) => {
                 let mut wire = tonic::Request::new(request);
                 wire.set_timeout(remaining);
-                wire.extensions_mut().insert(
-                    novarocks_native_adapter::rpc_lane::RpcRequestCustody::from_retained_action(
-                        action_tail
-                            .take()
-                            .expect("one original unary method run retains its action source"),
-                    ),
-                );
                 let codec=novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
                 let rpc = grpc.unary(
                     wire,
@@ -371,13 +274,6 @@ pub(super) async fn send_operations_in(
             EncodedMethodRequest::Control(request) => {
                 let mut wire = tonic::Request::new(request);
                 wire.set_timeout(remaining);
-                wire.extensions_mut().insert(
-                    novarocks_native_adapter::rpc_lane::RpcRequestCustody::from_retained_action(
-                        action_tail
-                            .take()
-                            .expect("one original unary method run retains its action source"),
-                    ),
-                );
                 let codec=novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(reply_plan, encoding_plan);
                 let rpc = grpc.unary(
                     wire,

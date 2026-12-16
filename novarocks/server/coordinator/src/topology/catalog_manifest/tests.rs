@@ -61,7 +61,6 @@ fn backend(
         "manifest-topology",
         "test",
         NodeVersion::try_new(version).unwrap(),
-        4096,
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
@@ -286,7 +285,6 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
     let exited = read_exited.clone();
     let owner = Arc::clone(&service);
     let limits = CatalogManifestFetchLimits {
-        concurrent_targets: NonZeroUsize::new(2).unwrap(),
         response_bytes: NonZeroUsize::new(96).unwrap(),
     };
     let task = tokio::spawn(
@@ -344,4 +342,53 @@ async fn a_partial_slow_manifest_does_not_block_another_process_and_is_cancelled
         .await
         .unwrap();
     assert!(service.catalog_manifest_task.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn thirty_two_blocked_processes_do_not_hold_the_next_manifest() {
+    let service = service(true);
+    let data = manifest("next");
+    let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, data.root());
+    let fast = backend(9900, LOCAL_VERSION, Some(commitment));
+    let fast_id = fast.process_id();
+    let blocked = Arc::new(tokio::sync::Semaphore::new(0));
+    let started = blocked.clone();
+    let task = tokio::spawn(service.clone().run_catalog_manifest_collector(
+        CatalogManifestFetchLimits {
+            response_bytes: NonZeroUsize::new(96).unwrap(),
+        },
+        move |_, request, _| {
+            let data = data.clone();
+            let started = started.clone();
+            async move {
+                if request.process_id() != fast_id {
+                    started.add_permits(1);
+                    return std::future::pending().await;
+                }
+                request
+                    .respond(fast_id, &data, 96)
+                    .map_err(|err| err.to_string())
+            }
+        },
+    ));
+    *service.catalog_manifest_task.lock().unwrap() = Some(task);
+    for index in 0..32 {
+        observe(
+            &service,
+            &backend(9200 + index, LOCAL_VERSION, Some(commitment)),
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(4), blocked.acquire_many(32))
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    observe(&service, &fast);
+    wait_target(&service, fast_id).await;
+    assert_eq!(blocked.available_permits(), 0);
+    assert_eq!(service.snapshot().unwrap().targets().len(), 1);
+    service
+        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
 }

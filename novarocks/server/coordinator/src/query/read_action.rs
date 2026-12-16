@@ -763,7 +763,7 @@ pub(super) fn build_read_action(
         ))
         .reconcile_local_stop_observation(&cancellation)
     })?;
-    let stage = StatementStageAdmission::new(scope.clone(), 0);
+    let stage = StatementStageAdmission::new(scope.clone());
     let stage = if window.class() == novarocks_workload_control::ResultWindowClass::Client {
         stage
             .with_client_window(&window)
@@ -860,9 +860,7 @@ pub(super) fn local_preparation_profile_with_dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
-        finish, fixture,
-    };
+    use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU64, NonZeroUsize},
@@ -900,7 +898,7 @@ mod tests {
     }
     #[test]
     fn actual_read_source_accepts_provider_profile_without_a_geometry_quota() {
-        let (control, driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -922,11 +920,11 @@ mod tests {
         );
         drop(original);
         drop(source);
-        finish(control, root, driver);
+        finish(control, root);
     }
     #[test]
     fn actual_read_request_cannot_dispatch_before_original_root_source_proof() {
-        let (control, driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -944,24 +942,15 @@ mod tests {
         assert!(request.poll_admitted_in(&mut permit, &mut cx).is_pending());
         assert!(permit.is_none());
         assert!(source.poll_read_source_ready(&mut cx).is_pending());
-        assert!(
-            matches!(
-                root.owner.scope().try_request_joint_child(),
-                Err(WorkError::Conflict)
-            ),
-            "empty-D child guard is still enforced"
-        );
         drop((request, source));
-        finish(control, root, driver);
+        finish(control, root);
     }
 
     #[test]
     fn decoded_metadata_reserves_actual_bytes_without_waiting_for_source_progress() {
-        use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
         use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
-        use novarocks_connector_types::ConnectorErrorKind;
 
-        let (control, mut driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -972,7 +961,6 @@ mod tests {
         let mut ready = false;
         for _ in 0..100 {
             ready = source.poll_progress(&root.owner, &mut cx).unwrap();
-            drive(&mut driver);
             if ready {
                 break;
             }
@@ -989,19 +977,15 @@ mod tests {
         ));
         let binding = original.root_capacity().unwrap();
         let window = binding.window_alias();
-        let limit = window.payload_capacity_bytes();
+        let limit = (1u64 << 30) + 1;
         let mut list = source.reserve_metadata_backing(limit - 2).unwrap();
         let candidate = original.reserve_metadata_backing(2).unwrap();
         assert_eq!(window.retained_payload_bytes(), limit);
-        assert_eq!(
-            list.try_grow(1).unwrap_err().kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
-        let Err(refused) = source.reserve_metadata_backing(1) else {
-            panic!("a decoded candidate must refuse rather than wait for capacity");
-        };
-        assert_eq!(refused.kind(), ConnectorErrorKind::ResourceExhausted);
-        assert_eq!(window.retained_payload_bytes(), limit);
+        list.try_grow(1).unwrap();
+        let next = source.reserve_metadata_backing(1).unwrap();
+        assert_eq!(window.retained_payload_bytes(), limit + 2);
+        list.release_destroyed(1);
+        drop(next);
         drop(candidate);
         list.try_grow(1).unwrap();
         list.release_destroyed(1);
@@ -1009,7 +993,7 @@ mod tests {
         drop(list);
         assert_eq!(window.retained_payload_bytes(), 0);
         drop((window, binding, original, source));
-        finish(control, root, driver);
+        finish(control, root);
     }
     #[test]
     fn read_stage_deadline_stop_retains_original_cause_before_protocol_reconciliation() {
@@ -1017,7 +1001,7 @@ mod tests {
         use novarocks_query::session_error::QueryServiceErrorKind;
         use novarocks_workload_control::{CancellationReason, WorkError};
 
-        let (control, driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1028,7 +1012,7 @@ mod tests {
         let source = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         source.configure_read_source(&profile).unwrap();
         let io = source.original().unwrap();
-        let mut stage = StatementStageAdmission::new(scope, 0);
+        let mut stage = StatementStageAdmission::new(scope);
         root.owner.cancel(CancellationReason::DeadlineExceeded);
         let expected = novarocks_query::session_outcome::cancellation_failure_input(
             cancellation.reason().unwrap(),
@@ -1050,7 +1034,7 @@ mod tests {
         stage.retire_unlaunched();
         stage.release_capacity_alias();
         drop((stage, io, source, cancellation));
-        finish(control, root, driver);
+        finish(control, root);
 
         let (cause, evidence, selected) =
             observed.expect("the original cancelled stage must refuse its first real request");
@@ -1073,7 +1057,7 @@ mod tests {
         use novarocks_workload_control::CancellationReason;
 
         for installed in [false, true] {
-            let (control, driver, _) = fixture();
+            let (control, _) = fixture();
             let root = control
                 .try_begin_root(WorkRequest::new(WorkClass::Query))
                 .unwrap();
@@ -1111,13 +1095,13 @@ mod tests {
             );
             assert!(service.failure_cause().is_some());
             drop((service, source, cancellation));
-            finish(control, root, driver);
+            finish(control, root);
         }
     }
 
     #[test]
     fn cancelled_read_bootstrap_withdraws_original_without_manufacturing_health() {
-        let (control, driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1136,7 +1120,7 @@ mod tests {
         let original = io.original().unwrap();
         let mut tail = ReadTail {
             services: ReadServices::new(io),
-            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope, 0)),
+            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
         assert!(matches!(
@@ -1152,13 +1136,12 @@ mod tests {
         assert!(matches!(tail.poll_exit(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(control.snapshot().root_responsibilities, 1);
         drop((original, tail));
-        finish(control, root, driver);
+        finish(control, root);
     }
 
     #[test]
     fn stopped_read_keeps_real_request_alias_until_actual_quiescence_without_health() {
-        use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
-        let (control, mut driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1170,7 +1153,6 @@ mod tests {
         let mut ready = false;
         for _ in 0..100 {
             ready = io.poll_progress(&root.owner, &mut cx).unwrap();
-            drive(&mut driver);
             if ready {
                 break;
             }
@@ -1208,7 +1190,7 @@ mod tests {
         );
         let mut tail = ReadTail {
             services: ReadServices::new(io),
-            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope, 0)),
+            read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
         assert!(tail.poll_business_exit(&mut cx).is_pending());
@@ -1223,12 +1205,12 @@ mod tests {
         assert_eq!(original.failure(), Some(refused));
         assert!(matches!(tail.poll_exit(&mut cx), Poll::Ready(Ok(()))));
         drop((original, tail));
-        finish(control, root, driver);
+        finish(control, root);
     }
 
     #[test]
     fn ordinary_read_tail_cannot_treat_absent_rpc_observer_as_actual_exit() {
-        let (control, driver, _) = fixture();
+        let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
@@ -1238,7 +1220,7 @@ mod tests {
                 local_preparation_profile().unwrap(),
             )),
             read_stage: ReadStageTail {
-                stage: StatementStageAdmission::new(root.owner.scope(), 1),
+                stage: StatementStageAdmission::new(root.owner.scope()),
                 exit: None,
                 receipt: None,
                 launched: true,
@@ -1250,7 +1232,7 @@ mod tests {
         assert!(tail.health.is_some());
         assert!(tail.read_stage.receipt.is_none());
         drop(tail);
-        finish(control, root, driver);
+        finish(control, root);
     }
 }
 

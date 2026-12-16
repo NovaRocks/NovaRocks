@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
-    drive, finish, fixture,
-};
+use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::api::ReservedExecutionIdentity;
 use novarocks_workload_control::{ResultWindowClass, RootWork, WorkClass, WorkOwner, WorkRequest};
@@ -66,7 +64,7 @@ impl LogicalExecutionLauncher for NoLaunch {
 
 #[tokio::test(flavor = "current_thread")]
 async fn read_error_hands_same_tail_to_residual_after_preparation() {
-    let (control, mut driver, capacity) = fixture();
+    let (control, capacity) = fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -84,7 +82,6 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
                 &mut Context::from_waker(Waker::noop()),
             )
             .unwrap();
-        drive(&mut driver);
         if bootstrap_ready {
             break;
         }
@@ -108,7 +105,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let alias = grant.retain_alias();
-    let stage = StatementStageAdmission::new(scope.clone(), 0)
+    let stage = StatementStageAdmission::new(scope.clone())
         .with_client_window(&alias)
         .unwrap();
     drop((grant, alias));
@@ -162,10 +159,7 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
     release.send(()).unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        std::future::poll_fn(|cx| {
-            drive(&mut driver);
-            action.poll_action(&mut owner, cx)
-        }),
+        std::future::poll_fn(|cx| action.poll_action(&mut owner, cx)),
     )
     .await
     .expect("preparation must wake business error delivery");
@@ -208,6 +202,5 @@ async fn read_error_hands_same_tail_to_residual_after_preparation() {
             owner: work.take().unwrap(),
             business: root.business,
         },
-        driver,
     );
 }

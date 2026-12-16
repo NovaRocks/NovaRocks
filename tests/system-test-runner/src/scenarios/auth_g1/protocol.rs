@@ -479,16 +479,15 @@ pub(super) fn listener_matrix(cx: &mut ScenarioContext, dir: &Path) -> Result<()
         ("password", Some("PASSWORD"), None, Some(403)),
         ("override", Some("PASSWORD"), Some("true"), Some(200)),
     ] {
+        let rpc_trust_fixture = if plain.is_none() {
+            RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::AutomaticHttps {
+                password_file: None,
+            })
+        } else {
+            RpcTrustFixture::plaintext_ip().with_primary(PrimaryFixture::Dual)
+        };
         let mut launch = ScenarioLaunchConfig {
-            rpc_trust_fixture: if plain.is_none() {
-                RpcTrustFixture::automatic_encoded_ip().with_primary(
-                    PrimaryFixture::AutomaticHttps {
-                        password_file: None,
-                    },
-                )
-            } else {
-                RpcTrustFixture::plaintext_ip().with_primary(PrimaryFixture::Dual)
-            },
+            rpc_trust_fixture,
             ..ScenarioLaunchConfig::default()
         };
         for target in [RoleTarget::Fe, RoleTarget::AllBe] {

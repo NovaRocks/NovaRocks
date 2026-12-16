@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original statement's joint admission and actual computation.
+//! The original statement's execution scope and actual computation.
 
 use super::*;
 use crate::query_execution::{
@@ -40,13 +40,7 @@ use novarocks_query::{
     },
     session_control::GovernedActionContext,
 };
-use novarocks_workload_control::{
-    WorkError, WorkOwner, WorkScope,
-    joint_admission::{
-        InternalComputationGrant, JointAdjustmentReceipt, JointAdmission, JointLane,
-        RootStageAdmission, RootStageReady,
-    },
-};
+use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
 use std::task::{Context, Poll};
 
 pub(super) fn statement_work_error(error: WorkError) -> QueryServiceError {
@@ -61,36 +55,22 @@ pub(super) fn statement_work_error(error: WorkError) -> QueryServiceError {
 pub(crate) struct StatementStageAdmission {
     client_window: Option<novarocks_workload_control::ResultWindowAlias>,
     root: WorkScope,
-    peak_bytes: u64,
     admitted: bool,
     capacity_transferred: bool,
-    child: Option<JointAdmission>,
-    child_receipt: Option<JointAdjustmentReceipt>,
     owner: Option<WorkOwner>,
-    owner_admission: Option<RootStageAdmission>,
-    owner_ready: Option<RootStageReady>,
-    compute: Option<InternalComputationGrant>,
     capacity: Option<QueryResultCapacityBinding>,
-    q_wait: Option<novarocks_workload_control::joint_admission::JointProposalSlotWait>,
     busy: bool,
     health: StatementBackendHealthFailure,
 }
 impl StatementStageAdmission {
-    pub(crate) fn new(root: WorkScope, peak_bytes: u64) -> Self {
+    pub(crate) fn new(root: WorkScope) -> Self {
         Self {
             client_window: None,
             root,
-            peak_bytes,
             admitted: false,
             capacity_transferred: false,
-            child: None,
-            child_receipt: None,
             owner: None,
-            owner_admission: None,
-            owner_ready: None,
-            compute: None,
             capacity: None,
-            q_wait: None,
             busy: false,
             health: health(),
         }
@@ -125,129 +105,19 @@ impl StatementStageAdmission {
             return Poll::Ready(Ok(()));
         }
         self.busy = true;
-        let polled = self.poll_admit_inner(io, cx);
+        let result = (|| {
+            if !io
+                .poll_progress(root_owner, cx)
+                .map_err(statement_work_error)?
+            {
+                return Poll::Pending;
+            }
+            self.owner = Some(self.root.child_inherited().map_err(statement_work_error)?);
+            self.admitted = true;
+            Poll::Ready(Ok(()))
+        })();
         self.busy = false;
-        polled
-    }
-    fn poll_admit_inner(
-        &mut self,
-        io: &MetadataIoAdmission,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), QueryServiceError>> {
-        if let Some(wait) = self.q_wait.as_mut() {
-            match Pin::new(wait).poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(result) => result.map_err(statement_work_error)?,
-            }
-            drop(self.q_wait.take());
-        }
-        if self.owner.is_none() {
-            if self.child.is_none() && self.child_receipt.is_none() {
-                match self
-                    .root
-                    .try_request_joint_child()
-                    .map_err(statement_work_error)?
-                {
-                    novarocks_workload_control::joint_admission::JointTryBegin::Started(
-                        request,
-                    ) => self.child = Some(request),
-                    novarocks_workload_control::joint_admission::JointTryBegin::Full(signal) => {
-                        self.q_wait = Some(signal.into_wait());
-                        let wait = self.q_wait.as_mut().unwrap();
-                        match Pin::new(wait).poll(cx) {
-                            Poll::Pending => return Poll::Pending,
-                            Poll::Ready(result) => {
-                                result.map_err(statement_work_error)?;
-                                drop(self.q_wait.take());
-                                cx.waker().wake_by_ref();
-                                return Poll::Pending;
-                            }
-                        }
-                    }
-                }
-            }
-            if self.child_receipt.is_none() {
-                let batch = match Pin::new(self.child.as_mut().unwrap()).poll(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(r) => r.map_err(|failure| statement_work_error(failure.error))?,
-                };
-                self.child_receipt = batch.adjustment;
-                if !batch.new_claims.is_empty() {
-                    return Poll::Ready(Err(internal_error(
-                        "write statement child produced a physical claim",
-                    )));
-                }
-                drop(self.child.take());
-            }
-            let notice = self
-                .child_receipt
-                .as_mut()
-                .unwrap()
-                .install_child_in(&self.root, &mut self.owner)
-                .map_err(statement_work_error)?;
-            notice.notify();
-            drop(self.child_receipt.take());
-        }
-        if self.compute.is_none() {
-            if self.owner_admission.is_none() && self.owner_ready.is_none() {
-                let source = io
-                    .root_stage_source(self.owner.as_ref().unwrap())
-                    .map_err(statement_work_error)?;
-                let source = match self.client_window.as_ref() {
-                    Some(window) => source
-                        .for_client_window(window)
-                        .map_err(statement_work_error)?,
-                    None => source,
-                };
-                let mut proposal = match source
-                    .try_begin(self.peak_bytes, JointLane::Foreground)
-                    .map_err(statement_work_error)?
-                {
-                    novarocks_workload_control::joint_admission::JointTryBegin::Started(
-                        proposal,
-                    ) => proposal,
-                    novarocks_workload_control::joint_admission::JointTryBegin::Full(signal) => {
-                        self.q_wait = Some(signal.into_wait());
-                        let wait = self.q_wait.as_mut().unwrap();
-                        match Pin::new(wait).poll(cx) {
-                            Poll::Pending => return Poll::Pending,
-                            Poll::Ready(result) => {
-                                result.map_err(statement_work_error)?;
-                                drop(self.q_wait.take());
-                                cx.waker().wake_by_ref();
-                                return Poll::Pending;
-                            }
-                        }
-                    }
-                };
-                proposal.end_payload().map_err(statement_work_error)?;
-                proposal.end_stage().map_err(statement_work_error)?;
-                self.owner_admission = Some(
-                    proposal
-                        .submit()
-                        .map_err(|failure| statement_work_error(failure.error))?,
-                );
-            }
-            if self.owner_ready.is_none() {
-                let ready = match Pin::new(self.owner_admission.as_mut().unwrap()).poll(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(r) => r.map_err(|failure| statement_work_error(failure.error))?,
-                };
-                self.owner_ready = Some(ready);
-                drop(self.owner_admission.take());
-            }
-            let notice = io
-                .install_stage_in(
-                    self.owner_ready.as_mut().unwrap(),
-                    self.owner.as_ref().unwrap(),
-                    &mut self.compute,
-                )
-                .map_err(statement_work_error)?;
-            notice.notify();
-            drop(self.owner_ready.take());
-        }
-        self.admitted = true;
-        Poll::Ready(Ok(()))
+        result
     }
     fn materialize_internal_capacity(
         &mut self,
@@ -260,7 +130,7 @@ impl StatementStageAdmission {
         }
         if self.capacity.is_none() {
             self.capacity = Some(
-                io.stage_capacity(self.owner.as_ref().unwrap(), self.compute.as_ref().unwrap())
+                io.stage_capacity(self.owner.as_ref().unwrap())
                     .map_err(statement_work_error)?,
             );
         }
@@ -279,11 +149,11 @@ impl StatementStageAdmission {
                 "Internal read computation was not owned by this stage",
             ));
         }
-        io.install_internal_read_stage_capacity_in(
+        io.install_streaming_capacity_in(
             self.owner
                 .as_ref()
                 .ok_or_else(|| internal_error("statement stage owner is not installed"))?,
-            &mut self.compute,
+            None,
             target,
         )
         .map_err(statement_work_error)?;
@@ -302,12 +172,20 @@ impl StatementStageAdmission {
                 "Client computation was not owned by this stage",
             ));
         }
-        io.install_client_stage_capacity_in(
-            window,
+        if !self
+            .client_window
+            .as_ref()
+            .is_some_and(|original| original.shares_capacity_with(window))
+        {
+            return Err(internal_error(
+                "Client window belongs to a different statement",
+            ));
+        }
+        io.install_streaming_capacity_in(
             self.owner
                 .as_ref()
                 .ok_or_else(|| internal_error("statement stage owner is not installed"))?,
-            &mut self.compute,
+            Some(window),
             target,
         )
         .map_err(statement_work_error)?;
@@ -320,20 +198,12 @@ impl StatementStageAdmission {
     pub(crate) fn owner_slot(&mut self) -> &mut Option<WorkOwner> {
         &mut self.owner
     }
-    pub(crate) fn take_compute(&mut self) -> Option<InternalComputationGrant> {
-        self.compute.take()
-    }
+
     pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.busy.then(|| self.health.clone())
     }
     /// Requires the original launcher/consumer's actual exit, or no launch.
     pub(crate) fn retire_unlaunched(&mut self) {
-        drop(self.child.take());
-        drop(self.child_receipt.take());
-        drop(self.owner_admission.take());
-        drop(self.owner_ready.take());
-        drop(self.compute.take());
-        drop(self.q_wait.take());
         if let Some(owner) = self.owner.take() {
             // No launcher remains to consume a Cancel for this stage.
             owner.complete_after_terminal_cancel_settled();
@@ -473,7 +343,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         >,
     ) -> Self {
         Self {
-            admission: StatementStageAdmission::new(root, 0),
+            admission: StatementStageAdmission::new(root),
             initial: Some(initial),
             assembly: None,
             computation: None,
@@ -615,7 +485,6 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             let (blocking, data) = runtime;
             let runtime = DecodedConsumerRuntime {
                 binding: self.admission.capacity().unwrap().clone(),
-                computation: self.admission.take_compute(),
                 cpu: blocking
                     .provider_creator_cpu()
                     .map_err(|e| internal_error(e.to_string()))?,
@@ -782,17 +651,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         self.admission.retire_unlaunched();
         Poll::Ready(Ok(()))
     }
-    /// Only the original failed stage may identify its formation increment.
-    /// Its result holders must then actually Drop before this can be retired.
-    pub(crate) fn refused_formation_bytes(&self) -> Option<u64> {
-        (self.admission.admitted
-            && self.local_exit_observed
-            && self.original.exit.is_none()
-            && !self.exit_receipt.as_ref().is_some_and(Result::is_err)
-            && !self.ready_confirmed
-            && self.close_failure.is_none())
-        .then_some(self.admission.peak_bytes)
-    }
+
     pub(crate) fn release_result_aliases(&mut self) -> Result<(), StatementBackendHealthFailure> {
         if !self.local_exit_observed || self.ready.is_some() {
             return Err(self.admission.health.clone());
@@ -1045,7 +904,7 @@ mod tests {
         // The Ready boundary is already recorded; this test exercises its
         // distinct actual local-CPU join and the absent rpc-observer guard.
         let mut helper = StatementComputation::<OriginalCpuAssembly> {
-            admission: StatementStageAdmission::new(root.owner.scope(), 0),
+            admission: StatementStageAdmission::new(root.owner.scope()),
             initial: None,
             assembly: None,
             computation: None,
@@ -1099,52 +958,23 @@ mod tests {
         assert!(tail.local_health_failure().is_some());
     }
     #[test]
-    fn internal_read_capacity_moves_same_stage_grant_through_original_mio() {
-        use novarocks_workload_control::joint_admission::{
-            JointProgress, JointProgressDriver, ResponsibilityConfig,
-        };
-        use novarocks_workload_control::{
-            ControlStorageConfig, ResultCapacityConfig, WorkloadConfig, WorkloadControl,
-        };
-        fn drive(driver: &mut JointProgressDriver) {
-            for _ in 0..10000 {
-                if matches!(driver.step(), JointProgress::Idle(_)) {
-                    return;
-                }
-            }
-            panic!("original finite stage driver did not become idle");
-        }
-        let count = 64;
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            root_limit: count,
-            business_limit: count,
-            query_concurrency_limit: count,
-            scope_records_limit: count,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let mut config = ResultCapacityConfig::V1;
-        config.positions[2] = 1;
-        let result_capacity = control.configure_result_capacity(config).unwrap();
-        let (_, mut driver) = control
-            .configure_responsibility(ResponsibilityConfig {
-                work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
-            })
-            .unwrap();
-        control
-            .configure_control_storage(ControlStorageConfig::new(count, &[]))
-            .unwrap();
+    fn internal_read_transfers_the_same_stage_once_through_original_io() {
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
+        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        let result_capacity = control.result_handles();
         control.mark_ready().unwrap();
         let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .try_begin_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .unwrap();
         let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        let mut stage = StatementStageAdmission::new(root.owner.scope(), 0);
+        let mut stage = StatementStageAdmission::new(root.owner.scope());
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut admitted = false;
         for _ in 0..10000 {
-            drive(&mut driver);
             if !io.poll_progress(&root.owner, &mut cx).unwrap() {
                 continue;
             }
@@ -1161,28 +991,26 @@ mod tests {
             admitted,
             "the actual Root/MIO stage must admit its real position"
         );
-        assert_eq!(result_capacity.snapshot().held_positions, [0, 0, 1, 0]);
+        assert_eq!(result_capacity.snapshot().held_positions, [0; 4]);
         let mut target = Some(QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap());
         assert!(
             stage
                 .install_internal_read_capacity_in(&io, &mut target)
                 .is_err()
         );
-        assert!(stage.compute.is_some() && !stage.capacity_transferred);
+        assert!(!stage.capacity_transferred);
         assert!(
             target
                 .as_ref()
                 .unwrap()
                 .window_alias()
-                .internal_manifest_binding()
-                .unwrap()
-                .is_none()
+                .is_for_scope(&root.owner.scope())
         );
         drop(target.take());
         stage
             .install_internal_read_capacity_in(&io, &mut target)
             .unwrap();
-        assert!(stage.compute.is_none() && stage.capacity_transferred);
+        assert!(stage.capacity_transferred);
         let binding = target.as_ref().unwrap();
         assert_eq!(
             binding.class(),
@@ -1195,9 +1023,7 @@ mod tests {
         assert!(
             binding
                 .window_alias()
-                .internal_manifest_binding()
-                .unwrap()
-                .is_some()
+                .is_for_root_scope(&root.owner.scope())
         );
         assert!(
             stage
@@ -1209,7 +1035,6 @@ mod tests {
         drop(target.take());
         assert_eq!(result_capacity.snapshot().held_positions, [0; 4]);
         stage.retire_unlaunched();
-        drive(&mut driver);
         assert!(matches!(
             io.poll_actual_quiescent_continuing(&mut cx),
             Poll::Ready(Ok(_))
@@ -1217,34 +1042,36 @@ mod tests {
         drop((stage, io));
         root.business.release();
         root.owner.complete();
-        drive(&mut driver);
         control.close_admission();
         assert!(control.shutdown().is_ok());
     }
 
     #[test]
     fn retired_unlaunched_client_stage_settles_its_inherited_deadline_cancel() {
-        use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
-            drive, fixture,
+        use novarocks_workload_control::{
+            CancellationReason, ResultWindowClass, WorkloadConfig, WorkloadControl,
         };
-        use novarocks_workload_control::{CancellationReason, ControlIntent, ResultWindowClass};
-
-        let (control, mut driver, capacity) = fixture();
+        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        control.mark_ready().unwrap();
+        let capacity = control.result_handles();
         let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .try_begin_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .unwrap();
         let window = capacity
             .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
             .unwrap();
         let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-        let mut stage = StatementStageAdmission::new(root.owner.scope(), 0)
+        let mut stage = StatementStageAdmission::new(root.owner.scope())
             .with_client_window(&window.retain_alias())
             .unwrap();
         drop(window);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut admitted = false;
         for _ in 0..10000 {
-            drive(&mut driver);
             if io.poll_progress(&root.owner, &mut cx).unwrap()
                 && let Poll::Ready(result) = stage.poll_admit(&io, &root.owner, &mut cx)
             {
@@ -1267,10 +1094,11 @@ mod tests {
             Err(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
         );
         assert!(
-            control.snapshot().scopes.iter().any(|scope| {
-                scope.id == stage_id && scope.control_pending.contains(ControlIntent::Cancel)
-            }),
-            "expiry must enqueue the original stage's Cancel"
+            control
+                .snapshot()
+                .scopes
+                .iter()
+                .any(|scope| scope.id == stage_id)
         );
         assert!(matches!(
             io.poll_actual_quiescent_continuing(&mut cx),
@@ -1281,11 +1109,9 @@ mod tests {
         drop((stage, stage_scope, io));
         root.business.release();
         root.owner.complete_after_terminal_cancel_settled();
-        drive(&mut driver);
 
         let snapshot = control.snapshot();
         assert!(snapshot.scopes.is_empty(), "the stage and Root must retire");
-        assert_eq!(snapshot.control_ready, 0);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         control.close_admission();
         assert!(control.shutdown().is_ok());

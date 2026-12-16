@@ -19,7 +19,7 @@
 use super::backend_all_frames::{consume_actual_inputs, retire_actual_work, start_generation};
 use super::*;
 use crate::{
-    query_execution::backend_execution_adapter::source_cohort::tests as wc,
+    query_execution::backend_execution_adapter::child_tests as wc,
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback, transport::Client,
     },
@@ -75,18 +75,15 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
             })
             .collect(),
     );
-    let (control, mut driver, capacity) = wc::fixture();
+    let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    wc::bind(&scope, &mut driver);
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let cohort = wc::cohort(&scope, 1, &mut driver);
-    let source =
-        SubscriptionSource::from_cohort(participation, &scope, &cohort, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let generation = NonZeroU64::new(3).unwrap();
     let stream = StreamKey {
@@ -208,7 +205,6 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
         request,
         source,
         source_scope,
-        cohort,
         grant,
         capacity,
         scope,
@@ -224,6 +220,6 @@ async fn the_status_receive_path_only_enqueues_and_wakes() {
         .unwrap();
     assert!(peer.applied_requests().is_empty() && peer.control_requests() == 0);
     assert!(peer.settle().await);
-    wc::finish(control, root, driver);
+    wc::finish(control, root);
     f.finish();
 }

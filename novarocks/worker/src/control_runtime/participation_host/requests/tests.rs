@@ -62,8 +62,8 @@ fn ready_owner(f: &Harness) -> novarocks_control_runtime::actor_turn::ActorRegis
         .registration()
         .clone()
 }
-fn ready(f: &Harness, count: usize) -> ControlRequestReady {
-    ControlRequestReady::new(NonZeroUsize::new(count).unwrap(), f.runtime.clone())
+fn ready(f: &Harness, _count: usize) -> ControlRequestReady {
+    ControlRequestReady::new(f.runtime.clone())
 }
 fn admit(
     f: &mut Harness,
@@ -173,7 +173,6 @@ fn advance(f: &mut Harness, work: ScopedWorkRef) -> bool {
     false
 }
 fn finish(mut f: Harness) {
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     assert!(
         f.service
             .participation(f.identity)
@@ -263,35 +262,20 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
         .input_custody(participation_actor(), request.token)
         .unwrap()
         .is_none();
-    let charged = f.ledger.used(Dimension::Requests.id());
-    let refused = f
-        .service
-        .participation(f.identity)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .admit_request(
-            &ready,
-            ActorId::new(92).unwrap(),
-            InputClass::Control,
-            operation(72),
-            MonotonicInstant::from_origin(Duration::from_secs(5)),
-        )
-        .err()
-        .expect("the original admission is refused");
-    let full_without_partial = refused.partial.is_none();
-    if let Some(partial) = refused.partial {
-        assert!(advance(&mut f, partial));
-    }
+    let charged = ready.registered();
+    let (other, waiting) = admit(&mut f, &ready, operation(72));
+    assert_eq!(ready.registered(), 2);
+    drop(waiting);
+    assert!(advance(&mut f, other));
     drop(delivery);
     let retired = advance(&mut f, work);
-    let refunded = f.ledger.used(Dimension::Requests.id()) == 0;
+    let refunded = ready.registered() == 0;
     finish(f);
 
     assert!(core_committed && !before_reply);
     assert!(same_body && establishing_acknowledgement && !while_delivering && input_retired);
     assert_eq!(charged, 1);
-    assert!(full_without_partial && retired && refunded);
+    assert!(retired && refunded);
 }
 
 #[test]
@@ -316,7 +300,7 @@ fn canceled_external_wait_does_not_revoke_the_already_owned_core_command() {
         .unwrap()
         .advance_request(work)
         .unwrap();
-    let charged_before_core = f.ledger.used(Dimension::Requests.id());
+    let charged_before_core = ready.registered();
     f.runtime.poll_one(Tick(2)).unwrap();
     let ticket = reply(&f, input);
     let exact_reply = matches!(&ticket.effect, WorkerAction::Reply(reply)
@@ -524,11 +508,11 @@ fn unrelated_prepaid_lifecycle_position_does_not_borrow_the_original_rpc_invento
     let header = owner.work.retirement_observer();
     let ready = ready(&f, 1);
     let (work, handle) = admit(&mut f, &ready, operation(76));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
     assert!(!header.is_retired());
     drop(handle);
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     assert!(
         !header.is_retired(),
         "ending R cannot retire the unrelated original position owner"
@@ -612,10 +596,10 @@ fn exhausted_original_report_parcel_does_not_borrow_the_independent_request_posi
     let delivered = handle
         .try_take()
         .expect("the original R owns its distinct report/reply positions");
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+    assert_eq!(ready.registered(), 1);
     drop((handle, delivered));
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     retire_report_parcel(&f, owner, reports);
     finish(f);
 }
@@ -714,7 +698,7 @@ fn delayed_quiesce_reply_uses_its_original_token_after_the_initial_input_retires
         .retire_input(participation_actor(), continuation)
         .unwrap();
     let delivery = handle.try_take().unwrap();
-    let charged = f.ledger.used(Dimension::Requests.id()) == 1;
+    let charged = ready.registered() == 1;
     drop((delivery, handle));
     let retired = advance(&mut f, work);
     finish(f);
@@ -741,13 +725,10 @@ fn task_request_source_siblings_and_outer_keep_shared_r_after_the_original_autho
     use crate::control_runtime::reported_work_admission::adopt_reported_work;
     use novarocks_control_runtime::exit_custody::{ExitCustody, ExitCustodyPhase};
 
-    let mut f = task_funding_participation();
-    let dimensions = [Dimension::Requests];
-    let baseline = dimensions.map(|dimension| f.ledger.used(dimension.id()));
+    let f = task_funding_participation();
     let mut all_authors_retired = true;
     let mut all_sources_still_live = true;
     let mut original_outer_preserved = true;
-    let mut no_second_r = true;
     for _ in 0..3 {
         let funding = f
             .service
@@ -791,23 +772,8 @@ fn task_request_source_siblings_and_outer_keep_shared_r_after_the_original_autho
         let retained = original_outer
             .checked_add(&original_source_payment)
             .unwrap();
-        for (index, dimension) in dimensions.iter().enumerate() {
-            original_outer_preserved &= f.ledger.used(dimension.id())
-                == baseline[index] + retained.quota.get(dimension.id());
-        }
-        let refusal = f
-            .service
-            .participation(f.identity)
-            .unwrap()
-            .lock()
-            .unwrap()
-            .reserve_task_request_funding()
-            .err()
-            .expect("one actual process R remains occupied");
-        no_second_r &= refusal.partial.is_none();
-        if let Some(partial) = refusal.partial {
-            assert!(advance(&mut f, partial));
-        }
+        original_outer_preserved &=
+            retained.quota == Default::default() && retained.owned_slots.replies == 1;
         let mut partial = SourceSlotIssuePartial::from_admissions(&scope, sources);
         let mut source_exit = false;
         for _ in 0..8 {
@@ -825,13 +791,10 @@ fn task_request_source_siblings_and_outer_keep_shared_r_after_the_original_autho
         // unique paid reservation. It grants no new Work/derivation authority.
         outer.release_quota(&original_outer.quota).unwrap();
         outer.finish().unwrap();
-        for (index, dimension) in dimensions.iter().enumerate() {
-            assert_eq!(f.ledger.used(dimension.id()), baseline[index]);
-        }
     }
     finish(f);
     assert!(all_authors_retired && all_sources_still_live);
-    assert!(original_outer_preserved && no_second_r);
+    assert!(original_outer_preserved);
 }
 
 #[test]
@@ -858,7 +821,6 @@ fn exhausted_original_report_parcel_preserves_the_task_r_author_and_source_sibli
     for source in &funding.sources {
         assert_eq!(source.reported().bound_storage_profile().unwrap(), expected);
     }
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     // Source2 are this original R's real children. They must leave first;
     // an unrelated report parcel neither supplies nor retires those holders.
     let mut partial = SourceSlotIssuePartial::from_admissions(&financial_scope, funding.sources);
@@ -872,14 +834,11 @@ fn exhausted_original_report_parcel_preserves_the_task_r_author_and_source_sibli
     assert!(exited);
     assert!(source_headers.iter().all(|source| source.is_retired()));
     assert!(!author_header.is_retired());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     dispose_unused_completion(funding.author);
     financial_scope.reap_ready(16).unwrap();
     assert!(author_header.is_retired());
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     let mut outer = funding.outer;
     finish_unused_bundle(&mut outer);
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
     retire_report_parcel(&f, owner, reports);
     finish(f);
 }
@@ -966,7 +925,7 @@ pub(super) fn model_fact(f: &mut Harness, fact: ParticipationInput, at: u64) -> 
         let address = f.service.participation(f.identity).unwrap();
         let host = address.lock().unwrap();
         f.runtime
-            .reserve_admitted_input_for(
+            .reserve_owned_input_for(
                 host.registration(),
                 ActorId::new(88).unwrap(),
                 InputClass::Lifecycle,
@@ -1217,7 +1176,6 @@ fn live_loading_task_fixture() -> (Harness, TaskIdentity) {
                 participation: f.identity,
                 task_source: ActorId::new(86).unwrap(),
                 protocol_generation: generation(),
-                max_cuts: 4,
                 pending: Arc::new(RpcTaskPending),
                 health: Arc::new(
                     novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -1263,7 +1221,6 @@ fn finish_create_waiter(
     ));
     drop((create, delivered));
     assert!(advance(f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
 }
 // These component fixtures never exposed the original disposal job. Its
 // Available gate must revoke the same authority/report and reap its real
@@ -1465,7 +1422,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
                 .advance_request(work)
                 .unwrap()
         );
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(ready.registered(), 1);
         assert!(
             f.runtime
                 .input_custody(participation_actor(), delivery.event)
@@ -1495,7 +1452,6 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
             }
         }
         assert!(retired);
-        assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
         assert_eq!(ready.registered(), 0);
     }
     finish_task_fixture(f, task);
@@ -1520,11 +1476,10 @@ fn a_separate_original_lifecycle_position_does_not_refund_or_block_the_task_requ
             MonotonicInstant::from_origin(Duration::from_secs(5)),
         )
         .unwrap();
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 1);
     assert_eq!(ready.registered(), 1);
     drop(handle);
     assert!(advance(&mut f, work));
-    assert_eq!(f.ledger.used(Dimension::Requests.id()), 0);
+    assert_eq!(ready.registered(), 0);
     assert!(
         f.service
             .participation(f.identity)
@@ -1560,8 +1515,6 @@ fn accepted_task_fixture() -> (Harness, TaskIdentity, HostMetadataResources) {
     f.runtime
         .retire_input(participation_actor(), loaded)
         .unwrap();
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 3);
     (
         f,
         task,
@@ -1596,8 +1549,6 @@ fn finish_accepted_task_fixture_with(
     f.ledger.reap_scope_ready(scope.id(), 32).unwrap();
     finish_unused_bundle(&mut preparation.capacity);
     drop(preparation);
-    assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 0);
-    assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 0);
     finish_task_fixture_with(f, task, before_finish);
 }
 
@@ -1674,11 +1625,10 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
             break;
         }
     }
-    let own_r_returned = retired && f.ledger.used(Dimension::Requests.id()) == 0;
-    let queued_preparation_still_paid = f.ledger.used(Dimension::PreparingTasks.id()) == 1
-        && f.ledger.used(Dimension::PreparingBytes.id()) == 3;
+    let own_r_returned = retired && ready.registered() == 0;
+    let queued_preparation_still_owned = !preparation.capacity.is_released();
     finish_accepted_task_fixture(f, task, preparation);
-    assert!(own_r_returned && queued_preparation_still_paid);
+    assert!(own_r_returned && queued_preparation_still_owned);
 }
 
 #[test]
@@ -1713,7 +1663,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
         participation: original.identity,
         task_source: ActorId::new(86).unwrap(),
         protocol_generation: generation(),
-        max_cuts: 4,
         pending: Arc::new(RpcTaskPending),
         health: Arc::new(
             novarocks_execution::runtime::execution_health::ExecutionHealth::default(),
@@ -1913,7 +1862,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                     participation: f.identity,
                     task_source: ActorId::new(86).unwrap(),
                     protocol_generation: generation(),
-                    max_cuts: 4,
                     pending: Arc::new(RpcTaskPending),
                     health: health.clone(),
                 };
@@ -1954,7 +1902,18 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             assert_eq!(r.return_state, ReturnState::Reserved);
             (r.header, host.control_registration.clone())
         };
-        assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(
+            failed
+                .service
+                .participation(failed.identity)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .resources
+                .requests
+                .len(),
+            1
+        );
         assert!(!r_header.is_retired());
         // This is the actual healthy outer preflight, before the same Core
         // fails between that check and local loading storage admission.
@@ -1987,7 +1946,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             participation: failed.identity,
             task_source: ActorId::new(86).unwrap(),
             protocol_generation: generation(),
-            max_cuts: 4,
             pending: Arc::new(RpcTaskPending),
             health: health.clone(),
         };
@@ -2077,7 +2035,18 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(failed.ledger.used(Dimension::Requests.id()), 1);
+        assert_eq!(
+            failed
+                .service
+                .participation(failed.identity)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .resources
+                .requests
+                .len(),
+            1
+        );
         assert!(!r_header.is_retired());
         assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
         assert_eq!(raw_getters.load(Ordering::SeqCst), 0);
@@ -2134,7 +2103,18 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 .unwrap()
         );
         assert!(r_header.is_retired());
-        assert_eq!(failed.ledger.used(Dimension::Requests.id()), 0);
+        assert_eq!(
+            failed
+                .service
+                .participation(failed.identity)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .resources
+                .requests
+                .len(),
+            0
+        );
         drop(ports);
         failure_publications::finish_failed_fixture(failed, failure_input);
     }

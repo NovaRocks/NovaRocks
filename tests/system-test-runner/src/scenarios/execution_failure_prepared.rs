@@ -116,19 +116,12 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
             "novarocks.runtime.task-dispatch-create-permits",
             "2",
         );
-        for (key, value) in [
-            (
-                "novarocks.runtime.task-preparation-max-tasks-per-participation",
-                "2",
-            ),
-            ("novarocks.runtime.task-preparation-max-tasks", "3"),
-            ("novarocks.runtime.task-preparation-max-bytes", "67108864"),
-            ("novarocks.runtime.task-preparation-max-workers", "1"),
-        ] {
-            launch
-                .config_overlay
-                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-        }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-preparation-max-workers",
+            "1",
+        );
         Ok(launch)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -256,12 +249,7 @@ fn exercise(
     write_artifact(context, "prepared-failing-covered.json", &before.json())?;
     let charged = await_snapshot_at(context, 0, 1, 0, 0)?;
     ensure!(
-        charged.participation_positions == 1
-            && charged.bytes > 0
-            && charged.participation_limit == 2
-            && charged.position_limit == 3
-            && charged.worker_limit == 1
-            && charged.byte_limit == 67108864,
+        charged.positions == 1 && charged.bytes > 0 && charged.worker_limit == 1,
         "held prepared kernel changed its actual ledger: {charged:?}"
     );
     let retained = resource_snapshot(context)?;
@@ -273,7 +261,7 @@ fn exercise(
         context,
         "prepared-held-ledger.json",
         &json!({
-            "positions": charged.positions, "participation_positions": charged.participation_positions,
+            "positions": charged.positions, "waiting": charged.waiting,
             "bytes": charged.bytes, "workers": charged.workers, "queued": charged.queued,
             "active_fragments": active_fragments(&retained, 0)?,
         }),
@@ -308,7 +296,7 @@ fn exercise(
     );
     let after_sibling = await_snapshot_at(context, 0, 1, 0, 0)?;
     ensure!(
-        after_sibling.bytes == charged.bytes && after_sibling.participation_positions == 1,
+        after_sibling.bytes == charged.bytes && after_sibling.positions == 1,
         "healthy sibling returned the held kernel's preparation charges"
     );
     let still_retained = await_retained_fragment(context, baseline)?;
@@ -317,7 +305,7 @@ fn exercise(
         "prepared-held-after-health.json",
         &json!({
             "covered": still_held.json(), "positions": after_sibling.positions,
-            "participation_positions": after_sibling.participation_positions, "bytes": after_sibling.bytes,
+            "waiting": after_sibling.waiting, "bytes": after_sibling.bytes,
             "active_fragments": active_fragments(&still_retained, 0)?, "healthy_rows": rows,
         }),
     )?;
@@ -345,7 +333,7 @@ fn exercise(
         context,
         "prepared-exit-returned-charges.json",
         &json!({
-            "positions": released.positions, "participation_positions": released.participation_positions,
+            "positions": released.positions, "waiting": released.waiting,
             "bytes": released.bytes, "workers": released.workers, "queued": released.queued,
             "active_fragments": active_fragments(&exited_resources, 0)?,
         }),
@@ -928,7 +916,7 @@ mod participation_owner_panic {
                 nominal_failure(&before.status)?;
                 let charged = await_snapshot_at(context, 0, 1, 0, 0)?;
                 ensure!(
-                    charged.bytes > 0 && charged.participation_positions == 1,
+                    charged.bytes > 0 && charged.positions == 1,
                     "the original prepared holder lost its physical charges: {charged:?}"
                 );
                 await_retained_fragment(context, &baseline)?;
@@ -1024,7 +1012,7 @@ mod participation_owner_panic {
                 // mistake logical OwnerFailed or the missing Core for its exit.
                 let charged = await_snapshot_at(context, 0, 1, 0, 0)?;
                 ensure!(
-                    Some(charged.bytes) == held_bytes && charged.participation_positions == 1,
+                    Some(charged.bytes) == held_bytes && charged.positions == 1,
                     "owner failure or sibling progress prematurely refunded the prepared holder: {charged:?}"
                 );
                 await_retained_fragment(context, &baseline)?;

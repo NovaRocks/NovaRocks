@@ -30,15 +30,13 @@ use crate::task_port::TaskPendingNotice;
 use novarocks_control_runtime::exit_custody::ExitCustodyPhase;
 use novarocks_control_runtime::{reported_work::ReportedWork, transaction::ScopeHandle};
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_types::{RetainedTaskSource, TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
 use novarocks_worker_decisions::proposal_summary::SourceId;
 use std::{
     collections::BTreeMap,
     mem::ManuallyDrop,
     sync::{Arc, Mutex},
 };
-
-type RetainedSource = RetainedTaskSource<ExecutionFailure>;
 
 /// An address, never work/exit authority. One generation occupies this exact
 /// position until its original Work header is actually reaped.
@@ -83,7 +81,6 @@ pub(crate) enum SourcePositionPhase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SourcePositionError {
-    Full,
     UnknownPosition,
     UnknownSource,
     InvalidPair,
@@ -106,12 +103,12 @@ struct InventoryIdentity {
 enum Payload {
     Available(ManuallyDrop<SourcePermit>),
     Pending,
-    Ready(ManuallyDrop<RetainedSource>),
+    Ready(ManuallyDrop<ExecutionFailure>),
     Taken,
     Unused,
     Abandoned {
         permit: Option<ManuallyDrop<SourcePermit>>,
-        source: Option<ManuallyDrop<RetainedSource>>,
+        source: Option<ManuallyDrop<ExecutionFailure>>,
     },
     Retired,
 }
@@ -206,7 +203,7 @@ impl Position {
         }
         self.custody.note_inventory_abandoned();
     }
-    fn return_abandoned_source(&self, source: RetainedSource) {
+    fn return_abandoned_source(&self, source: ExecutionFailure) {
         let mut incoming = Some(ManuallyDrop::new(source));
         self.note_abandoned();
         let mut state = self.state.lock().expect("original source position");
@@ -236,9 +233,7 @@ impl Position {
     }
 }
 
-/// Only actual supplied roles add positions. `limit` bounds resident rows,
-/// independently of monotonic fresh addresses. It issues no funding and
-/// does not preallocate a per-Task maximum-cut pool.
+/// Only the sources of live operations need rows. Fresh addresses advance monotonically.
 #[must_use = "dispose original source/unused holders before retiring their inventory"]
 pub(crate) struct SourcePositions {
     identity: Arc<InventoryIdentity>,
@@ -247,14 +242,12 @@ pub(crate) struct SourcePositions {
     positions: BTreeMap<SourcePositionId, Arc<Position>>,
     next_position: usize,
     sources: BTreeMap<SourceId, SourcePositionId>,
-    limit: usize,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
 }
 impl SourcePositions {
     pub(crate) fn new(
         task: TaskIdentity,
-        limit: usize,
         pending: Arc<dyn TaskPendingNotice>,
         health: Arc<ExecutionHealth>,
     ) -> Self {
@@ -263,7 +256,6 @@ impl SourcePositions {
             positions: BTreeMap::new(),
             next_position: 0,
             sources: BTreeMap::new(),
-            limit,
             pending,
             health,
         }
@@ -276,9 +268,6 @@ impl SourcePositions {
         &mut self,
         role: SourceSlotAdmission,
     ) -> Result<SourcePositionKey, (SourcePositionError, SourceSlotAdmission)> {
-        if self.positions.len() >= self.limit {
-            return Err((SourcePositionError::Full, role));
-        }
         let Some(next) = self.next_position.checked_add(1) else {
             return Err((SourcePositionError::IdentityExhausted, role));
         };
@@ -300,14 +289,6 @@ impl SourcePositions {
         &mut self,
         roles: [SourceSlotAdmission; 2],
     ) -> Result<SourcePositionPair, (SourcePositionError, [SourceSlotAdmission; 2])> {
-        if self
-            .positions
-            .len()
-            .checked_add(2)
-            .is_none_or(|n| n > self.limit)
-        {
-            return Err((SourcePositionError::Full, roles));
-        }
         if self.next_position.checked_add(2).is_none() {
             return Err((SourcePositionError::IdentityExhausted, roles));
         }
@@ -548,7 +529,7 @@ impl SourcePositions {
     pub(crate) fn take_source(
         &mut self,
         source: SourceId,
-    ) -> Result<RetainedSource, SourcePositionError> {
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         let id = self
             .sources
             .get(&source)
@@ -575,7 +556,7 @@ impl SourcePositions {
     pub(crate) fn take_for_disposal(
         &mut self,
         key: &SourcePositionKey,
-    ) -> Result<RetainedSource, SourcePositionError> {
+    ) -> Result<ExecutionFailure, SourcePositionError> {
         let mut state = self
             .validate_key(key)?
             .state
@@ -713,9 +694,6 @@ impl SourcePositions {
         let Some(generation) = old.generation.checked_add(1) else {
             return Err((SourcePositionError::IdentityExhausted, role));
         };
-        if !self.positions.contains_key(&old.id) && self.positions.len() >= self.limit {
-            return Err((SourcePositionError::Full, role));
-        }
         let replacement = Position::from_admitted(
             self.identity.clone(),
             old.id,
@@ -769,19 +747,6 @@ impl SourcePositions {
                 {
                     return Err(SourcePositionError::ForeignInventory);
                 }
-            }
-            let missing = pair
-                .positions
-                .iter()
-                .filter(|key| !self.positions.contains_key(&key.address()))
-                .count();
-            if self
-                .positions
-                .len()
-                .checked_add(missing)
-                .is_none_or(|n| n > self.limit)
-            {
-                return Err(SourcePositionError::Full);
             }
             let mut generations = [0; 2];
             for (index, generation) in generations.iter_mut().enumerate() {
@@ -974,7 +939,7 @@ impl Drop for SourceClaim {
 pub(crate) struct BoundSource {
     position: Arc<Position>,
     source: SourceId,
-    source_value: ManuallyDrop<RetainedSource>,
+    source_value: ManuallyDrop<ExecutionFailure>,
     active: bool,
 }
 impl BoundSource {
@@ -987,10 +952,10 @@ impl BoundSource {
         self.position.id
     }
     #[cfg(test)]
-    pub(crate) fn retained(&self) -> &RetainedSource {
+    pub(crate) fn retained(&self) -> &ExecutionFailure {
         &self.source_value
     }
-    pub(crate) fn into_retained(mut self) -> RetainedSource {
+    pub(crate) fn into_retained(mut self) -> ExecutionFailure {
         {
             let mut state = self
                 .position
@@ -1184,7 +1149,7 @@ mod tests {
     }
     #[test]
     fn inventory_observes_the_original_role_without_acknowledging_or_starting_it() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -1237,7 +1202,7 @@ mod tests {
         bank: Option<SourcePositions>,
     }
     impl Fixture {
-        fn new(limit: usize) -> Self {
+        fn new() -> Self {
             let task = task();
             let generation = Generation::new(1).unwrap();
             let resources = ResourceVector::new([(dimension(), 1)]).unwrap();
@@ -1258,7 +1223,7 @@ mod tests {
             parent.start().unwrap();
             let pending = Arc::new(Pending(AtomicUsize::new(0)));
             let health = Arc::new(ExecutionHealth::default());
-            let bank = SourcePositions::new(task, limit, pending.clone(), health.clone());
+            let bank = SourcePositions::new(task, pending.clone(), health.clone());
             Self {
                 task,
                 ledger,
@@ -1350,7 +1315,7 @@ mod tests {
         fn take_for_disposal(
             &mut self,
             id: SourcePositionId,
-        ) -> Result<RetainedSource, SourcePositionError> {
+        ) -> Result<ExecutionFailure, SourcePositionError> {
             let key = self.key(id);
             self.bank_mut().take_for_disposal(&key)
         }
@@ -1518,7 +1483,7 @@ mod tests {
     }
     #[test]
     fn pending_requires_lock_free_original_binding_and_take_returns_the_entire_carrier() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let original_ptr = original.cause() as *const _;
@@ -1543,7 +1508,7 @@ mod tests {
         assert_eq!(f.ledger.change_version(), version);
         assert_eq!(custody.phase(), ExitCustodyPhase::Admitted);
         let bound = claim.bind(original);
-        assert_eq!(bound.retained().cause().cause() as *const _, original_ptr);
+        assert_eq!(bound.retained().cause() as *const _, original_ptr);
         let version = f.ledger.change_version();
         {
             let _cut = cut.lock().unwrap();
@@ -1552,8 +1517,8 @@ mod tests {
         }
         assert_eq!(f.ledger.change_version(), version);
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
-        assert_eq!(retained.cause().cause() as *const _, original_ptr);
-        assert_eq!(retained.cause().failure_fact(), fact);
+        assert_eq!(retained.cause() as *const _, original_ptr);
+        assert_eq!(retained.failure_fact(), fact);
         assert_eq!(f.bank().phase(id).unwrap(), SourcePositionPhase::Taken);
         assert!(matches!(
             f.bank_mut().take_source(SourceId(1)),
@@ -1566,8 +1531,8 @@ mod tests {
     }
     #[test]
     fn foreign_inventory_refusal_preserves_original_source_and_both_capture_legs() {
-        let mut f = Fixture::new(2);
-        let mut foreign = Fixture::new(1);
+        let mut f = Fixture::new();
+        let mut foreign = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let pointer = original.cause() as *const _;
@@ -1577,7 +1542,7 @@ mod tests {
             .bind(original);
         let (error, bound) = foreign.bank_mut().install(bound).unwrap_err();
         assert_eq!(error, SourcePositionError::ForeignInventory);
-        assert_eq!(bound.retained().cause().cause() as *const _, pointer);
+        assert_eq!(bound.retained().cause() as *const _, pointer);
         assert_eq!(bound.position(), id);
         assert_eq!(bound.source(), SourceId(1));
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
@@ -1593,7 +1558,7 @@ mod tests {
             .bind(original);
         let (_, bound) = foreign.bank_mut().install(bound).unwrap_err();
         let retained = bound.into_retained();
-        assert_eq!(retained.cause().cause() as *const _, pointer);
+        assert_eq!(retained.cause() as *const _, pointer);
         assert_eq!(f.bank().phase(second).unwrap(), SourcePositionPhase::Taken);
         assert_eq!(second_dropped.load(Ordering::SeqCst), 0);
         drop(retained);
@@ -1603,7 +1568,7 @@ mod tests {
     }
     #[test]
     fn accepted_holder_and_early_and_late_aliases_retire_independently() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let early = original.clone();
@@ -1612,7 +1577,7 @@ mod tests {
         install(&mut f, id, SourceId(1), original);
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(1).unwrap(),
@@ -1639,7 +1604,7 @@ mod tests {
     }
     #[test]
     fn a_reaped_witness_is_original_generation_bound_and_replacement_returns_refused_roles() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         f.take_unused(id).unwrap().exit();
         let custody = f.bank().custody(id).unwrap();
@@ -1684,7 +1649,7 @@ mod tests {
     }
     #[test]
     fn dropping_a_bound_return_under_a_cut_lock_keeps_the_actual_source_for_disposal() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let pointer = original.cause() as *const _;
@@ -1706,7 +1671,7 @@ mod tests {
         assert_eq!(f.pending.0.load(Ordering::SeqCst), 0);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         let retained = f.take_for_disposal(id).unwrap();
-        assert_eq!(retained.cause().cause() as *const _, pointer);
+        assert_eq!(retained.cause() as *const _, pointer);
         assert!(custody.observe_pending_failure());
         assert_eq!(custody.phase(), ExitCustodyPhase::Unresolved);
         drop(retained);
@@ -1716,7 +1681,7 @@ mod tests {
     }
     #[test]
     fn a_claim_dropped_inside_the_cut_only_records_pending_unknown_until_real_host_drain() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         let cut = Mutex::new(());
@@ -1740,7 +1705,7 @@ mod tests {
     }
     #[test]
     fn a_claim_rejected_by_prior_metadata_unknown_cannot_run_unused_exit_under_the_cut() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         custody.note_inventory_abandoned();
@@ -1766,7 +1731,7 @@ mod tests {
 
     #[test]
     fn dropping_an_unused_inventory_under_the_cut_does_not_run_permit_exit_or_ledger_calls() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let custody = f.bank().custody(id).unwrap();
         let position = Arc::downgrade(f.bank().position(id).unwrap());
@@ -1796,7 +1761,7 @@ mod tests {
     }
     #[test]
     fn a_metadata_unknown_before_host_drain_cannot_install_a_ready_source() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, false);
         let bound = f
@@ -1818,7 +1783,7 @@ mod tests {
     }
     #[test]
     fn a_source_destructor_unwind_preserves_unknown_and_never_refills_the_position() {
-        let mut f = ManuallyDrop::new(Fixture::new(1));
+        let mut f = ManuallyDrop::new(Fixture::new());
         let id = f.append();
         let (original, dropped) = source(&f, id, true);
         install(&mut f, id, SourceId(1), original);
@@ -1839,49 +1804,8 @@ mod tests {
         );
     }
     #[test]
-    fn pair_swaps_move_actual_paid_positions_and_full_refusal_returns_original_roles() {
-        let mut f = Fixture::new(4);
-        let roles = [f.role(), f.role()];
-        let mut open = f
-            .bank_mut()
-            .append_pair(roles.map(model))
-            .unwrap_or_else(|_| panic!("paid open pair"));
-        let roles = [f.role(), f.role()];
-        let mut cut = f
-            .bank_mut()
-            .append_pair(roles.map(model))
-            .unwrap_or_else(|_| panic!("paid cut pair"));
-        let original_open = open.positions();
-        let original_cut = cut.positions();
-        let work_reports = [original_open, original_cut]
-            .map(|pair| pair.map(|id| f.bank().custody(id).unwrap().report().id()));
-        open.swap_with(&mut cut).unwrap();
-        assert_eq!(open.positions(), original_cut);
-        assert_eq!(cut.positions(), original_open);
-        assert_eq!(
-            open.positions()
-                .map(|id| f.bank().custody(id).unwrap().report().id()),
-            work_reports[1]
-        );
-        assert_eq!(
-            cut.positions()
-                .map(|id| f.bank().custody(id).unwrap().report().id()),
-            work_reports[0]
-        );
-        let roles = [f.role(), f.role()];
-        let ids = roles.each_ref().map(|role| role.work.id());
-        let (error, returned) = f.bank_mut().append_pair(roles.map(model)).unwrap_err();
-        let returned = returned.map(raw_admission);
-        assert_eq!(error, SourcePositionError::Full);
-        assert_eq!(returned.each_ref().map(|role| role.work.id()), ids);
-        for role in returned {
-            f.dispose_role(role);
-        }
-        f.finish();
-    }
-    #[test]
     fn repeated_actual_cuts_rearm_the_same_pair_without_growing_addresses_or_work() {
-        let mut f = Fixture::new(6);
+        let mut f = Fixture::new();
         for _ in 0..4 {
             f.append();
         }
@@ -1956,7 +1880,7 @@ mod tests {
 
     #[test]
     fn pair_rearm_rejects_an_unreaped_second_leg_before_consuming_either_new_role() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -2028,7 +1952,7 @@ mod tests {
 
     #[test]
     fn stale_keys_and_misrouted_late_bound_metadata_preserve_the_new_original_role() {
-        let mut f = Fixture::new(1);
+        let mut f = Fixture::new();
         let id = f.append();
         let stale = f.key(id);
         f.bank_mut().take_unused(&stale).unwrap().exit();
@@ -2068,7 +1992,7 @@ mod tests {
         bound.position = stale.position;
         let (error, mut bound) = f.bank_mut().install(bound).unwrap_err();
         assert_eq!(error, SourcePositionError::WrongGeneration);
-        assert_eq!(bound.retained().cause().cause() as *const _, pointer);
+        assert_eq!(bound.retained().cause() as *const _, pointer);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         assert_eq!(f.bank().phase(id).unwrap(), SourcePositionPhase::Pending);
         bound.position = fresh.position;
@@ -2079,7 +2003,7 @@ mod tests {
 
     #[test]
     fn accepted_source_pins_its_original_pair_until_alias_reports_and_common_reap_exit() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()
@@ -2099,7 +2023,7 @@ mod tests {
         f.bank_mut().install(bound).unwrap();
         let retained = f.bank_mut().take_source(SourceId(1)).unwrap();
         let accepted = Arc::new(
-            AcceptedTaskConclusion::from_retained_source(
+            AcceptedTaskConclusion::with_original_failure(
                 AcceptedConclusion::new(
                     f.task,
                     NonZeroU64::new(1).unwrap(),
@@ -2171,7 +2095,7 @@ mod tests {
     }
     #[test]
     fn a_pair_with_one_replaced_original_key_cannot_consume_replacement_roles() {
-        let mut f = Fixture::new(2);
+        let mut f = Fixture::new();
         let roles = [f.role(), f.role()];
         let pair = f
             .bank_mut()

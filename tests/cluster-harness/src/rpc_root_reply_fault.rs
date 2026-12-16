@@ -1325,6 +1325,7 @@ struct IngressFrames {
     window_updates: u64,
     pings: u64,
     goaways: u64,
+    last_goaway_ordinal: u64,
     goaway_payloads_validated: u64,
     goaway_no_error_last_stream_zero: u64,
     last_goaway_stream_id: Option<u32>,
@@ -1401,6 +1402,22 @@ impl IngressFrames {
             && !self.application_or_unknown_frame
             && self.goaway_payloads_validated == self.goaways
             && self.goaway_no_error_last_stream_zero == self.goaways
+    }
+    // An Exchange client may release the last channel immediately after
+    // cancelling its grant stream. A terminal NO_ERROR is a connection fact,
+    // never a substitute for the original stream's own cancellation proof.
+    fn terminal_exchange_goaway(&self) -> bool {
+        self.preface_valid
+            && self.first_frame_non_ack_settings
+            && self.header_bytes == 0
+            && self.payload_remaining == 0
+            && self.frames == self.completed_frames
+            && self.frames == self.last_goaway_ordinal
+            && self.goaways == 1
+            && self.goaway_payloads_validated == 1
+            && self.goaway_no_error_last_stream_zero == 1
+            && self.goaway_debug_bytes == 0
+            && self.watched_reset_stream.is_none()
     }
     fn observe(&mut self, mut bytes: &[u8]) {
         const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -1521,11 +1538,10 @@ impl IngressFrames {
         {
             self.payload_unit_target = 4;
         }
-        // After selecting the original stream, retain only a GOAWAY's fixed
-        // public control prefix. Application traffic remains ineligible for
-        // the separate preapplication-close classifier.
+        // Also observe the fixed GOAWAY control prefix on used connections.
+        // Never copy debug data or make an application connection eligible
+        // for the preapplication-close classifier.
         if self.preface_valid
-            && self.watched_reset_stream.is_some()
             && self.header_kind == 7
             && flags == 0
             && stream == 0
@@ -1589,6 +1605,7 @@ impl IngressFrames {
                         & 0x7fff_ffff;
                 let error =
                     u32::from_be_bytes(self.unit[4..8].try_into().expect("GOAWAY error code"));
+                self.last_goaway_ordinal = self.frames;
                 self.last_goaway_stream_id = Some(last);
                 self.last_goaway_error_code = Some(error);
                 self.application_or_unknown_frame |=
@@ -1654,6 +1671,32 @@ mod preapplication_framing_tests {
         let mut facts = IngressFrames::new();
         facts.observe(bytes);
         facts
+    }
+    #[test]
+    fn used_channel_requires_one_complete_terminal_normal_goaway() {
+        let settings = frame(4, 0, 0, &[]);
+        let application = frame(1, 4, 1, &[]);
+        let normal = frame(7, 0, 0, &[0; 8]);
+        let bytes = wire(&[settings.clone(), application.clone(), normal.clone()]);
+        for end in 0..bytes.len() {
+            assert!(!facts(&bytes[..end]).terminal_exchange_goaway());
+        }
+        let complete = facts(&bytes);
+        assert!(complete.terminal_exchange_goaway());
+        assert!(!complete.complete_control_sequence());
+        for tail in [
+            frame(7, 0, 0, &1_u64.to_be_bytes()),
+            frame(7, 0, 0, &(1_u64 << 32).to_be_bytes()),
+            frame(7, 0, 0, &[0; 9]),
+            [normal.clone(), normal.clone()].concat(),
+            [normal.clone(), application.clone()].concat(),
+            [normal.clone(), vec![0]].concat(),
+        ] {
+            assert!(
+                !facts(&wire(&[settings.clone(), application.clone(), tail]))
+                    .terminal_exchange_goaway()
+            );
+        }
     }
     #[test]
     fn full_controls_and_goaway_facts_are_valid_across_every_byte_split() {
@@ -2663,6 +2706,7 @@ async fn serve_connection(
     let mut application_children = 0usize;
     let mut normal_capacity_eof = false;
     let mut downstream_eof = false;
+    let mut exchange_only = true;
     let mut failed_at_downstream_accept = false;
     let mut unresolved_rpcs_at_failure = 0;
     let outcome = async {
@@ -2691,13 +2735,14 @@ async fn serve_connection(
                             // With zero accepted RPCs the sole child is the
                             // upstream driver, never an application stream.
                             unresolved_rpcs_at_failure = children.len().saturating_sub(1) as u64;
-                            let context = format!("root downstream H2 accept (accepted_rpcs={}, children={}, frames={:?}, io={}, io_kind={:?}, raw_os_error={:?}, reset={}, remote={}, reason={:?})",
-                                accepted_rpcs, children.len(), downstream_frames.lock().expect("root ingress facts lock"),
+                            let context = format!("root downstream H2 accept (accepted_rpcs={}, children={}, exchange_only={exchange_only}, streams={}, frames={:?}, io={}, io_kind={:?}, raw_os_error={:?}, reset={}, remote={}, reason={:?})",
+                                accepted_rpcs, children.len(), downstream.has_streams(), downstream_frames.lock().expect("root ingress facts lock"),
                                 error.is_io(), error.get_io().map(std::io::Error::kind), error.get_io().and_then(std::io::Error::raw_os_error),
                                 error.is_reset(), error.is_remote(), error.reason());
                             anyhow::Error::new(error).context(context)
                         })?
                         else {downstream_eof=true;normal_capacity_eof=connection.is_draining();break Ok(())};
+                    exchange_only &= exchange_fault::enabled_method(&core, &request);
                     accepted_rpcs = accepted_rpcs.saturating_add(1);
                     let Ok(position) = core.stream_positions.clone().try_acquire_owned() else {
                         response.send_reset(h2::Reason::REFUSED_STREAM);
@@ -2771,11 +2816,37 @@ async fn serve_connection(
     let retain_cancelled_child = peer_exit_candidate
         .as_ref()
         .is_some_and(|(_, _, close)| *close == OriginalPeerClose::ExactRawCancel);
+    let exchange_close = exchange_only
+        && accepted_rpcs != 0
+        && !downstream.has_streams()
+        && failed_at_downstream_accept
+        && outcome
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<h2::Error>())
+            .and_then(h2::Error::get_io)
+            .is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                )
+            })
+        && downstream_frames
+            .lock()
+            .expect("root ingress facts lock")
+            .terminal_exchange_goaway();
+    // H2 EOF can win the select immediately after a peer's RST. Let the
+    // original Exchange child observe its own reset and settle its attempt.
+    // Aborting it here would record an exit without the cancellation fact.
+    let exchange_eof = exchange_only && accepted_rpcs != 0 && downstream_eof && outcome.is_ok();
     let cleanup_failed = capacity::finish_children(
         &mut children,
         application_children,
         sender,
-        (normal_capacity_eof && outcome.is_ok()) || retain_cancelled_child,
+        (normal_capacity_eof && outcome.is_ok())
+            || retain_cancelled_child
+            || exchange_close
+            || exchange_eof,
         &mut stop,
         &mut generation,
         &core,
@@ -2841,6 +2912,26 @@ async fn serve_connection(
         }
         (permitted, completed_exact_cancel)
     };
+    if exchange_close
+        && !cleanup_failed
+        && children.is_empty()
+        && connection.bytes.load(Ordering::Acquire) == 0
+        && !*stop.borrow()
+        && !generation.has_changed().unwrap_or(true)
+    {
+        // The peer's last GOAWAY won the race with the server close. The
+        // original upstream driver and all Exchange children joined naturally.
+        eprintln!(
+            "Exchange connection {} joined after terminal GOAWAY(NO_ERROR), accepted_rpcs={accepted_rpcs}, close={:?}",
+            connection.id,
+            actual_error
+                .as_deref()
+                .and_then(|error| error.downcast_ref::<h2::Error>())
+                .and_then(h2::Error::get_io)
+                .map(std::io::Error::kind)
+        );
+        return Ok(());
+    }
     if permitted_peer_exit || completed_exact_cancel {
         // Keep the actual connection error and Join alongside the original
         // stream outcome. An unconsumed declaration fails disarm/shutdown.

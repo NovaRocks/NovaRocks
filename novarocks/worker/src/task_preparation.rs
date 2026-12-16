@@ -118,7 +118,6 @@ const CALLBACKS: [Step; 5] = [
 const OBSERVER: ConsumerId = ConsumerId::new(2).unwrap();
 const HOST_WORK_STORAGE: crate::control_runtime_policy::StorageNeed =
     crate::control_runtime_policy::StorageNeed {
-        requests: 0,
         inputs: 0,
         batches: 0,
         effects: 0,
@@ -1027,7 +1026,6 @@ mod host_handoff_tests {
         }
     }
     fn scope() -> TestScope {
-        use crate::control_admission::Dimension;
         use crate::control_runtime::preparation::{
             PREPARATION_STORAGE, PreparationBinding, PreparationCustody,
         };
@@ -1043,7 +1041,7 @@ mod host_handoff_tests {
             TaskId::new(1).unwrap(),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let quota = ResourceVector::new([(Dimension::PreparingTasks.id(), 1)]).unwrap();
+        let quota = ResourceVector::default();
         let ledger = RuntimeLedger::new(quota.clone());
         let generation = Generation::new(1).unwrap();
         let financial_scope = ledger.open_scope_next(None, generation).unwrap();

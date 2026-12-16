@@ -87,9 +87,7 @@ use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
 #[cfg(test)]
 use novarocks_workload_control::WorkRequest;
-use novarocks_workload_control::{
-    ResultWindowAlias, ResultWindowClass, RootAdmissionHandle, WorkClass,
-};
+use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, RootAdmissionHandle};
 use novarocks_workload_control::{WorkError, WorkOwner};
 
 pub(crate) mod analyze_property_computation;
@@ -1279,8 +1277,7 @@ impl CoordinatorQuerySession {
         *self.output_shape.lock().map_err(poisoned_state)? = Some(shape);
         self.admission.publish(StatementAdmission { kind, shape });
 
-        let (governed, deadline) =
-            self.begin_session_action(&source, matches!(&work, TrinoSessionWork::Mutation(_)))?;
+        let (governed, deadline) = self.begin_session_action(&source).await?;
         let output = match work {
             TrinoSessionWork::Use {
                 catalog,
@@ -1316,30 +1313,26 @@ impl CoordinatorQuerySession {
         Ok(QuerySessionStatement::output_owned(output, kind))
     }
 
-    fn begin_session_action(
+    async fn begin_session_action(
         &self,
         source: &Arc<str>,
-        inherited_timeout: bool,
     ) -> Result<(GovernedQueryStatementOwner, Option<Instant>), QueryServiceError> {
-        let (deadline, timeout_ms) = if inherited_timeout {
+        let (deadline, timeout_ms) = {
             let state = self.state.lock().map_err(poisoned_state)?;
             governed_query_deadline(&state)?
-        } else {
-            (None, None)
         };
-        let token = self.token()?;
         let governed = self
             .service
             .query_control
-            .begin_governed_statement_with_result(
-                token,
+            .begin_queued_governed_query_statement_with_result(
+                self.token()?,
                 &self.service.workload_root_admission,
-                WorkClass::Management,
                 deadline.map(tokio::time::Instant::from_std),
                 timeout_ms,
                 Some(Arc::clone(source)),
                 ResultWindowClass::Local,
             )
+            .await
             .map_err(|error| self.governed_statement_begin_error(error))?;
         Ok((governed, deadline))
     }
@@ -2016,8 +2009,14 @@ mod tests {
         settings
             .set_runtime_filter_wait_timeout_ms(3)
             .expect("positive timeout is valid");
-        settings.set_enable_scan_datacache(true);
-        settings.set_enable_populate_datacache(true);
+        for (read, fill) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut permissions = settings.clone();
+            permissions.set_enable_scan_datacache(read);
+            permissions.set_enable_populate_datacache(fill);
+            let options = query_options_from_session_settings(&permissions);
+            assert_eq!(options.as_proto().enable_scan_datacache, read);
+            assert_eq!(options.as_proto().enable_populate_datacache, fill);
+        }
 
         let options = query_options_from_session_settings(&settings);
         let proto = options.as_proto();
@@ -2046,6 +2045,12 @@ mod tests {
                 assert_eq!(backend.node_query_memory_limit_bytes, expected);
             }
         }
+    }
+
+    pub(super) fn ready_statement_topology() -> WorkerTopologyService {
+        let topology = Arc::new(ChangingTopology::empty());
+        topology.publish(eligible_topology(1));
+        topology
     }
 
     struct ChangingTopology {
@@ -2111,7 +2116,6 @@ mod tests {
             "test-deployment",
             "test-build",
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            4096,
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("test descriptor");
@@ -2491,7 +2495,9 @@ mod tests {
         .expect("test workload");
         workload.mark_ready().expect("test workload ready");
         let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .try_begin_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .expect("test root");
         let cancellation = QueryCancellationView::governed(
             root.owner
@@ -2731,7 +2737,7 @@ mod tests {
 
     async fn assert_abandoned_synchronous_window() {
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
             WorkloadConfig::default(),
@@ -2742,14 +2748,12 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let (root, window) = workload
             .root_admission()
             .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
+                WorkRequest::new(novarocks_workload_control::WorkClass::Management),
                 ResultWindowClass::Local,
             )
             .unwrap();
@@ -2804,7 +2808,7 @@ mod tests {
 
     async fn assert_cancelled_cpu_window_until_worker_exit(class: ResultWindowClass) {
         use novarocks_query::cpu::DispatchExecutorOwner;
-        use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
+        use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
             WorkloadConfig::default(),
@@ -2815,13 +2819,13 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = workload
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = workload.result_handles();
         workload.mark_ready().unwrap();
         let root = workload
             .root_admission()
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
+            .begin_query_root(WorkRequest::new(
+                novarocks_workload_control::WorkClass::Query,
+            ))
             .unwrap();
         let (permit, window) = root
             .owner

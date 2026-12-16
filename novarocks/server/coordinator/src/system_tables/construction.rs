@@ -242,7 +242,7 @@ impl SystemTableCpuStaging {
                 "system table projection ordinal is outside declaration".into(),
             ));
         }
-        let mut input_bytes = window.reserve_payload_bytes(0).map_err(work_error)?;
+        let mut input_bytes = window.track_snapshot_bytes(0).map_err(work_error)?;
         reserve(
             &mut input_bytes,
             extent_add(
@@ -340,7 +340,6 @@ impl SystemTableCpuStaging {
                 table = %self.declaration.table,
                 requested_bytes = requested,
                 retained_bytes = self.window.retained_payload_bytes(),
-                capacity_bytes = self.window.payload_capacity_bytes(),
                 "System-table row staging refused by the original window"
             );
         })?;
@@ -406,7 +405,6 @@ impl SystemTableCpuStaging {
                         rows = self.rows.len(),
                         staged_row_bytes = self.live_row_bytes,
                         retained_bytes = self.window.retained_payload_bytes(),
-                        capacity_bytes = self.window.payload_capacity_bytes(),
                         "System-table Arrow batch construction refused"
                     );
                 })
@@ -423,7 +421,6 @@ impl SystemTableCpuStaging {
             rows = self.rows.len(),
             staged_row_bytes = self.live_row_bytes,
             retained_bytes = self.window.retained_payload_bytes(),
-            capacity_bytes = self.window.payload_capacity_bytes(),
             "System-table batch and staged rows coexist in the original window"
         );
         self.batches.push(batch);
@@ -660,7 +657,7 @@ mod tests {
         assert_eq!(window.retained_payload_bytes(), 0);
     }
     #[test]
-    fn original_budget_refusal_preserves_staged_rows_and_refunds_only_destroyed_input() {
+    fn snapshot_preserves_full_staged_data_across_batch_release() {
         let (_control, root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
@@ -680,25 +677,22 @@ mod tests {
                 Some("BASE TABLE"),
             ])
             .unwrap();
-        let input_bytes = window.retained_payload_bytes();
-        let occupied = window
-            .reserve_payload_bytes(window.payload_capacity_bytes() - input_bytes)
+        assert!(window.retained_payload_bytes() > 0);
+        staging.flush().unwrap();
+        staging
+            .stage_text_row(&[Some("ice"), Some("db"), Some("second"), Some("VIEW")])
             .unwrap();
-        assert!(matches!(
-            staging.flush(),
-            Err(SystemTableError::Provider(_))
-        ));
-        assert_eq!(staging.rows.len(), 1);
-        assert_eq!(staging.rows[0][0], SystemValue::Utf8("original".into()));
-        assert!(staging.batches.is_empty());
-        assert_eq!(
-            window.retained_payload_bytes(),
-            window.payload_capacity_bytes()
-        );
-        drop(occupied);
-        assert_eq!(window.retained_payload_bytes(), input_bytes);
         let snapshot = staging.finish().unwrap();
-        assert_eq!(snapshot.batches[0].num_rows(), 1);
+        assert_eq!(snapshot.batches.len(), 2);
+        for (batch, expected) in snapshot.batches.iter().zip(["original", "second"]) {
+            assert_eq!(batch.num_rows(), 1);
+            let text = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow::array::StringViewArray>()
+                .unwrap();
+            assert_eq!(text.value(0), expected);
+        }
         drop(snapshot);
         assert_eq!(window.retained_payload_bytes(), 0);
     }

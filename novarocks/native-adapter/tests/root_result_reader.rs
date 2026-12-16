@@ -57,7 +57,6 @@ use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
     domain,
 };
-use novarocks_execution_types::result_support::ResultSupportGeometry;
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadOutcome, RootReadRefusal, RootReadResponse, RootResultData,
     RootResultEnd, RootResultRead, RootResultReply,
@@ -954,31 +953,21 @@ fn start_node(
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     history: Option<novarocks_worker::WorkerHistoryCapture>,
 ) -> (WorkerNodeRuntime, Arc<tokio::sync::Semaphore>) {
-    let policy = ControlRuntimePolicy::try_new_with_request_sources(
-        IngressPositionLimits {
-            ordinary_running: 1,
-            ordinary_waiting: 1,
-            control_running: 1,
-            control_waiting: 1,
-            max_batch_items: 1,
-            root_read_holders: 2,
-        },
-        2,
-        1,
-    )
+    let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
+        ordinary_running: 1,
+        ordinary_waiting: 1,
+        max_batch_items: 1,
+        root_read_holders: 2,
+    })
     .unwrap();
     let tickets =
         NodeAdmissionTicketConfig::new(Duration::from_secs(10), RequestHorizon::DEFAULT.total())
             .unwrap();
     let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-        preparing_tasks: nz(1),
-        preparing_bytes: nz(64 << 20),
-
         policy,
         rpc_root_data_holders: nz(2),
     })
     .unwrap();
-    let requests = geometry.request_positions().get();
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
@@ -993,15 +982,10 @@ fn start_node(
             health,
         ),
         control: NodeControlConfig {
-            max_pending_requests: requests,
             step_budget: NODE_CONTROL_STEP_BUDGET,
         },
         participation: NodeParticipationCoreConfig {
             request_horizon: RequestHorizon::DEFAULT,
-            max_creation_waiters: requests,
-            max_pending_requests: requests,
-            max_preparing: 1,
-            max_task_bytes: 64 << 20,
             step_budget: NODE_PARTICIPATION_STEP_BUDGET,
             lease_bounds: LeaseBounds::DEFAULT,
             metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
@@ -1024,7 +1008,12 @@ fn start_node(
         None => WorkerNodeRuntime::start(config),
     }
     .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"));
-    (owner, Arc::new(tokio::sync::Semaphore::new(requests)))
+    (
+        owner,
+        Arc::new(tokio::sync::Semaphore::new(
+            policy.ingress.ordinary_running + policy.ingress.ordinary_waiting,
+        )),
+    )
 }
 fn observation_projection() -> ObservationProjection {
     use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
@@ -1101,7 +1090,7 @@ fn refused(response: RpcRootReadResponse, request: &RootResultRead) -> RootReadR
     *refused
 }
 fn read_holders_busy() -> RootReadDeferral {
-    let positions = ResultSupportGeometry::V1.root_live_send_holders;
+    let positions = novarocks_worker::root_result_channel::ROOT_LIVE_SEND_HOLDERS;
     RootReadDeferral::ReadHoldersBusy(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Task),
@@ -2495,6 +2484,15 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
         fixture.root.is_closed(),
         "the original release sealed reads"
     );
+    // Sealing closes read admission before the cleanup worker has
+    // necessarily dropped the original segment outside the channel lock.
+    wait_until(|| {
+        fixture
+            .root
+            .try_ownership_snapshot()
+            .unwrap()
+            .is_some_and(|s| s.segments == 0 && s.deliveries == 0 && s.retained_reservations == 1)
+    });
     let filler = fixture.fill_process(PROCESS - FIXED - 1 - fixture.header_bytes());
     let mut body = root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
         .await

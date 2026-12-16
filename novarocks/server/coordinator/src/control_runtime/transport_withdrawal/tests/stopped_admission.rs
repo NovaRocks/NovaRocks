@@ -56,3 +56,31 @@ fn stopped_quiesce_admission_reaches_teardown_through_its_original_cell() {
     assert!(Arc::ptr_eq(&original, &admission));
     assert_eq!(original.handoff().unwrap().state(), HandoffState::Withdrawn);
 }
+
+#[test]
+fn stopped_ordinary_batch_can_retire_before_the_stop_cursor_reuses_its_input() {
+    use novarocks_attempt::{
+        capacity::ReservationToken, config::DispatchLane, effect::DispatchBatch,
+    };
+    use novarocks_coordination_types::MonotonicInstant;
+    let id = NonZeroU64::MIN;
+    let batch = AttemptEffectEnvelope::new(AttemptEffect {
+        id: AttemptActionId::new(id),
+        class: EffectClass::Business,
+        body: EffectBody::SendBatch {
+            batch: DispatchBatch {
+                backend: novarocks_cluster_types::testkit::worker_process_id(),
+                lane: DispatchLane::Create,
+                control_progress: false,
+                operations: Box::new([]),
+                queued_bytes: 0,
+                queued_at: MonotonicInstant::from_origin(std::time::Duration::ZERO),
+                queued_inputs: Box::new([]),
+            },
+            reservation: Some(ReservationToken(id)),
+        },
+    });
+    let original = stopped_admission_fixture(batch.clone()).expect("unused batch teardown");
+    assert!(Arc::ptr_eq(&original, &batch));
+    assert_eq!(original.handoff().unwrap().state(), HandoffState::Withdrawn);
+}

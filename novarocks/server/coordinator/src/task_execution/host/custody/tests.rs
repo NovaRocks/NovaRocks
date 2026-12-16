@@ -2657,7 +2657,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
 }
 
 #[tokio::test]
-async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing() {
+async fn original_admission_freezes_creation_once_and_replays_the_same_payload() {
     use crate::{
         control_runtime::{
             actor::CoordinatorActorKind,
@@ -2669,12 +2669,10 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
             transport_withdrawal::AttemptEffectEnvelope,
         },
         task_execution::{
-            creation::{
-                PricedTaskCreation, creation_owner_header_bytes, tests::original_creation_seed,
-            },
+            creation::{PricedTaskCreation, tests::original_creation_seed},
             host::transport::{
-                self, ActorTransportExecutor, AdmissionSource, FrozenSendRequests,
-                PreparedSendBatch, SendBindingError, SendKey,
+                ActorTransportExecutor, AdmissionSource, FrozenSendRequests, PreparedSendBatch,
+                SendBindingError, SendKey,
             },
         },
     };
@@ -2691,7 +2689,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();
-    let mut wc = transport::GovernedQueuedInputFixture::new();
     let generation = Generation::new(1).unwrap();
     let (mut parent, mut payer) = fixture
         .scope
@@ -2713,7 +2710,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     let seed = original_creation_seed();
     let task = seed.identity();
     let (quote, original) = PricedTaskCreation::quote(seed, payload).unwrap();
-    let backing_bytes = creation_owner_header_bytes().unwrap() + original.sizing.new_backing_bytes;
     let operation = OperationIntent::CreateTask {
         envelope: OperationEnvelope::with_default_wait(key.operation, OperationKind::CreateTask),
         identity: task,
@@ -2882,7 +2878,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         &payer,
         generation,
         observer(),
-        wc.authority(),
         [VecDeque::from([position]), VecDeque::new()],
     )
     .unwrap_or_else(|_| panic!("original admission payer"));
@@ -2954,8 +2949,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     );
     refused.handoff().unwrap().withdraw();
 
-    let drive = |wc: &mut transport::GovernedQueuedInputFixture| {
-        wc.progress();
+    let drive = || {
         while let Some(turn) = inbox.runtime.claim_host_actor() {
             host.drive(Tick(1), turn);
         }
@@ -2963,7 +2957,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     };
     let input = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(input) = drive(&mut wc) {
+            if let Some(input) = drive() {
                 break input;
             }
             tokio::task::yield_now().await;
@@ -2988,7 +2982,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
     let input = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(input) = drive(&mut wc) {
+            if let Some(input) = drive() {
                 break input;
             }
             tokio::task::yield_now().await;
@@ -3065,7 +3059,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
     let input = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(input) = drive(&mut wc) {
+            if let Some(input) = drive() {
                 break input;
             }
             tokio::task::yield_now().await;
@@ -3082,7 +3076,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         .runtime
         .retire_input(inbox.registration.actor(), second_command)
         .unwrap();
-    assert!(drive(&mut wc).is_none());
+    assert!(drive().is_none());
     assert_eq!(retired.load(Ordering::SeqCst), 3);
     {
         let mut admission = admission.lock().unwrap();
@@ -3095,19 +3089,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
             .expect("same unbound replay grant");
         assert_eq!(replay_grant.key(), replay);
         assert!(admission.take_unclaimed_grant().is_none());
-        assert_eq!(
-            first.retain_payload().unwrap().capacity_bytes().unwrap(),
-            backing_bytes as u64
-        );
-        assert_eq!(
-            replay_grant
-                .retain_payload()
-                .unwrap()
-                .capacity_bytes()
-                .unwrap(),
-            0
-        );
-        drop((first, replay_grant));
+        assert_eq!(first.key(), key);
         let (original_task, original_payload, seed) = admission
             .take_unclaimed_creation()
             .expect("original source row");
@@ -3136,7 +3118,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         host.drive(Tick(1), turn);
     }
     assert!(host.is_empty() && inbox.runtime.is_empty() && fixture.ledger.is_empty());
-    assert!(wc.finish());
 }
 
 /// Passive test observation of the SAME retained Join, including its actual
@@ -3153,5 +3134,5 @@ pub(crate) fn original_transport_join_id(
         .join
         .as_ref()
         .map(tokio::task::JoinHandle::id)
-        .or_else(|| state.facts.map(|facts| facts.id))
+        .or_else(|| state.facts)
 }

@@ -547,25 +547,21 @@ fn context() -> ConnectorRequestContext {
 struct CurrentCpuFixture {
     owner: crate::query_execution::internal_result_cpu::InternalResultCpuOwner,
     control: novarocks_workload_control::WorkloadControl,
-    driver: novarocks_workload_control::joint_admission::JointProgressDriver,
     root: novarocks_workload_control::RootWork,
     factory: super::CurrentBindingMetadataCpu,
 }
 impl CurrentCpuFixture {
     fn new() -> Self {
-        use crate::query_execution::internal_consumer::domain_cpu::root_action_tests::{
-            bind, root_control,
-        };
+        use crate::query_execution::internal_consumer::domain_cpu::root_action_tests::root_control;
         let mut owner =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new_for_test()
                 .unwrap();
-        let (control, _, mut driver) = root_control(&mut owner);
+        let control = root_control(&mut owner);
         let root = control
             .try_begin_root(novarocks_workload_control::WorkRequest::new(
                 novarocks_workload_control::WorkClass::Query,
             ))
             .unwrap();
-        bind(&root.owner.scope(), &mut driver);
         let window =
             novarocks_workload_control::ResultWindowAlias::from_root_owner(&root.owner).unwrap();
         let cancel = novarocks_query::cancellation::QueryCancellationSource::new();
@@ -580,7 +576,6 @@ impl CurrentCpuFixture {
         Self {
             owner,
             control,
-            driver,
             root,
             factory,
         }
@@ -589,14 +584,12 @@ impl CurrentCpuFixture {
         let Self {
             mut owner,
             control,
-            driver,
             root,
             factory,
         } = self;
         drop(factory);
         root.owner.complete();
         root.business.release();
-        drop(driver);
         drop(control);
         owner
             .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
@@ -604,38 +597,17 @@ impl CurrentCpuFixture {
             .unwrap();
     }
 }
-async fn current_with_driver<F: std::future::Future>(
-    control: &novarocks_workload_control::WorkloadControl,
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    future: F,
-) -> F::Output {
-    // Same event-driven original driver pattern as domain_cpu::root_action_tests.
-    tokio::pin!(future);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            match driver.step() {
-                novarocks_workload_control::joint_admission::JointProgress::More => {
-                    tokio::task::yield_now().await
-                }
-                novarocks_workload_control::joint_admission::JointProgress::Idle(revision) => {
-                    tokio::select! {
-                        biased;
-                        result=&mut future=>return result,
-                        _=control.wait_progress(revision)=>{},
-                    }
-                }
-            }
-        }
-    })
-    .await
-    .expect("original Current CPU/component watchdog")
+async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(5), future)
+        .await
+        .expect("original component watchdog")
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actual_cpu_tail() {
     use std::sync::atomic::Ordering;
     let fixture = Fixture::new();
-    let mut cpu = CurrentCpuFixture::new();
+    let cpu = CurrentCpuFixture::new();
     let registration = super::CurrentBindingCapture::new();
     let request = || ConnectorTableObjectCaptureRequest {
         table: fixture.caps.current.lock().unwrap().table.clone(),
@@ -644,9 +616,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
         context: context(),
     };
     let first = fixture.resolver.planning_pin();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
+    component_watchdog(
         registration
             .capture
             .capture(&first, &cpu.factory, request()),
@@ -687,9 +657,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
         binding: Arc::new(binding),
     }
     .planning_pin();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
+    component_watchdog(
         registration
             .capture
             .capture(&selected, &cpu.factory, request()),
@@ -715,7 +683,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
             .capture
             .capture(&first, &cpu.factory, request()),
     );
-    current_with_driver(&cpu.control,&mut cpu.driver,async {
+    component_watchdog(async {
         tokio::select! {
             result=&mut borrower=>panic!("metadata handed off before actual CPU tail: {}",result.is_ok()),
             _=entered=>{},
@@ -732,11 +700,9 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     // Source, accepted QB job or its actual worker/forwarder receipt.
     drop(borrower);
     tail.release();
-    current_with_driver(
-        &cpu.control,
-        &mut cpu.driver,
-        std::future::poll_fn(|cx| registration.poll_capture_closed(cx)),
-    )
+    component_watchdog(std::future::poll_fn(|cx| {
+        registration.poll_capture_closed(cx)
+    }))
     .await;
     assert_eq!(tail.calls.load(Ordering::SeqCst), 1);
     assert_eq!(tail.source_drops.load(Ordering::SeqCst), 1);

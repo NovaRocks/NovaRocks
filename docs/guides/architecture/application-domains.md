@@ -71,7 +71,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
 | Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
 | Worker | `novarocks-worker` | BE 本地 Task/Participation 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
-| Workload Control | `novarocks-workload-control` | 进程内 scope、责任/完整依赖事实及原结果预算授权 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
+| Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
 | RPC/Trino adapter | `novarocks-native-adapter`、`novarocks-trino-http` | wire/协议 decode、encode、连接与 transport 事实 | 领域业务 policy 或全局 service locator |
@@ -143,13 +143,11 @@ Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入�
 generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前缀。
 见 [ADR-0315](../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
 
-`novarocks/worker/src/control_runtime/{preparation,node_geometry}.rs` 的准备数量、bytes 和 per-participation position 预算
-在 job 实际退出后归还；发布 Installed 或 terminal 本身不能证明 job 已释放输入与临时
-展开资源。FE 的 `novarocks/coordination/attempt/src/core.rs` 推进每 BE 的部署窗口 W。
-Frontend 宿主绑定原工作、回执、传输容量与真实退出。见 [ADR-0230](../../adr/ADR-0230-frontend-attempt-decisions-and-transport-custody.md)。
-Accepted ACK 或 RPC 未知结果继续占用原 W 位置。Installed、
-terminal evidence 或永久 stand-down 才能归还。W 必须小于等于该准确 BE immutable
-descriptor 广告的 per-participation 准备位置 P；两端预算分别由各自 owner 负责。
+`novarocks/worker/src/control_runtime/preparation.rs` 按实际准备线程排队，接管一次并允许撤回。
+任务已安装或终止时，仍须按原工作观察输入和临时数据的实际释放。
+FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留原位置。
+安装、终止证据或永久放弃才归还。成员登记不再携带准备位置。
+见 [ADR-0335](../../adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)。
 
 这些路径说明当前所有权边界，最终验收仍须按下文分层报告实际测试证据。
 
@@ -166,17 +164,10 @@ ComputationReady。随后领域业务可立即推进；后端诊断和收敛继�
 普通读取仍保留客户端成功 EOF 的边界。Profile 在就绪前按冻结语义恢复，就绪后不恢复；
 诊断缺失必须显式标注，不能阻挡已完成计算或被当作零。
 
-普通 Read 保留同 Root 的原 Client 结果窗口，同窗口只允许一个活计算，下一计算等待原
-计算最后实际 alias 退出。成功 EOF 与空 activity 是计算退位证据的一部分，仍须原本地
-producer Future 正常退出；失败、取消或 attempt 替换不能伪造成功退位。共享 Root/Stage
-不把 Client 转换为 Internal。Internal 的计算位置在就绪并满足实际本地退出后归还，
-仍活结果数据继续占同 Root 原预算；BE 远端收尾另由原 owner 保管。结果窗口与 worker
-并非同一资源。
-
-同 Root 的 Internal retention 共用原 `ResultCapacityConfig` 的 `all_objects_bytes`，计算 grant
-使用独立的 `positions`。从 active WorkOwner 借 Root retention 只续接原预算与实际 holder 寿命，
-不取得 Stage/RPC/manifest 或 CPU 权限；metadata Source 也不能另建一份同 Root 字节预算。
-实际分配仍须原 byte receipt，保留身份或原 Arc 不等于已支付 buffer；这些配置不证明整进程 RSS 有界。
+同一原语句只在默认资源组排队一次。普通读在成功 EOF、原执行完成且没有未发布行后归还许可。
+计数命令还需取得原领域结论。客户端仍以同一游标读取终页和重放记录。
+内部计算保留实际生产者和使用者的生命周期，结果引用可晚于计算退出。CPU 作业与
+BE 远端收尾各按原执行者推进。管理取消按查询 ID 和身份找到原请求。
 
 外层语句/job 同时保存业务是否完成、实际 publication 的累计效果、剩余必要/维护义务和本地
 响应交付事实。seal/NoOp 不产生虚构提交；最后一步未提交不能覆盖前一步已提交或 Unknown。
@@ -210,7 +201,7 @@ session。进程崩溃可能丢失清单，不承诺确定回收。扫描 GC（�
 与扫描能力分开，具体支持限制见 [维护指南](../iceberg-v3/maintenance.md)。
 
 资源只有实际 owner：CPU pool 拥有 worker 和队列，Transport 拥有 process/target 的
-queued bytes/items，Workload/result owner 拥有计算位置与仍活结果字节。完整 D 与原 factory
+queued bytes/items，Workload 持有原语句许可并观察仍活结果字节。完整 D 与原 factory
 身份保留，但不再叠加工作类别或依赖域配额，也不要求逐个 SDK 对象图预付 invoice。
 
 普通 Full 沿原队列可取消等待，同输入保持稳定且只处理一次。出队可以归还 queue 位置；
@@ -220,11 +211,8 @@ queued bytes/items，Workload/result owner 拥有计算位置与仍活结果字�
 公平推进以资源可用和依赖能够返回为条件；全部共享 worker 永久阻塞时，健康请求与结算也
 可能不可用，不承诺单坏域隔离或据此推出 worker 最低数。
 
-实际 buffer 复制前取得 old+new 并存峰的原预算回执。move、合并和最后 alias 退出按真实
-backing 续接或退款，不能把同一 buffer 重复收费，也不能因交接退掉仍活 backing。额外
-schema lifetime 只保来源，不产生 byte author。多段业务的仍活数据共用同一预算，不逐段清零；
-自持结果使下一次形成不足时明确 typed 拒绝，不等待自己，也不隐式 spill。不设置通用
-Internal 峰值 floor 或把窗口数绑定到 worker 数。
+FE 观察缓冲、快照、内部数据、重放和响应的实际保留时间和大小。出现别名时，
+最后一份实际引用退出才移除相应保留量。字节观测不产生执行或分配权限。
 
 metadata 结算沿同 Root 原能力继续；scope、alias 或 context getter 不自行授予新资源。
 Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物理动作则归还原运行资源。

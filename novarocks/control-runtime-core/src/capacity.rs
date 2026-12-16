@@ -25,7 +25,7 @@ use crate::owned_storage::{
     OwnedStorageInventory,
 };
 use crate::scope::{ScopeError, ScopeState, WorkAdmission, WorkKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ResourceVector(BTreeMap<DimensionId, u64>);
@@ -324,6 +324,7 @@ impl OwnerUsageIndex {
 #[derive(Debug)]
 pub struct CapacityLedger {
     limits: ResourceVector,
+    measured: BTreeSet<DimensionId>,
     used: ResourceVector,
     families: BTreeMap<FamilyId, KeyedFamily>,
     reservations: BTreeMap<ReservationId, ReservationRecord>,
@@ -337,6 +338,7 @@ impl CapacityLedger {
         Self {
             limits,
             used: ResourceVector::default(),
+            measured: BTreeSet::new(),
             families: BTreeMap::new(),
             reservations: BTreeMap::new(),
             owner_counts: BTreeMap::new(),
@@ -345,6 +347,21 @@ impl CapacityLedger {
             healthy: true,
         }
     }
+    /// These process counters follow the same ownership transfers as the
+    /// limited dimensions. Only the original source bounds its own window.
+    pub fn with_measured_dimensions(
+        limits: ResourceVector,
+        dimensions: impl IntoIterator<Item = DimensionId>,
+    ) -> Result<Self, CapacityError> {
+        let mut ledger = Self::new(limits);
+        for dimension in dimensions {
+            if ledger.limits.0.contains_key(&dimension) || !ledger.measured.insert(dimension) {
+                return Err(CapacityError::DuplicateDimension);
+            }
+        }
+        Ok(ledger)
+    }
+
     pub fn with_keyed_families(
         limits: ResourceVector,
         families: impl IntoIterator<Item = (FamilyId, ResourceVector)>,
@@ -534,14 +551,13 @@ impl CapacityLedger {
     pub fn used(&self, dimension: DimensionId) -> u64 {
         self.used.get(dimension)
     }
-    pub fn limit(&self, dimension: DimensionId) -> u64 {
-        self.limits.get(dimension)
+    pub fn limit(&self, dimension: DimensionId) -> Option<u64> {
+        self.limits.0.get(&dimension).copied()
     }
-    pub fn dimension_usage(&self, dimension: DimensionId) -> Option<(u64, u64)> {
-        self.limits
-            .0
-            .get(&dimension)
-            .map(|&limit| (self.used(dimension), limit))
+    pub fn dimension_usage(&self, dimension: DimensionId) -> Option<(u64, Option<u64>)> {
+        let limit = self.limit(dimension);
+        (limit.is_some() || self.measured.contains(&dimension))
+            .then(|| (self.used(dimension), limit))
     }
     pub fn reservation(&self, id: ReservationId) -> Option<&ReservationRecord> {
         self.reservations.get(&id)
@@ -626,16 +642,18 @@ impl CapacityLedger {
             request.admission,
         )?;
         for (dimension, amount) in request.resources.quota.iter() {
-            let limit = self
-                .limits
-                .0
-                .get(&dimension)
-                .ok_or(CapacityError::UnknownDimension)?;
+            let Some(limit) = self.limit(dimension) else {
+                if self.measured.contains(&dimension) {
+                    // checked_add below still verifies the entire bundle.
+                    continue;
+                }
+                return Err(CapacityError::UnknownDimension);
+            };
             let next = self
                 .used(dimension)
                 .checked_add(amount)
                 .ok_or(CapacityError::Overflow)?;
-            if next > *limit {
+            if next > limit {
                 return Err(CapacityError::Exhausted(dimension));
             }
         }

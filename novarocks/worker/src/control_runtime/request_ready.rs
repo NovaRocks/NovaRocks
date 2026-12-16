@@ -30,7 +30,6 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::{ActorId, InputId, ScopedWorkRef};
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
 };
 
@@ -55,14 +54,13 @@ struct ReadyState {
     capacity: BTreeMap<ActorId, capacity::CapacityWaiters>,
 }
 struct ReadyShared {
-    limit: NonZeroUsize,
     state: Mutex<ReadyState>,
     changed: Notify,
     runtime: ActorRuntime<WorkerActor>,
     source_capacity_revision: AtomicU64,
     source_capacity_owner: Mutex<Option<ActorRegistration>>,
 }
-/// One actual R limit covers both address domains. Registration grants no
+/// The same ready index covers both address domains. Registration grants no
 /// funds, authorizes no work and records no second lifecycle decision.
 #[derive(Clone)]
 pub(crate) struct ControlRequestReady {
@@ -72,10 +70,9 @@ impl ControlRequestReady {
     pub(super) fn same_runtime(&self, runtime: &ActorRuntime<WorkerActor>) -> bool {
         self.shared.runtime.same_runtime(runtime)
     }
-    pub(crate) fn new(limit: NonZeroUsize, runtime: ActorRuntime<WorkerActor>) -> Self {
+    pub(crate) fn new(runtime: ActorRuntime<WorkerActor>) -> Self {
         Self {
             shared: Arc::new(ReadyShared {
-                limit,
                 state: Mutex::new(ReadyState {
                     slots: BTreeMap::new(),
                     control_ready: BTreeMap::new(),
@@ -102,8 +99,8 @@ impl ControlRequestReady {
             .control_ready
             .is_empty()
     }
-    pub(super) fn limit(&self) -> NonZeroUsize {
-        self.shared.limit
+    pub(super) fn try_registered(&self) -> Option<usize> {
+        Some(self.shared.state.try_lock().ok()?.slots.len())
     }
     pub(crate) fn register_control(
         &self,
@@ -147,9 +144,6 @@ impl ControlRequestReady {
         let mut state = self.shared.state.lock().expect("request ready index");
         if state.slots.contains_key(&address) {
             return Err(ControlRequestError::DuplicateReadySlot);
-        }
-        if state.slots.len() >= self.shared.limit.get() {
-            return Err(ControlRequestError::ReadyFull);
         }
         let slot = Arc::new(RequestReadySlot {
             shared: Arc::downgrade(&self.shared),

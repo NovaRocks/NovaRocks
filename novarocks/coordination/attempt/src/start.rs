@@ -90,7 +90,6 @@ pub struct FrozenAttemptPlan {
     /// Independent obligations per summary kind; never collapse their union.
     pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
     pub admission_epochs: BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
-    pub preparation_positions: BTreeMap<WorkerProcessId, NonZeroUsize>,
     pub deployment_window: NonZeroUsize,
     /// Frozen original binding material, resolved only by the host executor.
     pub establish_material: BTreeMap<ParticipationRef, FrozenEstablish>,

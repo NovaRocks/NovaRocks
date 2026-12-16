@@ -441,8 +441,6 @@ pub(super) fn check_source_close(
 struct ProductionInitializationState {
     work_scope: WorkScope,
     result_window: ResultWindowAlias,
-    source_cohort:
-        crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     execution_id: QueryExecutionId,
     artifacts: Option<PreparedDistributedQuery>,
     schedule: Option<ValidatedFragmentSchedule>,
@@ -904,24 +902,19 @@ impl ProductionSourceOpening {
         observed
     }
 
-    fn poll_admission(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), DistributedQueryError>> {
-        use std::task::Poll;
+    fn admit(&mut self) -> Result<(), DistributedQueryError> {
         if self.responsibility.is_none() {
-            let owner = std::task::ready!(
+            self.responsibility = Some(
                 self.recipe
                     .as_mut()
                     .unwrap()
                     .recipe
                     .admission
-                    .poll_ready(cx)
-            )
-            .map_err(|error| failed(error.to_string()))?;
-            self.responsibility = Some(owner);
+                    .take()
+                    .map_err(|error| failed(error.to_string()))?,
+            );
         }
-        Poll::Ready(Ok(()))
+        Ok(())
     }
 
     fn poll_access(
@@ -966,7 +959,7 @@ impl ProductionSourceOpening {
             "poisoned original source opening retains its actual state"
         );
         self.preparation_wake.0.register(cx.waker());
-        if let Err(error) = std::task::ready!(self.poll_admission(cx)) {
+        if let Err(error) = self.admit() {
             *outcome = Some(Ok(Err(error)));
             return Poll::Ready(());
         }
@@ -1092,10 +1085,9 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         Ok(Some(AttemptSourceRecipe {
             identity,
             recipe: ProductionSourceRecipe {
-                admission: ConnectorBlockingIoResponsibility::request_from_cohort(
+                admission: ConnectorBlockingIoResponsibility::request(
                     &self.work_scope,
                     &self.result_window,
-                    self.source_cohort.clone(),
                 )
                 .map_err(|error| failed(error.to_string()))?,
                 source,
@@ -1172,7 +1164,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             .deferred_scope
             .is_some()
         {
-            if let Err(error) = std::task::ready!(original.poll_admission(cx)) {
+            if let Err(error) = original.admit() {
                 *outcome = Some(Ok(Err(error)));
                 return Poll::Ready(());
             }
@@ -1431,7 +1423,6 @@ impl AttemptInitializing {
         >,
         credential_lease_source: &mut Option<RoundCredentialLeaseSource>,
         lifecycle: AttemptInitializationLifecycle,
-        source_cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
     ) -> Result<Self, DistributedQueryError> {
         if schedule.execution_id() != execution_id {
             return Err(DistributedQueryError::new(
@@ -1449,7 +1440,6 @@ impl AttemptInitializing {
                 ProductionInitializationState {
                     work_scope,
                     result_window,
-                    source_cohort,
                     execution_id,
                     artifacts: Some(artifacts),
                     schedule: Some(schedule),
@@ -1494,7 +1484,6 @@ impl AttemptInitializing {
         execution_id: QueryExecutionId,
         work_scope: WorkScope,
         result_window: ResultWindowAlias,
-        source_cohort: crate::query_execution::backend_execution_adapter::source_cohort::BackendSourceCohort,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
         retry_policy: TaskUpdateRetryPolicy,
@@ -1529,7 +1518,6 @@ impl AttemptInitializing {
             metadata_preparation,
             credential_lease_source,
             lifecycle,
-            source_cohort,
         )?);
         Ok(())
     }
@@ -2012,20 +2000,6 @@ mod tests {
             assert_eq!(self.view().reason(), Some(reason));
         }
         fn complete(self) {
-            if self.view().reason().is_some() {
-                let notice = self
-                    .control
-                    .next_control()
-                    .expect("the original Cancel notification");
-                assert_eq!(notice.scope().id(), self.root.owner.scope().id());
-                assert!(
-                    notice
-                        .intents()
-                        .contains(novarocks_workload_control::ControlIntent::Cancel)
-                );
-                notice.acknowledge();
-            }
-            assert!(self.control.next_control().is_none());
             self.root.owner.complete();
             self.root.business.release();
             self.control.close_admission();

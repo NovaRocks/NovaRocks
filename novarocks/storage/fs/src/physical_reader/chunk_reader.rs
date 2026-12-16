@@ -26,7 +26,7 @@ use parquet::errors::{ParquetError, Result as ParquetResult};
 use parquet::file::reader::{ChunkReader as ParquetChunkReader, Length};
 
 use crate::{
-    BoundFile, DataCacheManager, DataCachePageKey, DataCachePolicy, FileError, FileMetricsSnapshot,
+    BoundFile, DataCacheIoOptions, DataCachePolicy, FileError, FileMetricsSnapshot,
     FileRangeOperation, FileReadContext, FileReadRange, FileResult, PreparedFileInput,
     SMALL_FILE_PROBE_MAX_BYTES,
 };
@@ -119,8 +119,7 @@ pub(crate) type SmallFileBuffer = Arc<tokio::sync::OnceCell<Bytes>>;
 pub(crate) struct BoundChunkReader {
     file: BoundFile,
     context: FileReadContext,
-    cache: Option<DataCachePolicy>,
-    range_cache_enabled: bool,
+    cache: Option<DataCacheIoOptions>,
     metrics: Arc<ReaderMetrics>,
     small_file: SmallFileBuffer,
     prepared_input: Option<PreparedFileInput>,
@@ -142,17 +141,28 @@ impl BoundChunkReader {
         file: BoundFile,
         context: FileReadContext,
         cache: Option<DataCachePolicy>,
-        range_cache_enabled: bool,
         metrics: Arc<ReaderMetrics>,
     ) -> Self {
+        let cache = cache
+            .filter(|_| file.file_cache().is_some())
+            .map(|policy| policy.io_options())
+            .filter(|options| options.enable_datacache || options.enable_populate_datacache);
         Self {
             file,
             context,
             cache,
-            range_cache_enabled,
             metrics,
             small_file: SmallFileBuffer::default(),
             prepared_input: None,
+        }
+    }
+
+    /// Footer and index reads share the scan's inputs and counters, but
+    /// never look up or publish shared ranges.
+    pub(crate) fn without_cache(&self) -> Self {
+        Self {
+            cache: None,
+            ..self.clone()
         }
     }
 
@@ -238,7 +248,7 @@ impl BoundChunkReader {
             }
             ReadTier::Remote => {
                 let bytes = self.fetch_bytes(start, length)?;
-                self.populate_cache(start, length, &bytes, populate_cache);
+                self.populate_cache(start, length, &bytes, populate_cache)?;
                 Ok(bytes)
             }
         }
@@ -264,14 +274,14 @@ impl BoundChunkReader {
             }
             ReadTier::Remote => {
                 let bytes = self.fetch_bytes_async(start, length).await?;
-                self.populate_cache(start, length, &bytes, populate_cache);
+                self.populate_cache(start, length, &bytes, populate_cache)?;
                 Ok(bytes)
             }
         }
     }
 
     /// Validates one read and decides, without I/O, where it is served from:
-    /// the prepared input, the page cache, the small-file probe, or storage.
+    /// prepared input, the small-file buffer, a shared range, or storage.
     fn plan_read(&self, start: u64, length: usize) -> FileResult<ReadTier> {
         self.context.check_active()?;
         let length_u64 = u64::try_from(length)
@@ -299,10 +309,7 @@ impl BoundChunkReader {
         }
 
         if self.file_size() <= SMALL_FILE_PROBE_MAX_BYTES
-            && !self
-                .cache
-                .as_ref()
-                .is_some_and(crate::DataCachePolicy::datacache_requested)
+            && (self.small_file.get().is_some() || self.cache.is_none())
         {
             let start = usize::try_from(start).map_err(|_| {
                 FileError::new(
@@ -316,21 +323,20 @@ impl BoundChunkReader {
             return Ok(ReadTier::SmallFile { start, end });
         }
 
-        let cache_key = self.cache_key(start, length);
-        let cache_read_enabled = self
-            .cache
-            .as_ref()
-            .is_some_and(|cache| cache.io_options().enable_datacache);
-        if cache_read_enabled
-            && let Some(key) = cache_key.as_ref()
-            && let Some(cache) = DataCacheManager::instance().page_cache()
-            && let Some(bytes) = cache.lookup_bytes(key)
+        if length != 0
+            && self
+                .cache
+                .as_ref()
+                .is_some_and(|options| options.enable_datacache)
+            && let Some(cache) = self.file.file_cache()
         {
-            self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(ReadTier::Ready(bytes));
-        }
-        if cache_read_enabled && cache_key.is_some() {
+            if let Some(bytes) = cache.lookup(&self.file, start, length) {
+                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                self.context.check_active()?;
+                return Ok(ReadTier::Ready(bytes));
+            }
             self.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+            self.context.check_active()?;
         }
         Ok(ReadTier::Remote)
     }
@@ -344,18 +350,30 @@ impl BoundChunkReader {
         })
     }
 
-    fn populate_cache(&self, start: u64, length: usize, bytes: &Bytes, populate_cache: bool) {
-        let cache_population_enabled = self
-            .cache
-            .as_ref()
-            .is_some_and(|cache| cache.io_options().enable_populate_datacache);
-        if populate_cache
-            && cache_population_enabled
-            && let Some(key) = self.cache_key(start, length)
-            && let Some(cache) = DataCacheManager::instance().page_cache()
+    fn populate_cache(
+        &self,
+        start: u64,
+        length: usize,
+        bytes: &Bytes,
+        exact: bool,
+    ) -> FileResult<()> {
+        if exact
+            && bytes.len() == length
+            && self
+                .cache
+                .as_ref()
+                .is_some_and(|options| options.enable_populate_datacache)
+            && let Some(cache) = self.file.file_cache()
         {
-            let _ = cache.insert_bytes(key, bytes.clone(), bytes.len(), Some(100));
+            cache.populate(
+                &self.file,
+                start,
+                bytes,
+                &self.context.bounded_cancellation(),
+            )?;
+            self.context.check_active()?;
         }
+        Ok(())
     }
 
     fn fetch_bytes(&self, start: u64, length: usize) -> FileResult<Bytes> {
@@ -453,27 +471,6 @@ impl BoundChunkReader {
                 }
             }
         })
-    }
-
-    fn cache_key(&self, start: u64, length: usize) -> Option<DataCachePageKey> {
-        let cache = self.cache.as_ref()?;
-        if !self.range_cache_enabled || !cache.datacache_requested() {
-            return None;
-        }
-        let identity = self.file.identity();
-        let key = format!(
-            "{}\0{}\0{}\0{}\0{}",
-            identity.path(),
-            identity.file_size(),
-            identity.modification_time().unwrap_or_default(),
-            start,
-            length
-        );
-        Some(DataCachePageKey::new(
-            self.file.access_domain(),
-            "physical-file-range",
-            key.into_bytes(),
-        ))
     }
 }
 

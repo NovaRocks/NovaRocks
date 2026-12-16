@@ -11,161 +11,121 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bounded single-flight cache of outgoing RPC channels.
-//!
-//! One row per peer process, endpoint and method lane. The first caller for a
-//! key becomes the leader that dials; at most `WAITERS` other callers wait for
-//! it, and the next one is refused rather than queued. A Ready row may be
-//! evicted only when nobody waits on it; eviction drops the cache's Channel
-//! alias, while escaped Channels and their connections keep their own owners.
-
+//! A single dial per active peer, endpoint and traffic group. A published
+//! channel survives through its users and any notified but unpolled waiters.
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
-use novarocks_execution_types::result_support::ResultSupportGeometry;
-
-use crate::rpc_channel_identity::InlineRpcChannelIdentity;
+use crate::rpc_channel_identity::InlineRpcChannelIdentity as Key;
 use crate::rpc_lane::RpcLaneChannel;
 
-const WAITERS: usize = ResultSupportGeometry::V1.transport_tonic_pending_per_connection as usize;
-
-/// Rows cover every legal peer lane with its connecting and closing headroom.
-pub(crate) fn entry_positions() -> io::Result<usize> {
-    let g = ResultSupportGeometry::V1;
-    let backends = usize::try_from(g.transport_maximum_live_workers).map_err(|_| invalid())?;
-    let coordinators = usize::try_from(g.transport_authenticated_live_coordinators_per_worker)
-        .map_err(|_| invalid())?;
-    let per_backend = g
-        .transport_exchange_connections_per_peer
-        .checked_add(g.transport_exchange_connecting_positions_per_peer)
-        .and_then(|n| n.checked_add(g.transport_exchange_closing_positions_per_peer))
-        .and_then(|n| n.checked_add(g.transport_runtime_filter_connections_per_peer))
-        .and_then(|n| n.checked_add(g.transport_runtime_filter_connecting_positions_per_peer))
-        .and_then(|n| n.checked_add(g.transport_runtime_filter_closing_positions_per_peer))
-        .ok_or_else(invalid)?;
-    let per_coordinator = 1u64
-        .checked_add(g.transport_connecting_positions_per_lane)
-        .and_then(|n| n.checked_add(g.transport_closing_positions_per_lane))
-        .ok_or_else(invalid)?;
-    backends
-        .checked_mul(usize::try_from(per_backend).map_err(|_| invalid())?)
-        .and_then(|n| {
-            coordinators
-                .checked_mul(usize::try_from(per_coordinator).ok()?)
-                .and_then(|fe| n.checked_add(fe))
-        })
-        .ok_or_else(invalid)
-}
-
-fn invalid() -> io::Error {
-    io::ErrorKind::InvalidInput.into()
-}
-
-struct Waiter {
+#[derive(Default)]
+struct State {
     generation: u64,
-    occupied: bool,
-    waker: Option<Waker>,
+    entries: HashMap<Key, Entry>,
 }
 
-enum Phase<C> {
-    Vacant,
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Ready is the persistent state. Keep the channel inline to publish into the existing entry without another allocation."
+)]
+enum Phase {
     Connecting,
-    Ready(C),
+    Ready(RpcLaneChannel),
     Failed,
 }
-
-struct Entry<C> {
-    identity: Option<InlineRpcChannelIdentity>,
+struct Entry {
     generation: u64,
-    phase: Phase<C>,
-    waiters: [Waiter; WAITERS],
+    phase: Phase,
+    waiters: BTreeMap<u64, Option<Waker>>,
+    users: Weak<ChannelUse>,
 }
-
-impl<C> Entry<C> {
-    fn vacant() -> Self {
-        Self {
-            identity: None,
-            generation: 0,
-            phase: Phase::Vacant,
-            waiters: std::array::from_fn(|_| Waiter {
-                generation: 0,
-                occupied: false,
-                waker: None,
-            }),
-        }
+impl Entry {
+    fn notifications(&mut self) -> Vec<Waker> {
+        self.waiters.values_mut().filter_map(Option::take).collect()
     }
-    fn reusable(&self) -> bool {
-        matches!(self.phase, Phase::Vacant | Phase::Failed)
-            && self.generation != u64::MAX
-            && self.waiters.iter().all(|w| !w.occupied)
+    fn channel(&mut self, core: &Arc<Core>, key: Key) -> RpcLaneChannel {
+        let Phase::Ready(channel) = &self.phase else {
+            unreachable!()
+        };
+        let mut result = channel.clone();
+        result.cache_use = Some(self.users.upgrade().unwrap_or_else(|| {
+            let active = Arc::new(ChannelUse {
+                core: Arc::downgrade(core),
+                key,
+                generation: self.generation,
+            });
+            self.users = Arc::downgrade(&active);
+            active
+        }));
+        result
     }
-    fn notifications(&mut self) -> [Option<Waker>; WAITERS] {
-        std::array::from_fn(|index| self.waiters[index].waker.take())
-    }
 }
-
-struct Core<C> {
-    state: Mutex<Vec<Entry<C>>>,
-    eviction_cursor: AtomicUsize,
-}
-
-/// The published value is the lane channel: one connection owner together
-/// with its stream positions, so every caller shares the same positions.
-pub(crate) struct RpcChannelCache<C = RpcLaneChannel> {
-    core: Arc<Core<C>>,
-}
-
-impl<C> Clone for RpcChannelCache<C> {
-    fn clone(&self) -> Self {
-        Self {
-            core: Arc::clone(&self.core),
+impl State {
+    fn take_idle(&mut self, key: Key, generation: u64) -> Option<Entry> {
+        let entry = self.entries.get(&key)?;
+        if entry.generation == generation
+            && entry.waiters.is_empty()
+            && entry.users.strong_count() == 0
+            && !matches!(entry.phase, Phase::Connecting)
+        {
+            self.entries.remove(&key)
+        } else {
+            None
         }
     }
 }
 
-impl<C: Clone> RpcChannelCache<C> {
-    fn core(&self) -> &Arc<Core<C>> {
-        &self.core
-    }
+#[derive(Default)]
+struct Core {
+    state: Mutex<State>,
+}
 
-    pub(crate) fn bounded() -> io::Result<Self> {
-        let count = entry_positions()?;
-        let mut entries = Vec::new();
-        entries
-            .try_reserve_exact(count)
-            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        entries.resize_with(count, Entry::vacant);
-        Ok(Self {
-            core: Arc::new(Core {
-                state: Mutex::new(entries),
-                eviction_cursor: AtomicUsize::new(0),
-            }),
-        })
+// Only escaped aliases and their original response holders carry this marker.
+// The cache's own channel has no marker and cannot keep its row alive.
+pub(crate) struct ChannelUse {
+    core: Weak<Core>,
+    key: Key,
+    generation: u64,
+}
+impl Drop for ChannelUse {
+    fn drop(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            let retired = core
+                .state
+                .lock()
+                .expect("channel-cache lock")
+                .take_idle(self.key, self.generation);
+            drop(retired);
+        }
     }
+}
 
+#[derive(Clone, Default)]
+pub(crate) struct RpcChannelCache {
+    core: Arc<Core>,
+}
+impl RpcChannelCache {
     #[cfg(test)]
     pub(crate) fn same_cache(&self, other: &Self) -> bool {
-        Arc::ptr_eq(self.core(), other.core())
+        Arc::ptr_eq(&self.core, &other.core)
     }
 
     #[cfg(test)]
-    pub(crate) fn remove(&self, identity: InlineRpcChannelIdentity) -> Option<C> {
-        let mut state = self.core().state.lock().expect("channel-cache lock");
-        let entry = state.iter_mut().find(|e| e.identity == Some(identity))?;
-        if !matches!(entry.phase, Phase::Ready(_)) {
-            return None;
-        }
-        match std::mem::replace(&mut entry.phase, Phase::Vacant) {
+    pub(crate) fn remove(&self, key: Key) -> Option<RpcLaneChannel> {
+        let entry = self.core.state.lock().unwrap().entries.remove(&key)?;
+        assert!(entry.waiters.is_empty());
+        match entry.phase {
             Phase::Ready(channel) => Some(channel),
             _ => unreachable!(),
         }
     }
 
-    pub(crate) fn acquire(&self, identity: InlineRpcChannelIdentity) -> Acquire<C> {
+    pub(crate) fn acquire(&self, identity: Key) -> Acquire {
         Acquire {
             cache: self.clone(),
             identity,
@@ -174,173 +134,108 @@ impl<C: Clone> RpcChannelCache<C> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Registration {
-    entry: usize,
-    entry_generation: u64,
-    waiter: usize,
-    waiter_generation: u64,
+pub(crate) enum Election {
+    Ready(RpcLaneChannel),
+    Leader(Leader),
 }
-
-pub(crate) enum Election<C = RpcLaneChannel> {
-    Ready(C),
-    Leader(Leader<C>),
+pub(crate) struct Acquire {
+    cache: RpcChannelCache,
+    identity: Key,
+    registration: Option<(u64, u64)>,
 }
-
-pub(crate) struct Acquire<C = RpcLaneChannel> {
-    cache: RpcChannelCache<C>,
-    identity: InlineRpcChannelIdentity,
-    registration: Option<Registration>,
-}
-
-impl<C: Clone> Acquire<C> {
+impl Acquire {
     fn unregister(&mut self) {
-        let Some(registration) = self.registration.take() else {
-            return;
-        };
-        let retired = {
-            let mut state = self.cache.core().state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let waiter = &mut entries[registration.entry].waiters[registration.waiter];
-            if waiter.occupied && waiter.generation == registration.waiter_generation {
-                waiter.occupied = false;
-                waiter.waker.take()
-            } else {
-                None
-            }
-        };
-        drop(retired);
-    }
-}
-impl<C> Drop for Acquire<C> {
-    fn drop(&mut self) {
-        let Some(registration) = self.registration.take() else {
+        let Some((generation, waiter)) = self.registration.take() else {
             return;
         };
         let retired = {
             let mut state = self.cache.core.state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let waiter = &mut entries[registration.entry].waiters[registration.waiter];
-            if waiter.occupied && waiter.generation == registration.waiter_generation {
-                waiter.occupied = false;
-                waiter.waker.take()
-            } else {
-                None
+            let Some(entry) = state.entries.get_mut(&self.identity) else {
+                return;
+            };
+            if entry.generation != generation {
+                return;
             }
+            let waker = entry.waiters.remove(&waiter);
+            (waker, state.take_idle(self.identity, generation))
         };
         drop(retired);
     }
 }
-
-impl<C: Clone> Future for Acquire<C> {
-    type Output = io::Result<Election<C>>;
+impl Drop for Acquire {
+    fn drop(&mut self) {
+        self.unregister();
+    }
+}
+impl Future for Acquire {
+    type Output = io::Result<Election>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let me = self.get_mut();
-        // Waker clone/drop and wake are outside the cache mutex, including
-        // arbitrary reentrant RawWaker implementations in ownership probes.
+        // RawWaker callbacks may reenter the cache.
         let mut incoming = Some(cx.waker().clone());
         let mut retired = None;
-        let mut retired_channel = None;
+        let key = me.identity;
         let outcome = {
-            let mut state = me.cache.core().state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            if let Some(registration) = me.registration {
-                let entry = &mut entries[registration.entry];
-                if entry.generation != registration.entry_generation {
+            let mut state = me.cache.core.state.lock().expect("channel-cache lock");
+            if let Some(entry) = state.entries.get_mut(&key) {
+                if me.registration.is_some_and(|(g, _)| g != entry.generation) {
                     Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()))
                 } else {
-                    match &entry.phase {
-                        Phase::Ready(channel) => Poll::Ready(Ok(Election::Ready(channel.clone()))),
+                    match entry.phase {
+                        Phase::Ready(_) => {
+                            Poll::Ready(Ok(Election::Ready(entry.channel(&me.cache.core, key))))
+                        }
+                        Phase::Failed => Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
                         Phase::Connecting => {
-                            retired = std::mem::replace(
-                                &mut entry.waiters[registration.waiter].waker,
-                                incoming.take(),
-                            );
+                            let waiter = match me.registration {
+                                Some((_, waiter)) => waiter,
+                                None => {
+                                    let id = match entry.waiters.last_key_value() {
+                                        Some((&last, _)) => last
+                                            .checked_add(1)
+                                            .ok_or(io::ErrorKind::InvalidInput)?,
+                                        None => 0,
+                                    };
+                                    me.registration = Some((entry.generation, id));
+                                    id
+                                }
+                            };
+                            retired = entry.waiters.insert(waiter, incoming.take());
                             Poll::Pending
                         }
-                        Phase::Vacant | Phase::Failed => {
-                            Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()))
-                        }
                     }
                 }
-            } else if let Some(index) = entries.iter().position(|e| {
-                e.identity == Some(me.identity)
-                    && (matches!(e.phase, Phase::Connecting | Phase::Ready(_))
-                        || e.waiters.iter().any(|w| w.occupied))
-            }) {
-                let entry = &mut entries[index];
-                match &entry.phase {
-                    Phase::Ready(channel) => Poll::Ready(Ok(Election::Ready(channel.clone()))),
-                    Phase::Connecting => {
-                        match entry
-                            .waiters
-                            .iter()
-                            .position(|w| !w.occupied && w.generation != u64::MAX)
-                        {
-                            Some(waiter_index) => {
-                                let waiter = &mut entry.waiters[waiter_index];
-                                waiter.generation += 1;
-                                waiter.occupied = true;
-                                waiter.waker = incoming.take();
-                                me.registration = Some(Registration {
-                                    entry: index,
-                                    entry_generation: entry.generation,
-                                    waiter: waiter_index,
-                                    waiter_generation: waiter.generation,
-                                });
-                                Poll::Pending
-                            }
-                            None => Poll::Ready(Err(io::ErrorKind::WouldBlock.into())),
-                        }
-                    }
-                    Phase::Vacant | Phase::Failed => {
-                        Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()))
-                    }
-                }
+            } else if me.registration.is_some() {
+                Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()))
             } else {
-                let vacancy = entries.iter().position(Entry::reusable);
-                let index = vacancy.or_else(|| {
-                    let start = me.cache.core().eviction_cursor.load(Ordering::Relaxed);
-                    (0..entries.len())
-                        .map(|offset| (start + offset) % entries.len())
-                        .find(|&index| {
-                            let entry = &entries[index];
-                            matches!(entry.phase, Phase::Ready(_))
-                                && entry.generation != u64::MAX
-                                && entry.waiters.iter().all(|w| !w.occupied)
-                        })
-                });
-                match index {
-                    Some(index) => {
-                        let next_cursor = (index + 1) % entries.len();
-                        let entry = &mut entries[index];
-                        // Evict only the cache alias. Actual IO, escaped Channels
-                        // and their original physical positions remain owned.
-                        if let Phase::Ready(channel) =
-                            std::mem::replace(&mut entry.phase, Phase::Connecting)
-                        {
-                            retired_channel = Some(channel);
-                        }
-                        entry.generation += 1;
-                        entry.identity = Some(me.identity);
-                        me.cache
-                            .core()
-                            .eviction_cursor
-                            .store(next_cursor, Ordering::Relaxed);
-                        Poll::Ready(Ok(Election::Leader(Leader {
-                            cache: me.cache.clone(),
-                            entry: index,
-                            generation: entry.generation,
-                            completed: false,
-                        })))
-                    }
-                    None => Poll::Ready(Err(io::ErrorKind::WouldBlock.into())),
-                }
+                let generation = state
+                    .generation
+                    .checked_add(1)
+                    .ok_or(io::ErrorKind::InvalidInput)?;
+                state
+                    .entries
+                    .try_reserve(1)
+                    .map_err(|_| io::ErrorKind::OutOfMemory)?;
+                state.generation = generation;
+                state.entries.insert(
+                    key,
+                    Entry {
+                        generation,
+                        phase: Phase::Connecting,
+                        waiters: BTreeMap::new(),
+                        users: Weak::new(),
+                    },
+                );
+                Poll::Ready(Ok(Election::Leader(Leader {
+                    cache: me.cache.clone(),
+                    entry: key,
+                    generation,
+                    completed: false,
+                })))
             }
         };
         drop(retired);
         drop(incoming);
-        drop(retired_channel);
         if outcome.is_ready() {
             me.unregister();
         }
@@ -349,57 +244,62 @@ impl<C: Clone> Future for Acquire<C> {
 }
 
 #[cfg(test)]
-#[path = "rpc_channel_cache_tests.rs"]
 mod tests;
 
-pub(crate) struct Leader<C = RpcLaneChannel> {
-    cache: RpcChannelCache<C>,
-    entry: usize,
+pub(crate) struct Leader {
+    cache: RpcChannelCache,
+    entry: Key,
     generation: u64,
     completed: bool,
 }
-
-impl<C: Clone> Leader<C> {
-    pub(crate) fn publish(mut self, channel: C) -> io::Result<()> {
-        let notifications = {
-            let mut state = self.cache.core().state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let entry = &mut entries[self.entry];
+impl Leader {
+    pub(crate) fn publish(mut self, channel: RpcLaneChannel) -> io::Result<RpcLaneChannel> {
+        let (notifications, user) = {
+            let mut state = self.cache.core.state.lock().expect("channel-cache lock");
+            let entry = state
+                .entries
+                .get_mut(&self.entry)
+                .ok_or(io::ErrorKind::InvalidInput)?;
             if entry.generation != self.generation || !matches!(entry.phase, Phase::Connecting) {
-                return Err(invalid());
+                return Err(io::ErrorKind::InvalidInput.into());
             }
             entry.phase = Phase::Ready(channel);
             self.completed = true;
-            entry.notifications()
+            (
+                entry.notifications(),
+                entry.channel(&self.cache.core, self.entry),
+            )
         };
         notify(notifications);
-        Ok(())
+        Ok(user)
     }
 }
-
-impl<C> Drop for Leader<C> {
+impl Drop for Leader {
     fn drop(&mut self) {
         if self.completed {
             return;
         }
         let notifications = {
             let mut state = self.cache.core.state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let entry = &mut entries[self.entry];
+            let Some(entry) = state.entries.get_mut(&self.entry) else {
+                return;
+            };
             if entry.generation != self.generation || !matches!(entry.phase, Phase::Connecting) {
                 return;
             }
             entry.phase = Phase::Failed;
-            entry.notifications()
+            let notifications = entry.notifications();
+            state.take_idle(self.entry, self.generation);
+            notifications
         };
         notify(notifications);
     }
 }
 
-fn notify(notifications: [Option<Waker>; WAITERS]) {
+fn notify(notifications: Vec<Waker>) {
     let unwinding = std::thread::panicking();
     let mut first_panic = None;
-    for waker in notifications.into_iter().flatten() {
+    for waker in notifications {
         if let Err(payload) =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
             && first_panic.is_none()

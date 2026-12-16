@@ -1154,154 +1154,30 @@ async fn protocol_closed_startup_keeps_an_independent_original_future_drop_panic
     ));
 }
 
-fn drive_paid_backend_fixture(
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-) {
-    use novarocks_workload_control::joint_admission::JointProgress;
-    for _ in 0..10000 {
-        if matches!(driver.step(), JointProgress::Idle(_)) {
-            return;
-        }
-    }
-    panic!("original paid backend fixture failed to reach idle");
-}
-fn paid_backend_reply(
-    driver: &mut novarocks_workload_control::joint_admission::JointProgressDriver,
-    pending: &mut novarocks_workload_control::joint_admission::JointAdmission,
-) -> novarocks_workload_control::joint_admission::JointGrantedBatch {
-    drive_paid_backend_fixture(driver);
-    match Pin::new(pending).poll(&mut Context::from_waker(futures::task::noop_waker_ref())) {
-        Poll::Ready(Ok(reply)) => reply,
-        _ => panic!("the original paid proposal must have a reply"),
-    }
-}
-
 fn owned_consumer_computation() -> (
     novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::joint_admission::JointProgressDriver,
     novarocks_workload_control::RootWork,
     novarocks_workload_control::WorkOwner,
-    novarocks_workload_control::joint_admission::RetainedPayloadGrant,
     crate::admitted_query_context::QueryResultCapacityBinding,
 ) {
     use crate::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_resource_api::SharedDependency;
-    use novarocks_workload_control::joint_admission::{
-        JointLane, JointResource, JointResources, ResponsibilityConfig, RetainedPayloadGrant,
-    };
-    use novarocks_workload_control::{
-        ControlStorageConfig, ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-    };
+    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     let count = 8;
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
-        root_limit: count,
-        business_limit: count,
         query_concurrency_limit: count,
-        scope_records_limit: count,
         ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
-    let (admission, mut driver) = control
-        .configure_responsibility(ResponsibilityConfig {
-            work_per_turn: std::num::NonZeroUsize::new(7).unwrap(),
-        })
-        .unwrap();
-    control
-        .configure_control_storage(ControlStorageConfig::new(count, &[]))
-        .unwrap();
-    let mut capacity = ResultCapacityConfig::V1;
-    capacity.positions[2] = 1;
-    capacity.all_objects_bytes[2] = 16;
-    control.configure_result_capacity(capacity).unwrap();
     control.mark_ready().unwrap();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let scope = root.owner.scope();
-    let mut binding = scope.begin_control_binding().unwrap();
-    binding
-        .push_dependency(&SharedDependency::LocalHost)
-        .unwrap();
-    binding.end_change().unwrap();
-    let mut pending = binding.submit().unwrap();
-    let mut reply = paid_backend_reply(&mut driver, &mut pending);
-    reply
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_control_scope_in(&scope)
-        .unwrap()
-        .notify();
-    drop((reply, pending));
-    let mut builder = admission.begin_paid_proposal(&root.owner).unwrap();
-    builder
-        .begin_new(
-            JointLane::Custody,
-            JointResources::ZERO
-                .with(JointResource::ClaimRecords, 1)
-                .with(JointResource::PayloadBytes, 8),
-        )
-        .unwrap();
-    builder
-        .push_dependency(&SharedDependency::LocalHost)
-        .unwrap();
-    builder.end_change().unwrap();
-    let mut pending = builder.submit().unwrap();
-    let mut reply = paid_backend_reply(&mut driver, &mut pending);
-    let mut raw = reply.new_claims.pop();
-    let mut payload = None;
-    RetainedPayloadGrant::adopt_in(&scope, &mut raw, &mut payload)
-        .unwrap()
-        .notify();
-    drop((reply, pending));
-    let payload = payload.unwrap();
-    let mut pending = scope.request_joint_child().unwrap();
-    let mut reply = paid_backend_reply(&mut driver, &mut pending);
-    let mut stage = None;
-    reply
-        .adjustment
-        .as_mut()
-        .unwrap()
-        .install_child_in(&scope, &mut stage)
-        .unwrap()
-        .notify();
-    drop((reply, pending));
-    let stage = stage.unwrap();
-    let mut builder = payload
-        .root_stage_source(&scope, &stage)
-        .unwrap()
-        .begin(8, JointLane::Foreground)
-        .unwrap();
-    builder.end_payload().unwrap();
-    builder.end_stage().unwrap();
-    let mut pending = builder.submit().unwrap();
-    drive_paid_backend_fixture(&mut driver);
-    let mut reply = match Pin::new(&mut pending)
-        .poll(&mut Context::from_waker(futures::task::noop_waker_ref()))
-    {
-        Poll::Ready(Ok(reply)) => reply,
-        _ => panic!("the original paid Root stage proposal must have a reply"),
-    };
-    let mut computation = None;
-    reply
-        .install_in(&scope, &payload, &stage, &mut computation)
-        .unwrap()
-        .notify();
-    drop((reply, pending));
-    let mut binding = None;
-    QueryResultCapacityBinding::from_owned_internal_computation_in(
-        &scope,
-        &stage,
-        &payload,
-        &mut computation,
-        &mut binding,
-    )
-    .unwrap();
-    assert!(computation.is_none());
-    drive_paid_backend_fixture(&mut driver);
-    (control, driver, root, stage, payload, binding.unwrap())
+    let stage = scope.child_inherited().unwrap();
+    let window = novarocks_workload_control::ResultWindowAlias::from_root_scope(&scope).unwrap();
+    let binding = QueryResultCapacityBinding::streamed(&scope, &stage, &window).unwrap();
+    (control, root, stage, binding)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1519,8 +1395,7 @@ impl crate::api::InternalComputationConsumer for HeldAttemptConsumerForJoin {
 }
 #[tokio::test]
 async fn consumer_cause_remains_owned_through_actual_join() {
-    let (control, mut driver, work, stage, payload, binding) = owned_consumer_computation();
-    let capacity = work.owner.scope().result_capacity().unwrap();
+    let (control, work, stage, binding) = owned_consumer_computation();
     let cut = binding.streamed_computation_cut_handle().unwrap();
     let source = OriginalLogicalExit::new();
     let owner = consumer_owner_for_join_fixture();
@@ -1551,8 +1426,7 @@ async fn consumer_cause_remains_owned_through_actual_join() {
     let task = tokio::spawn(future);
     entry.await.unwrap();
     cut.body_exited().unwrap();
-    drive_paid_backend_fixture(&mut driver);
-    assert_eq!(capacity.snapshot().held_positions[2], 1);
+    assert_eq!(binding.active_consumers(), 1);
     release.send(()).unwrap();
     let result = task.await;
     receive_tail_join(
@@ -1561,8 +1435,7 @@ async fn consumer_cause_remains_owned_through_actual_join() {
     )
     .unwrap();
     drop(joined);
-    drive_paid_backend_fixture(&mut driver);
-    assert_eq!(capacity.snapshot().held_positions[2], 0);
+    assert_eq!(binding.active_consumers(), 0);
     assert!(
         slot.causes
             .primary
@@ -1576,11 +1449,10 @@ async fn consumer_cause_remains_owned_through_actual_join() {
     );
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(slot);
-    drop((owner, source, cut, binding, payload));
+    drop((owner, source, cut, binding));
     stage.complete();
     work.business.release();
     work.owner.complete();
-    drive_paid_backend_fixture(&mut driver);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
 }
@@ -1625,8 +1497,7 @@ impl crate::api::InternalComputationConsumer for OpaqueConsumerReceiptForJoin {
 #[tokio::test]
 async fn opaque_consumer_receipt_join_cause_survives_actual_p1_release_until_original_health_disposal()
  {
-    let (control, mut driver, work, stage, payload, binding) = owned_consumer_computation();
-    let capacity = work.owner.scope().result_capacity().unwrap();
+    let (control, work, stage, binding) = owned_consumer_computation();
     let cut = binding.streamed_computation_cut_handle().unwrap();
     let source = OriginalLogicalExit::new();
     let owner = consumer_owner_for_join_fixture();
@@ -1659,24 +1530,21 @@ async fn opaque_consumer_receipt_join_cause_survives_actual_p1_release_until_ori
     }));
     assert!(futures::poll!(&mut cancelled_wait).is_pending());
     drop(cancelled_wait); // Cancel only the borrow, never the original task.
-    drive_paid_backend_fixture(&mut driver);
-    assert_eq!(capacity.snapshot().held_positions[2], 1);
+    assert_eq!(binding.active_consumers(), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     release.send(()).unwrap();
     let original_join = (&mut original_task).await;
     // Stabilize the genuine result before disposing the completed handle.
     drop(original_task);
     let actual_panic = original_join.as_ref().is_err_and(|cause| cause.is_panic());
-    drive_paid_backend_fixture(&mut driver);
-    let before_join = capacity.snapshot().held_positions[2];
+    let before_join = binding.active_consumers();
     receive_tail_join(
         &joined.slot,
         original_join.map_err(|original| Arc::new(original) as OriginalJoinFailure),
     )
     .unwrap();
     drop(joined);
-    drive_paid_backend_fixture(&mut driver);
-    let after_join = capacity.snapshot().held_positions[2];
+    let after_join = binding.active_consumers();
     let actual_original = slot
         .lock()
         .join_failure
@@ -1695,11 +1563,10 @@ async fn opaque_consumer_receipt_join_cause_survives_actual_p1_release_until_ori
         "the same original health alias still owns the genuine JoinError"
     );
     drop(retained_health); // Explicit process-exit disposition, never a positive close.
-    drop((owner, source, cut, binding, payload));
+    drop((owner, source, cut, binding));
     stage.complete();
     work.business.release();
     work.owner.complete();
-    drive_paid_backend_fixture(&mut driver);
     assert!(actual_panic && actual_original && unhandled);
     assert_eq!((before_join, after_join), (1, 0));
     assert_eq!(retained, 0);
@@ -1734,9 +1601,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
         input::{ConsumerFact, InternalRequest},
         start::RootCarrier,
     };
-    let (control, mut driver, work, stage, payload, binding) = owned_consumer_computation();
-    let scope = work.owner.scope();
-    let capacity = scope.result_capacity().unwrap();
+    let (control, work, stage, binding) = owned_consumer_computation();
     let cut = binding.streamed_computation_cut_handle().unwrap();
     let activity = cut.begin_consumer_activity().unwrap();
     let source = OriginalLogicalExit::new();
@@ -1821,10 +1686,9 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     );
     assert!(observed.try_recv().is_err());
     // Supply only the original producer-exit seam. The consumer's original
-    // paid activity still guards the positive computation through its own cut.
+    // activity still guards the producer through its own cut.
     cut.body_exited().unwrap();
-    drive_paid_backend_fixture(&mut driver);
-    assert_eq!(capacity.snapshot().held_positions[2], 1);
+    assert_eq!(binding.active_consumers(), 1);
     #[expect(
         clippy::disallowed_methods,
         reason = "This component test retains and joins the original backend future or thread to observe its real body and capture exit."
@@ -1852,7 +1716,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
         assert!(state.input.is_none());
         assert!(state.join_failure.is_none());
     }
-    assert_eq!(capacity.snapshot().held_positions[2], 1);
+    assert_eq!(binding.active_consumers(), 1);
     assert_eq!(
         source.has_unhandled_failure(),
         !matches!(mode, ConsumerScript::DomainFailure)
@@ -1956,25 +1820,17 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     .unwrap();
     assert!(Arc::ptr_eq(&joined.slot, &slot));
     drop(joined);
-    drive_paid_backend_fixture(&mut driver);
     assert_eq!(slot.lock().phase, TailPhase::Joined);
     assert_eq!(slot.lock().activity.is_some(), mode.drop_panics());
-    assert_eq!(
-        capacity.snapshot().held_positions[2],
-        usize::from(mode.drop_panics())
-    );
+    assert_eq!(binding.active_consumers(), usize::from(mode.drop_panics()));
     let health: Arc<dyn Error + Send + Sync> = Arc::clone(&slot) as Arc<dyn Error + Send + Sync>;
     drop(slot);
     assert_eq!(primary_drops.load(Ordering::SeqCst), 0);
     assert_eq!(cleanup_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        capacity.snapshot().held_positions[2],
-        usize::from(mode.drop_panics())
-    );
+    assert_eq!(binding.active_consumers(), usize::from(mode.drop_panics()));
     // Explicit test disposition of the same raw health owner, analogous only
     // to process-exit disposal. No success receipt reclaims this allocation.
     drop(health);
-    drive_paid_backend_fixture(&mut driver);
     assert_eq!(
         primary_drops.load(Ordering::SeqCst),
         usize::from(mode.factory_panics() || mode.poll_panics())
@@ -1983,12 +1839,11 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
         cleanup_drops.load(Ordering::SeqCst),
         usize::from(mode.drop_panics())
     );
-    assert_eq!(capacity.snapshot().held_positions[2], 0);
-    drop((owner, consumer, source, cut, binding, payload));
+    assert_eq!(binding.active_consumers(), 0);
+    drop((owner, consumer, source, cut, binding));
     stage.complete();
     work.business.release();
     work.owner.complete();
-    drive_paid_backend_fixture(&mut driver);
     assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
 }
 #[tokio::test]
@@ -2050,8 +1905,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
     };
     use novarocks_result_types::{RootOutputKind, RootProfileId};
     use novarocks_workload_control::{
-        ResourceConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
-        WorkloadConfig, WorkloadControl,
+        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
     let control = WorkloadControl::try_new(
         WorkloadConfig::default(),
@@ -2062,9 +1916,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -2257,7 +2109,7 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         let scope = work.owner.scope();
         let cancellation = scope.cancellation().unwrap();
         let stage = scope
-            .try_acquire(novarocks_workload_control::Stage::Execution)
+            .track_stage(novarocks_workload_control::Stage::Execution)
             .unwrap();
         work.business.release();
         let schedule = Arc::new(schedule());
@@ -2455,7 +2307,7 @@ fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_ta
 
 #[tokio::test]
 async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_panics() {
-    use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+    use novarocks_workload_control::ResultWindowClass;
     struct OriginalReadPort {
         drops: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
@@ -2577,9 +2429,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         },
     )
     .unwrap();
-    let capacity = control
-        .configure_result_capacity(ResultCapacityConfig::V1)
-        .unwrap();
+    let capacity = control.result_handles();
     control.mark_ready().unwrap();
     let work = control
         .try_begin_root(novarocks_workload_control::WorkRequest::new(

@@ -239,11 +239,8 @@ struct ResultCapacityActivityState {
     streamed: Option<StreamedComputationCustody>,
 }
 struct StreamedComputationCustody {
-    // The sole positive streamed computation; Window/tails carry no pin.
-    grant: Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
     sealed: bool,
     producer_exited: bool,
-    retiring: bool,
     retired: bool,
 }
 /// Private original-source observation. Only the real streaming pump/RPC
@@ -284,7 +281,7 @@ impl StreamedComputationCutHandle {
         {
             let mut state = activity.state.lock().expect("result activity lock");
             let streamed = state.streamed.as_ref().ok_or(WorkError::Conflict)?;
-            if streamed.sealed || streamed.grant.is_none() {
+            if streamed.sealed {
                 return Err(WorkError::Conflict);
             }
             state.count = state
@@ -295,7 +292,6 @@ impl StreamedComputationCutHandle {
         Ok(ResultCapacityActivityLease {
             activity,
             window: None,
-            computation: None,
         })
     }
     pub(crate) fn seal_producer(&self) -> Result<(), WorkError> {
@@ -317,7 +313,7 @@ impl StreamedComputationCutHandle {
         Ok(activity)
     }
     /// Only after the original driver/pump frame returned normally. The
-    /// private pump token is checked before any positive grant can exit.
+    /// private token identifies the original producer.
     pub(crate) async fn retire_after_pump_exit(
         &self,
         cut: super::coordination::StreamedRowsComputedCut,
@@ -345,13 +341,13 @@ impl StreamedComputationCutHandle {
     }
     /// OriginalLogicalExit invokes this only after its real local role frame
     /// and body destructors have normally exited. Failure/timeout alone
-    /// never calls it; held activities still keep the same grant charged.
+    /// never calls it; all registered activities must exit as well.
     pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
         self.producer_exited().map(|_| ())
     }
 }
 fn retire_streamed_if_ready(activity: &std::sync::Arc<ResultCapacityActivity>) {
-    let grant = {
+    {
         let mut state = activity.state.lock().expect("result activity lock");
         if state.count != 0 {
             return;
@@ -359,22 +355,9 @@ fn retire_streamed_if_ready(activity: &std::sync::Arc<ResultCapacityActivity>) {
         let Some(streamed) = state.streamed.as_mut() else {
             return;
         };
-        if !streamed.producer_exited || !streamed.sealed || streamed.retiring || streamed.retired {
+        if !streamed.producer_exited || !streamed.sealed || streamed.retired {
             return;
         }
-        streamed.retiring = true;
-        streamed
-            .grant
-            .take()
-            .expect("one original streamed computation")
-    };
-    // The original positive resource exits outside the activity mutex. A Drop
-    // unwind leaves Retiring, never a fabricated completed retirement.
-    drop(grant);
-    {
-        let mut state = activity.state.lock().expect("result activity lock");
-        let streamed = state.streamed.as_mut().unwrap();
-        streamed.retiring = false;
         streamed.retired = true;
     }
     activity.exited.notify_all();
@@ -386,12 +369,10 @@ fn retire_streamed_if_ready(activity: &std::sync::Arc<ResultCapacityActivity>) {
 pub struct ResultCapacityActivityLease {
     activity: std::sync::Arc<ResultCapacityActivity>,
     window: Option<ResultWindowAlias>,
-    computation: Option<novarocks_workload_control::joint_admission::InternalComputationAlias>,
 }
 impl Drop for ResultCapacityActivityLease {
     fn drop(&mut self) {
         drop(self.window.take());
-        drop(self.computation.take());
         let exited = {
             let mut state = self.activity.state.lock().expect("result activity lock");
             state.count = state
@@ -409,35 +390,8 @@ impl Drop for ResultCapacityActivityLease {
 }
 
 impl QueryResultCapacityBinding {
-    /// Pure geometry of the actual per-binding activity allocation. This
-    /// constructs no binding, waiter, result alias or resource authority.
-    pub fn fixed_backing_layout() -> Result<std::alloc::Layout, WorkError> {
-        novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
-            ResultCapacityActivity,
-        >())
-        .map_err(|_| WorkError::ArithmeticOverflow)
-    }
-
-    pub fn backend_action_authority(
-        &self,
-    ) -> Result<novarocks_workload_control::joint_admission::RpcAsyncActionAuthority, WorkError>
-    {
-        self.window.backend_action_authority()
-    }
-    /// Pure delegation from the same original Root result owner. The returned
-    /// source is not a new budget, dispatch or physical grant.
-    pub fn backend_action_source(
-        &self,
-        lane: novarocks_workload_control::joint_admission::JointLane,
-        quote: novarocks_workload_control::joint_admission::RpcAsyncActionQuote,
-    ) -> Result<novarocks_workload_control::joint_admission::RpcAsyncActionSource, WorkError> {
-        self.window.backend_action_source(lane, quote)
-    }
     pub fn try_new(scope: &WorkScope, window: ResultWindowAlias) -> Result<Self, WorkError> {
-        if !window.is_for_scope(scope)
-            || window.class() == ResultWindowClass::Closing
-            || window.has_streamed_computation_stamp()
-        {
+        if !window.is_for_scope(scope) || window.class() == ResultWindowClass::Closing {
             return Err(WorkError::Conflict);
         }
         scope.check()?;
@@ -447,8 +401,7 @@ impl QueryResultCapacityBinding {
             activity: std::sync::Arc::new(ResultCapacityActivity::default()),
         })
     }
-    /// Retain the original active Root's data budget without reserving any
-    /// computation position or deriving manifest execution authority.
+    /// Retain result data on the original active Root.
     pub fn from_root_owner(
         owner: &novarocks_workload_control::WorkOwner,
     ) -> Result<Self, WorkError> {
@@ -459,110 +412,46 @@ impl QueryResultCapacityBinding {
             activity: std::sync::Arc::new(ResultCapacityActivity::default()),
         })
     }
-    pub fn from_internal_payload(
-        root: &WorkScope,
-        execution: &WorkScope,
-        grant: &novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-    ) -> Result<Self, WorkError> {
-        // WC validates the attribution before creating the checked pin. Do
-        // not repeat a fallible check that could Drop that pin in a receiver
-        // lock on cancellation between the two checks.
-        let window = ResultWindowAlias::from_internal_payload(root, execution, grant)?;
-        Ok(Self {
-            scope: execution.clone(),
-            window,
-            activity: std::sync::Arc::new(ResultCapacityActivity::default()),
-        })
-    }
-    /// Only the two original positive grants can attach manifest-binding
-    /// authority. Retained aliases cannot mint it from an identity.
     pub fn from_internal_computation(
         root: &WorkScope,
         stage: &novarocks_workload_control::WorkOwner,
-        payload: &novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-        compute: &novarocks_workload_control::joint_admission::InternalComputationGrant,
     ) -> Result<Self, WorkError> {
-        let window = ResultWindowAlias::from_internal_computation(root, stage, payload, compute)?;
-        Ok(Self {
-            scope: stage.scope(),
-            window,
-            activity: std::sync::Arc::new(ResultCapacityActivity::default()),
-        })
+        let scope = stage.scope();
+        Self::try_new(
+            &scope,
+            ResultWindowAlias::from_root_scope(root)?.for_child(&scope)?,
+        )
     }
 
-    /// Keep this original payload and activity allocation after its actual
-    /// computation exits. This projection carries no manifest-binding power.
+    /// Keep result data on the statement after this stage exits.
     pub fn into_statement_retention(mut self) -> Result<Self, WorkError> {
         self.window = self.window.into_root_retention()?;
         self.scope = self.window.root_scope().clone();
         Ok(self)
     }
 
-    /// Move the original positive Client computation into the existing shared
-    /// activity allocation. Every fallible check precedes the first owner move.
-    pub fn from_owned_client_computation_in(
+    /// Track the original producer and its registered consumers together.
+    pub fn streamed(
         root: &WorkScope,
         stage: &novarocks_workload_control::WorkOwner,
         original: &ResultWindowAlias,
-        payload: &novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-        source: &mut Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-        target: &mut Option<Self>,
-    ) -> Result<(), WorkError> {
-        if target.is_some() {
+    ) -> Result<Self, WorkError> {
+        if !original.is_for_scope(root) || !original.is_for_root_scope(root) {
             return Err(WorkError::Conflict);
         }
-        let compute = source.as_ref().ok_or(WorkError::Released)?;
-        let window =
-            ResultWindowAlias::from_client_computation(root, stage, original, payload, compute)?;
-        Self::install_owned_streamed_computation_in(stage, window, source, target);
-        Ok(())
-    }
-
-    /// Transfer the same positive Internal read computation, after the original
-    /// Root payload, direct stage and actual position have all been validated.
-    pub fn from_owned_internal_computation_in(
-        root: &WorkScope,
-        stage: &novarocks_workload_control::WorkOwner,
-        payload: &novarocks_workload_control::joint_admission::RetainedPayloadGrant,
-        source: &mut Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-        target: &mut Option<Self>,
-    ) -> Result<(), WorkError> {
-        if target.is_some() {
-            return Err(WorkError::Conflict);
-        }
-        let compute = source.as_ref().ok_or(WorkError::Released)?;
-        let window =
-            ResultWindowAlias::from_streamed_internal_computation(root, stage, payload, compute)?;
-        Self::install_owned_streamed_computation_in(stage, window, source, target);
-        Ok(())
-    }
-
-    // Both public authors validate their distinct original grants before this
-    // closed move. Retention aliases cannot install an owned computation here.
-    fn install_owned_streamed_computation_in(
-        stage: &novarocks_workload_control::WorkOwner,
-        window: ResultWindowAlias,
-        source: &mut Option<novarocks_workload_control::joint_admission::InternalComputationGrant>,
-        target: &mut Option<Self>,
-    ) {
-        let mut activity = std::sync::Arc::new(ResultCapacityActivity::default());
-        let state = std::sync::Arc::get_mut(&mut activity)
-            .unwrap()
+        let scope = stage.scope();
+        let binding = Self::try_new(&scope, original.for_child(&scope)?)?;
+        binding
+            .activity
             .state
-            .get_mut()
-            .expect("new result activity lock");
-        state.streamed = Some(StreamedComputationCustody {
-            grant: source.take(),
+            .lock()
+            .expect("new result activity lock")
+            .streamed = Some(StreamedComputationCustody {
             sealed: false,
             producer_exited: false,
-            retiring: false,
             retired: false,
         });
-        *target = Some(Self {
-            scope: stage.scope(),
-            window,
-            activity,
-        });
+        Ok(binding)
     }
     pub(crate) fn streamed_computation_producer(&self) -> Option<StreamedComputationProducer> {
         let state = self.activity.state.lock().expect("result activity lock");
@@ -579,6 +468,10 @@ impl QueryResultCapacityBinding {
             activity: std::sync::Arc::downgrade(&self.activity),
             scope: self.scope.clone(),
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn active_consumers(&self) -> usize {
+        self.activity.state.lock().unwrap().count
     }
     pub fn scope(&self) -> &WorkScope {
         &self.scope
@@ -609,7 +502,7 @@ impl QueryResultCapacityBinding {
     /// Register before dispatch, so cancellation cannot race registration.
     /// This creates no allowance and reuses the original physical window.
     pub fn begin_result_activity(&self) -> Result<ResultCapacityActivityLease, WorkError> {
-        if self.is_root_backed_internal() {
+        if self.is_root_backed_internal() && self.window.is_for_scope(self.root_scope()) {
             return Err(WorkError::Conflict);
         }
         self.scope.check()?;
@@ -629,37 +522,6 @@ impl QueryResultCapacityBinding {
         Ok(ResultCapacityActivityLease {
             activity: std::sync::Arc::clone(&self.activity),
             window: Some(window),
-            computation: None,
-        })
-    }
-
-    /// The positive stage pin is supplied by the original installed closed
-    /// batch. Payload retention alone never creates execution activity.
-    pub fn begin_internal_result_activity(
-        &self,
-        computation: novarocks_workload_control::joint_admission::InternalComputationAlias,
-    ) -> Result<ResultCapacityActivityLease, WorkError> {
-        if !self.is_root_backed_internal() || !computation.is_for_scope(&self.scope) {
-            return Err(WorkError::Conflict);
-        }
-        self.scope.check()?;
-        let window = self.window.try_clone()?;
-        let mut state = self.activity.state.lock().expect("result activity lock");
-        if state
-            .streamed
-            .as_ref()
-            .is_some_and(|streamed| streamed.sealed)
-        {
-            return Err(WorkError::Conflict);
-        }
-        state.count = state
-            .count
-            .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        Ok(ResultCapacityActivityLease {
-            activity: std::sync::Arc::clone(&self.activity),
-            window: Some(window),
-            computation: Some(computation),
         })
     }
 
@@ -817,9 +679,7 @@ impl QueryExecutionContext {
         Ok(self)
     }
 
-    /// Derive an execution view of this same admitted statement. The caller
-    /// must already hold the original positive payload and actual computation
-    /// grants; a payload-only alias cannot authorize a new execution stage.
+    /// Derive an execution view for a child of this admitted statement.
     pub fn for_internal_computation(
         &self,
         binding: QueryResultCapacityBinding,
@@ -827,7 +687,7 @@ impl QueryExecutionContext {
         let original = self.result_capacity.as_ref().ok_or(WorkError::Conflict)?;
         if !binding.is_root_backed_internal()
             || !original.window.is_for_root_scope(binding.root_scope())
-            || binding.window.internal_manifest_binding()?.is_none()
+            || binding.window.is_for_scope(binding.root_scope())
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
@@ -851,7 +711,6 @@ impl QueryExecutionContext {
         if !binding.is_root_backed_internal()
             || !binding.window.is_for_scope(binding.root_scope())
             || !original.window.is_for_root_scope(binding.root_scope())
-            || binding.window.internal_manifest_binding()?.is_some()
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
@@ -1096,9 +955,7 @@ mod tests {
         novarocks_workload_control::WorkloadControl,
         novarocks_workload_control::ResultCapacityHandle,
     ) {
-        use novarocks_workload_control::{
-            ResourceConfig, ResultCapacityConfig, WorkloadConfig, WorkloadControl,
-        };
+        use novarocks_workload_control::{ResourceConfig, WorkloadConfig, WorkloadControl};
         let control = WorkloadControl::try_new(
             WorkloadConfig::default(),
             ResourceConfig {
@@ -1108,9 +965,7 @@ mod tests {
             },
         )
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+        let capacity = control.result_handles();
         control.mark_ready().unwrap();
         (control, capacity)
     }
@@ -1290,7 +1145,6 @@ mod tests {
                         "test-deployment",
                         "test-build",
                         novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        4096,
                         Some(
                             novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                                 .unwrap(),
@@ -1322,7 +1176,6 @@ mod tests {
                     "test-deployment",
                     "test-build",
                     novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    4096,
                     Some(
                         novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
                             .unwrap(),

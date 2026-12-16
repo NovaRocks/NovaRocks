@@ -279,7 +279,6 @@ pub struct QueryTaskExecution {
         BTreeMap<crate::input::SendGeneration, (QueuedInputGrantRef, TaskOperationId)>,
     operation_targets: BTreeMap<TaskOperationId, OperationTarget>,
     create_granted: BTreeSet<TaskOperationId>,
-    create_retry_wakes: BTreeSet<(MonotonicInstant, TaskIdentity)>,
     quiesce_pass: Option<quiesce::QuiescePass>,
     lifecycle_deadlines: lifecycle_admission::LifecycleDeadlines,
     lifecycle_unknown: BTreeMap<TaskOperationId, lifecycle_admission::UnknownLifecycleSend>,
@@ -327,7 +326,6 @@ impl QueryTaskExecution {
         budget: DispatchBudget,
         transport: TransportBudget,
         admission_epochs: &BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
-        preparing_positions: &BTreeMap<WorkerProcessId, usize>,
         now: MonotonicInstant,
         ids: OperationIds,
         requested_leases: RequestedLeaseDurations,
@@ -337,7 +335,6 @@ impl QueryTaskExecution {
             budget,
             transport,
             admission_epochs,
-            preparing_positions,
             now,
             ids,
             requested_leases,
@@ -352,7 +349,6 @@ impl QueryTaskExecution {
         budget: DispatchBudget,
         transport: TransportBudget,
         admission_epochs: &BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
-        preparing_positions: &BTreeMap<WorkerProcessId, usize>,
         now: MonotonicInstant,
         mut ids: OperationIds,
         requested_leases: RequestedLeaseDurations,
@@ -366,19 +362,14 @@ impl QueryTaskExecution {
             .participations()
             .map(|participation| participation.worker_process_id())
             .collect::<BTreeSet<_>>();
-        if preparing_positions.keys().copied().collect::<BTreeSet<_>>() != participants
-            || preparing_positions
-                .values()
-                .any(|&positions| positions < budget.create_permits())
-        {
+        if admission_epochs.keys().copied().collect::<BTreeSet<_>>() != participants {
             return Err(TaskExecutionError::Schedule(
-                "frozen backend preparation capacities must cover the configured deployment window for every exact participant"
-                    .to_owned(),
+                "admission epochs must match the exact participants".into(),
             ));
         }
-        let deployment_window_limits = preparing_positions
-            .iter()
-            .map(|(&process, _)| (process, budget.create_permits()))
+        let deployment_window_limits = participants
+            .into_iter()
+            .map(|process| (process, budget.create_permits()))
             .collect();
         let edges = EdgeOpenTracker::from_graph(&graph);
         let mut exchange_destinations = BTreeMap::<
@@ -538,7 +529,6 @@ impl QueryTaskExecution {
             pending_update_grants: BTreeMap::new(),
             operation_targets: BTreeMap::new(),
             create_granted: BTreeSet::new(),
-            create_retry_wakes: BTreeSet::new(),
             quiesce_pass: None,
             lifecycle_deadlines: Default::default(),
             lifecycle_unknown: BTreeMap::new(),
@@ -1112,10 +1102,9 @@ impl QueryTaskExecution {
         {
             return Ok(None);
         }
-        let now = self.now;
         self.task_by_identity(identity)
             .ok_or(TaskExecutionError::UnknownOperation)?
-            .create_candidate(now)
+            .create_candidate()
     }
     /// Recheck the SAME owner before releasing this original passive request.
     /// This is not a Backend input grant or a physical-send authorization.
@@ -1128,10 +1117,9 @@ impl QueryTaskExecution {
                 "Create release has no current original candidate".into(),
             ));
         }
-        let now = self.now;
         self.task_by_identity(identity)
             .ok_or(TaskExecutionError::UnknownOperation)?
-            .release_retained_create(now)
+            .release_retained_create()
     }
 
     /// Original external split/filter entry. Drain rejects NEW updates; this
@@ -1522,27 +1510,7 @@ impl QueryTaskExecution {
             .ok_or(TaskExecutionError::UnknownOperation)?
             .identity();
         self.apply_prior_withdrawal(identity)?;
-        let create = ack.kind() == OperationKind::CreateTask;
-        let old_retry = if create {
-            self.task_by_identity_ref(identity)
-                .and_then(RemoteTask::create_retry_deadline)
-        } else {
-            None
-        };
         let result = self.acknowledge_task_inner(stage_id, task_id, ack, prior_create);
-        if create {
-            let next_retry = self
-                .task_by_identity_ref(identity)
-                .and_then(RemoteTask::create_retry_deadline);
-            if old_retry != next_retry {
-                if let Some(deadline) = old_retry {
-                    self.create_retry_wakes.remove(&(deadline, identity));
-                }
-                if let Some(deadline) = next_retry {
-                    self.create_retry_wakes.insert((deadline, identity));
-                }
-            }
-        }
         // Local FailedClosed can become terminal without a TaskStatus or Task
         // failure latch. Count it even on Err before the outer failure policy
         // selects its original cause or a sealed result's residual cleanup.
@@ -1577,9 +1545,9 @@ impl QueryTaskExecution {
                     .is_some_and(ParticipationOwner::establish_acknowledged);
                 let previous_status = task.status().map(TaskStatus::version);
                 let result = if prior_create {
-                    task.on_prior_create_ack(ack, self.now, participation_established)
+                    task.on_prior_create_ack(ack, participation_established)
                 } else {
-                    task.on_create_ack(ack, self.now, participation_established)
+                    task.on_create_ack(ack, participation_established)
                 };
                 let became_owned = !was_owned && task.create_ownership_proven();
                 let create_rejected_without_custody = task.create_rejected();
@@ -2779,7 +2747,7 @@ mod primary_terminal_tests {
         let intent = execution
             .task_by_identity(identity)
             .unwrap()
-            .release_create(MonotonicInstant::ORIGIN)
+            .release_create()
             .unwrap();
         let reply = OperationReply {
             operation_id: intent.operation_id(),
@@ -3035,7 +3003,7 @@ mod bounded_drain_tests {
         let intent = execution
             .task_by_identity(identity)
             .unwrap()
-            .release_create(now)
+            .release_create()
             .unwrap();
         let operation = intent.operation_id();
         execution
@@ -4654,50 +4622,6 @@ mod bounded_drain_tests {
     }
 
     #[test]
-    fn busy_create_arms_a_single_charged_wake_for_the_original_replay() {
-        use crate::effect::{EffectBody, QueuedInputPayload};
-        use novarocks_execution_types::OperationOutcome;
-        let mut execution = many_tasks(1);
-        let task = identity(&execution, 1);
-        let participation = execution.task(task.task_id()).unwrap().participation();
-        begin_test_establish(&mut execution, participation);
-        let operation = enqueue_create(&mut execution, task, grant(1));
-        let batch = execution.dispatcher.take_batch().unwrap();
-        execution.dispatcher.accept(&batch).unwrap();
-        execution
-            .acknowledge(&refusal_reply(operation, OperationOutcome::PreparationBusy))
-            .unwrap();
-
-        let deadline = execution.now.saturating_add(Duration::from_millis(10));
-        assert_eq!(execution.next_create_retry_deadline(), Some(deadline));
-        let generation = grant(2).generation();
-        assert!(
-            execution
-                .begin_create_admission(task, generation.admission_effect())
-                .unwrap()
-                .is_none()
-        );
-        execution.set_now(deadline).unwrap();
-        assert!(!execution.consume_create_retry_wakes(&mut Turn(0)));
-        assert_eq!(execution.next_create_retry_deadline(), Some(deadline));
-        assert!(execution.consume_create_retry_wakes(&mut Turn(1)));
-        assert_eq!(execution.next_create_retry_deadline(), None);
-        assert!(matches!(
-            execution
-                .begin_create_admission(task, generation.admission_effect())
-                .unwrap()
-                .unwrap()
-                .body,
-            EffectBody::AdmitQueuedInput {
-                operation: intent,
-                generation: next,
-                payload: QueuedInputPayload::AlreadyRetained,
-                ..
-            } if intent.operation_id() == operation && next == generation
-        ));
-    }
-
-    #[test]
     fn exact_create_replay_waits_for_a_fresh_generation_and_reuses_retained_payload() {
         use crate::effect::{EffectBody, QueuedInputPayload};
         use crate::input::{LocalDispatchResult, OperationReplyResult};
@@ -5194,7 +5118,7 @@ mod bounded_drain_tests {
         execution.dispatcher.accept_emitted(&batch, effect).unwrap();
         execution.observe_send_started(effect);
         for reply in [
-            refusal_reply(operation, OperationOutcome::PreparationBusy),
+            refusal_reply(operation, OperationOutcome::NotReady),
             OperationAcknowledgement {
                 operation_id: operation,
                 kind: OperationKind::CreateTask,
@@ -6180,11 +6104,10 @@ mod bounded_drain_tests {
         execution
             .set_now(MonotonicInstant::from_origin(Duration::from_secs(1)))
             .unwrap();
-        let now = execution.now;
         let priority = execution
             .task_by_identity(second)
             .unwrap()
-            .release_create(now)
+            .release_create()
             .unwrap();
         let priority_op = priority.operation_id();
         execution
@@ -6747,7 +6670,7 @@ mod bounded_drain_tests {
         let intent = execution
             .task_by_identity(task)
             .unwrap()
-            .release_create(MonotonicInstant::ORIGIN)
+            .release_create()
             .unwrap();
         execution.begin_normal_drain();
         let reply = OperationReply {
@@ -7068,7 +6991,7 @@ mod stage_demand_cut_tests {
         let intent = execution
             .task_by_identity(task)
             .unwrap()
-            .release_create(MonotonicInstant::ORIGIN)
+            .release_create()
             .unwrap();
         let operation = intent.operation_id();
         execution

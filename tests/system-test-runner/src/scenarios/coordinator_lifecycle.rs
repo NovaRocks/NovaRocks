@@ -437,6 +437,9 @@ impl Scenario for ForcedDrain {
         Ok(ScenarioLaunchConfig {
             config_overlay: {
                 let mut overlay = CrossProcessConfigOverlay::default();
+                for key in ["query.max-concurrent-queries", "query.max-queued-queries"] {
+                    overlay.set(RoleTarget::Fe, RoleFile::Config, key, "1");
+                }
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
@@ -465,9 +468,40 @@ impl Scenario for ForcedDrain {
             context.deadline(),
             "forced-drain",
         )?;
+        let mut waiting = None;
         let phase = (|| -> Result<()> {
             wait_for_active_statement(context)?;
-            context.action("observed an admitted statement before the short drain deadline");
+            waiting = Some(CoordinatorStatementActor::start(
+                SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?,
+                "SELECT 1",
+                context.deadline(),
+                "queued-at-drain",
+            )?);
+            loop {
+                let timeout = context
+                    .remaining("observe waiter before forced drain")?
+                    .min(Duration::from_secs(1));
+                let response = context
+                    .handle()
+                    .coordinator_management_get("/novarocks/v1/cluster", timeout)?;
+                ensure!(
+                    response.status == 200,
+                    "queue observation returned HTTP {}",
+                    response.status
+                );
+                let state: serde_json::Value = serde_json::from_str(&response.body)?;
+                ensure!(state["schema_version"] == 7, "unknown cluster schema");
+                let group = &state["workload"]["governance"];
+                if group["admitted_queries"] == 1 && group["queued_queries"] == 1 {
+                    break;
+                }
+                ensure!(
+                    !query.terminal.load(Ordering::Acquire),
+                    "holder exited before queueing"
+                );
+                thread::sleep(POLL_INTERVAL);
+            }
+            context.action("observed one granted and one queued statement before forced drain");
             context
                 .handle()
                 .begin_fe_drain()
@@ -482,7 +516,16 @@ impl Scenario for ForcedDrain {
                 "COORDINATOR_DRAIN_DEADLINE_EXCEEDED",
                 "forced drain",
             )?;
-            context.action("observed the typed coordinator drain deadline cancellation");
+            let queued = waiting
+                .as_ref()
+                .expect("registered waiter")
+                .result
+                .recv_timeout(context.remaining("wait for queued statement cancellation")?)?
+                .expect_err("queued statement cannot start during forced drain");
+            require_drain_refusal(anyhow::Error::new(queued))?;
+            context.action(
+                "closing admission rejected the waiter and the drain deadline canceled the running statement",
+            );
             let deadline = context.deadline();
             context
                 .handle()
@@ -491,6 +534,10 @@ impl Scenario for ForcedDrain {
             context.action("FE exited successfully within the configured forced-drain budget");
             Ok(())
         })();
+        let phase = match waiting {
+            Some(actor) => actor.finish_after(context, phase),
+            None => phase,
+        };
         query.finish_after(context, phase)
     }
 }
@@ -634,6 +681,10 @@ fn assert_new_statement_is_rejected_during_drain(connection: &mut SqlSession) ->
         .execute("SELECT 1")
         .context("execute statement from pre-drain SQL session")
         .expect_err("post-drain SQL must be rejected");
+    require_drain_refusal(failure)
+}
+
+fn require_drain_refusal(failure: anyhow::Error) -> Result<()> {
     let actual = failure
         .chain()
         .find_map(|cause| cause.downcast_ref::<StatementFailure>())

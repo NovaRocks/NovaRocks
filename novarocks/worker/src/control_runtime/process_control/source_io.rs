@@ -140,11 +140,8 @@ impl ProcessControlOwner {
                 .requests
                 .get_mut(&input)
                 .expect("ready address retains its original R");
-            progress.dispatched += custody
-                .advance_protocol_observation(handles, ports)
-                .map_err(|error| ControlRequestAdvanceError::Request { input, error })?;
             let advanced = custody
-                .advance_source_io(handles, generation)
+                .advance_source_io(handles, generation, ports)
                 .map_err(|error| ControlRequestAdvanceError::Request { input, error })?;
             progress.visited += advanced.visited;
             progress.dispatched += advanced.dispatched;

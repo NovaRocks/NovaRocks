@@ -117,7 +117,7 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
         ),
     ] {
         let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-        let mut fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+        let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
         let source = fixture.source();
         let counted = Arc::new(CountSnapshots {
             source: source.clone(),
@@ -143,15 +143,11 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
         let driver = FinalPlanCompletionDriver::new(facts.clone());
         let completed = tokio::time::timeout(
             Duration::from_secs(5),
-            driven(
-                &fixture.control,
-                &mut fixture.driver,
-                driver.complete(
-                    request(sql, intent, compile),
-                    source.scope.capacity.scope(),
-                    &taken,
-                    cpu.as_ref(),
-                ),
+            driver.complete(
+                request(sql, intent, compile),
+                source.scope.capacity.scope(),
+                &taken,
+                cpu.as_ref(),
             ),
         )
         .await
@@ -245,7 +241,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
 #[tokio::test]
 async fn original_fe_completion_rejects_a_provider_carrier_type_mismatch_as_internal() {
     let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let mut fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
     let source = fixture.source();
     let faulty = Arc::new(WrongCarrierSnapshot {
         source: source.clone(),
@@ -270,19 +266,15 @@ async fn original_fe_completion_rejects_a_provider_carrier_type_mismatch_as_inte
     let taken = ReadAccessSink::new();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        driven(
-            &fixture.control,
-            &mut fixture.driver,
-            driver.complete(
-                request(
-                    "SELECT table_name FROM system.information_schema.tables",
-                    SqlCompileIntent::Query,
-                    source.planning().unwrap().control.clone(),
-                ),
-                source.scope.capacity.scope(),
-                &taken,
-                cpu.as_ref(),
+        driver.complete(
+            request(
+                "SELECT table_name FROM system.information_schema.tables",
+                SqlCompileIntent::Query,
+                source.planning().unwrap().control.clone(),
             ),
+            source.scope.capacity.scope(),
+            &taken,
+            cpu.as_ref(),
         ),
     )
     .await
@@ -354,11 +346,11 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
     let control = source.scope.planning.as_ref().unwrap().control.clone();
     let taken = ReadAccessSink::new();
     let driver = FinalPlanCompletionDriver::new(facts.clone());
-    let completed=driven(&fixture.control,&mut fixture.driver,driver.complete(
+    let completed=driver.complete(
         request("SELECT data_eligibility, manageability_reason, target_uuid, last_refresh_time, base_tables, manageability FROM system.runtime.materialized_view_states",
             SqlCompileIntent::Explain { level:ExplainLevel::Normal,analyze:false },control),
         source.scope.capacity.scope(),&taken,cpu.as_ref(),
-    )).await.unwrap().unwrap();
+    ).await.unwrap().unwrap();
     assert!(!completed.plan().fragments().is_empty());
     assert_eq!(counted.calls.load(Ordering::Relaxed), 0);
     assert!(taken.into_taken().is_empty());

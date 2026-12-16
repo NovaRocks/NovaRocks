@@ -17,6 +17,7 @@ query.execution.invalid_function_argument	Execution
 query.execution.invariant	Execution
 query.execution.merge_target_row_multiple_matches	Execution
 query.execution.numeric_out_of_range	Execution
+query.execution.query_queue_full	Execution
 query.execution.recursion_depth_exceeded	Execution
 query.execution.representation	Execution
 query.execution.resource_exhausted	Execution

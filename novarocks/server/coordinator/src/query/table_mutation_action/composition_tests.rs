@@ -26,7 +26,7 @@ use crate::query::{
 };
 use crate::query_execution::{
     completion_facts::CoordinatorPlanningCpuSource,
-    internal_consumer::domain_cpu::root_action_tests::{drive, root_control},
+    internal_consumer::domain_cpu::root_action_tests::root_control,
     internal_result_cpu::InternalResultCpuOwner,
 };
 use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, original_executors};
@@ -55,7 +55,7 @@ use novarocks_query::{
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,
-    WorkScope, WorkloadControl, joint_admission::JointProgressDriver,
+    WorkScope, WorkloadControl,
 };
 use std::{
     sync::{Mutex, RwLock, Weak},
@@ -91,7 +91,6 @@ struct Fixture {
     binding_weak: Weak<ConnectorControlBinding>,
     metadata_weak: Weak<dyn ConnectorMetadata>,
     control: WorkloadControl,
-    driver: JointProgressDriver,
     creator: InternalResultCpuOwner,
     physical: OriginalExecutorsFixture,
     planning: Option<Arc<CoordinatorPlanningCpuSource>>,
@@ -221,7 +220,7 @@ impl Fixture {
         let metadata_weak = Arc::downgrade(planning_pin.binding().metadata());
         drop(planning_pin);
         let mut creator = InternalResultCpuOwner::try_new_for_test().unwrap();
-        let (control, _handle, driver) = root_control(&mut creator);
+        let control = root_control(&mut creator);
         let (root, window) = control
             .root_admission()
             .try_begin_root_with_result(
@@ -230,10 +229,9 @@ impl Fixture {
             )
             .unwrap();
         let scope = root.owner.scope();
-        assert!(matches!(
-            creator.runtime().provider_creator_source(&scope),
-            Err(WorkError::Conflict)
-        ));
+        let source = creator.runtime().provider_creator_source(&scope).unwrap();
+        assert!(root.owner.is_for_scope(&source));
+        drop(source);
         let cancellation = scope.cancellation().unwrap();
         let query_cancellation = QueryCancellationView::governed(cancellation.clone(), None);
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
@@ -263,7 +261,6 @@ impl Fixture {
             binding_weak,
             metadata_weak,
             control,
-            driver,
             creator,
             physical,
             planning: Some(planning),
@@ -474,6 +471,35 @@ impl Fixture {
         );
         action.poll_action(&mut context, cx)
     }
+    // Setup and first progress now run in the same poll. Stop between the
+    // original calls so cancellation still covers each side of installation.
+    fn setup_before_provider(&mut self, action: &mut Action, install: bool) {
+        let mut context = GovernedActionContext::new(
+            &self.scope,
+            &mut self.owner,
+            &self.cancellation,
+            None,
+            self.window.as_ref(),
+        );
+        let source = action.source.as_mut().unwrap();
+        source.setup(&mut context);
+        assert!(source.before_call_failure.is_none());
+        let io = source.io.as_ref().unwrap();
+        assert!(matches!(io.root_capacity(), Err(WorkError::NotReady)));
+        if install {
+            source.progress_io(&mut context, &mut Context::from_waker(Waker::noop()));
+            assert!(source.io.as_ref().unwrap().root_capacity().is_ok());
+        }
+        assert_eq!(source.bootstrap_ready, install);
+        assert!(!source.execute.started);
+        assert!(
+            !source
+                .execute
+                .receiving
+                .observation()
+                .provider_call_started()
+        );
+    }
     async fn finish_action(
         &mut self,
         action: &mut Action,
@@ -481,9 +507,7 @@ impl Fixture {
         tokio::time::timeout(
             Duration::from_secs(10),
             std::future::poll_fn(|cx| {
-                drive(&mut self.driver);
                 let result = self.poll(action, cx);
-                drive(&mut self.driver);
                 if result.is_pending() {
                     cx.waker().wake_by_ref();
                 }
@@ -551,8 +575,6 @@ impl Fixture {
         // even after the action and Root have released their own aliases.
         drop(self.query_cancellation);
         drop(self.cancellation);
-        self.driver.recheck_retired_backing();
-        drive(&mut self.driver);
         let observed = self.control.snapshot();
         assert_eq!(observed.root_responsibilities, 0);
         assert_eq!(observed.businesses, 0);
@@ -565,8 +587,6 @@ impl Fixture {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let before = control.progress_revision();
-                self.driver.recheck_retired_backing();
-                drive(&mut self.driver);
                 match control.shutdown() {
                     Ok(_) => break,
                     Err(failure) => {
@@ -651,7 +671,6 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
     tokio::time::timeout(
         Duration::from_secs(10),
         std::future::poll_fn(|cx| {
-            drive(&mut fixture.driver);
             let result = fixture.poll(&mut action, cx);
             assert!(
                 result.is_pending(),
@@ -838,20 +857,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
 async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
     let mut fixture = Fixture::new();
     let (mut action, _) = fixture.action().await;
-    assert!(
-        fixture
-            .poll(&mut action, &mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-    {
-        let source = action.source.as_ref().unwrap();
-        assert!(source.io.is_some());
-        assert!(!source.bootstrap_ready);
-        assert!(!source.execute.started);
-        assert!(source.io.as_ref().unwrap().root_capacity().is_err());
-    }
-    // Granting a reply is not installing it in the Source.
-    drive(&mut fixture.driver);
+    fixture.setup_before_provider(&mut action, false);
     fixture
         .owner
         .as_ref()
@@ -895,31 +901,7 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
 async fn real_installed_bootstrap_requires_actual_quiescence_after_cancel() {
     let mut fixture = Fixture::new();
     let (mut action, _) = fixture.action().await;
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        std::future::poll_fn(|cx| {
-            drive(&mut fixture.driver);
-            let result = fixture.poll(&mut action, cx);
-            assert!(result.is_pending());
-            let source = action.source.as_ref().unwrap();
-            if source
-                .io
-                .as_ref()
-                .is_some_and(|io| io.root_capacity().is_ok())
-            {
-                assert!(
-                    !source.execute.started,
-                    "this cut is before the first IO grant, not Provider execution"
-                );
-                Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        }),
-    )
-    .await
-    .unwrap();
+    fixture.setup_before_provider(&mut action, true);
     assert!(
         action
             .source

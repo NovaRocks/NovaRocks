@@ -101,7 +101,6 @@ mod supervisor_minimum_bank_migration {
         receipt: Option<crate::session_control::BackgroundActionReceipt>,
         context: Option<crate::admitted_query_context::QueryExecutionContext>,
         permit: Option<novarocks_workload_control::QueryConcurrencyPermit>,
-        payload: Option<novarocks_workload_control::joint_admission::RetainedPayloadGrant>,
         window: Option<novarocks_workload_control::ResultWindowGrant>,
         action: Option<Box<dyn crate::session_control::GovernedBackgroundAction>>,
     }
@@ -266,7 +265,6 @@ mod supervisor_minimum_bank_migration {
             original.business.take().unwrap().release();
             drop(original.receipt.take());
             drop(original.exit.take());
-            acknowledge_all_control(&original.control);
             tokio::time::timeout(Duration::from_secs(2), scope.wait_released())
                 .await
                 .unwrap();
@@ -278,7 +276,6 @@ mod supervisor_minimum_bank_migration {
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
-        acknowledge_all_control(&original.control);
         original.control.finish().await;
     }
     #[tokio::test(flavor = "current_thread")]
@@ -462,7 +459,6 @@ mod supervisor_minimum_bank_migration {
                 &original.owner,
                 &mut original.background.context,
                 &mut original.background.permit,
-                &mut original.background.payload,
                 &mut original.background.action,
                 &mut original.background.input,
             )
@@ -520,7 +516,6 @@ mod supervisor_minimum_bank_migration {
         drop(original.receipt.take());
         drop(original.exit.take());
         drop(original.background.window.take());
-        acknowledge_all_control(&original.control);
         tokio::time::timeout(Duration::from_secs(2), sibling_scope.wait_released())
             .await
             .unwrap();
@@ -537,7 +532,6 @@ mod supervisor_minimum_bank_migration {
         original.retained_exits.clear();
         original.supervisor.abandon_for_process_exit();
         assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
-        acknowledge_all_control(&original.control);
         tokio::time::timeout(Duration::from_secs(2), first_scope.wait_released())
             .await
             .unwrap();

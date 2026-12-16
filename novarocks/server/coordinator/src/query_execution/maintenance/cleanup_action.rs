@@ -697,8 +697,7 @@ mod tests {
     use super::*;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_workload_control::{
-        ResultCapacityConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-        WorkloadShutdownError,
+        WorkClass, WorkRequest, WorkloadConfig, WorkloadControl, WorkloadShutdownError,
     };
 
     #[test]
@@ -721,9 +720,7 @@ mod tests {
         let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
-        control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
+
         control.mark_ready().unwrap();
         let (root, local) = control
             .root_admission()
@@ -741,7 +738,7 @@ mod tests {
             occupied,
             "root-only cleanup retention occupies no Internal computation position"
         );
-        let allowance = retained.window_alias().reserve_payload_bytes(16).unwrap();
+        let allowance = retained.window_alias().track_payload_bytes(16).unwrap();
         let original_bytes = vec![0u8; 16];
         let producer = LocalResultProducer::try_new(
             &root.owner.scope(),
