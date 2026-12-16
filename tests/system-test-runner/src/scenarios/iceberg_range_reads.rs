@@ -380,14 +380,12 @@ impl Scenario for RangeFunctional {
             child_environment: child,
             ..Default::default()
         };
-        for key in [
-            "novarocks.runtime.cache.page-cache-enable",
-            "novarocks.runtime.cache.parquet-page-cache-enable",
-        ] {
-            launch
-                .config_overlay
-                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
-        }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.cache.page-cache-capacity",
+            "0",
+        );
         install_role_local_catalogs(scenario_root, &mut launch, &catalogs)?;
         Ok(launch)
     }

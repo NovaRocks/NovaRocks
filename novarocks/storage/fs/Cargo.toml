@@ -33,12 +33,12 @@ novarocks-dev-controls.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-resource-api.workspace = true
-novarocks-scalar-types.workspace = true
 anyhow.workspace = true
 arrow.workspace = true
 bytes.workspace = true
 crc32c.workspace = true
 futures.workspace = true
+hashlink = "0.9.1"
 http.workspace = true
 hdfs-native = "=0.14.6"
 http-body = "1"

@@ -177,16 +177,38 @@ fn filled(output: Vec<Option<Bytes>>) -> FileResult<Vec<Bytes>> {
 mod tests {
     use super::*;
     use crate::{
-        FileCancellation, FileIdentity, FileIoRuntime, FileIoSpawner, FileRangeScope,
-        FileRangeService, FileReadContext, FsAccessResolver, PreparedFileInput, TokioFileIoRuntime,
-        TokioFileIoSpawner,
+        CacheOptions, DataCachePolicy, FileCache, FileCacheScope, FileCancellation, FileIdentity,
+        FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService, FileReadContext,
+        FsAccessResolver, PreparedFileInput, TokioFileIoRuntime, TokioFileIoSpawner,
     };
     use bytes::BytesMut;
     use novarocks_connector_types::StorageAccessDomainId;
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU64, NonZeroUsize};
     use std::sync::Arc;
 
     use super::super::chunk_reader::ReaderMetrics;
+
+    fn range_cache() -> (Arc<FileCache>, DataCachePolicy) {
+        struct InlineScope;
+        impl FileCacheScope for InlineScope {
+            fn run(&self, step: &mut dyn FnMut()) {
+                step();
+            }
+        }
+        let cache = FileCache::new(NonZeroU64::new(4096).unwrap(), Arc::new(InlineScope));
+        let policy = DataCachePolicy::external(CacheOptions {
+            enable_scan_datacache: true,
+            enable_populate_datacache: true,
+            enable_datacache_async_populate_mode: false,
+            enable_datacache_io_adaptor: false,
+            enable_cache_select: false,
+            datacache_evict_probability: 100,
+            datacache_priority: 0,
+            datacache_ttl_seconds: 0,
+            datacache_sharing_work_period: None,
+        });
+        (cache, policy)
+    }
 
     #[test]
     fn merges_nearby_ranges_within_limit_and_preserves_membership() {
@@ -260,7 +282,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("ranges.bin");
         std::fs::write(&path, b"abcdefghijklmnopqrst").expect("write fixture");
+        let (cache, policy) = range_cache();
         let access = FsAccessResolver::new()
+            .with_file_cache(cache.clone())
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
@@ -284,13 +308,8 @@ mod tests {
             io_spawner: Arc::new(TokioFileIoSpawner::new(handle)) as Arc<dyn FileIoSpawner>,
             range: None,
         };
-        let reader = BoundChunkReader::new(
-            file,
-            context,
-            None,
-            false,
-            Arc::new(ReaderMetrics::default()),
-        );
+        let metrics = Arc::new(ReaderMetrics::default());
+        let reader = BoundChunkReader::new(file, context, Some(policy), Arc::clone(&metrics));
         let ranges = vec![14..20, 0..10, 5..15, 0..10];
         let bytes = read_decoder_ranges(&reader, &ranges, FileReaderOptions::default())
             .expect("read merged input");
@@ -303,6 +322,34 @@ mod tests {
                 &b"abcdefghij"[..]
             ]
         );
+        let awaited = runtime
+            .block_on(read_decoder_ranges_async(
+                &reader,
+                &ranges,
+                FileReaderOptions::default(),
+            ))
+            .unwrap();
+        assert_eq!(awaited, bytes);
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.read_requests, 2);
+        assert_eq!(snapshot.bytes_read, 40);
+        assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 2));
+        assert_eq!(cache.indexed_bytes(), 0);
+
+        // An uncached footer probe installs the shared scan-local buffer.
+        let footer = reader.without_cache();
+        assert_eq!(footer.read_bytes(16, 4).unwrap(), b"qrst"[..]);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(reader.read_bytes(5, 4).unwrap(), b"fghi"[..]);
+        assert_eq!(
+            runtime.block_on(reader.read_bytes_async(0, 3)).unwrap(),
+            b"abc"[..]
+        );
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.read_requests, 3);
+        assert_eq!(snapshot.bytes_read, 60);
+        assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 2));
+        assert_eq!(cache.indexed_bytes(), 0);
     }
 
     #[test]
@@ -326,7 +373,9 @@ mod tests {
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
         let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
+        let (cache, policy) = range_cache();
         let access = FsAccessResolver::new()
+            .with_file_cache(cache.clone())
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
@@ -369,8 +418,7 @@ mod tests {
                     Default::default(),
                 )),
             },
-            None,
-            false,
+            Some(policy),
             Arc::clone(&metrics),
         )
         .with_prepared_input(Some(prepared))
@@ -380,6 +428,13 @@ mod tests {
             reader.read_bytes(3, 5).expect("covered bytes"),
             b"defgh"[..]
         );
+        assert_eq!(
+            reader.without_cache().read_bytes(3, 5).unwrap(),
+            b"defgh"[..]
+        );
+        assert_eq!(metrics.snapshot().cache_hits, 0);
+        assert_eq!(metrics.snapshot().cache_misses, 0);
+        assert_eq!(cache.indexed_bytes(), 0);
         assert_eq!(metrics.snapshot().read_requests, 0);
         assert_eq!(metrics.snapshot().bytes_read, 0);
         assert_eq!(scan_bytes.snapshot(), Some(0));
@@ -393,7 +448,9 @@ mod tests {
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
         let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
+        let (cache, policy) = range_cache();
         let access = FsAccessResolver::new()
+            .with_file_cache(cache.clone())
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
@@ -445,8 +502,7 @@ mod tests {
                     Default::default(),
                 )),
             },
-            None,
-            false,
+            Some(policy),
             Arc::clone(&metrics),
         )
         .with_prepared_input(Some(
@@ -458,6 +514,16 @@ mod tests {
             b"abcdefghijkl"[..]
         );
         let snapshot = metrics.snapshot();
+        assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 1));
+        assert_eq!(snapshot.read_requests, 1);
+        assert!(cache.indexed_bytes() >= 12);
+        let hot = runtime.block_on(reader.read_bytes_async(0, 12)).unwrap();
+        assert_eq!(hot, b"abcdefghijkl"[..]);
+        assert_eq!(cache.lookup(&file, 0, 12).unwrap().as_ptr(), hot.as_ptr());
+        assert_eq!(reader.read_bytes(4, 4).unwrap(), b"efgh"[..]);
+        let snapshot = metrics.snapshot();
+        assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (1, 1));
+        assert_eq!(snapshot.read_requests, 1);
         assert_eq!(snapshot.bytes_read, 8);
         assert_eq!(snapshot.partial_prefetch_copy_bytes, 4);
         assert_eq!(scan_bytes.snapshot(), Some(12));

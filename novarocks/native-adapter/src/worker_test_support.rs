@@ -74,6 +74,7 @@ pub fn test_backend_rpc_trust() -> Arc<RpcTrust> {
 pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation {
     crate::worker_metrics::ProcessMemoryObservation {
         memory_pool: None,
+        file_cache: Arc::new(|| crate::worker_metrics::FileCacheSnapshot::Disabled),
         allocator: "test",
         allocator_settings: Vec::new(),
         visible_memory: None,

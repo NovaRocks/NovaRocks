@@ -46,6 +46,11 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_execution_quiescence_snapshot_available` | `novarocks_execution_quiescence_snapshot_available` | worker | gauge | — | 0/1 | 按原观测来源及标签事件 | Whether this scrape sampled all original execution custodians. Unavailable omits the whole family, never a stale or default zero observation. |
 | `novarocks_backend_heartbeat_total` | `novarocks_worker_heartbeat_total` | coordinator | counter | `outcome` | 计数 | 按原观测来源及标签事件 | Cumulative outcomes of coordinator heartbeat probes to workers. |
 | `novarocks_backend_identity_verified` | `novarocks_worker_identity_verified` | coordinator | gauge | — | 计数 | 按原观测来源及标签事件 | Number of worker processes whose identity was verified through a coordinator heartbeat. |
+| — | `novarocks_file_cache_enabled` | worker | gauge | — | 0/1 | 始终 | 本节点是否已启用范围缓存 |
+| — | `novarocks_file_cache_budget_bytes` | worker | gauge | — | bytes | 始终 | 启动时从查询池外预留的容量 C |
+| — | `novarocks_file_cache_indexed_bytes` | worker | gauge | — | bytes | 始终 | 索引内键和副本的保留容量 W |
+| — | `novarocks_file_cache_tagged_bytes` | worker | gauge | — | bytes | 仅启用时 | 服务观察的有符号标记字节 L |
+| — | `novarocks_file_cache_over_budget_bytes` | worker | gauge | — | bytes | 仅启用时 | 有符号读数超过预算的部分 max(L − C, 0) |
 | `novarocks_backend_memory_attributed_bytes` | `novarocks_memory_attributed_bytes` | worker | gauge | `band`, `class` | bytes | 按原观测来源及标签事件 | Signed independent lane samples by fact band and responsibility class. Pinned batching can temporarily make samples negative; these are not physical measurements. |
 | `novarocks_backend_memory_attribution_faults_total` | `novarocks_memory_attribution_faults_total` | worker | counter | `kind` | 计数 | 按原观测来源及标签事件 | Cumulative attribution diagnostics sampled from fixed shards; observation never rejects SQL. |
 | `novarocks_backend_memory_attribution_reconcile_bytes` | `novarocks_memory_attribution_reconcile_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Signed tagged-band live request bytes minus tagged lane facts including unattributed. Pending slot balances and in-flight events can explain a nonzero sample; this is not a settlement proof. |
@@ -147,6 +152,10 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 `novarocks_memory_work_observation_revision` 已退出。旧批量阈值、余额估算和
 `novarocks_memory_settlement_*` 同步退出。RSS、分配器和归属读数各自沿原采样源。
 `novarocks_memory_observation_metadata_bytes` 报告进程仍持有的 Service 观测分片元数据，由 headroom 承担。
+
+## Worker 文件缓存指标
+
+关闭时启用状态、C 和 W 均为零，L 和超额指标缺席。启用时逐出立即减少 W，仍被读者持有的副本在最后一个引用释放时才退还分配。构造中的副本也可能计入 L。标记分配沿用 512 B 边界，跨线程释放可能产生短暂负值。各项采样时刻可不同，不能把 W 与 L 相加或将 L 当作 RSS。请按 Worker 对照[容量配置](distributed.md#worker-文件缓存迁移)和节点池容量。
 
 ## 发送与发布观测
 
