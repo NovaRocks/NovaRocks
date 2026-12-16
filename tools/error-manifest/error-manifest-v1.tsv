@@ -3,6 +3,7 @@ schema_version=1
 code	phase
 UnsupportedCompiledShape	Execution
 query.execution.cancelled	Execution
+query.execution.cluster_out_of_memory	Execution
 query.execution.commit_unknown	Execution
 query.execution.control	Execution
 query.execution.date_result_out_of_range	Execution
@@ -10,6 +11,7 @@ query.execution.deadline_exceeded	Execution
 query.execution.dependency	Execution
 query.execution.division_by_zero	Execution
 query.execution.exceeded_function_memory_limit	Execution
+query.execution.exceeded_global_memory_limit	Execution
 query.execution.exceeded_local_memory_limit	Execution
 query.execution.invalid_cast_argument	Execution
 query.execution.invalid_data	Execution

@@ -359,6 +359,11 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         wire["id"].as_str().unwrap().to_owned() + ".0"
     );
     assert_eq!(detail["errorCode"]["code"], 131_079);
+    assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);
+    assert_eq!(detail["failureInfo"]["errorCode"], detail["errorCode"]);
+    assert_eq!(detail["failureInfo"]["type"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
+    assert_eq!(detail["failureInfo"]["stack"], serde_json::json!([]));
+    assert_eq!(detail["failureInfo"]["suppressed"], serde_json::json!([]));
     let replay = get(&fixture.registry, &entry, terminal_token).await;
     assert!(Arc::ptr_eq(&replay, &terminal));
     drop((writer, terminal, replay));

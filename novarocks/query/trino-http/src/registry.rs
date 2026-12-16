@@ -890,7 +890,7 @@ fn settle_client_result(
         .lock()
         .expect("client query text custody")
         .take();
-    match settled {
+    let terminal = match settled {
         Some(ClientQueryConclusion::Finished) => None,
         Some(ClientQueryConclusion::Failed(identity))
             if original_error
@@ -920,7 +920,13 @@ fn settle_client_result(
             entry.id.as_str(),
             "client query lost its original protocol registration",
         )),
+    };
+    if let Some(error) = &terminal {
+        entry
+            .registration()
+            .retain_public_failure(error.failure(), &error.message);
     }
+    terminal
 }
 
 fn registered_terminal(

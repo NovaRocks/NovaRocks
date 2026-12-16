@@ -113,6 +113,12 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("QUERY_QUEUE_FULL", 131074, "INSUFFICIENT_RESOURCES"),
     ("EXCEEDED_TIME_LIMIT", 131075, "INSUFFICIENT_RESOURCES"),
     (
+        "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+        131073,
+        "INSUFFICIENT_RESOURCES",
+    ),
+    ("CLUSTER_OUT_OF_MEMORY", 131076, "INSUFFICIENT_RESOURCES"),
+    (
         "EXCEEDED_LOCAL_MEMORY_LIMIT",
         131079,
         "INSUFFICIENT_RESOURCES",
@@ -312,6 +318,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.cancelled" => "USER_CANCELED",
         "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",
         "query.execution.deadline_exceeded" => "EXCEEDED_TIME_LIMIT",
+        "query.execution.exceeded_global_memory_limit" => "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+        "query.execution.cluster_out_of_memory" => "CLUSTER_OUT_OF_MEMORY",
         "query.execution.exceeded_local_memory_limit" => "EXCEEDED_LOCAL_MEMORY_LIMIT",
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             "GENERIC_INSUFFICIENT_RESOURCES"
@@ -2183,4 +2191,93 @@ fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
     });
     assert_wire(&wire, "QUERY_QUEUE_FULL");
     assert!(wire.message.contains("global"), "{:?}", wire.message);
+}
+
+#[test]
+fn cluster_memory_errors_preserve_limit_kind_and_cumulative_effects() {
+    use ClusterMemoryFailure::{Pressure, TotalLimit, UserLimit};
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted, KnownUncommitted};
+    for (reason, name, message) in [
+        (
+            UserLimit(1 << 30),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed user memory limit of 1GB",
+        ),
+        (
+            TotalLimit(1 << 30),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed total memory limit of 1GB",
+        ),
+        (
+            TotalLimit(0),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed total memory limit of 0B",
+        ),
+        (
+            Pressure,
+            "CLUSTER_OUT_OF_MEMORY",
+            "Query killed because the cluster is out of memory.",
+        ),
+    ] {
+        let input = ExecutionFailureInput::cluster_memory(reason);
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        let session = StatementSessionError::Service(service.clone());
+        for effect in [
+            None,
+            Some(KnownUncommitted),
+            Some(CommitUnknown),
+            Some(KnownCommitted),
+        ] {
+            for source in [
+                TrinoErrorSource::Execution {
+                    error: &execution,
+                    sql: "",
+                },
+                TrinoErrorSource::Service {
+                    error: &service,
+                    sql: "",
+                },
+                TrinoErrorSource::Session {
+                    error: &session,
+                    sql: "",
+                },
+            ] {
+                let result = query_error_for_query_with_effect("original", source, effect);
+                assert_wire(&result, name);
+                let retry = reason == Pressure && matches!(effect, None | Some(KnownUncommitted));
+                let expected = if retry {
+                    format!("{message} Please try again in a few minutes.")
+                } else {
+                    message.to_owned()
+                };
+                assert_eq!(
+                    result.message.split(" (external effect").next(),
+                    Some(expected.as_str())
+                );
+                assert_eq!(
+                    result
+                        .message
+                        .matches("external effect disposition=")
+                        .count(),
+                    usize::from(effect.is_some())
+                );
+                assert_eq!(
+                    result.message.contains("do_not_retry=true"),
+                    matches!(effect, Some(CommitUnknown | KnownCommitted))
+                );
+            }
+        }
+        let committed = service.attach_external_effect_disposition(KnownCommitted);
+        let result = query_error_for_query_with_effect(
+            "original",
+            TrinoErrorSource::Service {
+                error: &committed,
+                sql: "",
+            },
+            Some(KnownUncommitted),
+        );
+        assert!(result.message.contains("KnownCommitted do_not_retry=true"));
+        assert!(!result.message.contains("Please try again"));
+    }
 }

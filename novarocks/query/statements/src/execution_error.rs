@@ -40,7 +40,7 @@ use novarocks_user_error::{
 use std::num::NonZeroU16;
 
 pub use novarocks_coordination_types::{
-    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+    ClusterMemoryFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
 
@@ -122,7 +122,12 @@ pub trait ExecutionFailurePresentation {
 impl ExecutionFailurePresentation for ExecutionFailureInput {
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
-        let kind = if self.fact().evidence()
+        let kind = if let Some(reason) = self.cluster_memory_failure() {
+            match reason {
+                ClusterMemoryFailure::Pressure => K::ClusterOutOfMemory,
+                ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => K::ExceededGlobalMemoryLimit,
+            }
+        } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
             && self.fact().class() == QueryFailureReason::Cancelled.failure_fact().class()
@@ -230,7 +235,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         SqlExecutionErrorDescriptor::for_kind(kind)
     }
     fn user_error(&self) -> UserError {
-        let message = if is_local_memory_limit_failure(self) {
+        let cluster_message;
+        let message = if let Some(reason) = self.cluster_memory_failure() {
+            cluster_message = cluster_memory_message(reason, false);
+            &cluster_message
+        } else if is_local_memory_limit_failure(self) {
             // Stage names are attached by the statement's exact observation owner.
             "Query exceeded per-node memory limit"
         } else {
@@ -266,6 +275,26 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             }
             _ => None,
         }
+    }
+}
+
+pub fn cluster_memory_message(reason: ClusterMemoryFailure, do_not_retry: bool) -> String {
+    match reason {
+        ClusterMemoryFailure::Pressure => {
+            let mut message = String::from("Query killed because the cluster is out of memory.");
+            if !do_not_retry {
+                message.push_str(" Please try again in a few minutes.");
+            }
+            message
+        }
+        ClusterMemoryFailure::UserLimit(bytes) => format!(
+            "Query exceeded distributed user memory limit of {}",
+            SuccinctBytes(bytes)
+        ),
+        ClusterMemoryFailure::TotalLimit(bytes) => format!(
+            "Query exceeded distributed total memory limit of {}",
+            SuccinctBytes(bytes)
+        ),
     }
 }
 
@@ -398,6 +427,8 @@ pub enum SqlExecutionErrorKind {
     Unsupported,
     ResourceExhausted,
     QueryQueueFull,
+    ExceededGlobalMemoryLimit,
+    ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
     RecursionDepthExceeded,
     NumericOutOfRange,
@@ -432,6 +463,12 @@ impl SqlExecutionErrorDescriptor {
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
             QueryQueueFull => ("query.execution.query_queue_full", 1041, "HY000"),
+            ExceededGlobalMemoryLimit => (
+                "query.execution.exceeded_global_memory_limit",
+                1041,
+                "HY000",
+            ),
+            ClusterOutOfMemory => ("query.execution.cluster_out_of_memory", 1041, "HY000"),
             ExceededLocalMemoryLimit => {
                 ("query.execution.exceeded_local_memory_limit", 1041, "HY000")
             }
@@ -489,6 +526,9 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededGlobalMemoryLimit)
+        .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ClusterOutOfMemory).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededLocalMemoryLimit)
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::RecursionDepthExceeded).descriptor,
@@ -526,6 +566,8 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         Unsupported,
         ResourceExhausted,
         QueryQueueFull,
+        ExceededGlobalMemoryLimit,
+        ClusterOutOfMemory,
         ExceededLocalMemoryLimit,
         RecursionDepthExceeded,
         NumericOutOfRange,

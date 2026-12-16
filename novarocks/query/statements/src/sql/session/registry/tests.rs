@@ -256,6 +256,73 @@ fn configured_baseline_preserves_explicit_zero_and_reset_restores_deployment() {
 }
 
 #[test]
+fn cluster_memory_overrides_are_independent_and_reset_to_the_original_deployment() {
+    use super::super::ClusterMemoryLimits;
+    use crate::session_effects::SessionEffects;
+    use SessionPropertyDefaultVisibility::{Private, Public};
+
+    // Compose just the private limit declarations to check their visibility
+    // and baseline projection without unrelated SQL or catalog settings.
+    let deployment = ClusterMemoryLimits {
+        user_bytes: 10 << 30,
+        total_bytes: 18 << 30,
+    };
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_cluster_memory(deployment, Private, Public);
+    let [user, total] = declarations::cluster_memory_properties(&baseline).unwrap();
+    assert!(user.hidden() && total.hidden());
+    assert_eq!(user.default_value(), None);
+    assert_eq!(
+        total.default_value(),
+        Some(&SessionPropertyValue::Varchar("19327352832B".into()))
+    );
+    let mut registry = SessionPropertyRegistry::compose(vec![user, total], Vec::new()).unwrap();
+    registry.baseline = Some(Arc::new(baseline));
+    let mut state = registry.new_session_sql_state();
+    let limits = |state: &SessionSqlState| state.execution_settings().cluster_memory_limits();
+    assert_eq!(limits(&state), deployment);
+    assert!(state.property_inputs().raw_values().is_empty());
+    let user = "query_max_memory";
+    let total = "query_max_total_memory";
+    for (name, text, expected_user, expected_total) in [
+        (total, "3GB", 10_u64, 3_u64),
+        (user, "0B", 0, 3),
+        (user, "8GB", 8, 3),
+        (total, "19GB", 8, 18),
+        (user, "11GB", 10, 18),
+        (total, "1GB", 10, 1),
+    ] {
+        state
+            .apply_session_property_text(&registry, name, text)
+            .unwrap();
+        assert_eq!(state.property_inputs().raw_system_value(name), Some(text));
+        assert_eq!(limits(&state).user_bytes, expected_user << 30);
+        assert_eq!(limits(&state).total_bytes, expected_total << 30);
+    }
+    let frozen = limits(&state);
+    let parsed = novarocks_sql_parser::parser::parse_query(
+        "WITH SESSION query_max_total_memory = '1GB' SELECT 1",
+    )
+    .unwrap();
+    let property = registry
+        .resolve_sql_property(
+            &parsed.session_properties[0].name,
+            &NoCatalog {
+                calls: AtomicUsize::new(0),
+            },
+        )
+        .unwrap();
+    state
+        .apply_effects(&SessionEffects::reset_property(property))
+        .unwrap();
+    assert_eq!(limits(&state), deployment);
+    assert_eq!(frozen.total_bytes, 1 << 30);
+    assert_eq!(state.property_inputs().raw_system_value(user), Some("11GB"));
+    assert_eq!(state.property_inputs().raw_system_value(total), None);
+}
+
+#[test]
 fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements() {
     let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
     let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();

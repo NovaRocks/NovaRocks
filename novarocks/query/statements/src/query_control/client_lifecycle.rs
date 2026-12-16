@@ -301,6 +301,7 @@ struct ClientRegistration {
     cancellation: OnceLock<ClientQueryCancellation>,
     cancellation_requested: tokio::sync::Notify,
     conclusion: OnceLock<ClientQueryConclusion>,
+    history_message: OnceLock<Weak<history::FailureMessage>>,
     execution: Weak<StatementExecutionInfo>,
     delivery_execution: Mutex<Option<Arc<StatementExecutionInfo>>>,
 }
@@ -320,6 +321,7 @@ impl ClientQueryRegistration {
             cancellation: OnceLock::new(),
             cancellation_requested: tokio::sync::Notify::new(),
             conclusion: OnceLock::new(),
+            history_message: OnceLock::new(),
             execution: Arc::downgrade(&execution),
             delivery_execution: Mutex::new(Some(execution)),
         }))
@@ -327,6 +329,21 @@ impl ClientQueryRegistration {
 
     pub fn statement(&self) -> &Arc<crate::identity::StatementIdentity> {
         &self.0.statement
+    }
+
+    /// Called after settlement resolves any racing cancellation. Only history
+    /// owns the optional copy, so replay cannot keep it alive after eviction.
+    pub fn retain_public_failure(&self, failure: ClientQueryFailure, message: &str) {
+        if self
+            .0
+            .conclusion
+            .get()
+            .and_then(ClientQueryConclusion::failure)
+            == Some(failure)
+            && let Some(slot) = self.0.history_message.get().and_then(Weak::upgrade)
+        {
+            slot.retain(message);
+        }
     }
 
     pub fn id(&self) -> &ClientQueryId {
@@ -484,6 +501,7 @@ impl ClientQueryObservation {
 
 #[derive(Debug)]
 pub struct ClientQueryDetail {
+    pub failure_message: Option<ClientQueryText>,
     pub observation: ClientQueryObservation,
     pub execution_started: Option<SystemTime>,
     pub elapsed: Duration,
@@ -533,6 +551,7 @@ impl Default for ClientQueryHistoryConfig {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientQueryHistoryStatus {
+    pub failure_messages: ClientQueryTextBackingStatus,
     pub rows: usize,
     pub oldest_finished: Option<Instant>,
     pub next_expiry: Option<Instant>,
@@ -1381,6 +1400,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 |execution| execution.detail_observation(pruned),
             );
             return ClientQueryDetailLookup::Found(ClientQueryDetail {
+                failure_message: None,
                 observation: live.observe(COLUMNS, now),
                 execution_started: live
                     .events

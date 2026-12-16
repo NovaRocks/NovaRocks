@@ -44,6 +44,8 @@ use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
 use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_cluster_types::ClusterRole;
 
+mod cluster_memory;
+
 pub(crate) fn invalid(
     input: &RoleDirectory,
     value: &RoleValue,

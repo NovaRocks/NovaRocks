@@ -547,3 +547,73 @@ pub(super) fn system_declarations(
     super::trino_484::append_system_properties(&mut values);
     Ok(values)
 }
+
+pub(super) fn cluster_memory_properties(
+    baseline: &SessionPropertyBaseline,
+) -> Result<[PropertyDeclaration; 2], SessionPropertyError> {
+    // Each SET replaces the previous input and is bounded by the original
+    // deployment value, independently of the other effective limit.
+    fn capped(
+        state: &SessionSqlState,
+        decoded: PropertyDomainValue,
+        limit: fn(super::super::ClusterMemoryLimits) -> u64,
+    ) -> Result<u64, SessionPropertyError> {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        let deployment = state
+            .property_baseline
+            .as_ref()
+            .map(|b| b.cluster_memory)
+            .unwrap_or_default();
+        Ok(limit(deployment).min(bytes as u64))
+    }
+
+    let memory = |name: &'static str,
+                  key,
+                  bytes,
+                  visibility,
+                  description: &'static str,
+                  project: Projector| {
+        let mut property = PropertyDeclaration::catalog(
+            name,
+            SessionPropertyType::Varchar,
+            Some(SessionPropertyValue::Varchar(format!("{bytes}B"))),
+            description,
+            true,
+            |_| Ok(()),
+        )?
+        .with_default_source(SessionPropertyDefaultSource::Deployment(key))
+        .with_default_visibility(visibility);
+        property.decoder = PropertyDecoder::DataSize;
+        property.project = Some(project);
+        Ok::<_, SessionPropertyError>(property)
+    };
+
+    Ok([
+        memory(
+            "query_max_memory",
+            "query.max-memory",
+            baseline.cluster_memory.user_bytes,
+            baseline.user_memory_visibility,
+            "Maximum user memory a query may use across execution nodes",
+            |state, _, decoded| {
+                state.execution_settings.cluster_memory.user_bytes =
+                    capped(state, decoded, |limits| limits.user_bytes)?;
+                Ok(())
+            },
+        )?,
+        memory(
+            "query_max_total_memory",
+            "query.max-total-memory",
+            baseline.cluster_memory.total_bytes,
+            baseline.total_memory_visibility,
+            "Maximum total memory a query may use across execution nodes",
+            |state, _, decoded| {
+                state.execution_settings.cluster_memory.total_bytes =
+                    capped(state, decoded, |limits| limits.total_bytes)?;
+                Ok(())
+            },
+        )?,
+    ])
+}

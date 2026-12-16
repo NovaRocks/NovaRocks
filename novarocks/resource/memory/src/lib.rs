@@ -58,7 +58,7 @@ pub use query_pool::{
     ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
     MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
     PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
-    QueryMemoryError, WorkBackingCredit,
+    QueryMemoryError, WorkBackingCredit, WorkerMemorySnapshot,
 };
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
 

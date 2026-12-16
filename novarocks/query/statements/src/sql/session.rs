@@ -287,6 +287,24 @@ impl ExplainDetail {
     }
 }
 
+/// Effective FE limits for one logical query. Either limit may be lower
+/// after session overrides, even though deployment limits are ordered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClusterMemoryLimits {
+    pub user_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl Default for ClusterMemoryLimits {
+    fn default() -> Self {
+        let user_bytes = 20 << 30;
+        Self {
+            user_bytes,
+            total_bytes: user_bytes * 2,
+        }
+    }
+}
+
 /// Connection-local settings that SQL admission has validated.
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
@@ -296,6 +314,7 @@ pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
     query_mem_limit_bytes: Option<i64>,
+    cluster_memory: ClusterMemoryLimits,
 
     pipeline_dop: Option<i32>,
     enable_scan_datacache: bool,
@@ -311,6 +330,10 @@ impl SessionExecutionSettings {
 
     pub const fn query_mem_limit_bytes(&self) -> Option<i64> {
         self.query_mem_limit_bytes
+    }
+
+    pub const fn cluster_memory_limits(&self) -> ClusterMemoryLimits {
+        self.cluster_memory
     }
 
     pub fn set_query_mem_limit_bytes(&mut self, bytes: i64) -> Result<(), SessionSettingError> {

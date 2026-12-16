@@ -44,6 +44,16 @@ pub struct PoolMemorySnapshot {
     pub query_accounted_bytes: i128,
 }
 
+/// Independent pool and query readings. Concurrent reports and transfers
+/// can make individual balances negative or their sum differ from the pool.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkerMemorySnapshot {
+    pub capacity_bytes: u64,
+    pub accounted_bytes: i64,
+    pub residual_bytes: i64,
+    pub balances: Vec<(ExternalRef, i64)>,
+}
+
 #[derive(Debug)]
 struct WorkerMemory {
     headroom_bytes: u64,
@@ -151,6 +161,28 @@ impl LocalMemoryManager {
             residual_bytes: residual,
             query_contexts: self.live_queries(),
             query_accounted_bytes: i128::from(accounted) - i128::from(residual),
+        })
+    }
+
+    /// Sample every live query once, without retaining it in the response.
+    pub fn worker_snapshot(&self) -> Option<WorkerMemorySnapshot> {
+        let worker = self.worker.as_ref()?;
+        let queries = {
+            let entries = worker.registry.entries.lock().unwrap();
+            let mut queries = Vec::with_capacity(entries.len());
+            queries.extend(entries.values().filter_map(|entry| entry.context.upgrade()));
+            queries
+        };
+        // Dropping the last strong reference re-enters the registry.
+        let balances = queries
+            .into_iter()
+            .map(|query| (query.id, query.bytes.accounted()))
+            .collect();
+        Some(WorkerMemorySnapshot {
+            capacity_bytes: worker.pool.capacity_bytes(),
+            accounted_bytes: worker.pool.accounted_bytes(),
+            residual_bytes: worker.pool.residual_bytes(),
+            balances,
         })
     }
 

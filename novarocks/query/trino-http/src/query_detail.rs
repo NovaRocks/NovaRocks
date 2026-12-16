@@ -171,6 +171,17 @@ struct ErrorCode {
     error_type: &'static str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FailureInfo<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: &'a str,
+    error_code: ErrorCode,
+    stack: [(); 0],
+    suppressed: [(); 0],
+}
+
 impl From<ClientQueryFailure> for ErrorCode {
     fn from(failure: ClientQueryFailure) -> Self {
         Self {
@@ -301,6 +312,18 @@ impl Serialize for QueryInfo<'_> {
         }
         if let Some(failure) = base.error {
             query.serialize_entry("errorCode", &ErrorCode::from(failure))?;
+            if let Some(message) = &detail.failure_message {
+                query.serialize_entry(
+                    "failureInfo",
+                    &FailureInfo {
+                        kind: failure.name,
+                        message: message.as_str(),
+                        error_code: failure.into(),
+                        stack: [],
+                        suppressed: [],
+                    },
+                )?;
+            }
         }
         if let Some(attempt) = detail.attempts.iter().find(|attempt| attempt.output) {
             query.serialize_entry("stages", &Graph::new(query_id, attempt, detail.pruned))?;
