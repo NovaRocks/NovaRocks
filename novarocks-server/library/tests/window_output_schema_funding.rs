@@ -359,7 +359,6 @@ fn construction_tracker() -> Arc<novarocks_execution::runtime::mem_tracker::MemT
 fn compile(
     bytes: &[u8],
     binding: &QueryMemoryBinding,
-    tracker: &Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
     preparation: &novarocks_worker::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
@@ -373,7 +372,6 @@ fn compile(
             CompiledTaskOptions {
                 pipeline_dop: NonZeroUsize::MIN,
             },
-            Arc::clone(tracker),
             &Control,
             &mut type_host,
             &mut project_host,
@@ -409,7 +407,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut compile_journal = ProjectMetadataJournal::default();
-        let compiled = compile(&bytes, &binding, &tracker, &loan, &mut compile_journal);
+        let compiled = compile(&bytes, &binding, &loan, &mut compile_journal);
         let node = compiled.program().graph().root();
         assert!(matches!(
             compiled.program().graph().nodes()[node.index()].kind(),
@@ -525,7 +523,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
-        let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
+        let compiled = compile(&bytes, &binding, &loan, &mut journal);
         let node = compiled.program().graph().root();
         let original_label = Arc::clone(
             &compiled.program().graph().nodes()[node.index()]

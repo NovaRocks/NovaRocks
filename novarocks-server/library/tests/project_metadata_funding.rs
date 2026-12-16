@@ -283,7 +283,6 @@ fn construction_tracker() -> Arc<novarocks_execution::runtime::mem_tracker::MemT
 fn compile(
     bytes: &[u8],
     binding: &QueryMemoryBinding,
-    tracker: &Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
     preparation: &novarocks_worker::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
@@ -298,7 +297,6 @@ fn compile(
             CompiledTaskOptions {
                 pipeline_dop: NonZeroUsize::MIN,
             },
-            Arc::clone(tracker),
             &Control,
             &mut type_host,
             &mut project_host,
@@ -328,7 +326,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
-        let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
+        let compiled = compile(&bytes, &binding, &loan, &mut journal);
         observed_original_facts(&journal);
         let root = compiled.program().graph().root();
         let first = Arc::clone(

@@ -36,7 +36,7 @@ fn a_foreign_pool_cannot_grant_the_original_type_construction_or_task_memory() {
         .establish_query_resources(execution(45), None)
         .unwrap();
     assert!(matches!(
-        foreign.type_construction_tracker(&context, None),
+        foreign.validate_type_construction(&context, None),
         Err(RpcTaskAdmissionError::ForeignMemoryPool)
     ));
     assert!(matches!(
@@ -144,7 +144,7 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         .unwrap();
     assert_eq!(scope.query().accounted_bytes(), 0);
     assert!(matches!(
-        runtime.type_construction_tracker(
+        runtime.validate_type_construction(
             &context,
             QueryMemoryRequest {
                 node_query_bytes: None,

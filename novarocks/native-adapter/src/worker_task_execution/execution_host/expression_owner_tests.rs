@@ -18,11 +18,9 @@
 // Real FE package, RPC creator and independently retained expression owners.
 // This leaf is registered inside execution_host::tests::compiled_package_host.
 use super::*;
+use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeScope};
 use crate::worker_task_execution::compiled_package::{CompiledTypeScope, CompiledTypeScopes};
-use crate::type_construction::{
-    TypeConstruction, TypeConstructionError, TypeScope,
-};
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ExprCompileFailure, ExprCreation, ScopeLayouts,
     StaticExprKind, compile_expr_set,
@@ -46,16 +44,16 @@ struct CompiledInSource {
     package: FragmentPackage,
     compiled: CompiledTaskProgram,
     functions: Arc<PureEngineFunctionCatalog>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 }
 
 fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let (package, _) = sql_fragment_package(sql, false, false);
     let bytes = encode_sql_fixture_package(&package);
-    let tracker = MemTracker::new_root("actual expression source");
-    let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+    let tracker = LayoutProbe::new("actual expression source");
+    let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
     let scratch_owner = (scratch_len != 0).then(|| {
-        let owner = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+        let owner = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
         owner
             .request_layout(Layout::array::<u64>(scratch_len).unwrap())
             .unwrap();
@@ -67,7 +65,8 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creation = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
-    let functions = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let compiled = interpreter_with_functions(Arc::clone(&functions))
         .compile(
             &bytes,
@@ -100,10 +99,7 @@ struct InSite {
     use_id: ExpressionUseId,
 }
 impl InSite {
-    fn recipe(
-        self,
-        program: &LocalProgram,
-    ) -> &novarocks_functions::inlist::PreparedMembership {
+    fn recipe(self, program: &LocalProgram) -> &novarocks_functions::inlist::PreparedMembership {
         let unit = program.unit(self.unit).unwrap();
         let novarocks_functions::PreparedPureKernel::Membership(prepared) =
             unit.calls()[&self.use_id].prepared()
@@ -182,7 +178,7 @@ fn late_in(
     expected_calls: usize,
 ) -> (
     novarocks_functions::inlist::PreparedMembership,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     let CompiledInSource {
         compiled, tracker, ..
@@ -263,7 +259,7 @@ impl TraceState {
         scope: usize,
         bytes: usize,
         kind: &'static str,
-        tracker: &MemTracker,
+        tracker: &LayoutProbe,
         fail_at: Option<usize>,
     ) {
         assert!(
@@ -272,7 +268,7 @@ impl TraceState {
         );
         let mut events = self.events.lock().unwrap();
         if fail_at == Some(events.len()) {
-            tracker.install_limit_once(tracker.current()).unwrap();
+            tracker.reject_above(tracker.current());
         }
         events.push(ActualScopeEvent { scope, bytes, kind });
     }
@@ -299,13 +295,13 @@ impl TraceState {
 struct TracedFactory<'borrow, 'control> {
     inner: CompiledTypeScopes<'borrow, 'control>,
     trace: &'borrow TraceState,
-    tracker: &'borrow MemTracker,
+    tracker: &'borrow LayoutProbe,
     fail_at: Option<usize>,
 }
 struct TracedScope<'borrow> {
     inner: CompiledTypeScope<'borrow>,
     trace: &'borrow TraceState,
-    tracker: &'borrow MemTracker,
+    tracker: &'borrow LayoutProbe,
     scope: usize,
     fail_at: Option<usize>,
 }
@@ -323,10 +319,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for TracedScope<'_> {
         );
         self.trace.result(self.inner.request_layout(layout))
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), TypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         self.trace
             .before(self.scope, bytes, "opaque", self.tracker, self.fail_at);
         self.trace
@@ -336,7 +329,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for TracedScope<'_> {
 struct TracedTemporary<'borrow> {
     inner: TypeScope<'borrow>,
     trace: &'borrow TraceState,
-    tracker: &'borrow MemTracker,
+    tracker: &'borrow LayoutProbe,
     fail_at: Option<usize>,
 }
 impl ValueSchemaCreationScope<TypeConstructionError> for TracedTemporary<'_> {
@@ -353,10 +346,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for TracedTemporary<'_> {
         );
         self.trace.result(self.inner.request_layout(layout))
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), TypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         self.trace
             .before(usize::MAX, bytes, "temporary", self.tracker, self.fail_at);
         self.trace
@@ -500,9 +490,9 @@ fn actual_host_expression_all_family_and_final_arc_scopes_exit_independently() {
     let source = compiled_in_source(ONE_IN, 0);
     let sites = actual_in_sites(source.compiled.program());
     assert_eq!(sites.len(), 1);
-    let tracker = MemTracker::new_root("actual expression entity scopes");
+    let tracker = LayoutProbe::new("actual expression entity scopes");
     let trace = TraceState::default();
-    let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+    let actual = TypeConstruction::try_observed(tracker.clone(), &trace).unwrap();
     let mut temporary = TracedTemporary {
         inner: actual.begin_scope().unwrap(),
         trace: &trace,
@@ -565,9 +555,9 @@ fn actual_host_expression_all_family_and_final_arc_scopes_exit_independently() {
 }
 
 fn actual_constructor_events(source: &CompiledInSource, site: InSite) -> Vec<ActualScopeEvent> {
-    let tracker = MemTracker::new_root("expression request prefix discovery");
+    let tracker = LayoutProbe::new("expression request prefix discovery");
     let trace = TraceState::default();
-    let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+    let actual = TypeConstruction::try_observed(tracker.clone(), &trace).unwrap();
     let mut temporary = TracedTemporary {
         inner: actual.begin_scope().unwrap(),
         trace: &trace,
@@ -604,9 +594,9 @@ fn actual_host_expression_each_first_tracker_refusal_preserves_cause_and_has_no_
         if event.bytes == 0 {
             continue;
         }
-        let tracker = MemTracker::new_root("expression original tracker refusal");
+        let tracker = LayoutProbe::new("expression original tracker refusal");
         let trace = TraceState::default();
-        let actual = TypeConstruction::try_with_control(tracker.clone(), &trace).unwrap();
+        let actual = TypeConstruction::try_observed(tracker.clone(), &trace).unwrap();
         let mut temporary = TracedTemporary {
             inner: actual.begin_scope().unwrap(),
             trace: &trace,

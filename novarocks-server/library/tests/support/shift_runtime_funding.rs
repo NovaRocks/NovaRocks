@@ -318,7 +318,6 @@ pub(super) fn program_for_arguments(
             CompiledTaskOptions {
                 pipeline_dop: NonZeroUsize::MIN,
             },
-            Arc::clone(&tracker),
             &Control,
             &mut type_host,
             &mut project_host,

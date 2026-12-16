@@ -90,7 +90,6 @@ fn compile(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                MemTracker::new_root("native metadata compile fixture"),
                 &Control,
                 &mut type_host,
                 &mut project_host,
@@ -403,7 +402,6 @@ fn compile_window(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                MemTracker::new_root("native metadata compile fixture"),
                 &Control,
                 &mut type_host,
                 &mut project_host,
@@ -715,7 +713,9 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
             result
         }
     }
-    let tracker = MemTracker::new_root("actual Tail invoice diagnostic");
+    let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
+        "actual Tail invoice diagnostic",
+    );
     let output = with_type_construction_for_test(Arc::clone(&tracker), &Control, |creation, scopes| {
         let counts = Counts::new((0, 0));
         let factory = Factory { inner: scopes, counts: &counts };
@@ -773,9 +773,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
             crate::worker_test_support::find_source::<ExecutionFailure>(&interruption).unwrap();
         assert!(std::ptr::eq(source.cause(), raw.cause()));
         assert_eq!(expected.evidence(), FailureEvidence::Originating);
-        let tracker = MemTracker::new_root("original Task source before type reservation");
         let refusal = match crate::type_construction::TypeConstruction::try_new(
-            tracker.clone(),
             stop.view(),
             owner.stop_view(),
         ) {
@@ -784,7 +782,6 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         };
         let source = crate::worker_test_support::find_source::<ExecutionFailure>(&refusal).unwrap();
         assert!(std::ptr::eq(source.cause(), raw.cause()));
-        assert_eq!(tracker.current(), 0);
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let mut host = ProjectMetadataHost::new(&loan, &mut journal);

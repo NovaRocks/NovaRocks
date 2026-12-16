@@ -216,13 +216,12 @@ impl RpcQueryContextRuntime {
             query_task: context.task_guard(),
         })
     }
-    pub(crate) fn type_construction_tracker(
+    pub(crate) fn validate_type_construction(
         &self,
         context: &ParticipationResources,
         request: impl Into<QueryMemoryRequest>,
-    ) -> Result<Arc<MemTracker>, RpcTaskAdmissionError> {
-        self.validate_limit(context, request.into())?;
-        Ok(context.tracker())
+    ) -> Result<(), RpcTaskAdmissionError> {
+        self.validate_limit(context, request.into())
     }
     pub(crate) fn prepare_admission_with_memory(
         &self,
@@ -320,10 +319,6 @@ pub(crate) struct RpcQueryPreparationMemory {
 impl RpcQueryPreparationMemory {
     pub(crate) fn binding(&self) -> &QueryMemoryBinding {
         &self.query_memory
-    }
-
-    pub(crate) fn tracker(&self) -> Arc<MemTracker> {
-        self.query_mem_tracker.clone()
     }
 }
 

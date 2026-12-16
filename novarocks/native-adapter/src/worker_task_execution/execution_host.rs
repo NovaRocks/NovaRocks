@@ -889,9 +889,7 @@ impl RpcTaskExecutionHost {
         let prepared_exit_readiness = preparation_scope.readiness_waker();
         let preparation = preparation_stop.borrow_control();
         let control = TaskPreparationControl::new(task_stop.view(), preparation_stop.clone());
-        let type_tracker = memory.tracker();
         let type_creation = crate::type_construction::TypeConstruction::try_new(
-            type_tracker,
             task_stop.view(),
             preparation_stop.clone(),
         )
@@ -9397,11 +9395,11 @@ pub(crate) mod tests {
             cap: Option<usize>,
         ) -> (
             NamespaceAuditResult,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
             usize,
         ) {
             use crate::type_construction::{TypeConstruction, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_constant_v2::prepare_constant_namespace_input_derived_with_factory_in;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::decode_package_type_table_with_factory_in;
@@ -9428,8 +9426,8 @@ pub(crate) mod tests {
                 .unwrap();
             authored.constants.push(extra);
             let raw = authored.encode_to_vec();
-            let tracker = MemTracker::new_root("candidate cumulative pool namespace");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate cumulative pool namespace");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let mut work = CompileCheckpoints::try_new(&Unbounded, CompilePhase::Decode).unwrap();
             let model = FragmentDecodeResourceModel::try_new(&Unbounded).unwrap();
             let prepared = prepare_package_wire_in(
@@ -9542,15 +9540,15 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_functions::ConstantPool,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::TypeConstruction;
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             let (bytes, _) = select_one_producer();
-            let tracker = MemTracker::new_root("compiled constant late pool");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled constant late pool");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -9620,15 +9618,15 @@ pub(crate) mod tests {
             limits: novarocks_plan_codec::physical_type_v2::PackageTypeProjectionLimits,
         ) -> CandidateTypeFeeAudit {
             use crate::type_construction::{TypeConstruction, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::decode_package_type_table_with_factory_in;
             use novarocks_scalar_types::{CompileCheckpoints, ValueSchemaCreation};
             use std::cell::Cell;
 
             let (raw, _) = select_one_producer();
-            let tracker = MemTracker::new_root("candidate type fee audit");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate type fee audit");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let mut work = CompileCheckpoints::try_new(&Unbounded, CompilePhase::Decode).unwrap();
             let model = FragmentDecodeResourceModel::try_new(&Unbounded).unwrap();
             let prepared = prepare_package_wire_in(
@@ -10279,11 +10277,11 @@ pub(crate) mod tests {
         fn compiled_interpreter_scoped_logical_leaf_outlives_program_without_parent_charge() {
             use crate::type_construction::{TypeConstruction, TypeScope};
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::{ValueKind, ValueSchemaCreation, ValueTypeRef};
             let (bytes, _) = select_sql_producer("SELECT CAST(1 AS BIGINT)");
-            let tracker = MemTracker::new_root("compiled logical late leaf");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled logical late leaf");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             let scopes = CompiledTypeScopes::new(&actual);
             let mut exact = |layout| actual.request_layout(layout);
             let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
@@ -10334,16 +10332,16 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_scalar_types::TypedValueBinding,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::TypeConstruction;
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             // This literal preserves the original non-null BIGINT custody promise.
             let (bytes, _) = select_sql_producer("SELECT 2147483648");
-            let tracker = MemTracker::new_root("compiled complete binding late reference");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("compiled complete binding late reference");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -10388,10 +10386,10 @@ pub(crate) mod tests {
             scratch_len: usize,
         ) -> (
             novarocks_scalar_types::TypedValueBinding,
-            Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+            Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
         ) {
             use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeFactory};
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_plan_codec::physical_package_v2::prepare_package_wire_in;
             use novarocks_plan_codec::physical_type_v2::{
                 BorrowedFieldTypeRoot, TypeProjectionLimits,
@@ -10450,8 +10448,8 @@ pub(crate) mod tests {
             encode.finish().unwrap();
             authored.types = Some(encoded);
             let bytes = authored.encode_to_vec();
-            let tracker = MemTracker::new_root("candidate complete nested type child");
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+            let tracker = LayoutProbe::new("candidate complete nested type child");
+            let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
             actual
                 .request_layout(std::alloc::Layout::array::<u64>(scratch_len).unwrap())
                 .unwrap();
@@ -10587,7 +10585,7 @@ pub(crate) mod tests {
         fn compiled_interpreter_first_actual_tracker_cause_has_no_control_tail() {
             use crate::type_construction::{TypeConstruction, TypeConstructionError};
             use crate::worker_task_execution::CompiledTypeScopes;
-            use novarocks_execution::runtime::mem_tracker::MemTracker;
+            use novarocks_execution::runtime::layout_probe::LayoutProbe;
             use novarocks_scalar_types::ValueSchemaCreation;
             use std::sync::atomic::{AtomicUsize, Ordering};
             struct Trace(AtomicUsize);
@@ -10598,11 +10596,11 @@ pub(crate) mod tests {
                 }
             }
             let (bytes, _) = select_one_producer();
-            let tracker = MemTracker::new_root("compiled first typed refusal");
+            let tracker = LayoutProbe::new("compiled first typed refusal");
             let control = Trace(AtomicUsize::new(0));
-            let actual = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+            let actual = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
             let prior = tracker.current();
-            tracker.install_limit_once(prior).unwrap();
+            tracker.reject_above(prior);
             let scopes = CompiledTypeScopes::new(&actual);
             let refused_at = std::cell::Cell::new(None);
             let mut exact = |layout| {

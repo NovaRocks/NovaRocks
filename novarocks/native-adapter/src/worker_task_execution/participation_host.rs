@@ -911,9 +911,8 @@ impl RpcParticipationHost {
                 crate::rpc_query_context::QueryMemoryRequest::from(options.runtime().as_ref()),
             )
         };
-        let tracker = self
-            .queries
-            .type_construction_tracker(context.as_ref(), memory_request)
+        self.queries
+            .validate_type_construction(context.as_ref(), memory_request)
             .map_err(|error| {
                 if installed.is_released() {
                     cancelled_establish()
@@ -925,9 +924,8 @@ impl RpcParticipationHost {
                 }
             })?;
         let decode = || {
-            let creator =
-                crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
-                    .map_err(|cause| participation_type_construction_rejection(&cause))?;
+            let creator = crate::type_construction::TypeConstruction::try_with_control(&control)
+                .map_err(|cause| participation_type_construction_rejection(&cause))?;
             decoded_contribution(participation.query_execution_id(), contribution, &creator)
         };
         let memory = context.memory_binding();
@@ -3209,16 +3207,15 @@ mod tests {
             .query_context(participation.query_execution_id())
             .unwrap();
         let memory = context.memory_binding().memory_scope().unwrap();
-        let tracker = fixture
+        fixture
             .host
             .queries
-            .type_construction_tracker(&context, None)
-            .expect("the first task can borrow the already-established tracker");
+            .validate_type_construction(&context, None)
+            .expect("the first task uses the established limit");
         let installed = fixture.host.active_participation(participation).unwrap();
         let control = super::ParticipationTypeConstructionControl(&installed);
         let creator =
-            crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
-                .unwrap();
+            crate::type_construction::TypeConstruction::try_with_control(&control).unwrap();
         let backing = memory
             .run(|| {
                 creator

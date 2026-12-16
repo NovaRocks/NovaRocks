@@ -123,7 +123,6 @@ fn receive_and_run(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                tracker.clone(),
                 control,
                 &mut type_host,
                 &mut project_host,

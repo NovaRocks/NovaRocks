@@ -15,31 +15,29 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! BE preparation observes its existing query tracker before type allocation.
-//! Returned types retain only this construction's responsibility, not the task,
-//! query context, memory authority or stop controller. These logical requests
-//! are not allocator facts and do not create a second MEM accounting authority.
-
-use std::{
-    alloc::Layout,
-    fmt,
-    sync::{Arc, Mutex},
-};
-
+//! Type construction uses the original stop view and the active Task or
+//! Participation allocation scope. Tests can observe logical layout lifetimes.
 use novarocks_connector_api::connector::ConnectorStopView;
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+#[cfg(any(test, novarocks_dev_controls))]
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 #[cfg(test)]
 use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, PureCompileControl, ValueTypeStorageHold,
-    ValueTypeStorageLifetime,
-    owned_resources::layout::{LayoutResourceError, arc_layout},
+    CompileControlError, CompilePhase, PureCompileControl, ValueTypeStorageLifetime,
+    owned_resources::layout::LayoutResourceError,
 };
+#[cfg(any(test, novarocks_dev_controls))]
+use novarocks_scalar_types::{ValueTypeStorageHold, owned_resources::layout::arc_layout};
+#[cfg(any(test, novarocks_dev_controls))]
+use std::sync::{Arc, Mutex};
+use std::{alloc::Layout, fmt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeConstructionError {
     Control(CompileControlError),
-    Capacity(novarocks_execution::runtime::mem_tracker::MemTrackerLimitExceeded),
+    #[cfg(any(test, novarocks_dev_controls))]
+    Capacity(novarocks_execution::runtime::layout_probe::LayoutRefusal),
+    #[cfg(any(test, novarocks_dev_controls))]
     Counter(TypeCounterFailure),
     Allocation(novarocks_execution_types::failure::SharedFailureCause),
     Resource(LayoutResourceError),
@@ -59,7 +57,9 @@ impl fmt::Display for TypeConstructionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Control(error) => error.fmt(f),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Capacity(error) => write!(f, "type construction capacity: {error}"),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Counter(error) => error.fmt(f),
             Self::Allocation(error) => error.fmt(f),
             Self::Resource(error) => write!(f, "type construction layout: {error:?}"),
@@ -71,9 +71,11 @@ impl std::error::Error for TypeConstructionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Preparation(cause) => Some(cause.as_ref()),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Capacity(source) => Some(source),
             Self::Control(source) => Some(source),
             Self::Resource(source) => Some(source),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Counter(source) => Some(source),
             Self::Allocation(source) => Some(source),
         }
@@ -84,7 +86,9 @@ impl novarocks_execution_types::failure::FailureProjection for TypeConstructionE
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         match self {
             Self::Control(cause) => cause.failure_fact(),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Capacity(cause) => cause.failure_fact(),
+            #[cfg(any(test, novarocks_dev_controls))]
             Self::Counter(cause) => cause.failure_fact(),
             Self::Allocation(cause) => cause.failure_fact(),
             Self::Resource(cause) => cause.failure_fact(),
@@ -93,6 +97,7 @@ impl novarocks_execution_types::failure::FailureProjection for TypeConstructionE
     }
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 /// Attribution counter width is opaque accounting, not an Arrow format or
 /// permission to split a value. The original SDK conversion remains available.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,6 +111,7 @@ pub enum TypeCounterFailure {
         requested: i64,
     },
 }
+#[cfg(any(test, novarocks_dev_controls))]
 impl std::fmt::Display for TypeCounterFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -123,6 +129,7 @@ impl std::fmt::Display for TypeCounterFailure {
         }
     }
 }
+#[cfg(any(test, novarocks_dev_controls))]
 impl std::error::Error for TypeCounterFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -131,6 +138,7 @@ impl std::error::Error for TypeCounterFailure {
         }
     }
 }
+#[cfg(any(test, novarocks_dev_controls))]
 impl novarocks_execution_types::failure::FailureProjection for TypeCounterFailure {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
@@ -146,17 +154,21 @@ impl novarocks_execution_types::failure::FailureProjection for TypeCounterFailur
     }
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 struct TypeReservation {
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     requested: Mutex<i64>,
 }
+#[cfg(any(test, novarocks_dev_controls))]
 fn reservation_lifetime(reservation: &Option<Arc<TypeReservation>>) -> ValueTypeStorageLifetime {
     match reservation {
         Some(reservation) => ValueTypeStorageLifetime::held(reservation.clone()),
         None => ValueTypeStorageLifetime::pure(),
     }
 }
+#[cfg(any(test, novarocks_dev_controls))]
 impl ValueTypeStorageHold for TypeReservation {}
+#[cfg(any(test, novarocks_dev_controls))]
 impl Drop for TypeReservation {
     fn drop(&mut self) {
         self.tracker.release(
@@ -167,6 +179,7 @@ impl Drop for TypeReservation {
         );
     }
 }
+#[cfg(any(test, novarocks_dev_controls))]
 impl TypeReservation {
     fn pure_allocation_layout() -> Result<Layout, LayoutResourceError> {
         arc_layout(Layout::new::<Self>())
@@ -175,7 +188,7 @@ impl TypeReservation {
         Self::pure_allocation_layout().map_err(Into::into)
     }
     fn try_new(
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self>, TypeConstructionError> {
         Self::try_new_observed::<std::convert::Infallible>(tracker, control, None).map_err(
@@ -188,7 +201,7 @@ impl TypeReservation {
         )
     }
     fn try_new_observed<O>(
-        tracker: Arc<MemTracker>,
+        tracker: Arc<LayoutProbe>,
         control: &dyn PureCompileControl,
         observe: Option<&mut dyn FnMut(Layout) -> Result<(), O>>,
     ) -> Result<
@@ -212,7 +225,7 @@ impl TypeReservation {
                 })
             })
             .map_err(Failure::Creator)?;
-        if let Err(error) = tracker.consume_and_check_limit_typed(bytes) {
+        if let Err(error) = tracker.request(bytes) {
             tracker.release(bytes);
             return Err(Failure::Creator(TypeConstructionError::Capacity(error)));
         }
@@ -246,8 +259,8 @@ impl TypeReservation {
                 requested: bytes,
             })
         })?;
-        if let Err(error) = self.tracker.consume_and_check_limit_typed(bytes) {
-            // The tracker records a failed prospective request until balanced.
+        if let Err(error) = self.tracker.request(bytes) {
+            // A refused test request has a matching rollback event.
             self.tracker.release(bytes);
             return Err(TypeConstructionError::Capacity(error));
         }
@@ -257,8 +270,9 @@ impl TypeReservation {
 }
 
 /// Mutable decoder resources remain separate from immutable RPC facts.
-/// The caller supplies the established BE query's actual tracker and stop view.
+/// The stop view is borrowed independently of retained type storage.
 pub(crate) struct TypeConstruction<'control> {
+    #[cfg(any(test, novarocks_dev_controls))]
     reservation: Option<Arc<TypeReservation>>,
     control: ConstructionControl<'control>,
 }
@@ -289,50 +303,53 @@ impl PureCompileControl for ConstructionControl<'_> {
 }
 impl<'control> TypeConstruction<'control> {
     pub(crate) fn try_new(
-        tracker: Arc<MemTracker>,
         stop: ConnectorStopView,
         preparation_stop: novarocks_worker::TaskPreparationView,
     ) -> Result<Self, TypeConstructionError> {
-        Self::try_from_control(
-            tracker,
-            ConstructionControl::Task {
-                stop,
-                preparation_stop,
-            },
-        )
+        Self::try_from_control(ConstructionControl::Task {
+            stop,
+            preparation_stop,
+        })
     }
+
     pub(crate) fn try_with_control(
-        tracker: Arc<MemTracker>,
         control: &'control dyn PureCompileControl,
     ) -> Result<Self, TypeConstructionError> {
-        Self::try_from_control(tracker, ConstructionControl::Borrowed(control))
+        Self::try_from_control(ConstructionControl::Borrowed(control))
     }
+
     fn try_from_control(
-        tracker: Arc<MemTracker>,
         control: ConstructionControl<'control>,
     ) -> Result<Self, TypeConstructionError> {
-        let reservation = if tracker.tracks_bytes() {
-            Some(TypeReservation::try_new(tracker, &control)?)
-        } else {
-            control
-                .checkpoint(CompilePhase::LowerProgram, 0)
-                .map_err(TypeConstructionError::Control)?;
-            None
-        };
+        control.checkpoint(CompilePhase::LowerProgram, 0)?;
         Ok(Self {
-            reservation,
+            control,
+            #[cfg(any(test, novarocks_dev_controls))]
+            reservation: None,
+        })
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn try_observed(
+        probe: Arc<LayoutProbe>,
+        control: &'control dyn PureCompileControl,
+    ) -> Result<Self, TypeConstructionError> {
+        let control = ConstructionControl::Borrowed(control);
+        Ok(Self {
+            reservation: Some(TypeReservation::try_new(probe, &control)?),
             control,
         })
     }
-    /// Begin one actual construction lifetime on the same established tracker.
-    /// The scope borrows only the original control. Its storage holds neither
-    /// this parent's reservation nor the stop controller. Operation-wide
-    /// checkpoints and structural/count models remain owned by the caller.
+    /// A published entity may retain its observed layouts but never the stop controller.
     pub(crate) fn begin_scope(&self) -> Result<TypeScope<'_>, TypeConstructionError> {
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        self.checkpoint(CompilePhase::LowerProgram, 0)?;
+        #[cfg(any(test, novarocks_dev_controls))]
         if self.reservation.is_none() {
             self.checkpoint(CompilePhase::LowerProgram, 0)?;
         }
         Ok(TypeScope {
+            #[cfg(any(test, novarocks_dev_controls))]
             reservation: self
                 .reservation
                 .as_ref()
@@ -349,7 +366,9 @@ impl<'control> TypeConstruction<'control> {
         TypeScope<'_>,
         novarocks_scalar_types::ValueSchemaScopeBeginFailure<O, TypeConstructionError>,
     > {
+        let _ = &observe;
         Ok(TypeScope {
+            #[cfg(any(test, novarocks_dev_controls))]
             reservation: self
                 .reservation
                 .as_ref()
@@ -366,26 +385,35 @@ impl<'control> TypeConstruction<'control> {
     }
 
     pub(crate) fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        reservation_lifetime(&self.reservation)
+        #[cfg(any(test, novarocks_dev_controls))]
+        if self.reservation.is_some() {
+            return reservation_lifetime(&self.reservation);
+        }
+        ValueTypeStorageLifetime::pure()
     }
     pub(crate) fn request_layout(&self, layout: Layout) -> Result<(), TypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation
-            .as_ref()
-            .map_or(Ok(()), |reservation| reservation.request(layout))
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(reservation) = &self.reservation {
+            return reservation.request(layout);
+        }
+        let _ = layout;
+        Ok(())
     }
 
     /// A locked-library construction reports its opaque byte upper bound
-    /// separately from public Layout requests. This observes the original
-    /// tracker without presenting the bound as an actual allocation geometry.
+    /// separately from actual allocation geometry.
     pub(crate) fn request_opaque_upper_bound(
         &self,
         bytes: usize,
     ) -> Result<(), TypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation
-            .as_ref()
-            .map_or(Ok(()), |reservation| reservation.request_bytes(bytes))
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(reservation) = &self.reservation {
+            return reservation.request_bytes(bytes);
+        }
+        let _ = bytes;
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn request(
@@ -403,30 +431,42 @@ impl<'control> TypeConstruction<'control> {
 /// created here. Dropping the scope releases its requests unless a published
 /// entity still owns this scope's storage lifetime.
 pub(crate) struct TypeScope<'control> {
+    #[cfg(any(test, novarocks_dev_controls))]
     reservation: Option<Arc<TypeReservation>>,
     control: &'control dyn PureCompileControl,
 }
 impl TypeScope<'_> {
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn reservation_allocation_layout() -> Result<Layout, TypeConstructionError> {
         TypeReservation::allocation_layout()
     }
     pub(crate) fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        reservation_lifetime(&self.reservation)
+        #[cfg(any(test, novarocks_dev_controls))]
+        if self.reservation.is_some() {
+            return reservation_lifetime(&self.reservation);
+        }
+        ValueTypeStorageLifetime::pure()
     }
     pub(crate) fn request_layout(&self, layout: Layout) -> Result<(), TypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation
-            .as_ref()
-            .map_or(Ok(()), |reservation| reservation.request(layout))
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(reservation) = &self.reservation {
+            return reservation.request(layout);
+        }
+        let _ = layout;
+        Ok(())
     }
     pub(crate) fn request_opaque_upper_bound(
         &self,
         bytes: usize,
     ) -> Result<(), TypeConstructionError> {
         self.checkpoint(CompilePhase::LowerProgram, 0)?;
-        self.reservation
-            .as_ref()
-            .map_or(Ok(()), |reservation| reservation.request_bytes(bytes))
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(reservation) = &self.reservation {
+            return reservation.request_bytes(bytes);
+        }
+        let _ = bytes;
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn request(
@@ -523,12 +563,17 @@ impl novarocks_scalar_types::ValueSchemaCreationFactory<TypeConstructionError>
     where
         E: From<LayoutResourceError>,
     {
+        let _ = &visit;
+        #[cfg(any(test, novarocks_dev_controls))]
         if self.creation.reservation.is_some() {
             visit(TypeReservation::pure_allocation_layout()?)?;
         }
         Ok(())
     }
     fn begin_scope(&self) -> Result<Self::Scope<'_>, TypeConstructionError> {
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        let holder_bytes = 0;
+        #[cfg(any(test, novarocks_dev_controls))]
         let holder_bytes = if self.creation.reservation.is_some() {
             TypeScope::reservation_allocation_layout()?.size()
         } else {
@@ -558,6 +603,9 @@ impl novarocks_scalar_types::ValueSchemaCreationFactory<TypeConstructionError>
             .checkpoint(CompilePhase::LowerProgram, 0)
             .map_err(TypeConstructionError::Control)
             .map_err(Failure::Creator)?;
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        let holder_bytes = 0;
+        #[cfg(any(test, novarocks_dev_controls))]
         let holder_bytes = if self.creation.reservation.is_some() {
             TypeScope::reservation_allocation_layout()
                 .map_err(Failure::Creator)?
@@ -597,249 +645,4 @@ impl PureCompileControl for TypeConstruction<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_scalar_types::{ValueKind, ValueTypeRef};
-
-    #[test]
-    fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {
-        let process = MemTracker::new_root("type creation test");
-        let tracker = MemTracker::new_observation_query("query preparation", &process);
-        let stop = ConnectorStopOwner::new();
-        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
-        let construction = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        assert!(construction.reservation.is_none());
-        assert!(construction.begin_scope().unwrap().reservation.is_none());
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {
-        let tracker = MemTracker::new_root("type creation test");
-        let stop = ConnectorStopOwner::new();
-        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        creator
-            .request_layout(ValueTypeRef::storage_allocation_layout().unwrap())
-            .unwrap();
-        let value =
-            ValueTypeRef::try_new(ValueKind::String, true, creator.storage_lifetime()).unwrap();
-        let independent = value.clone();
-        let held = tracker.current();
-        assert!(held > 0);
-        drop(value);
-        drop(creator);
-        drop(stop);
-        assert_eq!(tracker.current(), held);
-        drop(independent);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn original_stop_and_failed_capacity_preserve_prior_successful_requests() {
-        let tracker = MemTracker::new_root("type refusal test");
-        let stop = ConnectorStopOwner::new();
-        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        let held = tracker.current();
-        tracker.install_limit_once(held + 8).unwrap();
-        assert!(matches!(
-            creator.request(Layout::new::<[u8; 16]>()),
-            Err(AdmissionRefusal::Host(TypeConstructionError::Capacity(_)))
-        ));
-        assert_eq!(tracker.current(), held);
-        stop.request_stop();
-        assert!(matches!(
-            creator.request(Layout::new::<u8>()),
-            Err(AdmissionRefusal::Control(CompileControlError::Cancelled))
-        ));
-        assert_eq!(tracker.current(), held);
-        drop(creator);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    fn reservation_bytes() -> i64 {
-        i64::try_from(arc_layout(Layout::new::<TypeReservation>()).unwrap().size()).unwrap()
-    }
-
-    struct ObservedControl {
-        dropped: Arc<std::sync::atomic::AtomicUsize>,
-        stopped: std::sync::atomic::AtomicBool,
-        visits: Mutex<Vec<(CompilePhase, u32)>>,
-    }
-    impl PureCompileControl for ObservedControl {
-        fn checkpoint(&self, phase: CompilePhase, node: u32) -> Result<(), CompileControlError> {
-            self.visits.lock().unwrap().push((phase, node));
-            if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
-                Err(CompileControlError::DeadlineExceeded)
-            } else {
-                Ok(())
-            }
-        }
-    }
-    impl Drop for ObservedControl {
-        fn drop(&mut self) {
-            self.dropped
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    fn observed_control(dropped: Arc<std::sync::atomic::AtomicUsize>) -> ObservedControl {
-        ObservedControl {
-            dropped,
-            stopped: std::sync::atomic::AtomicBool::new(false),
-            visits: Mutex::new(Vec::new()),
-        }
-    }
-
-    #[test]
-    fn scoped_scratch_exits_without_retaining_its_parent_or_requests() {
-        let tracker = MemTracker::new_root("scratch scope");
-        let stop = ConnectorStopOwner::new();
-        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        let parent = tracker.current();
-        let scope = creator.begin_scope().unwrap();
-        assert_eq!(tracker.current(), parent + reservation_bytes());
-        scope
-            .request_layout(Layout::array::<u32>(32).unwrap())
-            .unwrap();
-        scope.request_opaque_upper_bound(73).unwrap();
-        assert_eq!(tracker.current(), parent + reservation_bytes() + 128 + 73);
-        drop(scope);
-        assert_eq!(tracker.current(), parent);
-        drop(creator);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn scoped_late_leaf_holds_only_its_actual_entity_after_unused_and_control_exit() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let tracker = MemTracker::new_root("late leaf scope");
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let control = observed_control(dropped.clone());
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        creator.request_layout(Layout::new::<[u8; 23]>()).unwrap();
-        let unused = creator.begin_scope().unwrap();
-        unused.request_opaque_upper_bound(4096).unwrap();
-        let leaf = creator.begin_scope().unwrap();
-        let node = ValueTypeRef::storage_allocation_layout().unwrap();
-        leaf.request_layout(node).unwrap();
-        let value =
-            ValueTypeRef::try_new(ValueKind::String, false, leaf.storage_lifetime()).unwrap();
-        let late = value.clone();
-        let own = reservation_bytes() + i64::try_from(node.size()).unwrap();
-        drop(value);
-        drop(unused);
-        drop(leaf);
-        drop(creator);
-        drop(control);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "leaf storage does not retain control"
-        );
-        assert_eq!(
-            tracker.current(),
-            own,
-            "leaf does not retain parent or unused requests"
-        );
-        drop(late);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn scoped_first_tracker_refusal_preserves_original_diagnostic_and_rolls_back() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let tracker = MemTracker::new_root("RPC scope first refusal");
-        let control = observed_control(Arc::new(AtomicUsize::new(0)));
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        let prior = tracker.current();
-        let limit = prior + reservation_bytes() - 1;
-        tracker.install_limit_once(limit).unwrap();
-        let refusal = creator.begin_scope().err().unwrap();
-        let TypeConstructionError::Capacity(original) = refusal else {
-            panic!("actual tracker cause was replaced");
-        };
-        assert_eq!(
-            original.detail(),
-            format!(
-                "ResourceExhausted: memory limit exceeded for tracker RPC scope first refusal: current {} bytes, limit {limit} bytes",
-                prior + reservation_bytes(),
-            )
-        );
-        assert_eq!(tracker.current(), prior);
-        assert_eq!(
-            control.visits.lock().unwrap().len(),
-            2,
-            "no control footer after refusal"
-        );
-        control.stopped.store(true, Ordering::SeqCst);
-        assert!(matches!(
-            creator.begin_scope(),
-            Err(TypeConstructionError::Control(
-                CompileControlError::DeadlineExceeded
-            ))
-        ));
-        assert_eq!(
-            tracker.current(),
-            prior,
-            "original stop precedes a new reservation request"
-        );
-        drop(creator);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn scopes_share_original_tracker_limit_and_checkpoint_domain() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let tracker = MemTracker::new_root("shared scope policy");
-        let control = observed_control(Arc::new(AtomicUsize::new(0)));
-        let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
-        let parent = tracker.current();
-        let limit = parent + 2 * reservation_bytes() + 8;
-        tracker.install_limit_once(limit).unwrap();
-        let first = creator.begin_scope().unwrap();
-        let second = creator.begin_scope().unwrap();
-        first.request_layout(Layout::new::<[u8; 4]>()).unwrap();
-        let prior = tracker.current();
-        let before = control.visits.lock().unwrap().len();
-        assert!(matches!(
-            second.request(Layout::new::<[u8; 8]>()),
-            Err(AdmissionRefusal::Host(TypeConstructionError::Capacity(_)))
-        ));
-        assert_eq!(tracker.current(), prior);
-        assert_eq!(
-            control.visits.lock().unwrap().len(),
-            before + 1,
-            "one original checkpoint, no refusal footer"
-        );
-        first.checkpoint(CompilePhase::Decode, 17).unwrap();
-        second.checkpoint(CompilePhase::Encode, 19).unwrap();
-        let visits = control.visits.lock().unwrap();
-        assert_eq!(
-            &visits[visits.len() - 2..],
-            &[(CompilePhase::Decode, 17), (CompilePhase::Encode, 19)]
-        );
-        drop(visits);
-        control.stopped.store(true, Ordering::SeqCst);
-        assert!(matches!(
-            first.request(Layout::new::<u8>()),
-            Err(AdmissionRefusal::Control(
-                CompileControlError::DeadlineExceeded
-            ))
-        ));
-        assert!(matches!(
-            second.request_opaque_upper_bound(1),
-            Err(TypeConstructionError::Control(
-                CompileControlError::DeadlineExceeded
-            ))
-        ));
-        assert_eq!(tracker.current(), prior);
-        drop(first);
-        drop(second);
-        assert_eq!(tracker.current(), parent);
-        drop(creator);
-        assert_eq!(tracker.current(), 0);
-    }
-}
+mod tests;
