@@ -14,12 +14,13 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+use crate::catalogue::{Text, Value, installed};
 use arrow::{
     array::{ArrayRef, BinaryArray, BinaryViewArray, Int32Array},
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
@@ -106,7 +107,7 @@ fn compile_unit<const N: usize>(
         ValueId,
     ) -> [ExprId; N],
 ) -> (Arc<CompiledExprSet>, [RootOrdinal; N], SchemaRef) {
-    let functions = installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Value]);
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: 256,
     });
@@ -319,7 +320,7 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
         "k",
         column_type.clone(),
         EvaluationDemand::TruthOnly,
-        |_, draft, constants, _, column| {
+        |functions, draft, constants, _, column| {
             let nonnull = FunctionValueType::new(DataType::Boolean, false);
             let literal_type = FunctionValueType::new(DataType::Int32, false);
             let input = draft
@@ -353,6 +354,7 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
                     .add(None, literal_type.clone(), ExprKind::Constant(reference))
                     .unwrap();
                 novarocks_expression::testkit::add_catalogue_predicate(
+                    functions,
                     draft,
                     constants,
                     op,

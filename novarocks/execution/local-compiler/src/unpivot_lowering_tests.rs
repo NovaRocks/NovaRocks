@@ -55,7 +55,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 fn admission() -> FragmentPackageAdmission {
     // Explicit small-fixture invoice and independent projection ceilings.

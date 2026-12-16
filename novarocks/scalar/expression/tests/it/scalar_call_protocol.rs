@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::catalogue::{Json, Numeric, installed};
 use arrow::{
     array::{
         Array, ArrayRef, Int32Array, Int64Array, LargeBinaryArray, StringArray, StringViewArray,
@@ -82,7 +83,7 @@ impl ScalarCallHost for RecordingHost {
 }
 
 fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdinal, RecordBatch) {
-    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = installed(&[&Numeric, &Json]);
     let policy = constant_policy();
     let types: Vec<_> = values
         .iter()

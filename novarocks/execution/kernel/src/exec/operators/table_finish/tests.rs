@@ -557,8 +557,11 @@ fn install_protocol_creator(operator: &mut dyn Operator) {
 
 fn metadata_function_set() -> Arc<crate::runtime::function_set::SealedExecutionFunctionSet> {
     let mut builder = crate::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .unwrap();
+    novarocks_functions::FunctionBundleContributor::contribute(
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+        builder.catalog_builder_mut(),
+    )
+    .unwrap();
     Arc::new(
         builder
             .seal()
@@ -2813,7 +2816,8 @@ mod compiled_fixture {
         }
     }
     fn catalog() -> PureEngineFunctionCatalog {
-        let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let actual =
+            crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(

@@ -60,9 +60,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-        .as_ref()
-        .clone()
+    crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::LessThan)
 }
 
 fn admission() -> FragmentPackageAdmission {
@@ -246,6 +244,7 @@ fn fixture(case: Case) -> Fixture {
 }
 
 fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::ValidationErrors> {
+    let catalogue = functions();
     let fragment_id = FragmentId::new(41);
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
     let mut builder = FragmentBuilder::new(fragment_id);
@@ -323,6 +322,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
                 .fixture_definition(JOIN, int64(), ExprKind::input(right[1]))
                 .unwrap();
             let definition = novarocks_expression::testkit::add_catalogue_predicate(
+                &catalogue,
                 builder.unit(JOIN).unwrap(),
                 &mut constants,
                 novarocks_scalar_types::OperatorFunction::LessThan,
@@ -428,7 +428,13 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
         .unwrap();
     for node in [LEFT, RIGHT, JOIN] {
         if builder.construction_unit(node).is_some() {
-            crate::scan_lowering_tests::seal_fixture_node(&mut builder, node, &constants, &Control);
+            crate::scan_lowering_tests::seal_fixture_node(
+                &catalogue,
+                &mut builder,
+                node,
+                &constants,
+                &Control,
+            );
         }
     }
     let fragment = builder.finish_definition(

@@ -946,7 +946,9 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
             .unwrap(),
         )
         .unwrap();
+    let functions = crate::test_catalogue::scan_predicate();
     let comparison = novarocks_expression::testkit::add_catalogue_predicate(
+        &functions,
         builder.unit(SCAN).unwrap(),
         &mut pools,
         novarocks_scalar_types::OperatorFunction::GreaterThan,
@@ -1036,6 +1038,7 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     let ports = builder.node_ports(SCAN).unwrap();
     let draft = builder.take_unit_builder(SCAN).unwrap();
     let unit = novarocks_expression::testkit::seal_catalogue_fixture(
+        &functions,
         draft,
         ports,
         &pools,

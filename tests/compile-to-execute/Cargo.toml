@@ -29,6 +29,9 @@ runtime-inputs = []
 env-inputs = []
 
 [dev-dependencies]
+novarocks-catalog-types.workspace = true
+novarocks-iceberg-functions.workspace = true
+novarocks-sql-parser.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-execution.workspace = true
 novarocks-memory.workspace = true

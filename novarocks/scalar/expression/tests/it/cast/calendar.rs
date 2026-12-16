@@ -32,6 +32,7 @@ const MODES: [TrinoCastMode; 2] = [TrinoCastMode::Explicit, TrinoCastMode::Try];
 
 fn timestamp_to_time_program(mode: TrinoCastMode) -> CompiledFixture {
     compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(TIMESTAMP, true),
         FunctionValueType::new(TIME, true),
         Source::Column,

@@ -31,15 +31,6 @@ fn unused_port() -> u16 {
     port
 }
 
-fn test_execution_function_set()
--> Arc<novarocks_execution::runtime::function_set::SealedExecutionFunctionSet> {
-    let mut builder =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .expect("builtin function metadata");
-    Arc::new(builder.seal().expect("builtin execution function set"))
-}
-
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
     let control_grpc_port = unused_port();
     WorkerServerConfig {
@@ -72,7 +63,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         },
         native_trust: test_rpc_trust(),
         node_version: novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        function_set: test_execution_function_set(),
+        function_set: crate::test_catalogue::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: crate::worker_announce::WorkerAnnounceConfig::prepare(&[])
             .expect("no announcement destinations"),

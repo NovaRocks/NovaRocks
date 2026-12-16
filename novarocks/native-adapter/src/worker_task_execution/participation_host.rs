@@ -745,9 +745,7 @@ impl RpcParticipationHost {
 
     fn install_shared_facts(
         &self,
-        participation: ParticipationRef,
-        installed: &InstalledParticipation,
-        issuer: &InstanceWorkIssuer,
+        instance: &RpcParticipationInstance,
         catalogs: CatalogInstallation,
         contribution: &proto::RuntimeFilterContribution,
         options: EstablishedQueryOptions,
@@ -757,6 +755,9 @@ impl RpcParticipationHost {
         if stopped() {
             return Err(cancelled_establish());
         }
+        let participation = instance.participation;
+        let installed: &InstalledParticipation = &instance.installed;
+        let issuer: &InstanceWorkIssuer = &instance.issuer;
         let execution_id = participation.query_execution_id();
         let catalog_authority = catalogs.authority();
         if let Some(authority) = catalog_authority.as_ref() {
@@ -1234,9 +1235,7 @@ impl ParticipationHostInstance for RpcParticipationInstance {
             let material = credential_material(request.initial_credential())?;
             self.host.still_establishing(&self.installed)?;
             self.host.install_shared_facts(
-                self.participation,
-                &self.installed,
-                &self.issuer,
+                self,
                 catalogs,
                 contribution,
                 EstablishedQueryOptions::new(

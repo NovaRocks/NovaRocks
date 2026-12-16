@@ -58,7 +58,8 @@ fn actual_prepared(
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameters,
     };
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog =
+        &crate::test_catalogue::metadata(&[&novarocks_numeric_functions::NumericFunctions]);
     let arguments = sources
         .iter()
         .cloned()

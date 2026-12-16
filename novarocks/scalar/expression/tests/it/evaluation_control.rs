@@ -17,12 +17,13 @@
 
 //! Constructor and evaluation interruption at the original typed roots.
 
+use crate::catalogue::{Collection, Legacy, Numeric, Value, installed};
 use arrow::{
     array::{ArrayRef, Int64Array, StringArray},
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
@@ -135,7 +136,7 @@ fn compile_ownerless_fixture(
     policy: ConstantValidation,
 ) -> Arc<CompiledExprSet> {
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
-    let functions = installed_builtin_owner_catalogue();
+    let functions = crate::catalogue::predicates();
     declare_call_controls(
         &mut draft,
         &functions,
@@ -207,7 +208,14 @@ fn signed_in_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
                 .unwrap(),
         );
         let arguments = std::iter::once(source).chain(list).collect();
-        add_catalogue_predicate(draft, pools, OperatorFunction::InList, arguments).unwrap()
+        add_catalogue_predicate(
+            &crate::catalogue::predicates(),
+            draft,
+            pools,
+            OperatorFunction::InList,
+            arguments,
+        )
+        .unwrap()
     })
 }
 
@@ -231,8 +239,14 @@ fn like_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
             let pattern = draft
                 .add(None, ty, checked_constants::kind(pools, constant))
                 .unwrap();
-            add_catalogue_predicate(draft, pools, OperatorFunction::Like, vec![source, pattern])
-                .unwrap()
+            add_catalogue_predicate(
+                &crate::catalogue::predicates(),
+                draft,
+                pools,
+                OperatorFunction::Like,
+                vec![source, pattern],
+            )
+            .unwrap()
         },
     )
 }
@@ -597,8 +611,7 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
     )
     .unwrap();
     let parameters = SemanticParameters::default();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Numeric, &Value, &Legacy]);
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,
@@ -691,8 +704,7 @@ fn try_any_match_keeps_actual_body_resource_refusal_and_skips_undemanded_tail() 
         },
     ];
     let parameters = SemanticParameters::default();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Collection, &Value, &Legacy]);
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,
@@ -1133,6 +1145,7 @@ fn inlist_composite_selected_rows_keep_true_over_unknown_and_report_later_demand
             evaluate_sparse_composite_guard(&inputs, &rows, |draft, pools, sources, types| {
                 let second = explicit_guard_cast(draft, sources[2], &types[0]);
                 let positive = add_catalogue_predicate(
+                    &crate::catalogue::predicates(),
                     draft,
                     pools,
                     OperatorFunction::InList,
@@ -1141,6 +1154,7 @@ fn inlist_composite_selected_rows_keep_true_over_unknown_and_report_later_demand
                 .unwrap();
                 if negated {
                     add_catalogue_predicate(
+                        &crate::catalogue::predicates(),
                         draft,
                         pools,
                         OperatorFunction::BooleanNot,

@@ -56,3 +56,6 @@ mod field_render_schema;
 mod primitive;
 pub use field_render_schema::FieldRenderSchema;
 pub use primitive::PrimitiveType;
+
+#[cfg(test)]
+mod test_catalogue;

@@ -43,13 +43,11 @@ pub(crate) struct InListOwner {
 pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
     let id = OperatorFunction::InList.function_id();
     let name = OperatorFunction::InList.catalog_name();
-    let overload =
-        FunctionOverloadId::try_new(OperatorFunction::IN_LIST_OVERLOAD).map_err(|error| {
-            FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin IN overload",
-                value: error.to_string().into(),
-            }
-        })?;
+    let overload = FunctionOverloadId::try_new("builtin.scalar/__operator_in/candidate-group-v1")
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+        subject: "builtin IN overload",
+        value: error.to_string().into(),
+    })?;
     let declaration = FunctionBindingDeclaration::try_new_complete(
         id,
         FunctionKind::Scalar,

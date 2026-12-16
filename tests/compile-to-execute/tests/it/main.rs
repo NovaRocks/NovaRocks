@@ -44,3 +44,5 @@ mod simple_case;
 
 #[cfg(debug_assertions)]
 mod skeleton_equivalence;
+
+mod scalar_catalogue;

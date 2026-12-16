@@ -469,7 +469,6 @@ fn prove_provider_membership(
     };
     work.step()?;
     if function.kind != FunctionKind::Scalar
-        || function.overload.as_str() != OperatorFunction::IN_LIST_OVERLOAD
         || function.result_type != definition.ty
         || definition.ty.logical_type() != ValueLogicalType::Physical
         || definition.ty.data_type() != &DataType::Boolean

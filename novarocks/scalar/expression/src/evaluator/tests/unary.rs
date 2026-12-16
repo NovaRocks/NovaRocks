@@ -68,7 +68,7 @@ fn rand_instances(evaluator: &CompiledExpressionInstance) -> usize {
 
 #[test]
 fn actual_rand_null_test_state_boundary_promotes_pending_and_skips_failed_parent_rows() {
-    let program = unary_program(UnaryCase::StateBoundary);
+    let program = unary_program(crate::test_catalogue::unary(), UnaryCase::StateBoundary);
     let mut evaluator = program.instance(&Control);
     let input = unary_batch(
         &program,
@@ -140,7 +140,7 @@ fn actual_rand_null_test_state_boundary_promotes_pending_and_skips_failed_parent
 
 #[test]
 fn all_pending_round_errors_stop_before_rand_instantiation_and_do_not_advance_existing_state() {
-    let program = unary_program(UnaryCase::StateBoundary);
+    let program = unary_program(crate::test_catalogue::unary(), UnaryCase::StateBoundary);
     let mut evaluator = program.instance(&Control);
     let failing = unary_batch(&program, vec![Some(true); 2], vec![Some(max38()); 2]);
     let output = evaluator

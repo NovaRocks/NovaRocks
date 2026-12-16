@@ -387,6 +387,7 @@ fn compile_membership_columns(
     arguments.resize(candidate_count, columns[2]);
     arguments.push(columns[columns.len() - 1]);
     let membership = add_catalogue_predicate(
+        &functions,
         &mut builder,
         &mut constants,
         OperatorFunction::InList,

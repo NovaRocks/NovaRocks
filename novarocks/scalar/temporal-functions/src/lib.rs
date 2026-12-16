@@ -56,6 +56,8 @@ fn overload<S>(
         },
     };
     ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects: FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,
@@ -68,7 +70,6 @@ fn overload<S>(
             environment_dependencies: dependencies.into(),
         },
         implementation_id: implementation_id.clone(),
-        support_version: "temporal-profile-v1",
         result_type,
         static_row_error: None,
         refine_effects: None,

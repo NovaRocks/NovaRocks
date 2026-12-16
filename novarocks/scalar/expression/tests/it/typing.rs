@@ -14,8 +14,9 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
+use crate::catalogue::{Legacy, Numeric, Temporal, Text, installed};
 use arrow::datatypes::DataType;
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+
 use novarocks_expression::{
     testkit::{HarnessControl, constant_policy},
     typing::{
@@ -57,7 +58,7 @@ fn context(catalog: &dyn novarocks_expression::typing::ScalarBindingCatalog) -> 
 
 #[test]
 fn coalesce_types_null_then_finishes_the_selected_overload_on_converted_children() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Legacy]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let mut unknown = input(DataType::Null, true);
@@ -98,7 +99,7 @@ fn coalesce_types_null_then_finishes_the_selected_overload_on_converted_children
 
 #[test]
 fn negation_requires_an_exact_numeric_operand_and_keeps_the_original_overload() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Numeric, &Temporal]);
     let context = context(catalogue.metadata());
     let operator = NodeShape::Operator(OperatorFunction::Negation);
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
@@ -152,7 +153,7 @@ fn negation_requires_an_exact_numeric_operand_and_keeps_the_original_overload() 
 
 #[test]
 fn branch_and_boolean_typing_own_the_full_conversion() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Text, &Legacy]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let mut unknown = input(DataType::Null, true);
@@ -223,7 +224,7 @@ fn branch_and_boolean_typing_own_the_full_conversion() {
 
 #[test]
 fn literal_typing_preserves_date_json_and_exact_temporal_values() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Temporal]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let literal = |syntax, work: &mut CompileCheckpoints<'_>| {
@@ -301,7 +302,7 @@ fn scalar_typing_preserves_original_control() {
             Err(CompileControlError::Cancelled)
         }
     }
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Numeric]);
     struct AllowOnce(std::sync::atomic::AtomicBool);
     impl PureCompileControl for AllowOnce {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
@@ -327,7 +328,7 @@ fn scalar_typing_preserves_original_control() {
 
 #[test]
 fn string_calls_use_exact_catalogue_selection_and_retired_aliases_stay_unknown() {
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Text]);
     let context = context(catalogue.metadata());
     let children = [input(DataType::Utf8, false)];
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
@@ -354,7 +355,7 @@ fn string_calls_use_exact_catalogue_selection_and_retired_aliases_stay_unknown()
 fn literal_typing_authors_exact_ordinary_execution_views() {
     use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
 
-    let catalogue = installed_builtin_owner_catalogue();
+    let catalogue = installed(&[&Text]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let text = "Brighton Marina🧭";

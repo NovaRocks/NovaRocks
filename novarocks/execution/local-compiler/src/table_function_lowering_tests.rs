@@ -28,9 +28,8 @@ use novarocks_expression_types::LegacyBindingMetadata;
 use novarocks_expression_types::{ExprKind, PhysicalCallRequest, RootOrdinal, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantPool, ConstantValidation, EngineFunctionCatalogBuilder,
-    FunctionArgument, FunctionBindingRequest, FunctionId, FunctionKind, FunctionOverloadId,
-    FunctionResultType, InstalledPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi, ScopedRelationalEffects,
+    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionOverloadId, FunctionResultType,
+    PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_program::{
     KernelAbiVersion, LocalProgram, ProgramCallSite, ProgramChannelLayoutRole, ProgramChannelSite,
@@ -104,35 +103,12 @@ fn admission() -> FragmentPackageAdmission {
 
 /// The sealed builtin UNNEST owner with its actually installed TableV1 kernel.
 fn unnest_catalog() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("unnest", FunctionKind::Table)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    builder
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.table/unnest/v1").unwrap(),
-            kind: FunctionKind::Table,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new("builtin.table/unnest/array-variadic-v1")
-                    .unwrap(),
-                implementation: PureImplementationId::try_new("builtin.table/unnest/selected-v1")
-                    .unwrap(),
-                abi: PureKernelAbi::TableV1,
-            },
-            aggregate_state_format: None,
-        }])
-        .unwrap()
+    crate::test_catalogue::relational(&[("unnest", FunctionKind::Table)])
 }
 
 /// A sealed catalog with no table kernel at all: only RAND is installed.
 fn rand_catalog() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 
 fn int64(nullable: bool) -> FunctionValueType {

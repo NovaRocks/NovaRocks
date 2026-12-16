@@ -352,7 +352,7 @@ mod router_runtime_tests {
         Arc::new(
             compile_fragment(
                 validated,
-                &novarocks_builtin_functions::testkit::rng_subset(),
+                &crate::test_catalogue::random(),
                 config,
                 &FixtureControl,
             )

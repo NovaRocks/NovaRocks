@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::test_catalogue::{Conversion, Legacy, Value, installed};
 use crate::{
     EvaluationInput, ScopeLayouts,
     evaluator::CompiledExpressionInstance,
@@ -75,8 +76,7 @@ fn variant_selected_subscript_uses_the_original_case_and_try_owners() {
         ])),
         Arc::new(Int64Array::from(vec![1, 0, 0, 0])),
     ];
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Value, &Legacy, &Conversion]);
     let parameters = SemanticParameters::default();
     let policy = constant_policy();
     for (sql, visible_errors) in [

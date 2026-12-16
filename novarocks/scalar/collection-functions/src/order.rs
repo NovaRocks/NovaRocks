@@ -52,7 +52,7 @@ pub(super) fn register(
         ("array_min", ExtremaDirection::Minimum),
         ("array_max", ExtremaDirection::Maximum),
     ] {
-        let profile = Profile::new(name, "array-order-profile-v1")?;
+        let profile = Profile::new(name)?;
         let mut overload = profile.row(signature(element.clone()), NoRowError, Extreme(direction));
         overload.result_type = Some(|_, _, _| {
             Ok(ScalarResultType::Child {
@@ -63,7 +63,7 @@ pub(super) fn register(
         profile.install(builder, Public, vec![overload])?;
     }
 
-    let sort = Profile::new("array_sort", "array-order-profile-v1")?;
+    let sort = Profile::new("array_sort")?;
     let mut ordinary = sort.row(signature(array.clone()), NoRowError, Sort);
     ordinary.result_type = Some(|_, _, _| {
         Ok(ScalarResultType::Argument {

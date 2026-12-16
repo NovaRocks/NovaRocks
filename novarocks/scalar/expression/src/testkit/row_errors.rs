@@ -58,10 +58,6 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(&["round", "rand"])
-}
-
 fn author(
     functions: &PureEngineFunctionCatalog,
     name: &str,
@@ -124,9 +120,8 @@ pub struct Program {
     pub roots: Vec<RootOrdinal>,
 }
 
-pub fn program(shape: Shape) -> Program {
+pub fn program(functions: novarocks_functions::PureEngineFunctionCatalog, shape: Shape) -> Program {
     let mut constants = ConstantPools::empty();
-    let functions = catalogue();
     let value = ValueId::new(333);
     let digits_value = ValueId::new(901);
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);

@@ -528,8 +528,22 @@ fn aggregate_maintenance_restores_exact_ordinary_selection_and_result() {
         logical_argument_count: 1,
         expected_result_type: None,
     };
+    let selected = catalog
+        .resolve_bound_user("sum", FunctionKind::Aggregate, request, &Control)
+        .unwrap();
+    catalog
+        .validate_bound(&selected, request, &Control)
+        .unwrap();
     let restore = |ordinary, result| {
-        AggregateMaintenanceContract::from_frozen(
+        let prepared = AggregateMaintenanceContract::from_validated_binding(
+            &selected,
+            ordinary,
+            &arguments,
+            result,
+            false,
+            DecimalOverflowPolicy::ReportError,
+        );
+        let restored = AggregateMaintenanceContract::from_frozen(
             catalog,
             ordinary,
             request,
@@ -537,7 +551,16 @@ fn aggregate_maintenance_restores_exact_ordinary_selection_and_result() {
             false,
             DecimalOverflowPolicy::ReportError,
             &Control,
-        )
+        );
+        match &restored {
+            Ok(value) => assert_eq!(prepared.unwrap(), *value),
+            Err(AggregateMaintenancePreparationError::FrozenCallMismatch) => assert!(matches!(
+                prepared,
+                Err(AggregateMaintenancePreparationError::FrozenCallMismatch)
+            )),
+            Err(other) => panic!("unexpected restoration failure: {other:?}"),
+        }
+        restored
     };
     assert_eq!(restore(bound.ordinary(), bound.result()).unwrap(), bound);
     let required_result = FunctionValueType::new(DataType::Int64, false);

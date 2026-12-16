@@ -17,8 +17,6 @@
 //! Actual SQL author, package, installed scalar and original runtime consumers.
 //! Package compilation here is not an RPC wire witness; Server and distributed
 //! acceptance separately exercise the original v2 codec/interpreter.
-use super::filter_conjunction_actual_sql_compiler_tests::{compiler_results, source_packages};
-use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
 use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
 use crate::runtime::{
     query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
@@ -29,7 +27,6 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunctionInstance};
 use novarocks_expression_types::ExprKind;
@@ -41,6 +38,7 @@ use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
 
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
+use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
 
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_scalar_types::ValueLogicalType;
@@ -104,7 +102,14 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
     } else {
         format!("SELECT {invocation} AS r FROM fixture.ndv_null_contract")
     };
-    let source = sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_value_functions::ValueFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         &sql,
         &[
             ("a", ty.clone()),
@@ -112,7 +117,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             ("f", DataType::Boolean),
         ],
     );
-    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let metadata = functions.metadata();
     let id = metadata
         .definition(name, FunctionKind::Scalar)
         .unwrap()
@@ -124,7 +129,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
     let mut column_arguments = BTreeMap::new();
     for fragment in source.plan().fragments().values() {
         for (_source_node, unit, expression_id, expression) in
-            super::sql_test_source::unit_definitions(fragment)
+            novarocks_sql_testkit::unit_definitions(fragment)
         {
             let ExprKind::FunctionCall { function, args } = &expression.kind else {
                 continue;
@@ -209,7 +214,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
     let packages = source_packages(&source);
     assert_eq!(packages.len(), source.plan().fragments().len());
     let mut found = None;
-    for program in compiler_results(&source, &installed_builtin_owner_catalogue()).into_values() {
+    for program in compiler_results(&source, &functions).into_values() {
         let program = Arc::new(program.unwrap());
         for (unit_index, unit) in program.units().iter().enumerate() {
             for (use_id, call) in unit.calls() {

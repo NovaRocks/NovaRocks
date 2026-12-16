@@ -16,11 +16,15 @@
 // under the License.
 
 mod arithmetic;
+mod assert_true;
 mod collection_binding;
 mod collection_control;
+mod collection_functions;
 mod exact_installed_owner_selection;
 mod map_composition;
 mod mixed_catalogue;
+mod mv_extremum_signed;
+mod mv_numeric;
 mod numeric_binding;
 mod operators;
 mod public_function_metadata;

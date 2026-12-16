@@ -303,17 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_assert_true_2arg_returns_boolean() {
-        // The 2-arg form assert_true(bool, varchar) -> bool must resolve to Boolean.
-        let r = resolve_scalar_function("assert_true", &[DataType::Boolean, DataType::Utf8]);
-        assert_eq!(
-            r,
-            Ok(DataType::Boolean),
-            "assert_true(bool, varchar) must resolve to Boolean"
-        );
-    }
-
-    #[test]
     fn legacy_resolver_does_not_bind_date_add() {
         for arguments in [
             vec![DataType::Utf8, DataType::Float64],

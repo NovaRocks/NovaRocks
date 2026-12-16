@@ -39,6 +39,8 @@ pub(super) fn contribute(
         "variant_is_null",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
             effects: super::effects(
                 FunctionNullBehavior::Strict,
@@ -47,7 +49,6 @@ pub(super) fn contribute(
             implementation_id: PureImplementationId::try_new(
                 "builtin.scalar/variant_is_null/selected-v1",
             )?,
-            support_version: "scalar-rows-profile-v1",
             result_type: Some(|arguments, _, _| {
                 Ok(ScalarResultType::Declared {
                     nullable: arguments[0].nullable(),
@@ -62,13 +63,14 @@ pub(super) fn contribute(
     let implementation =
         PureImplementationId::try_new(format!("builtin.scalar/{name}/selected-v1"))?;
     let subscript = |key, result_type, body| ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature: Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant),
         effects: super::effects(
             FunctionNullBehavior::Strict,
             FunctionIntrinsicRowError::MayRaise,
         ),
         implementation_id: implementation.clone(),
-        support_version: "scalar-rows-profile-v1",
         result_type: Some(result_type),
         static_row_error: None,
         refine_effects: None,

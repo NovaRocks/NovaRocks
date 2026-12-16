@@ -115,12 +115,11 @@ impl PureCompileControl for CompileControl {
         Ok(())
     }
 }
-fn function_metadata() -> novarocks_functions::FunctionDefinition {
-    novarocks_builtin_functions::build_builtin_engine_function_catalog()
-        .unwrap()
-        .definition("rand", novarocks_functions::FunctionKind::Scalar)
-        .unwrap()
-        .clone()
+fn rand_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+    ]);
+    novarocks_functions::testkit::scalar_subset(&metadata, &["rand"])
 }
 fn compiled_count_root() -> Arc<LocalProgram> {
     let mut builder = FragmentBuilder::new(FragmentId::new(1));
@@ -189,7 +188,7 @@ fn compiled_count_root() -> Arc<LocalProgram> {
     // The real catalogue forbids an empty closure. Use its actual RAND-only
     // metadata/installed ABI subset for both compiler and execution, although
     // this Noop program itself has no function calls.
-    let catalog = novarocks_builtin_functions::testkit::rng_subset();
+    let catalog = rand_catalogue();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &CompileControl)
             .unwrap();
@@ -217,7 +216,13 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
     let mut functions = ExecutionFunctionSetBuilder::new();
     functions
         .catalog_builder_mut()
-        .register(function_metadata())
+        .register(
+            rand_catalogue()
+                .metadata()
+                .definition("rand", novarocks_functions::FunctionKind::Scalar)
+                .unwrap()
+                .clone(),
+        )
         .unwrap();
     Arc::new(
         ExecutionRuntime::new_worker(

@@ -91,7 +91,7 @@ impl FunctionBundleContributor for ConversionFunctions {
     ) -> Result<(), FunctionCatalogError> {
         use Conversion::*;
         use FunctionIntrinsicRowError::{MayRaise, NoRowError};
-        use ScalarImplementation::{Batch, Row};
+        use ScalarImplementation::Row;
         let mut overloads = Vec::new();
         let mut add =
             |op: Conversion, errors, implementation| -> Result<(), FunctionCatalogError> {
@@ -102,6 +102,8 @@ impl FunctionBundleContributor for ConversionFunctions {
                 );
                 let safe = op.temporal_mode().is_some_and(|(_, safe)| safe);
                 overloads.push(ScalarOverload {
+                    dependencies: Vec::new(),
+                    may_raise_invocation_data: false,
                     signature,
                     effects: FunctionEffectDeclaration {
                         value_stability: FunctionVolatility::Immutable,
@@ -120,7 +122,6 @@ impl FunctionBundleContributor for ConversionFunctions {
                     implementation_id: PureImplementationId::try_new(
                         "builtin.scalar/__value_domain_conversion/selected-v2",
                     )?,
-                    support_version: "value-conversion-profile-v2",
                     result_type: None,
                     static_row_error: if decimal {
                         Some(largeint::decimal_error)
@@ -138,7 +139,11 @@ impl FunctionBundleContributor for ConversionFunctions {
             };
 
         // Preserve the original automatic resolution order.
-        add(OpaqueBinary, NoRowError, Batch(Box::new(OpaqueBinary)))?;
+        add(
+            OpaqueBinary,
+            NoRowError,
+            Conversion::opaque_binary_implementation(),
+        )?;
         add(SignedLargeInt, NoRowError, Row(largeint::signed()))?;
         add(BooleanLargeInt, NoRowError, Row(largeint::boolean()))?;
         add(Decimal128LargeInt, MayRaise, Row(largeint::decimal128()))?;
@@ -150,7 +155,7 @@ impl FunctionBundleContributor for ConversionFunctions {
         add(LargeIntFloat, NoRowError, Row(largeint::float()))?;
         add(LargeIntText, NoRowError, Row(largeint::render()))?;
         add(TextLargeInt, NoRowError, Row(largeint::parse()))?;
-        add(NullLift, NoRowError, Batch(Box::new(NullLift)))?;
+        add(NullLift, NoRowError, ScalarImplementation::strict_null())?;
         add(Temporal, MayRaise, Row(temporal::factory(false)))?;
         add(TemporalWiden, NoRowError, Row(temporal::widen()))?;
         add(TemporalZone, MayRaise, Row(temporal::factory(false)))?;

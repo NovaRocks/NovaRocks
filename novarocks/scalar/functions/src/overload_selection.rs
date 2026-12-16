@@ -204,6 +204,21 @@ impl ScalarValueSignatureDecision<'_> {
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
+            if self.signature.nested_rule == Some(NestedRule::CollectionLength) {
+                let same_offsets = match (actual.data_type(), bound.data_type()) {
+                    (DataType::List(_), DataType::List(_))
+                    | (DataType::LargeList(_), DataType::LargeList(_)) => true,
+                    (DataType::Map(_, left), DataType::Map(_, right)) => left == right,
+                    _ => false,
+                };
+                if same_offsets
+                    && actual.logical_type() == ValueLogicalType::Physical
+                    && bound.logical_type() == ValueLogicalType::Physical
+                {
+                    *bound = actual.clone();
+                }
+                continue;
+            }
             if let Some(NestedRule::MapProjection(step)) = self.signature.nested_rule
                 && matches!(actual.data_type(), DataType::Map(..))
             {

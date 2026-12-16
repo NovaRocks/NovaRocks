@@ -26,6 +26,7 @@ fn assert_illegal_cast(source: DataType, target: DataType) {
     for (value_source, nullable) in [(Source::Column, true), (Source::Constant, false)] {
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let error = match cast_fixture_in_mode(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(source.clone(), nullable),
                 FunctionValueType::new(target.clone(), true),
                 value_source,

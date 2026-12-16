@@ -56,7 +56,8 @@ fn data(
 #[test]
 fn scalar_invocation_noarguments_keeps_full_definition_n_but_invokes_no_children() {
     for count in [3, 5] {
-        let program = invocation_program(count, Guard::Direct);
+        let program =
+            invocation_program(crate::test_catalogue::array_probe(), count, Guard::Direct);
         let batch = input(&program, vec![Some(true); 4], false);
         let (mut instance, _tracker) = tracked_instance(&program);
         let actual = data(
@@ -92,7 +93,7 @@ fn scalar_invocation_noarguments_keeps_full_definition_n_but_invokes_no_children
 
 #[test]
 fn scalar_invocation_actual_empty_if_else_is_activated_and_validation_root_is_not() {
-    let program = invocation_program(2, Guard::IfElse);
+    let program = invocation_program(crate::test_catalogue::array_probe(), 2, Guard::IfElse);
     let batch = input(&program, vec![], false);
     let (mut instance, _) = tracked_instance(&program);
     data(
@@ -130,7 +131,7 @@ fn scalar_invocation_actual_empty_if_else_is_activated_and_validation_root_is_no
 
 #[test]
 fn scalar_invocation_guarded_data_is_atomic_and_inactive_branch_never_instantiates() {
-    let program = invocation_program(3, Guard::IfThen);
+    let program = invocation_program(crate::test_catalogue::array_probe(), 3, Guard::IfThen);
     let inactive = input(&program, vec![Some(false), None, Some(false)], false);
     let (mut instance, _) = tracked_instance(&program);
     let out = instance
@@ -178,7 +179,7 @@ fn scalar_invocation_guarded_data_is_atomic_and_inactive_branch_never_instantiat
 
 #[test]
 fn scalar_invocation_entry_validation_preserves_first_cause_without_footer_or_leaf() {
-    let program = invocation_program(3, Guard::Direct);
+    let program = invocation_program(crate::test_catalogue::array_probe(), 3, Guard::Direct);
     let batch = input(&program, vec![Some(true); 3], false);
     let (mut instance, _tracker) = tracked_instance(&program);
     assert!(instance.has_invocation_data);
@@ -217,7 +218,12 @@ fn scalar_invocation_entry_validation_preserves_first_cause_without_footer_or_le
 
 #[test]
 fn original_domain_required_child_row_outside_demand_stops_before_parent_instantiation() {
-    let program = original_source_program("ID", Guard::Direct, SourceMode::RequiredError);
+    let program = original_source_program(
+        crate::test_catalogue::array_source(),
+        "ID",
+        Guard::Direct,
+        SourceMode::RequiredError,
+    );
     let original = input(&program, vec![Some(true); 6], false);
     let mut columns = original.columns().to_vec();
     columns[2] = Arc::new(Int64Array::from(vec![1, 0, 1, 1, 1, 1]));
@@ -257,7 +263,7 @@ fn original_domain_required_child_row_outside_demand_stops_before_parent_instant
 
 #[test]
 fn original_domain_policy_does_not_expand_volatile_if_inside_coalesce() {
-    let program = guarded::program(Shape::Random);
+    let program = guarded::program(crate::test_catalogue::guarded(), Shape::Random);
     let batch = guarded::batch(&program, vec![Some(true); 3], vec![Some(42); 3]);
     let mut frame =
         CompiledExpressionInstance::try_new(program.unit.clone(), program.root, &Control).unwrap();
@@ -299,7 +305,12 @@ fn original_domain_policy_does_not_expand_volatile_if_inside_coalesce() {
 
 #[test]
 fn original_domain_policy_conditional_mask_uses_actual_parent_not_outer_demand() {
-    let program = original_source_program("id", Guard::IfThen, SourceMode::Computed);
+    let program = original_source_program(
+        crate::test_catalogue::array_source(),
+        "id",
+        Guard::IfThen,
+        SourceMode::Computed,
+    );
     let batch = input(
         &program,
         vec![

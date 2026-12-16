@@ -17,12 +17,12 @@
 
 //! Driver-local RAND streams, input bindings and interruption at actual roots.
 
+use crate::catalogue::random as rng_subset;
 use arrow::{
     array::{BooleanArray, Int64Array, new_empty_array},
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
@@ -80,7 +80,7 @@ fn instance(unit: &Arc<CompiledExprSet>, expression: u32) -> CompiledExpressionI
 
 #[test]
 fn actual_value_bound_root_maps_sparse_parent_rows_nulls_and_errors() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     let input = batch(&unit, vec![Some(-2), Some(1), Some(2), None]);
     let mut evaluator = instance(&unit, 0);
     let rows = [1, 2, 3];
@@ -126,7 +126,12 @@ fn actual_value_bound_root_maps_sparse_parent_rows_nulls_and_errors() {
 
 #[test]
 fn constant_bound_root_keeps_the_selected_values_across_batches_and_instances() {
-    let unit = rng_unit(BoundMode::DirectConstant, false, false);
+    let unit = rng_unit(
+        crate::catalogue::random(),
+        BoundMode::DirectConstant,
+        false,
+        false,
+    );
     let two = batch(&unit, vec![Some(42), Some(42)]);
     let one = batch(&unit, vec![Some(42)]);
     let mut a = instance(&unit, 0);
@@ -199,7 +204,12 @@ fn constant_bound_root_keeps_the_selected_values_across_batches_and_instances() 
 
 #[test]
 fn one_rng_definition_keeps_distinct_root_occurrences_and_selected_outputs() {
-    let unit = rng_unit(BoundMode::DirectConstant, true, false);
+    let unit = rng_unit(
+        crate::catalogue::random(),
+        BoundMode::DirectConstant,
+        true,
+        false,
+    );
     let first = unit.root(RootOrdinal::new(0)).unwrap().use_id;
     let second = unit.root(RootOrdinal::new(1)).unwrap().use_id;
     assert_ne!(first, second);
@@ -296,7 +306,12 @@ fn one_rng_definition_keeps_distinct_root_occurrences_and_selected_outputs() {
 
 #[test]
 fn constant_rng_handles_empty_and_later_selected_batches() {
-    let unit = rng_unit(BoundMode::DirectConstant, false, false);
+    let unit = rng_unit(
+        crate::catalogue::random(),
+        BoundMode::DirectConstant,
+        false,
+        false,
+    );
     let input = batch(&unit, vec![Some(42), Some(42)]);
     let mut evaluator = instance(&unit, 0);
     let none: [usize; 0] = [];
@@ -375,7 +390,7 @@ fn constant_rng_handles_empty_and_later_selected_batches() {
 
 #[test]
 fn value_root_materializes_exact_immediate_child_slot_with_sparse_nulls() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     let input = batch(&unit, vec![Some(11), Some(42), None, Some(7)]);
     let mut evaluator = instance(&unit, 1);
     let selected_rows = [1, 2, 3];
@@ -410,7 +425,7 @@ fn value_root_materializes_exact_immediate_child_slot_with_sparse_nulls() {
 
 #[test]
 fn actual_root_rejects_wrong_schema_and_selection_domain_as_invalid_program() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     let input = batch(&unit, vec![Some(42), Some(7)]);
     let mut fields = input.schema().fields().to_vec();
     fields.swap(0, 1);
@@ -452,7 +467,7 @@ fn actual_root_rejects_wrong_schema_and_selection_domain_as_invalid_program() {
 
 #[test]
 fn constructor_rejects_absent_actual_root_instead_of_using_a_definition_or_default_site() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     assert!(matches!(
         CompiledExpressionInstance::try_new(unit, RootOrdinal::new(u32::MAX), &RuntimeControl,),
         Err(KernelFailure::InvalidProgram(_))
@@ -469,7 +484,7 @@ fn runtime_causes() -> [KernelFailure; 7] {
 
 #[test]
 fn every_constructor_control_callback_preserves_original_failure_without_retry() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     let root = RootOrdinal::new(0);
     let recorder = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
     let _instance = CompiledExpressionInstance::try_new(unit.clone(), root, &recorder).unwrap();
@@ -490,7 +505,7 @@ fn every_constructor_control_callback_preserves_original_failure_without_retry()
 
 #[test]
 fn every_selected_evaluation_callback_preserves_control_and_poisoned_instance_never_replays() {
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, false);
     let input = batch(
         &unit,
         (0..320)
@@ -553,7 +568,7 @@ fn every_selected_evaluation_callback_preserves_control_and_poisoned_instance_ne
 #[test]
 #[allow(deprecated)] // The actual source descriptors are independent IPC facts.
 fn unused_incoming_dictionary_descriptors_are_not_value_identity_but_layout_and_nullability_are() {
-    let unit = rng_unit(BoundMode::Input, false, true);
+    let unit = rng_unit(crate::catalogue::random(), BoundMode::Input, false, true);
     let schema = unit.scopes()[0].schema().clone();
     let dictionary = schema.field(3);
     let columns = schema

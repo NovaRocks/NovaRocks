@@ -77,6 +77,7 @@ fn varchar_to_time_keeps_civil_values_and_selected_cast_errors() {
     let full: ArrayRef = Arc::new(StringArray::from_iter(cases.iter().map(|(text, _)| *text)));
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(DataType::Utf8, true),
             FunctionValueType::new(TIME, true),
             Source::Column,
@@ -144,6 +145,7 @@ fn varchar_to_time_keeps_civil_values_and_selected_cast_errors() {
 fn text_time_actual_compiler_all_seven_runtime_causes_stop_and_latch_without_replay() {
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(DataType::Utf8, true),
             FunctionValueType::new(TIME, true),
             Source::Column,

@@ -2905,7 +2905,7 @@ pub(crate) mod tests {
         let program = Arc::new(
             novarocks_local_compiler::compile_fragment(
                 validated,
-                &novarocks_builtin_functions::testkit::rng_subset(),
+                &crate::test_catalogue::random(),
                 novarocks_local_compiler::LocalCompileOptions {
                     pipeline_dop: std::num::NonZeroUsize::MIN,
                     root_sink_dop: None,
@@ -2996,7 +2996,7 @@ pub(crate) mod tests {
             RelationEffectContext, SemanticParameters,
         };
         let original =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+            crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(

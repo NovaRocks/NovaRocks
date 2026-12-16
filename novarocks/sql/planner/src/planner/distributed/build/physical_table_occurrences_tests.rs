@@ -209,6 +209,7 @@ impl Fixture {
                         checked::i64(1),
                     );
                     let add = novarocks_expression::testkit::add_catalogue_predicate(
+                    &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                         builder.unit(owner).unwrap(),
                         &mut pools,
                         novarocks_scalar_types::OperatorFunction::Add,

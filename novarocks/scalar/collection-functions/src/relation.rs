@@ -40,7 +40,7 @@ const PROBE: TypePath = TypePath::new(1, &[]);
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let profile = |name| Profile::new(name, "array-relation-profile-v1");
+    let profile = |name| Profile::new(name);
     let element = TypeSpec::Any("T");
     let array = TypeSpec::List(Box::new(element.clone()));
     let lookup = |result| {

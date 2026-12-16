@@ -138,7 +138,7 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput, builtin_sql_function_catalog,
+        SqlStatementInput,
     };
 
     // Explicit table-free fixture limits; no scan or runtime creator is mocked.
@@ -156,6 +156,7 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
             max_library_validation_bytes: 1 << 20,
         });
     let control = SqlCompileControl::unbounded();
+    let functions = Arc::new(crate::test_catalogue::random());
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([73; 16]).unwrap(),
         SqlStatementInput::parsed_query(crate::exec::expr::test_support::parse_query("SELECT 1")),
@@ -167,8 +168,8 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(functions.metadata().clone()),
+        Arc::clone(&functions),
         policy,
         SqlCompileControl::unbounded(),
         PipelineDopDomain {
@@ -238,7 +239,7 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
     Arc::new(
         compile_fragment(
             validated,
-            &novarocks_builtin_functions::testkit::rng_subset(),
+            &functions,
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(1).unwrap(),
                 root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),

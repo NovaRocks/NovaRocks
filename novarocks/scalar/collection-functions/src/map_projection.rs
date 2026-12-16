@@ -43,7 +43,7 @@ pub(super) fn register(
         ("map_keys", Projection::Keys, TypeStep::Key, "K"),
         ("map_values", Projection::Values, TypeStep::Value, "V"),
     ] {
-        let profile = Profile::new(name, "map-projection-profile-v1")?;
+        let profile = Profile::new(name)?;
         let signature = Signature::new(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),

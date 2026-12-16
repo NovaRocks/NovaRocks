@@ -782,7 +782,10 @@ impl FunctionBindingResolverOwner {
     }
     /// Fresh FE authoring has no allocation creator. The MV state owners
     /// nevertheless require a loan from the sealed exact binding for it.
-    pub(crate) fn requires_checked_preparation(&self) -> bool {
+    pub(crate) fn requires_checked_preparation(&self, overload: &FunctionOverloadId) -> bool {
+        if let BindingResolverOwnerKind::AuthoredScalar(owner) = &self.0 {
+            return owner.has_dependencies(overload);
+        }
         matches!(
             self.0,
             BindingResolverOwnerKind::BorrowedMvNumeric(_)
