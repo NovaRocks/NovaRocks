@@ -35,9 +35,7 @@ use novarocks_connector_types::{
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_fs::FsScheme;
-use novarocks_scalar_types::owned_resources::{
-    hashmap::fresh_table_layout, vec::original_resize_growth,
-};
+use novarocks_scalar_types::owned_resources::{hashmap::entry_layout, vec::original_resize_growth};
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};
 use super::maintenance_error::{filesystem_failure, invalid_metadata};
@@ -342,9 +340,12 @@ impl OrphanScan<'_> {
     ) -> Result<u64, ConnectorError> {
         let operator = storage.access.operator();
         let mut directories = Vec::new();
-        budget.retain(storage.prefix.len()).await?;
+        let mut directory_slot_bytes = 0;
+        let mut directory_bytes = storage.prefix.len();
+        budget.retain(directory_bytes).await?;
         let mut directory = storage.prefix.as_str().to_owned();
         let mut candidates = Vec::new();
+        let mut candidate_slot_bytes = 0;
         let mut scanned = 0u64;
         loop {
             let mut entries = self
@@ -382,7 +383,9 @@ impl OrphanScan<'_> {
                 if metadata.is_dir() {
                     if !storage.recursive {
                         budget
-                            .push(&mut directories, path, |value| value.capacity())
+                            .push(&mut directories, &mut directory_slot_bytes, path, |value| {
+                                value.capacity()
+                            })
                             .await?;
                     }
                     continue;
@@ -407,7 +410,9 @@ impl OrphanScan<'_> {
                     size,
                 };
                 budget
-                    .push(&mut candidates, entry, |value| value.path.capacity())
+                    .push(&mut candidates, &mut candidate_slot_bytes, entry, |value| {
+                        value.path.capacity()
+                    })
                     .await?;
                 if candidates.len() == storage.batch_size {
                     self.delete_candidates(storage, &operator, &candidates)
@@ -416,10 +421,11 @@ impl OrphanScan<'_> {
                 }
             }
             drop(entries);
-            budget.release(directory.capacity());
+            budget.release(directory_bytes);
             let Some(next) = directories.pop() else {
                 break;
             };
+            directory_bytes = next.capacity();
             directory = next;
         }
         if !candidates.is_empty() {
@@ -639,31 +645,31 @@ impl FileNames {
         if name.is_empty() || self.names.contains(name) {
             return Ok(false);
         }
+        // Charge one owned record and its text per distinct name. A reserve
+        // may return spare slots that were never part of this request.
+        let added = std::mem::size_of::<String>()
+            .checked_add(name.len())
+            .ok_or_else(resource)?;
+        let retained = self.backing.checked_add(added).ok_or_else(resource)?;
         let grows = self.names.len() == self.names.capacity();
-        let proposed = if grows {
-            table_bytes(self.names.len().checked_add(1).ok_or_else(resource)?)?
+        let replaced = if grows {
+            entry_layout::<String, ()>(self.names.len())
+                .map_err(|_| resource())?
+                .size()
         } else {
             0
         };
         budget
-            .retain(proposed.checked_add(name.len()).ok_or_else(resource)?)
+            .retain(added.checked_add(replaced).ok_or_else(resource)?)
             .await?;
         if grows {
-            let previous = table_bytes(self.names.capacity())?;
             self.names.try_reserve(1).map_err(|_| resource())?;
-            budget.release(previous);
-            self.backing -= previous;
+            budget.release(replaced);
         }
         self.names.insert(name.to_owned());
-        self.backing += proposed + name.len();
+        self.backing = retained;
         Ok(true)
     }
-}
-
-fn table_bytes(count: usize) -> Result<usize, ConnectorError> {
-    fresh_table_layout::<String, ()>(count)
-        .map(|facts| facts.request_bytes_upper_bound)
-        .map_err(|_| resource())
 }
 
 struct Budget<'a> {
@@ -702,6 +708,7 @@ impl<'a> Budget<'a> {
     async fn push<T: Send>(
         &mut self,
         values: &mut Vec<T>,
+        slot_bytes: &mut usize,
         value: T,
         backing: impl FnOnce(&T) -> usize,
     ) -> Result<(), ConnectorError> {
@@ -716,7 +723,9 @@ impl<'a> Budget<'a> {
             values
                 .try_reserve_exact(growth.requested_capacity - values.len())
                 .map_err(|_| resource())?;
-            self.release(growth.old_backing.map_or(0, |layout| layout.size()));
+            // Retire the original request even if the allocator returned more.
+            self.release(*slot_bytes);
+            *slot_bytes = new_backing;
         }
         values.push(value);
         Ok(())
