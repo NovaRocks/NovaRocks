@@ -4048,7 +4048,6 @@ name = "novarocks-mv-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
- "arrow-buffer",
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-functions",
@@ -4671,11 +4670,9 @@ name = "novarocks-system-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
- "arrow-buffer",
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-functions",
- "novarocks-scalar-types",
 ]
 
 [[package]]

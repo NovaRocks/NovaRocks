@@ -1604,7 +1604,7 @@ fn array_overloads_preserve_only_the_copyable_formals() {
 fn exact_metadata(
     patterns: &[novarocks_functions::authoring::ExactPattern],
 ) -> EngineFunctionCatalog {
-    exact_metadata_with(patterns, || batch())
+    exact_metadata_with(patterns, batch)
 }
 
 fn exact_metadata_with(

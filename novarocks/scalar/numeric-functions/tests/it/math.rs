@@ -335,8 +335,7 @@ fn primitive_output_extent_and_long_batch_control_are_checked_before_publication
         let runtime = vec![EvaluatedArgument::Scalar(&scalar); arity];
         let failure = kernel
             .evaluate(Selection::all(usize::MAX), &runtime, &Control)
-            .err()
-            .expect("the output extent cannot be represented");
+            .expect_err("the output extent cannot be represented");
         assert_eq!(failure.failure_fact().class(), FailureClass::Representation);
     }
     let rows = MAX_UNOBSERVED_KERNEL_WORK as usize + 64;
