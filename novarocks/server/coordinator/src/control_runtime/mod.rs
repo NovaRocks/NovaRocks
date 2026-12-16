@@ -78,6 +78,7 @@ use std::{
 };
 
 pub(crate) struct CoordinatorControlRuntimeConfig {
+    pub(crate) termination: novarocks_execution::runtime::termination::Termination,
     /// The actual worker count of the role's data runtime.
     pub(crate) pollers: NonZeroUsize,
     pub(crate) clock: Arc<dyn MonotonicClock>,
@@ -122,6 +123,7 @@ pub(crate) struct CoordinatorControlRuntime {
 /// Attempt registration and its original runtime authorities. Logical
 /// launchers borrow this process registration without owning service joins.
 pub(crate) struct CoordinatorAttemptRuntime {
+    pub(crate) termination: novarocks_execution::runtime::termination::Termination,
     registration_open: Mutex<bool>,
     runtime: ActorRuntime<CoordinatorActor>,
     ledger: RuntimeLedger,
@@ -241,6 +243,7 @@ impl CoordinatorControlRuntime {
         let member_observer =
             MembershipObserver::start(data, worker_processes.clone(), members.clone());
         let attempts = Arc::new(CoordinatorAttemptRuntime {
+            termination: config.termination,
             registration_open: Mutex::new(true),
             runtime,
             ledger,

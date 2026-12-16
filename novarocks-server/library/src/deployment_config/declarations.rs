@@ -538,6 +538,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Forced time zone for SQL sessions";
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
+    Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
+        "Time to wait for local work to terminate before detaching it";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
         "Total time of a query after its effective session is fixed";
     Server, "query.max-concurrent-queries", Fe, Supported(Text), Trino("1000"),

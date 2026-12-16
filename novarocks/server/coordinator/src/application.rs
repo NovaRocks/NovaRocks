@@ -732,6 +732,7 @@ struct CoordinatorStartupInput {
 }
 
 pub struct CoordinatorApplicationHost {
+    termination: novarocks_execution::runtime::termination::Termination,
     #[cfg(novarocks_dev_controls)]
     pub(crate) test_session: Option<crate::test_session::CoordinatorTestSession>,
     catalog_role_runtime: Option<CoordinatorCatalogRoleRuntime>,
@@ -926,6 +927,7 @@ mod statement_clock_tests {
 
 #[derive(Clone)]
 pub struct CoordinatorExecutionConfig {
+    termination_timeout: Duration,
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
@@ -1002,6 +1004,8 @@ impl CoordinatorExecutionConfig {
             session_properties,
             optimizer_query_mem_limit_bytes: DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES,
             statement_clock: StatementClock::default(),
+            termination_timeout:
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
             coordination_budgets: CoordinationBudgets::DEFAULT,
@@ -1093,6 +1097,11 @@ impl CoordinatorExecutionConfig {
 
     pub const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
         self.constant_policy
+    }
+
+    pub fn with_termination_timeout(mut self, timeout: Duration) -> Self {
+        self.termination_timeout = timeout;
+        self
     }
 
     pub fn with_query_control_timeouts(
@@ -1373,6 +1382,9 @@ impl CoordinatorApplicationHost {
         let host = Self {
             #[cfg(novarocks_dev_controls)]
             test_session,
+            termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                execution.termination_timeout,
+            ),
             catalog_role_runtime: None,
             catalog_runtime_projection,
             serving_lifecycle: Arc::new(CoordinatorServingLifecycle::new()),
@@ -1620,6 +1632,7 @@ impl CoordinatorApplicationHost {
             .expect("the role data runtime has at least one worker");
         match CoordinatorControlRuntime::start(
             CoordinatorControlRuntimeConfig {
+                termination: host.termination.clone(),
                 pollers,
                 clock: Arc::clone(&host.execution_runtime_owner.clock),
                 history: None,

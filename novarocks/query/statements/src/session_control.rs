@@ -326,6 +326,8 @@ impl std::fmt::Display for GovernedQueryStatementBeginError {
 impl std::error::Error for GovernedQueryStatementBeginError {}
 
 pub trait QueryControlPort: Send + Sync + 'static {
+    fn termination_timeout(&self) -> std::time::Duration;
+
     #[doc(hidden)]
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
         None
@@ -459,6 +461,10 @@ pub struct QueryControlService {
 }
 
 impl QueryControlService {
+    pub fn termination_timeout(&self) -> std::time::Duration {
+        self.port.termination_timeout()
+    }
+
     pub fn new(port: Arc<dyn QueryControlPort>) -> Self {
         Self { port }
     }
@@ -1827,6 +1833,10 @@ struct TestQueryControlPort;
 
 #[cfg(test)]
 impl QueryControlPort for TestQueryControlPort {
+    fn termination_timeout(&self) -> std::time::Duration {
+        novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT
+    }
+
     fn mint_client_query_id(&self) -> ClientQueryId {
         panic!("test control does not mint client queries")
     }

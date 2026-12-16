@@ -228,10 +228,13 @@ async fn build_coordinator_role_products(
     let system_relations = system_catalog;
     use novarocks_query::query_control::QueryApplicationControl;
     let process = host.coordinator_process_id();
-    let query_application_control = Arc::new(match client_query_history {
-        Some(config) => QueryApplicationControl::with_client_query_history(process, config),
-        None => QueryApplicationControl::new(process),
-    });
+    let query_application_control = Arc::new(
+        match client_query_history {
+            Some(config) => QueryApplicationControl::with_client_query_history(process, config),
+            None => QueryApplicationControl::new(process),
+        }
+        .with_termination_timeout(host.attempt_runtime().termination.timeout()),
+    );
     let query_control = novarocks_query::session_control::QueryControlService::new(
         query_application_control.clone(),
     );

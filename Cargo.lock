@@ -3533,6 +3533,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-query",
  "novarocks-resource-api",
@@ -4060,6 +4061,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-result-render",
  "novarocks-result-types",
@@ -4166,6 +4168,14 @@ dependencies = [
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "prost 0.13.5",
+]
+
+[[package]]
+name = "novarocks-process-stop"
+version = "0.1.0"
+dependencies = [
+ "novarocks-observation-markers",
+ "tracing",
 ]
 
 [[package]]
@@ -4885,6 +4895,7 @@ dependencies = [
  "novarocks-memory-failure",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
+ "novarocks-process-stop",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",

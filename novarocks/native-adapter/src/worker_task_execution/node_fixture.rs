@@ -137,6 +137,9 @@ impl RpcNodeFixture {
             participation_factory: factory,
             execution,
             execution_ports: crate::task_execution_observation::worker_task_execution_ports(
+                novarocks_execution::runtime::termination::Termination::worker(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 health,
                 #[cfg(novarocks_dev_controls)]
                 None,

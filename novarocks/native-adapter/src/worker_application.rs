@@ -111,6 +111,8 @@ pub struct WorkerServerConfig {
     pub announce: WorkerAnnounceConfig,
     /// Server-validated hierarchy for retained query results.
     pub result_retained_limits: WorkerResultRetainedLimits,
+    /// Time before stopped local work is counted as detached.
+    pub termination_timeout: std::time::Duration,
     /// Independent finite CPU/installation/stack resources for root encoding.
     pub root_producer_limits: RootProducerLimits,
 
@@ -463,6 +465,7 @@ fn compose_worker_application_services(
     execution: BackendExecutionRuntimeInput,
     result_retained_limits: WorkerResultRetainedLimits,
     result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
+    termination_timeout: std::time::Duration,
     root_producer_limits: RootProducerLimits,
 
     preparation_limits: novarocks_worker::TaskPreparationLimits,
@@ -615,7 +618,10 @@ fn compose_worker_application_services(
     let rpc_participation_host = Arc::new(rpc_participation_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
     let root_producer_service = local_memory.create_service_observation();
+    let termination =
+        novarocks_execution::runtime::termination::Termination::worker(termination_timeout);
     let root_producer_pool = RootProducerPool::start(
+        termination.clone(),
         root_producer_limits,
         &root_producer_service,
         execution_runtime.execution_health(),
@@ -715,6 +721,7 @@ fn compose_worker_application_services(
         participation_factory: rpc_participation_host.clone(),
         execution: execution_host,
         execution_ports: worker_task_execution_ports(
+            termination,
             execution_runtime.execution_health(),
             #[cfg(novarocks_dev_controls)]
             test_session.and_then(|session| session.observation.clone()),
@@ -976,6 +983,7 @@ impl WorkerApplicationHost {
             rpc_transport,
             announce,
             result_retained_limits,
+            termination_timeout,
             root_producer_limits,
 
             preparation_limits,
@@ -1094,6 +1102,7 @@ impl WorkerApplicationHost {
                 .with_exchange_flow_limits(exchange_flow_limits),
             result_retained_limits,
             result_retained_budget,
+            termination_timeout,
             root_producer_limits,
             preparation_limits,
             scan_stream_host,
@@ -1157,6 +1166,9 @@ impl WorkerApplicationHost {
             // exact exit guards before this immutable descriptor can be announced.
             let metrics_registry = Arc::new(
                 WorkerMetricsRegistry::new()
+                    .and_then(|registry| {
+                        registry.with_termination(services.root_producer_pool.termination())
+                    })
                     .and_then(|registry| registry.with_process_memory(process_memory))
                     .and_then(|registry| {
                         registry

@@ -1220,6 +1220,9 @@ fn start_tasks_with_lifecycle_gate(
         control: None,
         close_handoff_gate: host.bundle.as_ref().map(|bundle| bundle.close.clone()),
         protocol_events: Some(crate::TaskExecutionPorts::new(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
             host.observed.clone(),
             host.observed.clone(),
             host.observed.clone(),

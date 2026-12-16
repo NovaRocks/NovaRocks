@@ -34,6 +34,7 @@ novarocks-functions.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-rpc-codec.workspace = true

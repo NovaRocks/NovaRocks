@@ -976,6 +976,9 @@ fn start_node(
         participation_factory: Arc::new(FixtureParticipationFactory),
         execution,
         execution_ports: TaskExecutionPorts::new(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
             Arc::new(Noop),
             Arc::new(Noop),
             Arc::new(Noop),

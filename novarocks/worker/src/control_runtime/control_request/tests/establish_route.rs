@@ -662,6 +662,9 @@ impl RouteFixture {
             calls: AtomicUsize::new(0),
         });
         let ports = crate::TaskExecutionPorts::new(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
             observed.clone(),
             observed.clone(),
             observed.clone(),

@@ -221,6 +221,9 @@ pub fn observe_original_native_preparation(
     let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
         .expect("fixture producer limits");
     let pool = RootProducerPool::start(
+        novarocks_execution::runtime::termination::Termination::worker(
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        ),
         producer_limits,
         &pool_service,
         health.clone(),

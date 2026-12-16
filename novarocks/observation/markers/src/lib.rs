@@ -114,6 +114,9 @@ pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
 marker_registry! {
+    DETACHED_WORK => ("NOVAROCKS_DETACHED_WORK", Process, Unconditional, ["query_id", "kind", "reason", "waited_ms", "effects"]),
+    DETACHED_WORK_EXITED => ("NOVAROCKS_DETACHED_WORK_EXITED", Process, Unconditional, ["query_id", "kind", "outcome"]),
+    PROCESS_STOP => ("NOVAROCKS_PROCESS_STOP", Process, Unconditional, ["category", "component", "detail"]),
     NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     WORKER_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_WORKER_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),

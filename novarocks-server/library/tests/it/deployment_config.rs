@@ -143,6 +143,39 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
 }
 
 #[test]
+fn both_roles_apply_the_termination_minimum_before_rounding() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for (setting, expected) in [
+            ("", 60_000),
+            ("task.termination-timeout=2s\n", 2_000),
+            ("task.termination-timeout=1ms\n", 1),
+            ("task.termination-timeout=1000us\n", 1),
+            ("task.termination-timeout=1000000ns\n", 1),
+            ("task.termination-timeout=0.001s\n", 1),
+            ("task.termination-timeout=1.5ms\n", 2),
+        ] {
+            fixture.config(role, setting);
+            let millis = match fixture.prepare(role).unwrap() {
+                ResolvedServerLaunch::Fe(config) => {
+                    config.config.runtime.task_termination_timeout_ms
+                }
+                ResolvedServerLaunch::Be(config) => {
+                    config.config.runtime.task_termination_timeout_ms
+                }
+                _ => panic!("expected one role"),
+            };
+            assert_eq!(millis, expected, "{role} {setting}");
+        }
+        let key = "task.termination-timeout";
+        for value in ["0ms", "-1s", "0.9ms", "999us", "999999ns", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+        }
+    }
+}
+
+#[test]
 fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     let fixture = Directory::role("be");
     let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {

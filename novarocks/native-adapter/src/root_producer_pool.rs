@@ -399,6 +399,7 @@ impl State {
     }
 }
 struct Core {
+    termination: novarocks_execution::runtime::termination::Termination,
     state: Mutex<State>,
     changed: Condvar,
     health: Arc<ExecutionHealth>,
@@ -670,6 +671,7 @@ fn spawn_worker(worker: Arc<Core>, stack_bytes: usize) -> std::io::Result<JoinHa
 
 impl RootProducerPool {
     pub(crate) fn start(
+        termination: novarocks_execution::runtime::termination::Termination,
         limits: RootProducerLimits,
         service: &LaneShards,
         health: Arc<ExecutionHealth>,
@@ -677,6 +679,7 @@ impl RootProducerPool {
     ) -> Result<Arc<Self>, String> {
         service.run_service(|| {
             Self::start_with_spawn(
+                termination,
                 limits,
                 health,
                 #[cfg(test)]
@@ -695,10 +698,19 @@ impl RootProducerPool {
         health: Arc<ExecutionHealth>,
     ) -> Result<Arc<Self>, String> {
         let limits = RootProducerLimits::try_new(threads.get(), positions.get(), stack_bytes)?;
-        Self::start_with_spawn(limits, health, budget, spawn_worker)
+        Self::start_with_spawn(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
+            limits,
+            health,
+            budget,
+            spawn_worker,
+        )
     }
 
     fn start_with_spawn(
+        termination: novarocks_execution::runtime::termination::Termination,
         limits: RootProducerLimits,
         health: Arc<ExecutionHealth>,
         #[cfg(test)] fixture_budget: Arc<ResultRetainedBudget>,
@@ -736,6 +748,7 @@ impl RootProducerPool {
         worker_payloads.resize_with(threads, || None);
 
         let core = Arc::new(Core {
+            termination,
             state: Mutex::new(State {
                 slots,
                 ready,
@@ -928,6 +941,10 @@ impl RootProducerPool {
         };
         self.reserve_inner(plan, RootExitMetadata::Test { _credit: credit })
     }
+    pub(crate) fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
+        &self.core.termination
+    }
+
     pub(crate) fn execution_health(&self) -> Arc<ExecutionHealth> {
         Arc::clone(&self.core.health)
     }
@@ -2655,6 +2672,9 @@ mod tests {
                 panic!("fresh result budget must be fully available");
             };
             let pool = RootProducerPool::start(
+                novarocks_execution::runtime::termination::Termination::worker(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 limits,
                 &service,
                 Arc::new(ExecutionHealth::new()),
@@ -2702,6 +2722,9 @@ mod tests {
         let observed_exit = Arc::new(AtomicUsize::new(0));
         let mut attempts = 0;
         let started = RootProducerPool::start_with_spawn(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
             RootProducerLimits::try_new(3, 1, MIN_STACK).unwrap(),
             health.clone(),
             budget.clone(),

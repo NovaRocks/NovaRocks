@@ -792,6 +792,8 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
+    #[serde(default = "default_task_termination_timeout_ms")]
+    pub task_termination_timeout_ms: u64,
     #[serde(default = "default_exchange_receive_window_bytes")]
     pub exchange_receive_window_bytes: usize,
     #[serde(default = "default_exchange_send_buffer_bytes")]
@@ -1155,6 +1157,10 @@ impl ObjectStorageConfig {
     }
 }
 
+fn default_task_termination_timeout_ms() -> u64 {
+    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT.as_millis() as u64
+}
+
 fn default_exchange_receive_window_bytes() -> usize {
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES
 }
@@ -1480,6 +1486,10 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.catalog_prune_rpc_timeout_ms,
         ),
         (
+            "runtime.task_termination_timeout_ms",
+            runtime.task_termination_timeout_ms,
+        ),
+        (
             "runtime.query_control_pre_start_timeout_ms",
             runtime.query_control_pre_start_timeout_ms,
         ),
@@ -1733,6 +1743,7 @@ fn default_object_storage_retry_log_first_n() -> u32 {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            task_termination_timeout_ms: default_task_termination_timeout_ms(),
             exchange_receive_window_bytes: default_exchange_receive_window_bytes(),
             exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
             partitioning_buffer_bytes: default_partitioning_buffer_bytes(),

@@ -56,6 +56,7 @@ pub type ClientStatementRegistrationObserver =
     Arc<dyn Fn(&ClientQueryId, SessionToken) + Send + Sync>;
 
 pub struct QueryApplicationControl {
+    termination_timeout: std::time::Duration,
     query_ids: crate::client_query_id::ClientQueryIdGenerator,
     #[cfg(novarocks_dev_controls)]
     client_statement_observer: std::sync::OnceLock<ClientStatementRegistrationObserver>,
@@ -222,6 +223,11 @@ impl Default for QueryApplicationControl {
     }
 }
 impl QueryApplicationControl {
+    pub fn with_termination_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.termination_timeout = timeout;
+        self
+    }
+
     pub fn new(process: novarocks_cluster_types::CoordinatorProcessId) -> Self {
         Self::create(process, None)
     }
@@ -242,6 +248,7 @@ impl QueryApplicationControl {
                 client_queries: ClientQueries::new(config),
                 ..QueryControlState::default()
             }),
+            termination_timeout: novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
             query_ids: crate::client_query_id::ClientQueryIdGenerator::new(process),
             #[cfg(novarocks_dev_controls)]
             client_statement_observer: std::sync::OnceLock::new(),
@@ -400,6 +407,10 @@ impl QueryApplicationControl {
 }
 
 impl QueryControlPort for QueryApplicationControl {
+    fn termination_timeout(&self) -> std::time::Duration {
+        self.termination_timeout
+    }
+
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
         Some(self)
     }

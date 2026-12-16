@@ -208,6 +208,8 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
         )
         .expect("valid test result retained-byte limits"),
+        termination_timeout:
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits: super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
             .expect("finite root producer limits"),
 
@@ -318,6 +320,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         novarocks_worker::result_buffer::ResultRetainedBudget::new(
             std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
         ),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
             .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),
@@ -956,6 +959,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         novarocks_worker::result_buffer::ResultRetainedBudget::new(
             std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
         ),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
             .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),

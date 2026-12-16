@@ -1425,6 +1425,9 @@ fn manual_process_with_observation_budget(
         host_observation.clone(),
     ));
     CoordinatorAttemptRuntime {
+        termination: novarocks_execution::runtime::termination::Termination::coordinator(
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        ),
         registration_open: Mutex::new(true),
         runtime,
         ledger,

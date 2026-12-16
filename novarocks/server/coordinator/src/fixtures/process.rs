@@ -97,6 +97,9 @@ impl Process {
         workload.mark_ready().unwrap();
         Self {
             original: Arc::new(CoordinatorAttemptRuntime {
+                termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 registration_open: Mutex::new(true),
                 runtime,
                 ledger,
