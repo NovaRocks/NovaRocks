@@ -70,6 +70,7 @@ code-anchors:
 
 ### architecture-vocabulary
 
+- [ADR-0338](ADR-0338-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
 - [ADR-0331](ADR-0331-name-sends-by-observed-facts.md) — 如何按各层可观察的事实区分工作分派、请求发送、调用次数与发布结论（active，补充 ADR-0297）
 - [ADR-0297](ADR-0297-name-engine-concepts-by-responsibility.md) — RPC、Backend 交互、值语义和部署形态如何各自命名，以及如何阅读历史用词和保留的配置拼写（active）
 
@@ -727,6 +728,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
+- [ADR-0338](ADR-0338-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
 - [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
 - [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) — 语句如何只排队一次、何时取尽并归还许可，以及实际资源如何独立退出（active，取代 ADR-0230）
 - [ADR-0328](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md) — FE 收尾和观察发送为何退出逐次联合准入，如何隔离订阅与短读，并按参与历史处理本地拒绝（active，部分替代 ADR-0227 规则 6 和 ADR-0230 的 FE 控制预付条款）（ADR-0335 部分替代，保留控制推进和长短连接隔离）

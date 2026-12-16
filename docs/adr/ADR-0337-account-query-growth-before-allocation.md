@@ -13,10 +13,10 @@ date: 2026-12-16
 provenance:
   - "discussion: 2026-12-16 Worker query growth, operator peaks and independent transport windows"
 code-anchors:
-  - "novarocks/resource/memory/src/query_pool/growth.rs (Growth)"
+  - "novarocks/resource/memory/src/query_pool/growth.rs (MemoryGrowth)"
   - "novarocks/resource/memory/src/query_pool/limit.rs (AttemptMemoryLimit)"
   - "novarocks/resource/memory/src/lane/store.rs (RecordRegion)"
-  - "novarocks/execution/kernel/src/runtime/query_memory.rs (OperatorMemory)"
+  - "novarocks/execution/kernel/src/runtime/query_memory.rs (OperatorMemoryContext)"
   - "novarocks/worker/src/root_result_channel.rs (RootMetadataReservation)"
 ---
 

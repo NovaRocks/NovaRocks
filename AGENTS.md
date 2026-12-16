@@ -612,8 +612,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/participation_host.rs}`
   `InstalledParticipation` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
-  Task 准备打开原 `MemoryScope`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
-  释放 Task 引用。结果别名按实际寿命持原 scope。`active_tasks` 只作诊断，
+  Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
+  释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
   `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
 
 - `novarocks/native-adapter/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
@@ -878,10 +878,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `QueryExecutionId`: `novarocks/execution/types/src/query_identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
 
-- `QueryContext` / `MemoryScope`:
-  `novarocks/resource/memory/src/query_pool/**` aggregates one exact QueryId
-  on one Worker, with Task and named child owners. `InstalledParticipation`
-  holds the current attempt's first-failure slot and RuntimeFilter scope.
+- `QueryContext` / `MemoryTrackingContext`（[ADR-0338](docs/adr/ADR-0338-name-memory-contexts-by-lifetime.md)）
+  `novarocks/resource/memory/src/query_pool/**` 按 Worker 和 QueryId 汇总用量。
+  `InstalledParticipation` 持有本次尝试的首因槽与 RuntimeFilter 内存上下文。
+  `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
+  Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
+  测量行只保留 `MemoryTrackingObservation`。
 
 - `TaskIdentity` / `ParticipationRef`:
   `novarocks/execution/types/src/identity.rs`
