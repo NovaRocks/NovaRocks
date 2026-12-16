@@ -32,8 +32,9 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
 use novarocks_execution::connector::SplitQueues;
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
+use novarocks_memory::MemoryScope;
 
 use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 
@@ -147,16 +148,12 @@ impl TypedConnectorReadDescriptor {
     }
 }
 
-/// Adapts connector reservations to the exact fragment tracker installed by
-/// task admission. Decode may construct the runtime before admission, but no
-/// connector can reserve memory until the host installs that tracker.
+/// Installation and every subsequent lookup name the same admitted Task.
+/// Connector byte receipts describe retained data. The physical allocator
+/// accounts for that data once, including aliases that outlive a receipt.
 struct WorkerConnectorResourceLedger {
-    binding: OnceLock<ConnectorResourceBinding>,
+    binding: OnceLock<MemoryScope>,
     checkpoint: AtomicU64,
-}
-
-struct ConnectorResourceBinding {
-    tracker: Arc<MemTracker>,
 }
 
 impl WorkerConnectorResourceLedger {
@@ -167,97 +164,77 @@ impl WorkerConnectorResourceLedger {
         }
     }
 
-    fn install(&self, tracker: Arc<MemTracker>) -> Result<(), ConnectorResourceBindingError> {
-        if let Some(existing) = self.binding.get() {
-            return if Arc::ptr_eq(&existing.tracker, &tracker) {
-                Ok(())
-            } else {
-                Err(ConnectorResourceBindingError::TrackerRebound)
-            };
+    fn install(&self, scope: &MemoryScope) -> Result<(), ConnectorResourceBindingError> {
+        let installed = self.binding.get_or_init(|| scope.clone());
+        if installed.same_scope(scope) {
+            Ok(())
+        } else {
+            Err(ConnectorResourceBindingError::ScopeRebound)
         }
-        self.binding
-            .set(ConnectorResourceBinding { tracker })
-            .map_err(|_| ConnectorResourceBindingError::InstallationRaced)
     }
 
     fn admitted_resources(
         self: &Arc<Self>,
-        tracker: &Arc<MemTracker>,
+        scope: &MemoryScope,
     ) -> Result<ConnectorExecutionResources, ConnectorResourceBindingError> {
         let installed = self
             .binding
             .get()
             .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
-        if !Arc::ptr_eq(&installed.tracker, tracker) {
-            return Err(ConnectorResourceBindingError::WrongTracker);
+        if !installed.same_scope(scope) {
+            return Err(ConnectorResourceBindingError::WrongScope);
         }
         Ok(ConnectorExecutionResources::from_admitted_ledger(
             Arc::clone(self) as Arc<dyn ConnectorResourceLedger>,
         ))
     }
+
+    fn scope(&self) -> Result<&MemoryScope, ConnectorError> {
+        self.binding.get().ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "connector attempted to access runtime memory before fragment admission",
+            )
+        })
+    }
 }
 
 struct WorkerConnectorReservation {
-    tracker: Arc<MemTracker>,
-    bytes: i64,
+    scope: MemoryScope,
+    bytes: u64,
 }
 
 impl ConnectorReservationBackend for WorkerConnectorReservation {
     fn bytes(&self) -> u64 {
-        u64::try_from(self.bytes).expect("connector resource lease bytes are non-negative")
+        self.bytes
     }
 
     fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
-        let additional = i64::try_from(additional).map_err(|_| {
-            ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "connector reservation exceeds the memory tracker range",
-            )
-        })?;
-        if let Err(error) = self.tracker.consume_and_check_limit(additional) {
-            self.tracker.release(additional);
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                error,
-            ));
-        }
+        crate::host::check_connector_memory(&self.scope)?;
         self.bytes = self.bytes.checked_add(additional).ok_or_else(|| {
-            self.tracker.release(additional);
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "connector resource lease overflowed",
+                "connector reservation overflowed",
             )
         })?;
         Ok(())
     }
 
     fn shrink_to(&mut self, bytes: u64) -> Result<(), ConnectorError> {
-        let bytes = i64::try_from(bytes).map_err(|_| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector resource lease target exceeds the memory tracker range",
-            )
-        })?;
         if bytes > self.bytes {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector resource lease cannot grow through shrink_to",
+                "connector resource reservation cannot grow through shrink_to",
             ));
         }
-        self.tracker.release(self.bytes - bytes);
         self.bytes = bytes;
         Ok(())
     }
 }
 
-impl Drop for WorkerConnectorReservation {
-    fn drop(&mut self) {
-        self.tracker.release(self.bytes);
-    }
-}
-
 impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
     fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
+        crate::host::check_connector_memory(self.scope()?)?;
         Ok(ConnectorResourceCheckpoint::new(
             self.checkpoint.fetch_add(1, Ordering::Relaxed),
         ))
@@ -268,30 +245,12 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         _class: ConnectorResourceClass,
         bytes: u64,
     ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
-        let tracker = self
-            .binding
-            .get()
-            .map(|binding| binding.tracker.clone())
-            .ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "connector attempted to reserve runtime memory before fragment admission",
-                )
-            })?;
-        let bytes = i64::try_from(bytes).map_err(|_| {
-            ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "connector reservation exceeds the memory tracker range",
-            )
-        })?;
-        if let Err(error) = tracker.consume_and_check_limit(bytes) {
-            tracker.release(bytes);
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                error,
-            ));
-        }
-        Ok(Box::new(WorkerConnectorReservation { tracker, bytes }))
+        let scope = self.scope()?;
+        crate::host::check_connector_memory(scope)?;
+        Ok(Box::new(WorkerConnectorReservation {
+            scope: scope.clone(),
+            bytes,
+        }))
     }
 
     fn allocate_layout(
@@ -299,14 +258,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         _layout: std::alloc::Layout,
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
-        self.binding.get().ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector attempted to allocate before fragment admission",
-            )
-        })?;
-        allocate();
-        Ok(())
+        crate::host::run_connector_memory_step(self.scope()?, allocate)
     }
 }
 
@@ -492,40 +444,33 @@ impl TypedScanRuntime {
         Arc::clone(&self.storage_resolver)
     }
 
-    /// Issue execution resources only for this exact admitted attempt and
-    /// tracker. Decode may retain `TypedScanRuntime`, but cannot obtain this
-    /// capability before the task host installs its real fragment tracker.
-    pub fn admitted_connector_resources(
-        &self,
-        execution_id: QueryExecutionId,
-        tracker: &Arc<MemTracker>,
-    ) -> Result<ConnectorExecutionResources, ConnectorResourceBindingError> {
-        if execution_id != self.execution_id {
-            return Err(ConnectorResourceBindingError::WrongExecution);
-        }
-        self.connector_resource_ledger.admitted_resources(tracker)
-    }
-
-    /// Resolve the tracker installed by this task's admission. Decode holds
-    /// this runtime before admission, but provider binding can obtain a real
-    /// resource capability only after the host installs that tracker.
+    /// Resolve the original Task's resources only after admission.
     pub fn admitted_connector_resources_for_bound_task(
         &self,
         execution_id: QueryExecutionId,
     ) -> Result<ConnectorExecutionResources, ConnectorResourceBindingError> {
+        if execution_id != self.execution_id {
+            return Err(ConnectorResourceBindingError::WrongExecution);
+        }
         let installed = self
             .connector_resource_ledger
             .binding
             .get()
             .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
-        self.admitted_connector_resources(execution_id, &installed.tracker)
+        self.connector_resource_ledger.admitted_resources(installed)
     }
 
     pub fn install_connector_resource_binding(
         &self,
-        tracker: Arc<MemTracker>,
+        binding: &QueryMemoryBinding,
     ) -> Result<(), ConnectorResourceBindingError> {
-        self.connector_resource_ledger.install(tracker)
+        if binding.execution() != self.execution_id {
+            return Err(ConnectorResourceBindingError::WrongExecution);
+        }
+        let scope = binding
+            .memory_scope()
+            .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
+        self.connector_resource_ledger.install(scope)
     }
 
     pub fn register_read_execution(
@@ -538,126 +483,23 @@ impl TypedScanRuntime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::WorkerConnectorResourceLedger;
-    use novarocks_connector_api::connector::{ConnectorResourceClass, ConnectorResourceLedger};
-    use novarocks_connector_types::ConnectorErrorKind;
-    use novarocks_execution::runtime::mem_tracker::MemTracker;
-
-    #[test]
-    fn connector_ledger_rejects_reservation_before_fragment_admission() {
-        let ledger = WorkerConnectorResourceLedger::new();
-
-        let error = ledger
-            .try_reserve(ConnectorResourceClass::ReaderState, 1)
-            .err()
-            .expect("reservation before tracker installation must fail closed");
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert!(error.to_string().contains("before fragment admission"));
-    }
-
-    #[test]
-    fn connector_lease_charges_and_releases_the_exact_tracker_chain() {
-        let process = MemTracker::new_root("process");
-        let query = MemTracker::new_child("query", &process);
-        let fragment = MemTracker::new_child("fragment", &query);
-        let ledger = WorkerConnectorResourceLedger::new();
-        ledger
-            .install(fragment.clone())
-            .expect("fragment tracker installation succeeds");
-
-        let mut lease = ledger
-            .try_reserve(ConnectorResourceClass::ReaderOutput, 8)
-            .expect("reservation charges installed tracker");
-        assert_eq!(lease.bytes(), 8);
-        assert_eq!(fragment.current(), 8);
-        assert_eq!(query.current(), 8);
-        assert_eq!(process.current(), 8);
-
-        lease.try_grow(5).expect("lease growth is charged");
-        assert_eq!(fragment.current(), 13);
-        assert_eq!(query.current(), 13);
-        assert_eq!(process.current(), 13);
-
-        lease.shrink_to(3).expect("lease shrink is released");
-        assert_eq!(fragment.current(), 3);
-        assert_eq!(query.current(), 3);
-        assert_eq!(process.current(), 3);
-
-        drop(lease);
-        assert_eq!(fragment.current(), 0);
-        assert_eq!(query.current(), 0);
-        assert_eq!(process.current(), 0);
-        assert_eq!(fragment.allocated(), 13);
-        assert_eq!(fragment.deallocated(), 13);
-    }
-
-    #[test]
-    fn connector_ledger_only_allows_idempotent_tracker_installation() {
-        let ledger = WorkerConnectorResourceLedger::new();
-        let admitted_fragment = MemTracker::new_root("admitted-fragment");
-        let other_fragment = MemTracker::new_root("other-fragment");
-
-        ledger
-            .install(admitted_fragment.clone())
-            .expect("first tracker installation succeeds");
-        ledger
-            .install(admitted_fragment)
-            .expect("exact tracker replay is idempotent");
-
-        let error = ledger
-            .install(other_fragment)
-            .expect_err("rebinding to another fragment must fail closed");
-        assert_eq!(error, super::ConnectorResourceBindingError::TrackerRebound);
-    }
-
-    #[test]
-    fn execution_resources_require_the_installed_fragment_and_charge_it() {
-        let ledger = std::sync::Arc::new(WorkerConnectorResourceLedger::new());
-        let admitted = MemTracker::new_root("admitted-fragment");
-        let foreign = MemTracker::new_root("foreign-fragment");
-        assert!(ledger.admitted_resources(&admitted).is_err());
-        ledger
-            .install(admitted.clone())
-            .expect("install the admitted fragment");
-        assert!(ledger.admitted_resources(&foreign).is_err());
-        let resources = ledger
-            .admitted_resources(&admitted)
-            .expect("obtain the exact fragment's resources");
-        let charge = resources
-            .try_reserve(ConnectorResourceClass::ReaderState, 11)
-            .expect("charge the real tracker");
-        assert_eq!(admitted.current(), 11);
-        assert_eq!(foreign.current(), 0);
-        drop(charge);
-        assert_eq!(admitted.current(), 0);
-
-        admitted.install_limit_once(10).expect("set admitted limit");
-        let error = resources
-            .try_reserve(ConnectorResourceClass::ReaderState, 11)
-            .expect_err("reservation above the real tracker limit must fail");
-        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
-        assert_eq!(admitted.current(), 0);
-    }
-}
+mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorResourceBindingError {
-    TrackerRebound,
-    InstallationRaced,
+    ScopeRebound,
     BeforeAdmission,
-    WrongTracker,
+    WrongScope,
     WrongExecution,
 }
 impl std::fmt::Display for ConnectorResourceBindingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::TrackerRebound => {
-                "connector resource ledger was rebound to another fragment tracker or Work"
+            Self::ScopeRebound => {
+                "connector resource ledger was rebound to another Task memory scope"
             }
-            Self::InstallationRaced => "connector resource ledger installation raced",
             Self::BeforeAdmission => "connector resources requested before task admission",
-            Self::WrongTracker => "connector resource request has the wrong fragment tracker",
+            Self::WrongScope => "connector resource request has the wrong Task memory scope",
             Self::WrongExecution => "connector resource request belongs to another execution",
         })
     }
@@ -668,10 +510,9 @@ impl novarocks_execution_types::failure::FailureProjection for ConnectorResource
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_execution_types::failure::{FailureClass, FailureFact};
         let reason = match self {
-            Self::TrackerRebound => R::ConnectorTrackerRebound,
-            Self::InstallationRaced => R::ConnectorTrackerInstallRaced,
+            Self::ScopeRebound => R::ConnectorScopeRebound,
             Self::BeforeAdmission => R::ConnectorBeforeAdmission,
-            Self::WrongTracker => R::ConnectorWrongTracker,
+            Self::WrongScope => R::ConnectorWrongScope,
             Self::WrongExecution => R::ConnectorWrongExecution,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())

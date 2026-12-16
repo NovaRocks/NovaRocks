@@ -1149,9 +1149,11 @@ impl RpcTaskExecutionHost {
             self.queries
                 .prepare_admission_with_memory(descriptor_task_key, memory, runtime_filter);
         // Scan sources open their providers only when preparation binds them,
-        // which needs the admitted fragment tracker installed first.
+        // which needs the admitted Task memory scope installed first.
         typed_runtime
-            .install_connector_resource_binding(admission.task_mem_tracker())
+            .install_connector_resource_binding(
+                admission.query_memory().expect("validated Task memory"),
+            )
             .map_err(internal_failure)?;
         if writers.has_writers() {
             let resources = typed_runtime

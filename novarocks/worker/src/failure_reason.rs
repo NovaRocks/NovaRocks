@@ -21,10 +21,10 @@ use std::num::NonZeroU16;
 #[derive(Clone, Copy)]
 #[repr(u16)]
 pub(crate) enum WorkerFailureReason {
-    ConnectorTrackerRebound = 1,
-    ConnectorTrackerInstallRaced = 2,
+    ConnectorScopeRebound = 1,
+    // 2 was the retired tracker installation race.
     ConnectorBeforeAdmission = 3,
-    ConnectorWrongTracker = 4,
+    ConnectorWrongScope = 4,
     ConnectorWrongExecution = 5,
     ScanWrongRangeKind = 6,
     ScanOutputSlots = 7,
