@@ -197,12 +197,11 @@ impl EffectiveRole {
             .collect();
         effective.missing_default_protections = role
             .memory_protections()
-            .filter_map(|(key, protection)| {
-                (protection.status == ProtectionStatus::Unavailable).then(|| {
-                    json!({
-                        "key": key, "trino_default": protection.trino_default,
-                        "owner": protection.owner, "recovery": protection.recovery,
-                    })
+            .filter(|(_, protection)| protection.status == ProtectionStatus::Unavailable)
+            .map(|(key, protection)| {
+                json!({
+                    "key": key, "trino_default": protection.trino_default,
+                    "owner": protection.owner, "recovery": protection.recovery,
                 })
             })
             .collect();

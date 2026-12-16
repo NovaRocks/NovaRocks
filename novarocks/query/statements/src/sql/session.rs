@@ -329,6 +329,7 @@ impl Default for SessionExecutionSettings {
             explain_detail: ExplainDetail::default(),
             query_max_run_time: None,
             query_mem_limit_bytes: None,
+            cluster_memory: ClusterMemoryLimits::default(),
             pipeline_dop: None,
             enable_scan_datacache: true,
             enable_populate_datacache: true,
