@@ -106,7 +106,7 @@ impl MvSketchKernel {
             )
     }
 
-    fn ordinary_arguments<'a>(
+    pub fn ordinary_arguments<'a>(
         self,
         request: FunctionBindingRequest<'a>,
     ) -> Result<&'a [FunctionArgument], FunctionBindingError> {

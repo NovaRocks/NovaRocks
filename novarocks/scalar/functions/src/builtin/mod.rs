@@ -94,7 +94,6 @@ mod json_path_owner;
 pub mod map_entries_core;
 mod map_entries_owner;
 mod map_entries_selected;
-pub mod nullif;
 mod nullif_owner;
 mod row_owner;
 mod row_value;

@@ -1279,6 +1279,58 @@ impl<const LEGACY: bool> Output for TemporalEndpoint<LEGACY> {
     }
 }
 
+/// Drive a Boolean result whose algorithm needs the complete selection.
+/// The caller owns the per-invocation operation, including any controlled
+/// wait. Strict nulls, compact ordinals, and diagnostics follow the row writer.
+pub fn boolean_rows<'a>(
+    input: ScalarCallInput<'_, 'a>,
+    control: &dyn KernelEvaluationControl,
+    mut evaluate: impl FnMut(
+        usize,
+        usize,
+        &mut EvaluationCheckpoints<'_>,
+    ) -> Result<RowResult<bool>, RowFailure>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let work = RowWork {
+        operations: None,
+        pattern: None,
+        host: None,
+        checkpoints: RefCell::new(EvaluationCheckpoints::new(control)),
+    };
+    work.checkpoints.borrow_mut().flush()?;
+    let result = (|| {
+        let target = input.contract().result_type();
+        <Boolean as Output>::validate(target)?;
+        let selection = input.selection();
+        let strict = StrictInputs::bind(input, &work)?;
+        let mut output = Boolean::start(target, selection.len(), None, &work)?;
+        let mut errors = Vec::new();
+        for (ordinal, row) in selection.iter().enumerate() {
+            work.charge(1)?;
+            if strict.is_null(ordinal, row, &work)? {
+                Boolean::null(&mut output, &work)?;
+                continue;
+            }
+            let result = evaluate(ordinal, row, &mut work.checkpoints.borrow_mut());
+            let (value, error) = fixed_result(result, ordinal, &work)?;
+            output.append_option(value);
+            if let Some(error) = error {
+                record_error(&mut errors, error, false, selection.len(), &mut None, &work)?;
+            }
+        }
+        work.checkpoints.borrow_mut().flush()?;
+        let values = Boolean::finish(output, input, &work)?;
+        SelectedValues::try_new_observed(
+            selection,
+            target.data_type(),
+            values,
+            errors.into_boxed_slice(),
+            || work.charge(1),
+        )
+    })();
+    work.checkpoints.into_inner().finish_result(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

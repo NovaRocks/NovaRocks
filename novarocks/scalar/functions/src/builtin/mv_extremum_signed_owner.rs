@@ -233,18 +233,7 @@ impl SignedExtremumOwner {
                 },
             }],
             exchange,
-            ordinary: PersistentAggregateContract {
-                function: FunctionId::try_new(format!("builtin.aggregate/{noun}/v1"))
-                    .map_err(registration_error)?,
-                overload: FunctionOverloadId::try_new(format!(
-                    "builtin.aggregate/{noun}/derived-v1"
-                ))
-                .map_err(registration_error)?,
-                state_format: AggregateStateFormatIdentity::try_new(format!(
-                    "novarocks/{noun}/state-v1"
-                ))
-                .map_err(registration_error)?,
-            },
+            ordinary: family.ordinary(),
         })
     }
 

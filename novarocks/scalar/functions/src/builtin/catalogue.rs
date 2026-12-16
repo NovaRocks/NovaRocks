@@ -2308,7 +2308,7 @@ impl BuiltinDynamicScalarResolver {
                 borrow_creator(&mut creation),
             )?;
             work.flush()?;
-            super::nullif::prepare_equality(&left_comparison, &right, work.control())?;
+            crate::nullif::prepare_equality(&left_comparison, &right, work.control())?;
             let result = dynamic_nullable(left, true, work, borrow_creator(&mut creation))?;
             with_binding_creation(borrow_creator(&mut creation), work, |cx| {
                 cx.array::<FunctionArgumentType>(2)

@@ -150,6 +150,8 @@ mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
 mod selected_strings;
+pub use builtin::approx_distinct_fixed_precision;
+pub use selected_strings::SelectedStrings;
 pub mod sketch_hash;
 mod specialization;
 mod table_call;
@@ -2957,6 +2959,7 @@ mod list_cast_selected;
 pub mod integral_decimal128;
 
 pub mod inlist;
+pub mod nullif;
 
 pub mod like;
 
@@ -3048,5 +3051,5 @@ mod f3_recipe_independent_tests;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
 
-pub use builtin::nullif::{PreparedNullIf, PreparedNullIfEquality};
 pub use novarocks_value_arrays::uuid::parse_uuid;
+pub use nullif::{PreparedNullIf, PreparedNullIfEquality};

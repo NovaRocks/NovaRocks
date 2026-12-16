@@ -339,6 +339,12 @@ fn checked_cast_does_not_hide_later_offers() {
         novarocks_scalar_types::OperatorFunction::InList,
         vec![column_ref(), integer(1), integer(2)],
     );
+    let mut mismatched = membership.clone();
+    let ExprKind::FunctionCall { args, .. } = &mut mismatched.kind else {
+        unreachable!()
+    };
+    args[1] = smallint(1);
+    assert!(offered(&scan(vec![mismatched]), &columns()).is_empty());
     let later = offered(&scan(vec![checked.clone(), membership.clone()]), &columns());
     assert_eq!(later.len(), 1);
     assert_eq!(later[0].occurrence().get(), 1);

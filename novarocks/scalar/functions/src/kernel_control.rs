@@ -359,7 +359,7 @@ pub fn internal(message: &str) -> KernelFailure {
 pub fn compile_failure(error: CompileControlError) -> KernelFailure {
     KernelFailure::CompileControl(error)
 }
-pub(crate) fn type_failure(error: novarocks_scalar_types::ValueTypeError) -> KernelFailure {
+pub fn type_failure(error: novarocks_scalar_types::ValueTypeError) -> KernelFailure {
     KernelFailure::from_domain(error)
 }
 

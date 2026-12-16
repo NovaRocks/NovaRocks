@@ -28,6 +28,7 @@ use novarocks_functions::{
 };
 
 mod access;
+mod collection_projection;
 mod concat;
 mod generation;
 mod join;
@@ -38,6 +39,17 @@ mod relation;
 mod structure;
 
 pub struct CollectionFunctions;
+
+pub struct CollectionProjections;
+
+impl FunctionBundleContributor for CollectionProjections {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        collection_projection::register(builder)
+    }
+}
 
 impl FunctionBundleContributor for CollectionFunctions {
     fn contribute(

@@ -217,6 +217,7 @@ impl<A: BatchAlgorithm> PreparedScalarKernel for Prepared<A> {
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         let state = self.body.initialize(allocator)?;
         Ok(Box::new(Instance {
+            contract: self.contract.clone(),
             body: self.body.clone(),
             state,
         }))
@@ -224,6 +225,7 @@ impl<A: BatchAlgorithm> PreparedScalarKernel for Prepared<A> {
 }
 
 struct Instance<A: BatchAlgorithm> {
+    contract: Arc<ScalarCallContract>,
     body: Arc<A>,
     state: A::State,
 }
@@ -237,6 +239,9 @@ impl<A: BatchAlgorithm> ScalarKernelInstance for Instance<A> {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
+        if !std::ptr::eq(input.contract(), self.contract.as_ref()) {
+            return Err(invalid("batch input belongs to a different call contract"));
+        }
         self.body.evaluate(&mut self.state, input, control)
     }
 }

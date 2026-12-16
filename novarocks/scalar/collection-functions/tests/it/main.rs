@@ -38,6 +38,9 @@ fn catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOG: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
         CollectionFunctions.contribute(&mut builder).unwrap();
+        novarocks_collection_functions::CollectionProjections
+            .contribute(&mut builder)
+            .unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         for definition in metadata.definitions() {
@@ -86,3 +89,5 @@ fn kernels(pair: &PreparedCallPair) -> [Arc<dyn PreparedScalarKernel>; 2] {
         Arc::clone(kernel)
     })
 }
+
+mod collection_projection;

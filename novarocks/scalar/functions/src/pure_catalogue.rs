@@ -830,7 +830,7 @@ pub enum PreparedPureKernel {
     /// this variant never pretends to be an ordinary evaluated-argument CPU.
     ControlIntrinsic(Arc<FunctionCallContract>),
     OrderedRegexp(crate::PreparedRegexp),
-    NullIf(crate::builtin::nullif::PreparedNullIf),
+    NullIf(crate::PreparedNullIf),
     Membership(crate::inlist::PreparedMembership),
 }
 impl PreparedPureKernel {
@@ -2360,8 +2360,7 @@ fn prepared_control_call(
         ));
     }
     if call.effects().argument_control == ArgumentControl::NullIf {
-        return crate::builtin::nullif::PreparedNullIf::from_call(call, control)
-            .map(PreparedPureKernel::NullIf);
+        return crate::PreparedNullIf::from_call(call, control).map(PreparedPureKernel::NullIf);
     }
     if call.effects().argument_control == ArgumentControl::CandidateGroup {
         return crate::inlist::PreparedMembership::from_call(call, control)

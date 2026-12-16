@@ -14,3 +14,23 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+
+use novarocks_functions::{
+    EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
+};
+
+mod assert_true;
+mod sleep;
+
+pub struct SystemFunctions;
+
+impl FunctionBundleContributor for SystemFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        sleep::register(builder)?;
+        assert_true::register(builder)?;
+        Ok(())
+    }
+}

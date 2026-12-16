@@ -162,6 +162,7 @@ pub use nested::{
     SeriesValue, TemporaryColumn,
 };
 mod runtime;
+pub use runtime::boolean_rows;
 mod values;
 
 pub use fixed::{LargeInt, ScalarPrimitive, Uuid};

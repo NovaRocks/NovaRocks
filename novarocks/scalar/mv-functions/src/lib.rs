@@ -14,3 +14,26 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+
+use novarocks_functions::{
+    EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
+};
+
+mod extremum;
+mod numeric;
+mod registration;
+mod sketch;
+
+pub struct MvFunctions;
+
+impl FunctionBundleContributor for MvFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        numeric::register(builder)?;
+        extremum::register(builder)?;
+        sketch::register(builder)?;
+        Ok(())
+    }
+}

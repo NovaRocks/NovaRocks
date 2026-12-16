@@ -172,7 +172,7 @@ impl MvNumericKernel {
         }
     }
 
-    fn ordinary(self) -> Option<PersistentAggregateContract> {
+    pub fn ordinary(self) -> Option<PersistentAggregateContract> {
         let (function, overload, state) = match self {
             Self::CountState => (
                 "builtin.aggregate/count/v1",

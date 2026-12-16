@@ -204,6 +204,9 @@ pub fn select(
 ) -> Result<ArrayRef, KernelFailure> {
     // Compact children and contiguous full inputs already use the exact
     // wrapper-selected domain. They retain their source through the same Arc.
+    if selection.is_empty() {
+        return Ok(values.slice(0, 0));
+    }
     let parent_valid = parent.is_none_or(|row| row.null_count() == 0);
     if parent_valid {
         if matches!(argument, EvaluatedArgument::SelectedColumn(_))

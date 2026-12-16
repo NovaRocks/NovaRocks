@@ -90,6 +90,23 @@ impl MvExtremumKernel {
         }
     }
 
+    pub fn ordinary(self) -> PersistentAggregateContract {
+        let noun = match self.operation() {
+            ExtremaOperation::Min => "min",
+            ExtremaOperation::Max => "max",
+        };
+        PersistentAggregateContract {
+            function: FunctionId::try_new(format!("builtin.aggregate/{noun}/v1"))
+                .expect("static extremum function"),
+            overload: FunctionOverloadId::try_new(format!("builtin.aggregate/{noun}/derived-v1"))
+                .expect("static extremum overload"),
+            state_format: AggregateStateFormatIdentity::try_new(format!(
+                "novarocks/{noun}/state-v1"
+            ))
+            .expect("static extremum format"),
+        }
+    }
+
     pub fn supports_signed_input(value: &FunctionValueType) -> bool {
         crate::aggregate_maintenance::signed_extremum_integral_input(value)
     }
