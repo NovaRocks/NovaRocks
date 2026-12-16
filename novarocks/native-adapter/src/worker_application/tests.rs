@@ -181,12 +181,10 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,
-        metrics_http_port: unused_port(),
-        metrics_bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+        primary_http: crate::management_http::listeners::test_http(unused_port()),
         metrics_access: novarocks_http_access::HttpAccess::primary(
             novarocks_http_access::HttpRole::Worker,
             novarocks_http_access::ForwardedPolicy::Reject,
-            true,
         ),
         installation_id: novarocks_cluster_types::InstallationNodeId::try_new("backend_test")
             .unwrap(),
@@ -405,7 +403,14 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         }
     }
     let established = instance.materialize(
-        SharedFactsRequest::new(participation, &catalogs, &filter, &options, &credential),
+        SharedFactsRequest::new(
+            participation,
+            &catalogs,
+            &filter,
+            &options,
+            &credential,
+            &crate::typed_connector_test_support::test_support::operation_identity(),
+        ),
         &Active,
     );
 
@@ -440,7 +445,7 @@ fn insufficient_joint_root_process_capacity_refuses_before_listener_binds() {
     let data_port = unused_port();
     let mut config = worker_config(data_port, data_port);
     let control_port = config.control_grpc_port;
-    let metrics_port = config.metrics_http_port;
+    let metrics_port = config.primary_http.http_port.unwrap();
     let required = novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize;
     config.result_retained_limits =
         WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
@@ -468,7 +473,7 @@ fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
     let mut config = worker_config(data_port, data_port);
     config.control_grpc_port = control_port;
     config.advertise_control_endpoint.port = control_port;
-    config.metrics_http_port = metrics_port;
+    config.primary_http.http_port = Some(metrics_port);
     // The Rust layouts fit. The slot backing is still larger than the
     // usable address space of the supported worker platforms.
     config.root_producer_limits =
@@ -502,7 +507,7 @@ fn rpc_port_validation_precedes_rpc_budget_and_all_listener_binds() {
         config.advertise_control_endpoint.port = control_port;
         config.grpc_port = configured_data_port;
         config.control_grpc_port = configured_control_port;
-        config.metrics_http_port = metrics_port;
+        config.primary_http.http_port = Some(metrics_port);
         // An insufficient retained budget exposes validation moved behind
         // the bounded root capacity check.
         let required = config.result_retained_limits.per_process().get();
@@ -539,7 +544,7 @@ fn rpc_bind_failure_joins_previously_started_listeners() {
             (occupied_port, free_port)
         };
         let mut config = worker_config(data_port, data_port);
-        let metrics_port = config.metrics_http_port;
+        let metrics_port = config.primary_http.http_port.unwrap();
         config.control_grpc_port = control_port;
         config.advertise_control_endpoint.port = control_port;
         let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
@@ -559,7 +564,7 @@ fn control_readiness_failure_joins_both_rpc_and_management_listeners() {
     let data_port = unused_port();
     let mut config = worker_config(data_port, data_port);
     let control_port = config.control_grpc_port;
-    let metrics_port = config.metrics_http_port;
+    let metrics_port = config.primary_http.http_port.unwrap();
     config.advertise_control_endpoint.host = "127.0.0.2".to_string();
     let error = WorkerApplicationHost::prepare_with_readiness_timeout(
         config,
@@ -580,7 +585,7 @@ fn readiness_failure_stops_and_joins_started_listener() {
     let grpc_port = unused_port();
     let mut config = worker_config(grpc_port, grpc_port);
     let control_port = config.control_grpc_port;
-    let metrics_port = config.metrics_http_port;
+    let metrics_port = config.primary_http.http_port.unwrap();
     config.advertise_endpoint.host = "127.0.0.2".to_string();
     let error = WorkerApplicationHost::prepare_with_readiness_timeout(
         config,
@@ -618,7 +623,7 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
             novarocks_cluster_types::InstallationNodeId::try_new("be-deployment-id").unwrap();
         config.environment = "warehouse_a".into();
         let expected_node_version = config.node_version.clone();
-        let metrics_port = config.metrics_http_port;
+        let metrics_port = config.primary_http.http_port.unwrap();
         let (request, stop) = crate::role_stop::role_stop_channel();
         let host = WorkerApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
             .expect("all local components installed");
@@ -706,7 +711,7 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     let grpc_port = unused_port();
     let metrics_port = unused_port();
     let mut config = worker_config(grpc_port, grpc_port);
-    config.metrics_http_port = metrics_port;
+    config.primary_http.http_port = Some(metrics_port);
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 
@@ -821,7 +826,7 @@ fn application_exposes_metrics_only_on_the_management_listener() {
     let grpc_port = unused_port();
     let metrics_port = unused_port();
     let mut config = worker_config(grpc_port, grpc_port);
-    config.metrics_http_port = metrics_port;
+    config.primary_http.http_port = Some(metrics_port);
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 

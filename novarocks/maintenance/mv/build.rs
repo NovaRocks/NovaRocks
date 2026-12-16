@@ -15,7 +15,6 @@ const PROTO_FILES: &[&str] = &[
     "persistence/interpretation.proto",
     "persistence/configuration.proto",
     "persistence/binding.proto",
-    "persistence/marker.proto",
 ];
 
 fn main() {
@@ -39,7 +38,6 @@ fn main() {
         .collect::<Vec<_>>();
     let mut config = prost_build::Config::new();
     config.file_descriptor_set_path(out_dir.join("mv_persistence_descriptor.bin"));
-    config.boxed(".novarocks.mv.persistence.v1.MarkerDocument.body.pending");
     config
         .compile_protos(&proto_paths, &[PathBuf::from(IDL_DIR)])
         .expect("compile MV persistence private protobuf DTOs");

@@ -28,3 +28,15 @@ CALL novarocks_mv_resume_management('retired_catalog', 'retired_schema', 'retire
 -- query 3
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 CALL novarocks_mv_set_owner('retired_catalog', 'retired_schema', 'retired_mv', 'retired_owner');
+
+-- query 4
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER MATERIALIZED VIEW ice_rest.${case_db}.retired_mv EXECUTE rebuild;
+
+-- query 5
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER MATERIALIZED VIEW ice_rest.${case_db}.retired_mv EXECUTE rebuild(1);
+
+-- query 6
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER MATERIALIZED VIEW ice_rest.${case_db}.retired_mv EXECUTE rebuild WHERE true;

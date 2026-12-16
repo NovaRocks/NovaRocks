@@ -2368,7 +2368,7 @@ mod lifecycle_tests {
                     "version":1, "scheme":"http",
                     "prepared":root.path().join("prepared.json"), "host":"127.0.0.1",
                     "port":port, "pid":std::process::id(), "node_id":SETUP_INSTALLATION_ID,
-                    "main_http_port":8080, "process_id":process_id,
+                    "main_http_port":port, "process_id":process_id,
                 })
                 .to_string(),
             )
@@ -2490,7 +2490,7 @@ mod lifecycle_tests {
                             "version":1, "scheme":"http",
                             "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
                             "pid":std::process::id(), "node_id":SETUP_INSTALLATION_ID,
-                            "main_http_port":8080, "process_id":SETUP_PROCESS_ID
+                            "main_http_port":peer.port, "process_id":SETUP_PROCESS_ID
                         })
                         .to_string(),
                     )

@@ -272,6 +272,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
         ConnectorStopOwner::new().view(),
         1024 * 1024,
         4 * 1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let namespace = Arc::from("db");

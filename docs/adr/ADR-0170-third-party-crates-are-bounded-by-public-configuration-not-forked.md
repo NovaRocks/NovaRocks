@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Replace per-object FE prepayment for results and metadata. Keep public library configuration and real representation limits."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
   - id: ADR-0227
     scope: "SDK-listing fixed page/name/token capacity rejection and the OpenDAL 16 MiB list-response limit; public APIs, no-accounting-fork and actual-exit rules remain active"
     link: "ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md"

@@ -24,7 +24,7 @@ use std::{
 };
 
 use super::super::trino_protocol::require_error;
-use crate::actors::trino_protocol::RawResponse;
+use crate::actors::trino_protocol::{RawResponse, evidence_body, redact_continuation};
 
 pub(super) struct TierClient {
     client: Client,
@@ -222,12 +222,17 @@ impl TierClient {
         if let Some(effect) = effect {
             request = request.header("x-trino-session", effect);
         }
-        let response = request.send().await.context("send Trino tier request")?;
+        let response = request
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("send Trino tier request")?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let body = response
             .bytes()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("read Trino tier response")?
             .to_vec();
         let headers_record = headers
@@ -236,10 +241,10 @@ impl TierClient {
             .collect::<Vec<_>>();
         self.records.push((
             json!({
-                "method":method.as_str(),"uri":uri.as_str(),"sql":sql,"status":status,
+                "method":method.as_str(),"uri":redact_continuation(uri.as_str()),"sql":sql,"status":status,
                 "headers":headers_record,"session_effect":effect,
             }),
-            body.clone(),
+            evidence_body(&body)?,
         ));
         Ok(RawResponse {
             status,

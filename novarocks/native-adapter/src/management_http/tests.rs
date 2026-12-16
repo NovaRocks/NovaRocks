@@ -37,18 +37,7 @@ impl RoleMetricsRenderer for StaticMetrics {
 
 #[test]
 fn listener_reads_only_the_role_renderer() {
-    let server = MetricsHttpServer::start(
-        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
-        HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true),
-        Arc::new(StaticMetrics),
-        axum::Router::new(),
-        ManagementWork::default(),
-        #[cfg(novarocks_dev_controls)]
-        None,
-        #[cfg(novarocks_dev_controls)]
-        None,
-    )
-    .expect("start listener");
+    let server = test_listener().expect("start listener");
     let mut stream = TcpStream::connect(server.bound_addr()).expect("connect listener");
     stream
         .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nX-Trino-User: observer\r\nConnection: close\r\n\r\n")
@@ -67,18 +56,7 @@ fn listener_reads_only_the_role_renderer() {
 
 #[test]
 fn stopping_preserves_an_unreported_worker_failure() {
-    let mut server = MetricsHttpServer::start(
-        "127.0.0.1:0".parse().unwrap(),
-        HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true),
-        Arc::new(StaticMetrics),
-        axum::Router::new(),
-        ManagementWork::default(),
-        #[cfg(novarocks_dev_controls)]
-        None,
-        #[cfg(novarocks_dev_controls)]
-        None,
-    )
-    .unwrap();
+    let mut server = test_listener().unwrap();
     let (failure, received) = std::sync::mpsc::channel();
     server.failure_rx = received;
     assert!(server.poll_failure().unwrap().is_none());
@@ -102,7 +80,7 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
         });
         Body::from_stream(first.chain(futures::stream::pending()))
     });
-    let policy = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true);
+    let policy = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject);
     let routes = policy.finish(policy.route(
         axum::Router::new().route("/livez", get(|| async { "live" })),
         "/metrics",
@@ -114,7 +92,7 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
     let server = MetricsHttpServer::start_router_with_work(
         "management-drain-test",
         "127.0.0.1:0".parse().unwrap(),
-        routes,
+        authenticated(routes),
         work,
     )
     .unwrap();
@@ -193,6 +171,7 @@ async fn descriptor_exhaustion_only_pauses_accept_and_shutdown_interrupts_backof
             listener,
             axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
             shutdown,
+            Default::default(),
         ));
         drive_io(request(first)).await;
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -228,8 +207,31 @@ async fn ordinary_accept_error_retains_listener_policy() {
         listener,
         axum::Router::new().route("/", axum::routing::get(|| async { "ready" })),
         shutdown,
+        Default::default(),
     )
     .await
     .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+fn authenticated(router: axum::Router) -> axum::Router {
+    let auth: Arc<dyn novarocks_http_access::Authenticator> =
+        super::listeners::test_authentication().start(1).unwrap();
+    router.layer(axum::Extension(auth))
+}
+
+fn test_listener() -> Result<MetricsHttpServer, String> {
+    let work = ManagementWork::default();
+    let router = MetricsHttpServer::metrics_router(
+        HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject),
+        Arc::new(StaticMetrics),
+        axum::Router::new(),
+        work.clone(),
+    );
+    MetricsHttpServer::start_router_with_work(
+        "management-test",
+        "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+        authenticated(router),
+        work,
+    )
 }

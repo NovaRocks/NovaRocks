@@ -38,6 +38,7 @@ mod predicate;
 mod reverse;
 mod slices;
 mod split;
+mod split_to_map;
 mod text;
 mod trim;
 mod unicode;
@@ -52,6 +53,7 @@ impl FunctionBundleContributor for StringFunctions {
     ) -> Result<(), FunctionCatalogError> {
         builder.register_partial_scalar("string-functions", reverse::definition()?)?;
         builder.register_partial_scalar("string-functions", split::definition()?)?;
+        split_to_map::register(builder)?;
         text::register(builder)?;
         slices::register(builder)?;
         predicate::register(builder)?;

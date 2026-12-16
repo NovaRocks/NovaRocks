@@ -45,6 +45,8 @@ use novarocks_scalar_types::CompilePhase;
 
 use super::scalar_rows::Control;
 
+mod domains;
+mod json;
 mod nested_fields;
 mod nested_input;
 mod nested_output;
@@ -446,7 +448,10 @@ fn wide_zoned_timestamp_keeps_the_complete_logical_type_and_carrier() {
 }
 
 fn constant_pool(ty: &FunctionValueType) -> ConstantPool {
-    let pool_array = doubles([Some(99.0), Some(4.0)]);
+    typed_pool(ty, doubles([Some(99.0), Some(4.0)]))
+}
+
+fn typed_pool(ty: &FunctionValueType, pool_array: ArrayRef) -> ConstantPool {
     let field = Arc::new(ty.try_to_field("row constant").unwrap());
     ConstantPool::try_new(
         field,

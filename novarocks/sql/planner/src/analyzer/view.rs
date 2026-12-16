@@ -903,7 +903,7 @@ mod tests {
             let query = novarocks_sql_parser::parser::parse_query("SELECT x FROM v").unwrap();
             let settings = SqlSemanticSettings::default().with_statement_session(Some(
                 StatementSessionEnvironment::new(
-                    "reader".into(),
+                    novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
                     Some("lookup".into()),
                     caller_schema.map(str::to_owned),
                 ),

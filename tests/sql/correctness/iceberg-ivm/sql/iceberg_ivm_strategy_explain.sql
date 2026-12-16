@@ -42,6 +42,8 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 3
 -- @skip_result_check=true
+-- @expect_update_count=4
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_rows,logical-rows=4
 REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 4
@@ -51,28 +53,46 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 5
 -- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=1,view=true,table-commits=2,full-refreshes=1,source=source_rows,logical-rows=4
+REFRESH MATERIALIZED VIEW projected_rows;
+
+-- query 6
+-- @skip_result_check=true
 DELETE FROM source_rows WHERE rid IN (1, 2);
 INSERT INTO source_rows VALUES ROW(5, 17, true, 'insert-17');
 
--- query 6
+-- query 7
 -- @result_contains=MV refresh: ContentLocate
 -- @result_contains=ContentLocate estimate:
 -- @result_contains=deployment query memory budget:
 -- @result_not_contains=ContentLocate unavailable:
 EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
--- query 7
+-- query 8
 -- @result_contains=MV refresh: FullReplace
 -- @result_not_contains=ContentLocate estimate:
 SET SESSION ice_rest.incremental_refresh_enabled = false;
 EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
--- query 8
+-- query 9
 -- @result_contains=MV refresh: ContentLocate
 RESET SESSION ice_rest.incremental_refresh_enabled;
 EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
--- query 9
+-- query 10
+-- @expect_update_count=3
+-- @mv_rest_document_graph=ns_${uuid0}.projected_rows,publications=2,view=true,table-commits=3,full-refreshes=1,source=source_rows,logical-rows=3
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW projected_rows;
+
+-- query 11
+SELECT k FROM projected_rows ORDER BY k NULLS LAST;
+
+-- query 12
+SELECT k FROM source_rows WHERE include_row ORDER BY k NULLS LAST;
+
+-- query 13
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS projected_rows;

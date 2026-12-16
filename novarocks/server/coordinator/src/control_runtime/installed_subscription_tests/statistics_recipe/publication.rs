@@ -215,6 +215,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
                 .unwrap(),
             None,
         ),
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     run.publication_future = Some(run.publication.as_ref().unwrap().start(context));

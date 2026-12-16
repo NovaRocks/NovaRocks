@@ -241,6 +241,7 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
             ),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).expect("a legal lease"),
+        novarocks_connector_types::testkit::statement_operation_identity(),
     ));
 
     let encoded = encode_participation_operation(&request).expect("the establish is codec-owned");
@@ -303,6 +304,7 @@ fn both_managed_catalog_assignments_survive_establish_encoding() {
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
             LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .with_required_task_catalogs(true);
         for operation in [

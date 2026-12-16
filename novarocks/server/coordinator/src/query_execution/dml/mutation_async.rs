@@ -485,7 +485,7 @@ fn install_dml_fact_source(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::typed_connector_session()?,
+        crate::query_execution::compiler::typed_connector_session(context)?,
         Arc::clone(execution.session_property_inputs()),
     )
 }

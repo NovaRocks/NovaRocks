@@ -284,20 +284,21 @@ impl TruncateEngine for DmlExecutionKernel {
                 target.namespace, target.table
             )));
         }
-        crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_ports(
-            self.connector_control().as_ref(),
-            self.mv_storage_observation().as_ref(),
-            self.mv_readiness().as_ref(),
-            &target,
-            crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Truncate,
-        )
-        .map_err(plan_string_failure)?;
         let connector_context = self
             .connector_request_context_for_execution(
                 request.query_options.as_ref(),
                 &request.execution,
             )
             .map_err(plan_string_failure)?;
+        crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_ports(
+            self.connector_control().as_ref(),
+            self.mv_storage_observation().as_ref(),
+            self.mv_readiness().as_ref(),
+            &target,
+            crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Truncate,
+            connector_context.clone(),
+        )
+        .map_err(plan_string_failure)?;
         let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
             .map_err(|error| plan_connector_failure(error.into()))?;
         let session = DataMutationSession::plan(

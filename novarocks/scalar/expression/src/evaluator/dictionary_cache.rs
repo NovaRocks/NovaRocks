@@ -1475,6 +1475,176 @@ mod tests {
     }
 
     #[test]
+    fn date_format_reuses_keys_and_scatters_failures_for_both_output_layouts() {
+        use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
+        use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+        use novarocks_functions::DataFailureReason;
+
+        use crate::testkit::{
+            constant_policy,
+            expression_text::{
+                TextColumn, TextContext, type_binary_call_with_result, type_expression_text,
+            },
+        };
+        use crate::{
+            CompiledExpressionInstance, EvaluatedProjection, EvaluationBatch, EvaluationInput,
+            ScopeLayouts,
+        };
+        use arrow::{datatypes::Schema, record_batch::RecordBatch};
+        use novarocks_expression_types::{RootOrdinal, ValueId};
+        use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+        use novarocks_scalar_types::{
+            CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
+        };
+
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let context = TextContext {
+            functions: &functions,
+            constant_policy: constant_policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+            parameters: &parameters,
+        };
+
+        let columns = [TextColumn {
+            name: "fmt".to_owned(),
+            value: ValueId::new(1),
+            value_type: FunctionValueType::new(DataType::Utf8View, true),
+        }];
+        for output in [DataType::Utf8View, DataType::Utf8] {
+            let text = if output == DataType::Utf8View {
+                type_expression_text(
+                    "date_format(TIMESTAMP '2024-01-01 00:00:00.000',fmt)",
+                    &columns,
+                    &context,
+                    &HarnessControl,
+                )
+            } else {
+                type_binary_call_with_result(
+                    "date_format",
+                    ["TIMESTAMP '2024-01-01 00:00:00.000'", "fmt"],
+                    &FunctionValueType::new(output.clone(), true),
+                    &columns,
+                    &context,
+                    &HarnessControl,
+                )
+            }
+            .unwrap();
+            let layout = text.layout().unwrap();
+            let mut compilation =
+                CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
+            let program = crate::compile_expr_set_pure(
+                text.unit(),
+                text.environment(),
+                ScopeLayouts {
+                    ports: std::slice::from_ref(layout),
+                    all_ports: None,
+                },
+                constant_policy(),
+                &functions,
+                &mut compilation,
+            )
+            .unwrap();
+            let call = &program.calls()[&program.roots()[0].use_id];
+            let novarocks_functions::PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+                panic!("date_format must use a scalar kernel")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+            assert!(kernel.supports_scalar_broadcast(0) && kernel.supports_scalar_broadcast(1));
+            let mut evaluator =
+                CompiledExpressionInstance::try_new(program, RootOrdinal::new(0), &HarnessControl)
+                    .unwrap();
+            let mut host = RetainingHost {
+                allocator: Arc::new(TrackingAllocator::default()),
+                calls: 0,
+            };
+            let formats = [Some("%Y"), Some("AB%w"), None, Some("AB")];
+            let keys = [0, 1, 0, 2, 3, 1, 2];
+            for dictionary in [false, true] {
+                let array: ArrayRef = if dictionary {
+                    Arc::new(
+                        DictionaryArray::try_new(
+                            Int32Array::from(keys.to_vec()),
+                            input(formats.to_vec()),
+                        )
+                        .unwrap(),
+                    )
+                } else {
+                    Arc::new(StringViewArray::from(
+                        keys.map(|key| formats[key as usize]).to_vec(),
+                    ))
+                };
+                let schema = Arc::new(Schema::new(vec![
+                    layout
+                        .schema()
+                        .field(0)
+                        .clone()
+                        .with_data_type(array.data_type().clone()),
+                ]));
+                let batch = RecordBatch::try_new(schema, vec![array]).unwrap();
+                let batch = EvaluationBatch::new(EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                });
+                let all = Selection::all(keys.len());
+                let (projection, calls) = observe_calls(|| {
+                    evaluator
+                        .evaluate_projection_on_batch(
+                            &batch,
+                            ScalarInvocationScope::new(all, all),
+                            ScalarInvocationActivation::Activated,
+                            &HarnessControl,
+                            &mut host,
+                        )
+                        .unwrap()
+                });
+                let rows = calls
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        LeafCallObservation::Rows { actual, .. } => Some(actual),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rows,
+                    [if dictionary {
+                        vec![0, 1, 4]
+                    } else {
+                        vec![0, 1, 2, 4, 5]
+                    }]
+                );
+                let EvaluatedProjection::Ordinary(result) = projection else {
+                    panic!("row errors prevent dictionary publication")
+                };
+                assert_eq!(result.values().data_type(), &output);
+                let values = ScalarValues::try_new(result.values()).unwrap();
+                assert_eq!(
+                    std::array::from_fn(|i| values.text(i)),
+                    [
+                        Some("2024"),
+                        None,
+                        Some("2024"),
+                        None,
+                        Some("AB"),
+                        None,
+                        None
+                    ]
+                );
+                assert_eq!(
+                    result
+                        .errors()
+                        .iter()
+                        .map(|e| e.selected_ordinal())
+                        .collect::<Vec<_>>(),
+                    [1, 5]
+                );
+                assert!(result.errors().iter().all(|e| e.reason() == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
+            }
+        }
+    }
+
+    #[test]
     fn split_projection_restores_errors_at_repeated_dictionary_keys() {
         use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
         use arrow::array::Int64Array;
@@ -2202,5 +2372,211 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(probe.first_ordinals().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn array_separator_publishes_a_dictionary_after_repeated_key_hits() {
+        check_array_separator(false, false);
+    }
+
+    #[test]
+    fn array_separator_scatters_each_failed_key_to_sparse_ordinals() {
+        check_array_separator(true, false);
+    }
+
+    #[test]
+    fn try_array_separator_catches_only_failed_key_positions() {
+        check_array_separator(true, true);
+    }
+
+    // Only the evaluator can observe the outer call's actual demand and cache publication.
+    fn check_array_separator(oversized: bool, caught: bool) {
+        use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
+        use crate::testkit::{
+            constant_policy,
+            expression_text::{TextColumn, TextContext, type_expression_text},
+        };
+        use crate::{
+            CompiledExpressionInstance, EvaluatedProjection, EvaluationBatch, EvaluationInput,
+            ScopeLayouts,
+        };
+        use arrow::{datatypes::Schema, record_batch::RecordBatch};
+        use novarocks_expression_types::{RootOrdinal, ValueId};
+        use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+        use novarocks_functions::{
+            DataFailureReason, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+        };
+        use novarocks_scalar_types::{
+            CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
+        };
+
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let parameters = SemanticParameters::default();
+        let context = TextContext {
+            functions: &functions,
+            constant_policy: constant_policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+            parameters: &parameters,
+        };
+        let sql = if caught {
+            "TRY(concat_ws(d,split(d,d)))"
+        } else {
+            "concat_ws(d,split(d,d))"
+        };
+        let text = type_expression_text(
+            sql,
+            &[TextColumn {
+                name: "d".to_owned(),
+                value: ValueId::new(1),
+                value_type: FunctionValueType::new(DataType::Utf8View, false),
+            }],
+            &context,
+            &HarnessControl,
+        )
+        .unwrap();
+        let layout = text.layout().unwrap();
+        let mut compilation =
+            CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
+        let program = crate::compile_expr_set_pure(
+            text.unit(),
+            text.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(layout),
+                all_ports: None,
+            },
+            constant_policy(),
+            &functions,
+            &mut compilation,
+        )
+        .unwrap();
+        if !caught {
+            let call = &program.calls()[&program.roots()[0].use_id];
+            let novarocks_functions::PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+                panic!("scalar separator")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+            assert!(matches!(
+                kernel
+                    .contract()
+                    .value_argument_types()
+                    .nth(1)
+                    .unwrap()
+                    .data_type(),
+                DataType::List(_)
+            ));
+        }
+        let mut evaluator =
+            CompiledExpressionInstance::try_new(program, RootOrdinal::new(0), &HarnessControl)
+                .unwrap();
+        let mut host = RetainingHost {
+            allocator: Arc::new(TrackingAllocator::default()),
+            calls: 0,
+        };
+        let other = "|".repeat(if oversized { 1024 * 1024 + 1 } else { 1 });
+        let values = [",", other.as_str()];
+        let bottom = input(values.map(Some).to_vec());
+        let keys = [0, 1, 0, 0, 1, 0];
+        for dictionary in [false, true] {
+            let array: ArrayRef = if dictionary {
+                Arc::new(
+                    DictionaryArray::try_new(Int32Array::from(keys.to_vec()), bottom.clone())
+                        .unwrap(),
+                )
+            } else {
+                Arc::new(StringViewArray::from(
+                    keys.map(|key| values[key as usize]).to_vec(),
+                ))
+            };
+            let schema = Arc::new(Schema::new(vec![
+                layout
+                    .schema()
+                    .field(0)
+                    .clone()
+                    .with_data_type(array.data_type().clone()),
+            ]));
+            let data = RecordBatch::try_new(schema, vec![array]).unwrap();
+            let selected = if oversized {
+                Selection::try_sparse(6, &[0, 1, 3, 4, 5]).unwrap()
+            } else {
+                Selection::all(6)
+            };
+            let rounds = if dictionary { 4 } else { 1 };
+            for round in 0..rounds {
+                let batch = EvaluationBatch::new(EvaluationInput::Batch {
+                    batch: &data,
+                    source: None,
+                });
+                let (projection, calls) = observe_calls(|| {
+                    evaluator
+                        .evaluate_projection_on_batch(
+                            &batch,
+                            ScalarInvocationScope::new(selected, selected),
+                            ScalarInvocationActivation::Activated,
+                            &HarnessControl,
+                            &mut host,
+                        )
+                        .unwrap()
+                });
+                // The first independent batch trains the cache. The inner split
+                // can narrow its own demand before the outer call is cached.
+                let mut invocations = calls.into_iter().filter_map(|c| match c {
+                    LeafCallObservation::Rows { actual, .. } => Some(actual),
+                    _ => None,
+                });
+                if dictionary && round >= 2 && !oversized {
+                    assert!(invocations.next().is_none());
+                } else {
+                    let _split = invocations.next().expect("split");
+                    let outer = invocations.next().expect("concat_ws");
+                    assert!(invocations.next().is_none());
+                    if !dictionary || round == 0 {
+                        assert_eq!(outer, selected.iter().collect::<Vec<_>>());
+                    } else if round == 1 {
+                        assert_eq!(outer, [0, 1]);
+                    } else {
+                        assert_eq!(outer, [1]);
+                    }
+                }
+                match projection {
+                    EvaluatedProjection::Ordinary(result) => {
+                        assert!(oversized || !dictionary || round < 3);
+                        let actual = ScalarValues::try_new(result.values()).unwrap();
+                        for (i, row) in selected.iter().enumerate() {
+                            let key = keys[row] as usize;
+                            assert_eq!(
+                                actual.text(i),
+                                (!oversized || key == 0).then_some(values[key])
+                            );
+                        }
+                        if oversized && !caught {
+                            assert_eq!(
+                                result
+                                    .errors()
+                                    .iter()
+                                    .map(|error| error.selected_ordinal())
+                                    .collect::<Vec<_>>(),
+                                [1, 3]
+                            );
+                            assert!(result.errors().iter().all(|e| e.reason()
+                                == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
+                        } else {
+                            assert!(result.errors().is_empty());
+                        }
+                    }
+                    EvaluatedProjection::Dictionary(array) => {
+                        assert!(dictionary && !oversized);
+                        let array = array
+                            .as_any()
+                            .downcast_ref::<DictionaryArray<Int32Type>>()
+                            .unwrap();
+                        assert_eq!(array.keys().values().as_ref(), &keys);
+                        let actual = ScalarValues::try_new(array.values()).unwrap();
+                        assert_eq!([actual.text(0), actual.text(1)], values.map(Some));
+                    }
+                    _ => panic!("a computed separator cannot forward the source"),
+                }
+            }
+        }
     }
 }

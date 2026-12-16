@@ -12,3 +12,177 @@ NULL	missing,one
 -- types	varchar	varchar
 with_null	without_null
 -1E+1|<null>|2.5|NaN	-1E+1|2.5|NaN
+
+-- query 7
+-- types	integer	varchar
+id	joined
+1	1,?,2
+2	NULL
+3	4
+
+-- query 9
+-- types	boolean
+v
+false
+
+-- query 10
+-- types	varchar
+v
+1
+
+-- query 11
+-- types	varchar
+v
+1
+
+-- query 12
+-- types	varchar
+v
+1
+
+-- query 13
+-- types	varchar
+v
+1
+
+-- query 14
+-- types	varchar
+v
+1
+
+-- query 15
+-- types	varchar
+v
+1
+
+-- query 16
+-- types	boolean
+v
+true
+
+-- query 17
+-- types	varchar
+v
+NULL
+
+-- query 18
+-- types	varchar
+v
+""
+
+-- query 19
+-- types	varchar
+v
+?
+
+-- query 20
+-- types	varchar
+v
+NULL
+
+-- query 21
+-- types	varchar
+v
+""
+
+-- query 22
+-- types	varchar
+v
+?
+
+-- query 23
+-- types	boolean
+v
+false
+
+-- query 24
+-- types	varchar
+v
+NULL
+
+-- query 25
+-- types	varchar
+v
+""
+
+-- query 26
+-- types	varchar
+v
+?
+
+-- query 27
+-- types	varchar
+v
+NULL
+
+-- query 28
+-- types	varchar
+v
+""
+
+-- query 29
+-- types	varchar
+v
+?
+
+-- query 30
+-- types	boolean
+v
+false
+
+-- query 34
+-- types	varchar
+v
+NULL
+
+-- query 35
+-- types	varchar
+v
+NULL
+
+-- query 36
+-- types	varchar
+v
+NULL
+
+-- query 37
+-- types	varchar
+v
+1
+2
+3
+
+-- query 38
+-- types	varchar
+v
+1
+2
+3
+
+-- query 39
+-- types	varchar
+v
+1,?
+2,?
+3,?
+
+-- query 40
+-- types	varchar
+v
+1
+2
+3
+
+-- query 41
+-- types	varchar
+v
+1
+2
+3
+
+-- query 42
+-- types	varchar
+v
+1,?
+2,?
+3,?

@@ -263,3 +263,84 @@ fn temporal_format_and_parse_share_the_en_us_pattern_rules() {
         assert!(constant(sql, &context).batch.values.is_null(0), "{sql}");
     }
 }
+
+#[test]
+fn offset_formals_follow_the_selected_sql_entrypoint() {
+    use novarocks_functions::{
+        FunctionArgumentType,
+        authoring::{ExactPattern, TemporalSyntax},
+        value_conversion::Conversion,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Hour, Second},
+        IntervalQualifier,
+    };
+    let functions = fixture();
+    let parameters = statement_parameters();
+    let context = context(&functions, &parameters);
+    for (sql, syntax) in [
+        (
+            "at_timezone(TIMESTAMP '2024-01-01 00:00:00 UTC', INTERVAL '1' HOUR)",
+            false,
+        ),
+        (
+            "TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE INTERVAL '1' HOUR",
+            true,
+        ),
+    ] {
+        let text = compile(sql, &[], &context);
+        let unit = text.unit();
+        let ExprKind::FunctionCall { function, args } =
+            &unit.definition(unit.roots()[0].definition).unwrap().kind
+        else {
+            panic!("missing timezone call")
+        };
+        let FunctionArgumentType::Value(offset) = &function.argument_types[1] else {
+            panic!("missing offset")
+        };
+        let (start, end) = if syntax { (Hour, Hour) } else { (Day, Second) };
+        let expected = TemporalType::Interval(
+            IntervalQualifier::new(start, end, 1, TemporalPrecision::WHOLE_SECONDS).unwrap(),
+        );
+        assert_eq!(offset.value_type().temporal(), Some(expected));
+        assert!(!offset.nullable());
+        let conversion = |index: usize| {
+            let ExprKind::FunctionCall { function, .. } =
+                &unit.definition(args[index]).unwrap().kind
+            else {
+                panic!("missing conversion in {sql}")
+            };
+            function.overload.clone()
+        };
+        if syntax {
+            assert_eq!(
+                function.overload,
+                ExactPattern::Syntax(TemporalSyntax::AtTimestampInterval)
+                    .identity()
+                    .unwrap()
+            );
+            assert_eq!(
+                conversion(0),
+                ExactPattern::Conversion(Conversion::TemporalZone)
+                    .identity()
+                    .unwrap()
+            );
+            assert!(matches!(
+                unit.definition(args[1]).unwrap().kind,
+                ExprKind::Constant(_)
+            ));
+        } else {
+            assert_eq!(
+                function.function_id.as_str(),
+                "builtin.scalar/at_timezone/v1"
+            );
+            assert_eq!(
+                conversion(1),
+                ExactPattern::Conversion(Conversion::Temporal)
+                    .identity()
+                    .unwrap()
+            );
+        }
+        assert!(!constant(sql, &context).batch.values.is_null(0));
+    }
+}

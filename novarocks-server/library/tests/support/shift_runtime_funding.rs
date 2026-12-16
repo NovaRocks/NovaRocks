@@ -18,16 +18,9 @@
 //! Shared lawful package and actual host fixture constructors.
 //! This authors inputs for the original compiler; it is not a decoder or kernel.
 use arrow::{array::ArrayRef, record_batch::RecordBatch};
-use novarocks_execution::{
-    runtime::function_set::ExecutionFunctionSetBuilder,
-    runtime::{
-        execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
-        preparation_metadata::CompiledSchemaSite,
-        query_memory::QueryMemoryBinding,
-    },
+use novarocks_execution::runtime::{
+    preparation_metadata::CompiledSchemaSite, query_memory::QueryMemoryBinding,
 };
-use novarocks_execution_types::TaskIdentity;
-use novarocks_execution_types::{StageId, TaskId};
 use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
 };
@@ -87,74 +80,9 @@ fn functions_for_names(names: &[&str]) -> PureEngineFunctionCatalog {
     }
     builder.seal_pure(installed).unwrap()
 }
-fn runtime_config_and_functions(
-    names: &[&str],
-) -> (
-    ExecutionRuntimeConfig,
-    Arc<novarocks_execution::runtime::function_set::SealedExecutionFunctionSet>,
-) {
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut functions = ExecutionFunctionSetBuilder::new();
-    for &name in names {
-        functions
-            .catalog_builder_mut()
-            .register(
-                actual
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-    }
-    (
-        ExecutionRuntimeConfig {
-            driver_threads: 1,
-            driver_time_slice:
-                novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
-            exchange_send_buffer_bytes: 1 << 20,
-            partitioning_buffer_bytes:
-                novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1 << 20,
-            local_exchange_max_buffered_rows: 4096,
-            runtime_filter_scan_wait_time_ms_override: None,
-            runtime_filter_wait_timeout_ms_override: None,
-            sink_io_worker_threads: 1,
-            sink_io_max_blocking_threads: 1,
-        },
-        Arc::new(functions.seal().unwrap()),
-    )
-}
-
-pub(super) fn pooled_runtime_for_names(
-    memory: Arc<novarocks_memory::LocalMemoryManager>,
-    names: &[&str],
-) -> (
-    Arc<ExecutionRuntime>,
-    novarocks_execution::runtime::node_memory::PoolNotificationPump,
-) {
-    let (config, functions) = runtime_config_and_functions(names);
-    let pool = memory.pool_handle().unwrap();
-    let runtime = Arc::new(
-        ExecutionRuntime::new_worker(
-            config,
-            functions,
-            memory,
-            novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
-        )
-        .unwrap(),
-    );
-    let pump = runtime.node_memory().attach_pool(pool).unwrap();
-    (runtime, pump)
-}
-pub(super) fn task(binding: &QueryMemoryBinding) -> TaskIdentity {
-    TaskIdentity::new(
-        binding.execution(),
-        StageId::new(1).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    )
-}
+#[path = "pooled_runtime.rs"]
+mod pooled_runtime;
+pub(super) use pooled_runtime::{pooled_runtime_for_names, task};
 
 // Author the complete original binding request, uses and frozen effects.
 // The interpreter selects and prepares the installed owner from these facts.

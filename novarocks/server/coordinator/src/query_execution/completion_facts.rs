@@ -105,7 +105,6 @@ pub(crate) struct CompletionFactOwners {
     connector_control: Arc<ConnectorControlHost>,
     statistics: Arc<UnifiedStatisticsResolver>,
     materialized_views: MvCandidateReader,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     view_read_functions: Option<view_storage::ViewReadFunctions>,
@@ -127,10 +126,6 @@ impl CompletionFactOwners {
             authorization,
         });
         self
-    }
-
-    fn materialized_view_management(&self) -> Arc<novarocks_mv::management::ManagementEntrance> {
-        Arc::clone(self.mv_readiness.management())
     }
 
     pub(crate) fn with_runtime_metadata(
@@ -168,7 +163,6 @@ impl CompletionFactOwners {
         blocking: ConnectorBlockingIoSupervisor,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
         system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         required_constants: Arc<crate::RequiredConstantInterpreter>,
     ) -> Self {
         Self {
@@ -180,7 +174,6 @@ impl CompletionFactOwners {
             connector_control,
             statistics,
             materialized_views,
-            mv_readiness,
             state_store: None,
             required_constants,
             #[cfg(test)]

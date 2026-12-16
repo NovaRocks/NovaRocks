@@ -463,7 +463,10 @@ impl ExternalFixtureProof {
             "external fixture target differs from the launcher READY endpoint"
         );
         ensure!(
-            self.pid != 0 && self.main_http_port != 0 && !self.node_id.is_empty(),
+            self.pid != 0
+                && self.main_http_port == self.port
+                && self.main_http_port != 0
+                && !self.node_id.is_empty(),
             "external fixture omitted its READY process identity"
         );
         let mut session = TrinoCaseSession::new_with_deadline(conn, Some(deadline))?;
@@ -705,7 +708,7 @@ mod external_binding_tests {
             pid: 123,
             node_id: "installation".to_owned(),
             process_id: "01900000-0000-7000-8000-000000000001".to_owned(),
-            main_http_port: 32000,
+            main_http_port: 31000,
         };
         let save = |prepared: &PreparedExternalFixture| {
             std::fs::write(&proof.prepared, serde_json::to_vec(prepared).unwrap()).unwrap();

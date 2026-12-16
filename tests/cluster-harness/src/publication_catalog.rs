@@ -477,6 +477,10 @@ pub enum PublicationFault {
     AfterCommitBeforeResponse,
     /// Lose the successful response and withhold exact readback until release.
     AfterCommitBeforeResponseHideTableLoad,
+    /// Return an ambiguous response without forwarding the original publication.
+    UnforwardedPublicationHideTableLoad,
+    /// Hold only the original successful staged T publication, preserving its receipt.
+    HoldStateCreateSuccess,
     AfterCommitHoldForCoordinatorKill,
     IncompleteDiscovery,
     CorruptPackage,
@@ -505,6 +509,8 @@ impl PublicationFault {
             Self::AfterCommitBeforeResponseHideTableLoad => {
                 "after-commit-before-response-hide-table-load"
             }
+            Self::UnforwardedPublicationHideTableLoad => "unforwarded-publication-hide-table-load",
+            Self::HoldStateCreateSuccess => "hold-state-create-success",
             Self::AfterCommitHoldForCoordinatorKill => "after-commit-hold-for-coordinator-kill",
             Self::IncompleteDiscovery => "incomplete-discovery",
             Self::CorruptPackage => "corrupt-package",
@@ -552,9 +558,6 @@ struct ExactTableTarget {
 pub enum RetainedMvCommit {
     Publication,
     AggregateState,
-    Retirement,
-    PendingMarker,
-    PendingReleased,
     ManagementSlot,
 }
 
@@ -998,6 +1001,10 @@ fn parse_fault(value: &str) -> Result<PublicationFault> {
         "after-commit-before-response-hide-table-load" => {
             Ok(PublicationFault::AfterCommitBeforeResponseHideTableLoad)
         }
+        "unforwarded-publication-hide-table-load" => {
+            Ok(PublicationFault::UnforwardedPublicationHideTableLoad)
+        }
+        "hold-state-create-success" => Ok(PublicationFault::HoldStateCreateSuccess),
         "after-commit-hold-for-coordinator-kill" => {
             Ok(PublicationFault::AfterCommitHoldForCoordinatorKill)
         }
@@ -1077,6 +1084,8 @@ impl FixtureFaultGuard {
             | PublicationFault::AfterCommitBeforeResponseHideTableLoad => {
                 "response-dropped-after-downstream-success"
             }
+            PublicationFault::UnforwardedPublicationHideTableLoad => "publication-not-forwarded",
+            PublicationFault::HoldStateCreateSuccess => "state-create-response-released",
             // Killing the FE closes its client connection. The proxy handler
             // may be canceled before it can record a post-release response;
             // the pre-kill successful hold and control release are the proof.
@@ -1099,7 +1108,13 @@ impl FixtureFaultGuard {
         {
             anyhow::bail!("the held request was not discarded before dispatch: {events:?}");
         }
-        if self.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad {
+        if matches!(
+            self.fault,
+            PublicationFault::AfterCommitBeforeResponseHideTableLoad
+                | PublicationFault::UnforwardedPublicationHideTableLoad
+        ) {
+            let expected =
+                usize::from(self.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad);
             let forwarded = events
                 .iter()
                 .filter(|event| *event == "request-forwarded")
@@ -1108,9 +1123,9 @@ impl FixtureFaultGuard {
                 .iter()
                 .any(|event| event == "table-load-withheld-after-response-loss");
             let replayed = events.iter().any(|event| event == "target-commit-replayed");
-            if forwarded != 1 || !withheld || replayed {
+            if forwarded != expected || !withheld || replayed {
                 anyhow::bail!(
-                    "scoped lost-response fault requires one forwarded commit, an attempted readback, and no replay: {}",
+                    "scoped lost-response fault requires {expected} forwarded commits, an attempted readback, and no replay: {}",
                     events.join(" -> ")
                 );
             }
@@ -1203,6 +1218,7 @@ async fn arm_next_fault(
                 | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
                 | PublicationFault::AfterCommitBeforeResponse
                 | PublicationFault::AfterCommitBeforeResponseHideTableLoad
+                | PublicationFault::UnforwardedPublicationHideTableLoad
                 | PublicationFault::AfterCommitHoldForCoordinatorKill
         );
     let exact_table_supported = if exact_effect {
@@ -1223,6 +1239,9 @@ async fn arm_next_fault(
             )
     };
     let invalid_legacy_selector = (retain_through_exit && state.retained_requests.is_none())
+        || request.fault == PublicationFault::HoldStateCreateSuccess
+        || (request.fault == PublicationFault::UnforwardedPublicationHideTableLoad
+            && request.retained_mv_commit != Some(RetainedMvCommit::Publication))
         || (drop_conflict && request.retained_mv_commit != Some(RetainedMvCommit::AggregateState))
         || (exact_effect && !exact_effect_supported)
         || ((lost_response || retain_through_exit || exact_effect) && request.target.is_none())
@@ -1238,7 +1257,7 @@ async fn arm_next_fault(
             request.target.is_some()
                 || exact_effect
                 || request.action != PublicationAction::CatalogMutation
-                || !target.is_valid()
+                || !target.is_valid_for(request.fault)
                 || !fault_supported_for_wire(target.action, request.fault)
                 || (retain_through_exit && state.retained_requests.is_none())
         }
@@ -1288,6 +1307,7 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
             | CatalogWireAction::HeadView
     );
     match fault {
+        PublicationFault::HoldStateCreateSuccess => action == CatalogWireAction::PublishStagedTable,
         PublicationFault::BeforeDispatch
         | PublicationFault::BeforeDispatchForbidden
         | PublicationFault::BeforeDispatchHoldForConcurrentShell => true,
@@ -1445,6 +1465,12 @@ async fn dispatch_catalog_request(
             );
         }
     };
+    if let Some(armed) = fault.as_ref()
+        && armed.fault == PublicationFault::UnforwardedPublicationHideTableLoad
+    {
+        record_fault_event(&state, armed, "publication-not-forwarded");
+        return temporary_failure("publication REST commit response unavailable");
+    }
     if let Some(armed) = fault.as_ref()
         && armed.fault == PublicationFault::BeforeDispatch
     {
@@ -1637,12 +1663,17 @@ async fn forward_request(
                     "publication REST response was lost after downstream success",
                 );
             }
-            PublicationFault::AfterCommitHoldForCoordinatorKill => {
+            PublicationFault::HoldStateCreateSuccess
+            | PublicationFault::AfterCommitHoldForCoordinatorKill => {
                 record_fault_event(state, &armed, "response-held-after-downstream-success");
                 let mut stopped = state.stopped.clone();
                 tokio::select! {
                     _ = armed.release.notified() => {},
                     _ = stopped.changed() => {},
+                }
+                if armed.fault == PublicationFault::HoldStateCreateSuccess {
+                    record_fault_event(state, &armed, "state-create-response-released");
+                    return response;
                 }
                 record_fault_event(state, &armed, "response-dropped-after-downstream-success");
                 record_catalog_event(
@@ -1676,6 +1707,7 @@ async fn forward_request(
             }
             PublicationFault::BeforeDispatch
             | PublicationFault::BeforeDispatchForbidden
+            | PublicationFault::UnforwardedPublicationHideTableLoad
             | PublicationFault::BeforeDispatchHoldThenReject => {
                 unreachable!("returned before dispatch")
             }
@@ -1924,7 +1956,15 @@ fn take_matching_fault(
         return Ok(None);
     };
     if let Some(expected) = &armed.wire_target {
-        if !observation.is_some_and(|wire| wire.target == *expected) {
+        if !observation.is_some_and(|wire| {
+            if armed.fault == PublicationFault::HoldStateCreateSuccess {
+                wire.target.action == CatalogWireAction::PublishStagedTable
+                    && wire.target.namespace == expected.namespace
+                    && wire.private_table_name == Some(PrivateTableName::AggregateState)
+            } else {
+                wire.target == *expected
+            }
+        }) {
             return Ok(None);
         }
     } else if Some(armed.action) != action {
@@ -1957,11 +1997,16 @@ fn take_matching_fault(
         entered: true,
         release: Arc::clone(&armed.release),
         released: Arc::clone(&armed.released),
-        lost_response: (armed.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad)
-            .then(|| ScopedLostResponse {
-                target: armed.target.clone().expect("scoped lost-response target"),
-                withhold_table_load: false,
-            }),
+        lost_response: matches!(
+            armed.fault,
+            PublicationFault::AfterCommitBeforeResponseHideTableLoad
+                | PublicationFault::UnforwardedPublicationHideTableLoad
+        )
+        .then(|| ScopedLostResponse {
+            target: armed.target.clone().expect("scoped lost-response target"),
+            withhold_table_load: armed.fault
+                == PublicationFault::UnforwardedPublicationHideTableLoad,
+        }),
     });
     record_fault_event_locked(&mut next, &armed.arm_id, "matched");
     // Only the actual matched request allocates diagnostic routing strings.
@@ -2012,19 +2057,6 @@ fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
     let Some(updates) = request["updates"].as_array() else {
         return false;
     };
-    let marker_prefix = match kind {
-        RetainedMvCommit::PendingMarker => Some("novarocks.doc.v2.mark.novarocks.mv~pending~"),
-        RetainedMvCommit::PendingReleased => {
-            Some("novarocks.doc.v2.mark.novarocks.mv~pending-released~")
-        }
-        _ => None,
-    };
-    if let Some(prefix) = marker_prefix {
-        return matches!(updates.as_slice(), [update]
-        if update["action"] == "set-properties"
-            && update["updates"].as_object().is_some_and(|properties|
-                properties.keys().any(|key| key.starts_with(prefix))));
-    }
     let Some(main) = new_main_snapshot(updates) else {
         return false;
     };
@@ -2061,10 +2093,7 @@ fn snapshot_record_key(kind: RetainedMvCommit) -> Option<&'static str> {
         RetainedMvCommit::AggregateState => {
             Some("novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state")
         }
-        RetainedMvCommit::Retirement => Some("novarocks.doc.v2.record.novarocks.mv~retirement"),
-        RetainedMvCommit::PendingMarker
-        | RetainedMvCommit::PendingReleased
-        | RetainedMvCommit::ManagementSlot => None,
+        RetainedMvCommit::ManagementSlot => None,
     }
 }
 
@@ -2135,12 +2164,9 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         return None;
     }
     let kinds = [
-        RetainedMvCommit::PendingMarker,
-        RetainedMvCommit::PendingReleased,
         RetainedMvCommit::ManagementSlot,
         RetainedMvCommit::Publication,
         RetainedMvCommit::AggregateState,
-        RetainedMvCommit::Retirement,
     ]
     .into_iter()
     .filter(|kind| matches_mv_commit_updates(&request, *kind))
@@ -2955,13 +2981,6 @@ mod tests {
         let guard = json!({"type":"assert-ref-snapshot-id", "ref":"main", "snapshot-id":8});
         let uuid = "01010101-0101-0101-0101-010101010101";
         let uuid_guard = json!({"type":"assert-table-uuid", "uuid": uuid});
-        let marker_commit = |kind: &str| {
-            let key = format!("novarocks.doc.v2.mark.novarocks.mv~{kind}~original");
-            json!({
-                "requirements":[uuid_guard.clone(), guard.clone()],
-                "updates":[{"action":"set-properties","updates":{(key):"opaque"}}]
-            })
-        };
         let snapshot_commit = |record: &str| {
             json!({
                 "requirements":[uuid_guard.clone(), guard.clone()],
@@ -2980,11 +2999,6 @@ mod tests {
             "updates":{"novarocks.doc.v2.slot.novarocks.storage~management":"{\"writer\":9}"}
         }));
         let candidates = [
-            (marker_commit("pending"), RetainedMvCommit::PendingMarker),
-            (
-                marker_commit("pending-released"),
-                RetainedMvCommit::PendingReleased,
-            ),
             (slot, RetainedMvCommit::ManagementSlot),
             (
                 snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication"),
@@ -2994,20 +3008,13 @@ mod tests {
                 snapshot_commit(snapshot_record_key(RetainedMvCommit::AggregateState).unwrap()),
                 RetainedMvCommit::AggregateState,
             ),
-            (
-                snapshot_commit("novarocks.doc.v2.record.novarocks.mv~retirement"),
-                RetainedMvCommit::Retirement,
-            ),
         ];
         for (mut candidate, exact) in candidates {
             let body = serde_json::to_vec(&candidate).unwrap();
             for kind in [
-                RetainedMvCommit::PendingMarker,
-                RetainedMvCommit::PendingReleased,
                 RetainedMvCommit::ManagementSlot,
                 RetainedMvCommit::Publication,
                 RetainedMvCommit::AggregateState,
-                RetainedMvCommit::Retirement,
             ] {
                 assert_eq!(is_retained_mv_commit(&body, kind), kind == exact);
             }
@@ -3030,7 +3037,7 @@ mod tests {
         }
         let mut first = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
         first["requirements"][1]["snapshot-id"] = Value::Null;
-        let marker_key = "novarocks.doc.v2.mark.novarocks.mv~pending~original";
+        let marker_key = "novarocks.doc.v2.mark.novarocks.mv~ordinary~original";
         first["updates"].as_array_mut().unwrap().push(json!({
             "action":"remove-properties",
             "removals":[marker_key, "arbitrary-property"]
@@ -3291,6 +3298,123 @@ mod tests {
             "armed -> matched -> request-forwarded -> downstream-response -> downstream-success -> package-response-corrupted -> control-release"
         );
         assert_eq!(control.traffic_snapshot().requests, 4);
+        fixture.shutdown().unwrap();
+        downstream.join().unwrap();
+    }
+
+    #[test]
+    fn staged_state_receipt_and_unforwarded_publication_are_scoped_and_releasable() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let downstream = std::thread::spawn(move || {
+            for _ in 0..7 {
+                let (mut socket, _) = listener.accept().unwrap();
+                consume_downstream_request(&mut socket);
+                write!(
+                    socket,
+                    "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\nkept"
+                )
+                .unwrap();
+            }
+        });
+        let mut fixture = PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+        let control = fixture.control().unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let base = format!("{}/v1/namespaces/ns/tables", fixture.uri());
+        let staged = || {
+            control
+                .arm_wire_target(
+                    CatalogWireTarget {
+                        action: CatalogWireAction::PublishStagedTable,
+                        namespace: vec!["ns".into()],
+                        name: None,
+                        destination: None,
+                    },
+                    PublicationFault::HoldStateCreateSuccess,
+                )
+                .unwrap()
+        };
+        let unforwarded = || {
+            control
+                .fault_mv_commit(
+                    "ns",
+                    "s",
+                    RetainedMvCommit::Publication,
+                    PublicationFault::UnforwardedPublicationHideTableLoad,
+                )
+                .unwrap()
+        };
+        let create = json!({"requirements":[{"type":"assert-create"}],"updates":[]});
+        let publication = json!({
+            "requirements":[{"type":"assert-table-uuid","uuid":"01010101-0101-0101-0101-010101010101"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":8}],
+            "updates":[{"action":"add-snapshot","snapshot":{"snapshot-id":9,"summary":{"novarocks.doc.v2.record.novarocks.mv~publication":"opaque"}}},
+                {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":9}]
+        });
+        assert!(!staged().release().unwrap());
+        assert!(!unforwarded().release().unwrap());
+        for normal in [true, false] {
+            let guard = staged();
+            assert_eq!(
+                client
+                    .post(format!("{base}/__novarocks_mv_storage_1"))
+                    .json(&create)
+                    .send()
+                    .unwrap()
+                    .status(),
+                StatusCode::CREATED
+            );
+            let request = client
+                .post(format!("{base}/__novarocks_mv_state_1"))
+                .json(&create);
+            let pending = std::thread::spawn(move || request.send().unwrap());
+            guard
+                .wait_until_downstream_successful_hold(Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            assert!(!pending.is_finished());
+            if normal {
+                guard.finish().unwrap();
+            } else {
+                drop(guard);
+            }
+            let response = pending.join().unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert_eq!(response.text().unwrap(), "kept");
+            let guard = unforwarded();
+            let target = format!("{base}/s");
+            if normal {
+                assert_eq!(
+                    client.post(&target).json(&create).send().unwrap().status(),
+                    StatusCode::CREATED
+                );
+            }
+            assert_eq!(
+                client
+                    .post(&target)
+                    .json(&publication)
+                    .send()
+                    .unwrap()
+                    .status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_eq!(
+                client.get(&target).send().unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+            if normal {
+                guard.finish().unwrap();
+            } else {
+                drop(guard);
+            }
+            assert_eq!(
+                client.get(&target).send().unwrap().status(),
+                StatusCode::CREATED
+            );
+        }
         fixture.shutdown().unwrap();
         downstream.join().unwrap();
     }

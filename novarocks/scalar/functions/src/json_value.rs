@@ -20,14 +20,15 @@
 
 pub(crate) mod build;
 mod codec;
-pub(crate) use codec::validate_utf8;
+pub use codec::validate_utf8;
 mod number;
 mod presented_number;
 mod render;
 
-pub use build::{Input, encode, parse};
+pub use build::{Input, encode, encode_members, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
-pub use novarocks_json_value_format::VERSION;
+mod frame;
+pub use frame::VERSION;
 pub(crate) use number::{FixedText, java_real_decimal, number_digits, write_scalar_text};
 pub use number::{java_double_decimal, write_scalar_cast};
 pub use render::{TextCursor, TextEvent, format};
@@ -38,7 +39,7 @@ use std::fmt;
 pub const MAX_DEPTH: usize = 1024;
 
 /// Convert a checked SQL NUMBER to the JSON value NUMBER item.
-pub(crate) fn encode_sql_number(
+pub fn encode_sql_number(
     value: novarocks_scalar_types::NumberRef<'_>,
     work: &mut impl JsonWork,
 ) -> Result<Vec<u8>, JsonError> {
@@ -75,9 +76,9 @@ pub enum JsonValueError {
     Depth,
 }
 
-impl From<novarocks_json_value_format::FrameError> for JsonValueError {
-    fn from(error: novarocks_json_value_format::FrameError) -> Self {
-        use novarocks_json_value_format::FrameError;
+impl From<frame::FrameError> for JsonValueError {
+    fn from(error: frame::FrameError) -> Self {
+        use frame::FrameError;
         match error {
             FrameError::Version => Self::Version,
             FrameError::Extent => Self::Extent,
@@ -180,6 +181,24 @@ pub trait JsonWork {
     fn reserve(&mut self, bytes: usize) -> Result<Self::Reservation, KernelFailure>;
 
     fn reserve_output(&mut self, bytes: usize) -> Result<(), KernelFailure>;
+}
+
+/// JSON path hosts can return materialized strings through a pure scalar parser.
+pub trait JsonScalarWork: JsonWork {
+    fn advance(&mut self, bytes: usize) -> Result<(), KernelFailure>;
+    fn flush(&mut self) -> Result<(), KernelFailure>;
+
+    fn parse_text<T>(
+        &mut self,
+        text: &str,
+        parse: impl FnOnce(&str) -> T,
+    ) -> Result<T, KernelFailure> {
+        self.advance(text.len())?;
+        self.flush()?;
+        let value = parse(text);
+        self.flush()?;
+        Ok(value)
+    }
 }
 
 pub(crate) struct Scratch<T, R> {

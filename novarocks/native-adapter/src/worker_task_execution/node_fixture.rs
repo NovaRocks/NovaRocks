@@ -310,6 +310,7 @@ impl RpcNodeFixture {
                 contents.options,
                 contents.credential,
                 LeaseValidFor::new(LeaseBounds::INITIAL_REQUEST).unwrap(),
+                novarocks_execution_types::OperationIdentity::Background,
             ),
             self.deadline(),
         ))

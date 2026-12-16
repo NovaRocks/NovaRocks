@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Replace the separate admission of query stages with one statement grant."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
 date: 2026-09-11
 provenance:
   - "PR: <backfill after merge>"

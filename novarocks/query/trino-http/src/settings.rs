@@ -18,17 +18,13 @@
 use std::time::Duration;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TrinoListenerSettings {
-    pub port: u16,
-    pub user: String,
+pub struct TrinoServiceSettings {
     pub client_timeout: Duration,
     pub query_max_length: crate::QueryTextLimit,
 }
-impl Default for TrinoListenerSettings {
+impl Default for TrinoServiceSettings {
     fn default() -> Self {
         Self {
-            port: 8080,
-            user: "root".into(),
             client_timeout: Duration::from_millis(300_000),
             query_max_length: crate::QueryTextLimit::default(),
         }
@@ -40,9 +36,7 @@ mod tests {
     use super::*;
     #[test]
     fn defaults_match_the_client_entry_contract() {
-        let settings = TrinoListenerSettings::default();
-        assert_eq!(settings.port, 8080);
-        assert_eq!(settings.user, "root");
+        let settings = TrinoServiceSettings::default();
         assert_eq!(settings.client_timeout, Duration::from_secs(300));
         assert_eq!(settings.query_max_length.units(), 1_000_000);
     }

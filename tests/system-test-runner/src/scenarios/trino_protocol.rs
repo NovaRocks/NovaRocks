@@ -497,7 +497,8 @@ pub(super) fn require_error(response: &RawResponse, expected: (i64, &str, &str))
         value["error"]["errorCode"].as_i64() == Some(expected.0)
             && value["error"]["errorName"].as_str() == Some(expected.1)
             && value["error"]["errorType"].as_str() == Some(expected.2),
-        "expected QueryError {expected:?}, got {value}"
+        "expected QueryError {expected:?}, got {}",
+        value["error"]
     );
     ensure!(
         value.get("nextUri").is_none(),
@@ -559,24 +560,20 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
         if data_pages == 0 && value.get("data").is_some() {
-            // The local reader has received this data page and has not yet
-            // acknowledged it. Keep the exact ID, slug and token on primary.
-            let mut primary_uri = reqwest::Url::parse(&uri)?;
+            let primary_uri = reqwest::Url::parse(&uri)?;
             ensure!(
-                primary_uri.port() != Some(primary_port),
-                "the live local cursor already points at the primary port"
+                primary_uri.port_or_known_default() == Some(primary_port),
+                "page URI did not use the primary listener"
             );
-            primary_uri
-                .set_port(Some(primary_port))
-                .map_err(|_| anyhow::anyhow!("cannot project live cursor to the primary port"))?;
-            for method in [Method::GET, Method::HEAD, Method::DELETE] {
-                let refusal = primary.request(method.clone(), primary_uri.as_str(), None, &[])?;
-                ensure!(
-                    refusal.status == 403,
-                    "the primary listener accepted or exposed the active local cursor to {method}: HTTP {}",
-                    refusal.status
-                );
-            }
+            let replay = primary.get(&uri)?;
+            ensure!(
+                replay.status == 200 && replay.body == page.body,
+                "primary replay lost the original page"
+            );
+            ensure!(
+                primary.request(Method::HEAD, &uri, None, &[])?.status == 200,
+                "primary heartbeat failed"
+            );
         }
         let replay = actor.get(&uri)?;
         ensure!(
@@ -665,7 +662,7 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         after.complete == before.complete + 1,
         "query did not settle complete exactly once"
     );
-    context.action("refused GET, HEAD and DELETE on the real outstanding cursor at the primary listener, then verified identical local replay, complete ordered rows, final ACK, tombstone replay, 410/404 and single settlement");
+    context.action("verified primary GET, HEAD and identical replay on the outstanding cursor, complete ordered rows, final ACK, tombstone replay, 410/404 and single settlement");
     Ok(())
 }
 fn interrupted(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
@@ -1215,7 +1212,7 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
     require_session_property(actor, "query_max_run_time", "45000.00ms", "45000.00ms")
 }
 
-fn require_session_property(
+pub(super) fn require_session_property(
     actor: &TrinoClient,
     name: &str,
     expected_value: &str,
@@ -1982,7 +1979,7 @@ fn lose_running_backend(
     Ok(())
 }
 
-fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let post = actor.submit("SELECT sleep(5)")?;
     let details = actor.bind_query_details(&post)?;
     let running = actor.get(&post.next_uri()?.context("POST omitted initial URI")?)?;
@@ -2041,29 +2038,39 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
 }
 fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let submit = format!("{}/v1/statement", actor.base());
+    let submitted = actor.request(
+        Method::POST,
+        &submit,
+        Some("SELECT current_user"),
+        &[("host", "sql.example"), ("x-trino-user", "alternate")],
+    )?;
+    let value = submitted.assert_success()?;
+    ensure!(
+        value["infoUri"]
+            .as_str()
+            .is_some_and(|uri| uri.starts_with("http://sql.example/v1/query/")),
+        "public Host was not retained"
+    );
+    let uri = reqwest::Url::parse(&submitted.next_uri()?.context("missing initial page")?)?;
+    ensure!(uri.host_str() == Some("sql.example"));
+    let local = format!("{}{}", actor.base(), uri.path());
+    ensure!(actor.request(Method::DELETE, &local, None, &[])?.status == 204);
     ensure!(
         actor
             .request(
                 Method::POST,
                 &submit,
                 Some("SELECT 1"),
-                &[("host", "evil.example")]
+                &[("host", "invalid@host")]
             )?
             .status
-            == 403,
-        "foreign Host was accepted"
+            == 400
     );
     ensure!(
         actor
-            .request(
-                Method::POST,
-                &submit,
-                Some("SELECT 1"),
-                &[("x-trino-user", "wrong-user")]
-            )?
+            .request(Method::HEAD, &submit, None, &[("x-trino-user", "")])?
             .status
-            == 401,
-        "mismatched user was accepted"
+            == 401
     );
     for (name, value) in [
         ("x-trino-transaction-id", "123"),
@@ -2111,8 +2118,8 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
                 &[("x-trino-user", "wrong-user")]
             )?
             .status
-            == 401,
-        "details accepted a mismatched Trino user"
+            == 200,
+        "default query visibility did not allow a different identified user"
     );
     ensure!(
         actor
@@ -2136,7 +2143,7 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
             && error["error"]["errorLocation"]["columnNumber"] == 18,
         "retired type error omitted the original declaration location"
     );
-    context.action("verified Host/user HTTP refusals, unsupported feature errors and the LARGEINT type declaration diagnostic");
+    context.action("verified public Host, self-reported user, malformed Host and anonymous HEAD refusals, unsupported feature errors and the LARGEINT type declaration diagnostic");
 
     temporal_result_capabilities(actor)?;
     context.action("verified independently negotiated temporal metadata, signed interval keys, and terminal legacy MAP collision refusal");
@@ -2892,7 +2899,7 @@ fn finish_raw_registered<T>(
     }
 }
 
-fn assert_raw_query_size(actor: &TrinoClient, sql: &str, too_large: bool) -> Result<()> {
+pub(super) fn assert_raw_query_size(actor: &TrinoClient, sql: &str, too_large: bool) -> Result<()> {
     let post = actor.submit(sql)?;
     let mut cleanup_uri = post.next_uri().ok().flatten();
     let phase = (|| -> Result<()> {
@@ -3071,7 +3078,7 @@ fn info(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
             && components[1]
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-        "initial nextUri lacks frozen token 0 / 128-bit slug: {uri}"
+        "initial nextUri lacks frozen token 0 / 128-bit slug"
     );
     let heartbeat = actor.head(&uri)?;
     ensure!(

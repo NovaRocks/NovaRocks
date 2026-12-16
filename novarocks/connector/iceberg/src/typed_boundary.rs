@@ -2942,6 +2942,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         if original_owner.is_some() {
             return Err(invalid("split opening owner is occupied"));
         }
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(slot), Some(context)) = (
+            self.runtime
+                .resources()
+                .planning_binding()
+                .test_observation(),
+            self.request_context.as_ref(),
+        ) {
+            slot.operation_identity("planning", context);
+        }
         if let crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) =
             request.table.as_ref()
         {
@@ -5282,6 +5292,7 @@ mod mv_target_selection_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             16 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let predicate = |transform| {
@@ -5857,6 +5868,7 @@ mod attempt_access_tests {
             resources.stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("attempt context")
     }
@@ -6873,6 +6885,7 @@ mod prepared_source_relation_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         value["location"] = serde_json::json!(warehouse.path().display().to_string());

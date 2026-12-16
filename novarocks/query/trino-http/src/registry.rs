@@ -19,7 +19,7 @@
 //! Request serialization decides protocol ownership; socket writes never settle statements.
 use crate::{
     entry::{EntryState, Outcome, Page, Phase, Production, QueryEntry, RegisteredQueryRequest},
-    envelope::{PageEnvelopeStorage, encode_root_stage, envelope, page_chunks},
+    envelope::{PageEnvelopeStorage, PageUris, encode_root_stage, envelope, page_chunks},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
     },
@@ -43,7 +43,6 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
-use rand::RngCore;
 use std::{
     collections::HashMap,
     sync::{
@@ -55,11 +54,11 @@ use std::{
 use tokio::sync::{Notify, watch};
 
 pub(crate) struct TrinoQueryRegistry {
+    runtime: tokio::runtime::Handle,
     entries: Mutex<HashMap<String, Arc<QueryEntry>>>,
     sessions: Arc<dyn QuerySessionFactory>,
     control: QueryControlService,
     pub(crate) draining: AtomicBool,
-    pub(crate) user: String,
     timeout: Duration,
     stopped: AtomicBool,
     shutdown: Notify,
@@ -67,17 +66,17 @@ pub(crate) struct TrinoQueryRegistry {
 }
 impl TrinoQueryRegistry {
     pub(crate) fn new(
+        runtime: tokio::runtime::Handle,
         sessions: Arc<dyn QuerySessionFactory>,
         control: QueryControlService,
-        user: String,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
+            runtime,
             entries: Mutex::new(HashMap::new()),
             sessions,
             control,
             draining: AtomicBool::new(false),
-            user,
             timeout,
             stopped: AtomicBool::new(false),
             shutdown: Notify::new(),
@@ -85,15 +84,31 @@ impl TrinoQueryRegistry {
                 .expect("fixed protocol metric descriptors"),
         })
     }
+    /// Identity refusal is a QueryResults response with no query lifecycle.
+    pub(crate) fn denied(&self, base: &str) -> Arc<Page> {
+        let id = self.control.mint_client_query_id();
+        let error = query_error_for_query(id.as_str(), TrinoErrorSource::ImpersonationDenied);
+        let info = PageUris::info(base, id.as_str());
+        let mut rejected = envelope(id.as_str(), &info, None, "FAILED", Some(&error), None);
+        rejected
+            .stats
+            .apply_execution(&StatementExecutionSnapshot::no_work());
+        Arc::new(Page {
+            wire: None,
+            chunks: page_chunks(rejected, None, None, None, PageEnvelopeStorage::Control),
+            headers: HeaderMap::new(),
+            status: StatusCode::OK,
+            _window: None,
+        })
+    }
+
     pub(crate) fn register(
         self: &Arc<Self>,
         request: ParsedStatementRequest,
         base: String,
     ) -> Arc<Page> {
         let id = self.control.mint_client_query_id();
-        let mut random = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut random);
-        let slug = random.iter().map(|v| format!("{v:02x}")).collect();
+        let uris = PageUris::new(&base, id.as_str());
         let (command, _) = watch::channel(None);
         let mut entries = self.entries.lock().expect("query registry");
         let (registration, rejection) = if self.draining.load(Ordering::Acquire) {
@@ -102,6 +117,17 @@ impl TrinoQueryRegistry {
                 Some(query_error_for_query(
                     id.as_str(),
                     TrinoErrorSource::CoordinatorDraining,
+                )),
+            )
+        } else if let Err(error) = self.sessions.check_client_registration() {
+            (
+                None,
+                Some(query_error_for_query(
+                    id.as_str(),
+                    TrinoErrorSource::Service {
+                        error: &error,
+                        sql: "",
+                    },
                 )),
             )
         } else if entries.contains_key(id.as_str()) {
@@ -115,7 +141,7 @@ impl TrinoQueryRegistry {
         } else {
             match self.control.register_client_query(
                 id.clone(),
-                request.principal(),
+                request.identity(),
                 request.observation().source.as_deref().map(Arc::from),
                 request.original_text(),
                 ClientQueryTime::now(),
@@ -144,9 +170,9 @@ impl TrinoQueryRegistry {
             unclaimed: self.observation.unclaimed(),
         });
         let entry = Arc::new(QueryEntry {
+            runtime: self.runtime.clone(),
             id,
-            slug,
-            base,
+            uris,
             request: Mutex::new(request),
             registration,
             original_text: Mutex::new(original_text),
@@ -177,7 +203,7 @@ impl TrinoQueryRegistry {
         let page = ordinary_page(&entry, Some(0), "QUEUED", None, None, None, None, None);
         let registry = Arc::downgrade(self);
         let timer_entry = Arc::downgrade(&entry);
-        let timer = tokio::spawn(async move {
+        let timer = self.runtime.spawn(async move {
             let mut watching_cancellation = true;
             loop {
                 let Some(registry) = registry.upgrade() else {
@@ -270,14 +296,14 @@ impl TrinoQueryRegistry {
         entries.insert(entry.id.to_string(), Arc::clone(&entry));
         page
     }
-    pub(crate) fn lookup(&self, id: &str, slug: &str) -> Option<Arc<QueryEntry>> {
+    pub(crate) fn lookup(&self, id: &str, slug: &str, token: u64) -> Option<Arc<QueryEntry>> {
         let entry = self
             .entries
             .lock()
             .expect("query registry")
             .get(id)
             .cloned()?;
-        if entry.slug != slug {
+        if !entry.uris.matches(slug, token) {
             return None;
         }
         Some(entry)
@@ -401,7 +427,7 @@ impl TrinoQueryRegistry {
             let task_entry = Arc::clone(entry);
             let sessions = Arc::clone(&self.sessions);
             let control = self.control.clone();
-            let join = tokio::spawn(async move {
+            let join = self.runtime.spawn(async move {
                 let guard_entry = Arc::clone(&task_entry);
                 if std::panic::AssertUnwindSafe(crate::driver::run(
                     task_entry, sessions, request, claim,
@@ -594,7 +620,7 @@ async fn reconcile_after_production(control: &QueryControlService, entry: &Arc<Q
     }
 }
 
-// Design: ADR-0332 (docs/adr/ADR-0332-admit-statements-once-and-release-on-consumption.md)
+// Design: ADR-0335 (docs/adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)
 fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut EntryState) {
     if !matches!(state.phase, Phase::Executing) {
         return;
@@ -625,7 +651,7 @@ fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut
     } else {
         state.phase = Phase::Finishing { token };
         entry.progress.notify_waiters();
-        finish_success_page(entry, token, delivery);
+        finish_success_page(&entry.runtime, entry, token, delivery);
     }
 }
 
@@ -938,9 +964,8 @@ fn timed_envelope<'a>(
     };
     let mut value = envelope(
         entry.id.as_str(),
-        &entry.base,
-        &entry.slug,
-        next,
+        &entry.uris.info,
+        next.map(|token| (&entry.uris, token)),
         state,
         error,
         update,
@@ -1102,9 +1127,14 @@ async fn wait_for_terminal_page(entry: &QueryEntry) -> Result<Arc<Page>, StatusC
     }
 }
 
-fn finish_success_page(entry: &Arc<QueryEntry>, token: u64, delivery: TerminalPage) {
+fn finish_success_page(
+    runtime: &tokio::runtime::Handle,
+    entry: &Arc<QueryEntry>,
+    token: u64,
+    delivery: TerminalPage,
+) {
     let query = Arc::clone(entry);
-    let finish = tokio::spawn(async move {
+    let finish = runtime.spawn(async move {
         let snapshot = query
             .registration()
             .finished_execution_snapshot()
@@ -1153,7 +1183,6 @@ fn command_update_type(
                     | StatementKind::RewriteManifests
                     | StatementKind::ExpireSnapshots
                     | StatementKind::RemoveOrphanFiles
-                    | StatementKind::AlterMaterializedViewExecute
             ) =>
         {
             update_type(admission.kind)
@@ -1187,13 +1216,6 @@ mod command_update_type_tests {
                 Some("ALTER TABLE EXECUTE")
             );
         }
-        assert_eq!(
-            command_update_type(StatementAdmission {
-                kind: StatementKind::AlterMaterializedViewExecute,
-                shape: StatementOutputShape::ResultSet,
-            }),
-            Some("ALTER MATERIALIZED VIEW EXECUTE")
-        );
         assert_eq!(
             command_update_type(StatementAdmission {
                 kind: StatementKind::CreateTable,

@@ -73,7 +73,7 @@ impl Fixture {
         self.service
             .register_client_query(
                 self.service.mint_client_query_id(),
-                "root".into(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
                 Some("JDBC".into()),
                 text,
                 self.created,
@@ -95,7 +95,10 @@ impl Fixture {
         let claim = self.claim(registration);
         self.service
             .register_claimed_session(
-                SessionIdentity::client_statement(registration.id().clone(), "root"),
+                SessionIdentity::client_statement(
+                    registration.id().clone(),
+                    crate::identity::StatementIdentity::declared("root").unwrap(),
+                ),
                 claim,
             )
             .unwrap()
@@ -106,7 +109,7 @@ impl Fixture {
             .control
             .register_session(SessionIdentity::client_statement(
                 self.control.mint_client_query_id(),
-                user,
+                crate::identity::StatementIdentity::declared(user).unwrap(),
             ))
             .unwrap();
         self.control.begin_statement(requester).unwrap();
@@ -145,6 +148,147 @@ fn user_canceled() -> ClientQueryConclusion {
 }
 
 #[test]
+fn a_claim_requires_the_registered_method_and_group_snapshot() {
+    use crate::identity::{AuthenticationMethod, StatementIdentity};
+    let fixture = Fixture::new(None);
+    let mut password = StatementIdentity::declared("alice").unwrap();
+    Arc::make_mut(&mut password).secure = true;
+    Arc::make_mut(&mut password).method = AuthenticationMethod::Password;
+    let mut insecure = password.clone();
+    Arc::make_mut(&mut insecure).method = AuthenticationMethod::Insecure;
+    let mut updated = password.clone();
+    Arc::make_mut(&mut updated).effective =
+        novarocks_connector_types::ConnectorIdentity::new("alice", vec!["sales".into()]).unwrap();
+    for changed in [insecure, updated] {
+        let id = fixture.service.mint_client_query_id();
+        let original = fixture
+            .service
+            .register_client_query(id.clone(), password.clone(), None, None, fixture.created)
+            .unwrap();
+        let claim = fixture.claim(&original);
+        for pruned in [false, true] {
+            assert!(matches!(
+                fixture.service.observe_client_query_detail(
+                    "bob",
+                    id.as_str(),
+                    pruned,
+                    fixture.at(1)
+                ),
+                ClientQueryDetailLookup::Found(_)
+            ));
+        }
+        let session = SessionIdentity::client_statement(id, changed);
+        assert!(matches!(
+            fixture.service.register_claimed_session(session, claim),
+            Err(QueryControlError::StaleSession)
+        ));
+        // Inspect the original registration after the consumed claim failed.
+        let state = fixture.control.lock();
+        let live = state.client_queries.active.get(original.id()).unwrap();
+        assert!(live.session.is_none());
+        assert!(Arc::ptr_eq(live.registration.statement(), &password));
+    }
+}
+
+#[test]
+fn operation_identity_belongs_to_the_original_active_statement() {
+    let fixture = Fixture::new(None);
+    let id = fixture.service.mint_client_query_id();
+    let mut identity = crate::identity::StatementIdentity::declared("alice").unwrap();
+    Arc::make_mut(&mut identity).effective =
+        novarocks_connector_types::ConnectorIdentity::new("alice", vec!["sales".into()]).unwrap();
+    let registration = fixture
+        .service
+        .register_client_query(id.clone(), identity.clone(), None, None, fixture.created)
+        .unwrap();
+    let lease = fixture
+        .service
+        .register_claimed_session(
+            SessionIdentity::client_statement(id, identity.clone()),
+            fixture.claim(&registration),
+        )
+        .unwrap();
+    let statement = fixture.begin(lease.token()).unwrap();
+    let token = statement.token();
+    assert_eq!(
+        fixture.control.statement_connector_identity(token),
+        Some(identity.effective.clone())
+    );
+    let stale = StatementToken::new(token.session(), token.generation() + 1);
+    assert_eq!(fixture.control.statement_connector_identity(stale), None);
+    drop(statement);
+    assert_eq!(fixture.control.statement_connector_identity(token), None);
+}
+
+#[test]
+fn view_and_kill_decisions_are_independent_and_a_denied_target_stays_live() {
+    struct Restricted;
+    impl QueryAccess for Restricted {
+        fn can_view(&self, requester: &str, owner: &str) -> bool {
+            requester == owner || requester == "monitor"
+        }
+        fn can_kill(&self, requester: &str, owner: &str) -> bool {
+            requester == owner
+        }
+    }
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    fixture.control.lock().client_queries.access = Box::new(Restricted);
+    let target = fixture.post(None);
+    let id = target.id().as_str();
+    let monitor = fixture.requester("monitor");
+    let check = |time| {
+        for pruned in [false, true] {
+            assert!(matches!(
+                fixture
+                    .service
+                    .observe_client_query_detail("guest", id, pruned, time),
+                ClientQueryDetailLookup::Forbidden
+            ));
+            assert!(matches!(
+                fixture
+                    .service
+                    .observe_client_query_detail("monitor", id, pruned, time),
+                ClientQueryDetailLookup::Found(_)
+            ));
+        }
+        for (user, visible) in [("guest", false), ("monitor", true), ("root", true)] {
+            let columns = ClientQueryColumns::default();
+            assert_eq!(
+                fixture
+                    .service
+                    .next_client_query(user, None, columns, time)
+                    .is_some(),
+                visible
+            );
+            assert_eq!(
+                fixture
+                    .service
+                    .observe_client_query(user, id, columns, time)
+                    .is_some(),
+                visible
+            );
+        }
+        assert_eq!(
+            fixture.service.kill_client_query(monitor, id, None, time),
+            Err(KillClientQueryError::PermissionDenied)
+        );
+    };
+    check(fixture.at(1));
+    let lease = fixture.session(&target);
+    assert_eq!(fixture.observe(&target, 2).state, ClientQueryState::Queued);
+    drop(lease);
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &target,
+            ClientQueryConclusion::Finished,
+            fixture.at(3)
+        ),
+        Some(ClientQueryConclusion::Finished)
+    );
+    check(fixture.at(4));
+}
+
+#[test]
 fn client_query_lifecycle_repeated_get_accepts_only_the_original_claim() {
     let fixture = Fixture::new(None);
     let registration = fixture.post(None);
@@ -163,7 +307,10 @@ fn client_query_lifecycle_repeated_get_accepts_only_the_original_claim() {
         ClientQueryStart::Unavailable
     ));
     assert!(!fixture.service.withdraw_client_query(&registration));
-    let identity = SessionIdentity::client_statement(id.clone(), "root");
+    let identity = SessionIdentity::client_statement(
+        id.clone(),
+        crate::identity::StatementIdentity::declared("root").unwrap(),
+    );
     assert!(matches!(
         fixture.service.register_session(identity.clone()),
         Err(QueryControlError::ClientQueryIdInUse)
@@ -212,17 +359,12 @@ fn client_query_lifecycle_repeated_get_accepts_only_the_original_claim() {
 async fn client_query_lifecycle_queued_kill_one_winner_and_original_receipt() {
     let fixture = Fixture::new(None);
     let registration = fixture.post(None);
-    let other = fixture.requester("guest");
-    let requester = fixture.requester("root");
+    let requester = fixture.requester("guest");
     let kill = |requester, target, message| {
         fixture
             .service
             .kill_client_query(requester, target, message, fixture.at(2))
     };
-    assert_eq!(
-        kill(other, registration.id().as_str(), None),
-        Err(KillClientQueryError::PermissionDenied)
-    );
     assert_eq!(
         kill(requester, "not_a_real_query", None),
         Err(KillClientQueryError::NotFound)
@@ -234,7 +376,7 @@ async fn client_query_lifecycle_queued_kill_one_winner_and_original_receipt() {
     let receipt = kill(requester, registration.id().as_str(), Some("cancel test")).unwrap();
     assert_eq!(receipt.cut(), ManagementCancellationCut::Registered);
     assert_eq!(receipt.query_id(), registration.id());
-    assert_eq!(receipt.user(), "root");
+    assert_eq!(receipt.user(), "guest");
     assert_eq!(receipt.requester(), Some(requester));
     assert_eq!(receipt.message(), Some("cancel test"));
     registration.cancellation_requested().await;
@@ -455,7 +597,7 @@ fn recent_query_history_expires_while_readers_hold_the_original_text() {
 }
 
 #[test]
-fn recent_query_history_keeps_the_original_detail_for_its_principal() {
+fn recent_query_history_keeps_the_original_detail_for_cross_user_access() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
     let sql = ClientQueryText::new(format!("SELECT '{}'", "value".repeat(1000)));
     let first = fixture.post(Some(&sql));
@@ -485,9 +627,10 @@ fn recent_query_history_keeps_the_original_detail_for_its_principal() {
     let list_row = fixture
         .service
         .next_client_query(
-            "root",
+            "another-user",
             None,
             ClientQueryColumns {
+                user: true,
                 source: true,
                 ..Default::default()
             },
@@ -496,9 +639,10 @@ fn recent_query_history_keeps_the_original_detail_for_its_principal() {
         .unwrap();
     assert_eq!(list_row.query_id.as_str(), first.id().as_str());
     assert_eq!(list_row.source.unwrap().as_str(), "JDBC");
+    assert_eq!(list_row.user.unwrap().as_str(), "root");
     assert!(matches!(
         lookup("another-user", first.id()),
-        ClientQueryDetailLookup::Forbidden
+        ClientQueryDetailLookup::Found(_)
     ));
     assert!(matches!(
         lookup("root", second.id()),
@@ -507,7 +651,7 @@ fn recent_query_history_keeps_the_original_detail_for_its_principal() {
     let status = fixture.service.client_query_history_status().unwrap();
     assert_eq!(status.rows, 2);
     assert_eq!(status.oldest_finished, Some(fixture.at(2).monotonic));
-    let requester = fixture.requester("root");
+    let requester = fixture.requester("another-user");
     assert_eq!(
         fixture
             .service
@@ -613,7 +757,7 @@ fn client_query_lifecycle_scan_keeps_the_original_creation_cut_after_history_tra
         .service
         .register_client_query(
             fixture.service.mint_client_query_id(),
-            "root".into(),
+            crate::identity::StatementIdentity::declared("root").unwrap(),
             None,
             None,
             fixture.at(10),
@@ -731,7 +875,10 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
     assert_eq!(cancel("root", 4), Ok(None));
     assert!(matches!(
         fixture.service.register_claimed_session(
-            SessionIdentity::client_statement(registration.id().clone(), "root"),
+            SessionIdentity::client_statement(
+                registration.id().clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap()
+            ),
             claim
         ),
         Err(QueryControlError::ClientQueryCancelled)

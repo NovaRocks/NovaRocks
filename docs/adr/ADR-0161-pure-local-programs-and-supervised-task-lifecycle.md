@@ -10,9 +10,9 @@ supersedes-files:
   - ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Retire peer geometry, preparation quotas and preparation busy. Preserve Task identity, installation, lifecycle and edge closure."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
   - id: ADR-0329
     scope: "Rule 9 allows replacing an invisible execution. Sealing, operation replay and convergence remain active."
     link: "ADR-0329-start-each-logical-execution-at-most-once.md"

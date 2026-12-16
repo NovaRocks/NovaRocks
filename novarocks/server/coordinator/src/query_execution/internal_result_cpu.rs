@@ -2122,6 +2122,7 @@ mod tests {
                 initial_stop.view(),
                 1024,
                 4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             initial_stop.request_stop();

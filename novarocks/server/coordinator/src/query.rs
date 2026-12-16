@@ -1151,15 +1151,16 @@ impl CoordinatorQueryService {
         request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
         let admission = request.admission();
-        let (query_id, principal, value, claim) = request.into_parts_with_client_query_claim();
+        let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
+        let principal = Arc::clone(statement.user());
         let prepared_statements = value.prepared_statements().clone();
         let state = SessionSqlState::from_session_value(
             value,
             &self.session_properties,
             self.session_catalog_resolver.as_ref(),
         )?
-        .with_client_principal(Arc::clone(&principal));
-        let identity = SessionIdentity::client_statement(query_id.clone(), Arc::clone(&principal));
+        .with_client_identity(statement.effective.clone());
+        let identity = SessionIdentity::client_statement(query_id.clone(), statement);
         let lease = self
             .serving_admission
             .register_session(|| match claim {
@@ -1187,6 +1188,13 @@ impl CoordinatorQueryService {
 }
 
 impl QuerySessionFactory for CoordinatorQueryService {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        match self.serving_admission.admission_error() {
+            Some(error) => Err(query_service_admission_error(error)),
+            None => Ok(()),
+        }
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,
@@ -1218,8 +1226,7 @@ pub(crate) struct CoordinatorQuerySession {
     state: Arc<Mutex<SessionSqlState>>,
     prepared_statements: Mutex<PreparedStatementSnapshot>,
     statement_ready: statement_action::StatementReadyReceiver,
-    /// Who the server authenticated on this connection. A command that records
-    /// what someone did takes this, never an argument that claims an identity.
+    /// The original effective user, independent of connection or SQL arguments.
     principal: Arc<str>,
     admission: novarocks_query::session::StatementAdmissionPublisher,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
@@ -1380,15 +1387,20 @@ impl CoordinatorQuerySession {
                 })?,
             )
             .map_err(|error| internal_error(error.to_string()))?;
-        let current_catalog = self
-            .state
-            .lock()
-            .map_err(poisoned_state)?
-            .explicit_catalog()
-            .map(ToOwned::to_owned);
+        let (current_catalog, caller) = {
+            let state = self.state.lock().map_err(poisoned_state)?;
+            let caller = state
+                .connector_identity()
+                .ok_or_else(|| internal_error("Missing database lookup statement identity"))?;
+            (
+                state.explicit_catalog().map(ToOwned::to_owned),
+                caller.clone(),
+            )
+        };
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             self.service.query_compiler.connector_runtime(),
             cancellation.clone(),
+            novarocks_connector_types::OperationIdentity::Statement(caller),
         )
         .map_err(internal_error)?;
         let context = resolve_database_context(
@@ -1832,27 +1844,12 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
-fn mv_write_query_options(
-    session_limit: Option<i64>,
-    content_verification_budget: Option<u64>,
-) -> Result<QueryOptions, &'static str> {
-    let node_query_memory_limit_bytes = match content_verification_budget {
-        Some(bytes) => {
-            let budget = i64::try_from(bytes)
-                .ok()
-                .filter(|value| *value > 0)
-                .ok_or("MV content verification budget has no representation")?;
-            Some(session_limit.map_or(budget, |session| session.min(budget)))
-        }
-        None => session_limit,
-    };
+fn mv_write_query_options(node_query_memory_limit_bytes: Option<i64>) -> QueryOptions {
     let options = novarocks_execution::runtime::query_options::QueryOptions {
         node_query_memory_limit_bytes,
         ..Default::default()
     };
-    Ok(QueryOptions::from_proto(
-        crate::rpc::fragment_encoder::instance::encode_query_options(&options),
-    ))
+    QueryOptions::from_proto(crate::rpc::fragment_encoder::instance::encode_query_options(&options))
 }
 
 #[cfg(test)]
@@ -2042,19 +2039,12 @@ mod tests {
     }
 
     #[test]
-    fn mv_write_freezes_the_smaller_node_limit_for_each_attempt() {
+    fn mv_write_preserves_session_node_limit() {
         use crate::query_execution::contract::ResolvedQueryOptions;
         use crate::rpc::fragment_encoder::instance::encode_query_options;
 
-        for (session, budget, expected) in [
-            (None, None, None),
-            (Some(7), None, Some(7)),
-            (None, Some(10), Some(10)),
-            (Some(12), Some(10), Some(10)),
-            (Some(7), Some(10), Some(7)),
-            (Some(0), Some(10), Some(0)),
-        ] {
-            let frozen = mv_write_query_options(session, budget).unwrap();
+        for expected in [None, Some(7), Some(0), Some(i64::MAX)] {
+            let frozen = mv_write_query_options(expected);
             let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
             assert_eq!(frozen.as_proto().node_query_memory_limit_bytes, expected);
             for _ in 0..2 {
@@ -2545,7 +2535,7 @@ mod tests {
             None,
             cancellation.clone(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
             None,
         ));
         let command = CommandContext::new(
@@ -2553,6 +2543,7 @@ mod tests {
             crate::connector::connector_request_context_for_query_on_runtime(
                 &tokio::runtime::Handle::current(),
                 cancellation,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
             StatementToken::new(SessionToken::new(ClientSessionKey::new(71).unwrap()), 1),

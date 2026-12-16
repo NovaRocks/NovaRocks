@@ -32,7 +32,6 @@ use std::collections::{BTreeMap, HashMap};
 const GOLDEN_ID: &str = "b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e";
 const GOLDEN_VERSION: &str = r#"{"v":2,"owner":"novarocks.mv","name":"definition","format":{"owner":"novarocks.mv","name":"definition","version":1},"refs":[],"content":"YWJj","id":"b4e51690c34c67348567bf924b8bb5d41ed7f2dc43621d985e352facb425b17e"}"#;
 const GOLDEN_SLOT: &str = r#"{"v":2,"owner":"novarocks.mv","name":"configuration","format":{"owner":"novarocks.mv","name":"definition","version":1},"writer":7,"content":"YWJj","digest":"cc51b62de09961dd9e155df07e266acbf053af1195934292386054f37fdfe689"}"#;
-const GOLDEN_MARKER: &str = r#"{"v":2,"owner":"novarocks.mv","name":"pending","binding":"attempt-1","format":{"owner":"novarocks.mv","name":"definition","version":1},"content":"YWJj","digest":"52ba21e0ca6e5859ebcd762f8817d0ee782471aaff67999b086c5df63d9b0f39"}"#;
 
 fn format() -> ConnectorDocumentFormat {
     ConnectorDocumentFormat::try_new("novarocks.mv", "definition", 1).unwrap()
@@ -57,13 +56,6 @@ fn record(binding: Option<DocumentIdentity>) -> ConnectorSnapshotRecord {
 }
 fn slot_name() -> ConnectorSlotName {
     ConnectorSlotName::try_new("novarocks.mv", "configuration").unwrap()
-}
-fn marker_name() -> ConnectorMarkerKey {
-    ConnectorMarkerKey {
-        owner: "novarocks.mv".into(),
-        name: "pending".into(),
-        binding: "attempt-1".into(),
-    }
 }
 fn metadata(properties: HashMap<String, String>) -> TableMetadata {
     let schema = Schema::builder()
@@ -132,6 +124,7 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
             ConnectorStopOwner::default().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
     }
@@ -165,7 +158,7 @@ fn manual_golden_version_and_root() {
     );
 }
 #[test]
-fn manual_golden_slot_and_marker() {
+fn manual_golden_slot() {
     let slot = ConnectorSlotValue {
         format: format(),
         content: Bytes::from_static(b"abc"),
@@ -181,21 +174,29 @@ fn manual_golden_slot_and_marker() {
             writer: Some(7)
         }
     );
-    let marker = ConnectorMarkerValue {
-        format: format(),
-        content: Bytes::from_static(b"abc"),
-    };
-    assert_eq!(
-        encode_marker(&marker_name(), &marker).unwrap(),
-        GOLDEN_MARKER
-    );
-    assert_eq!(
-        decode_marker(&marker_key(&marker_name()), GOLDEN_MARKER)
-            .unwrap()
-            .1,
-        marker
-    );
 }
+#[test]
+fn foreign_marker_validates_as_a_property_without_entering_publication_state() {
+    let key = "novarocks.doc.v2.mark.novarocks.test~late~third-party";
+    let raw = r#"{"v":2,"owner":"novarocks.test","name":"late","binding":"third-party","format":{"owner":"novarocks.test","name":"late","version":1},"content":"bGF0ZSBtYXJrZXI","digest":"a2113c35e04fca95d04f5fb1350915abcadfde6ecca02f350cbb825fa92661b0"}"#;
+    let mut values = properties();
+    let before = parse_properties(&values).unwrap();
+    values.insert(key.into(), raw.into());
+    let after = parse_properties(&values).unwrap();
+    assert_eq!(after.slots, before.slots);
+    assert_eq!(after.roots, before.roots);
+    assert_eq!(after.versions, before.versions);
+    assert!(parse_key(key, true).is_err());
+    assert!(parse_key("novarocks.doc.v2.mark.novarocks.test~late", false).is_err());
+    for bad in [
+        raw.replace("third-party", "other"),
+        raw.replace("a211", "0211"),
+    ] {
+        values.insert(key.into(), bad);
+        assert!(parse_properties(&values).is_err());
+    }
+}
+
 #[test]
 fn manual_golden_record_frame() {
     let record = record(Some(version().identity()));
@@ -281,13 +282,6 @@ fn envelopes_reject_noncanonical_and_tampered_bytes() {
         decode_slot(
             &slot_key(&slot_name()),
             &GOLDEN_SLOT.replace("\"writer\":7", "\"writer\":8")
-        )
-        .is_err()
-    );
-    assert!(
-        decode_marker(
-            &marker_key(&marker_name()),
-            &GOLDEN_MARKER.replace("attempt-1", "attempt-2")
         )
         .is_err()
     );
@@ -553,35 +547,7 @@ fn keyed_create_has_five_exact_document_properties() {
 }
 
 #[test]
-fn marker_writes_only_its_exact_key_and_replaying_it_is_identical() {
-    let definition = version();
-    let base = metadata(HashMap::from([
-        (
-            version_key(definition.identity()),
-            encode_version(&definition).unwrap(),
-        ),
-        ("comment".into(), "unrelated".into()),
-    ]));
-    let value = ConnectorMarkerValue {
-        format: format(),
-        content: Bytes::from_static(b"intent"),
-    };
-    let documents = KeyedMarkerWrite {
-        markers: BTreeMap::from([(marker_name(), value)]),
-    };
-    let writes = super::write::marker_properties(&base, &documents).unwrap();
-    assert_eq!(writes.len(), 1);
-    assert!(writes.contains_key(&marker_key(&marker_name())));
-    let mut after = base.properties().clone();
-    after.extend(writes.clone());
-    let replay = super::write::marker_properties(&metadata(after.clone()), &documents).unwrap();
-    assert_eq!(replay, writes);
-    after.extend(replay);
-    assert_eq!(after.len(), 3);
-}
-
-#[test]
-fn publication_and_marker_writes_keep_closure_with_large_history() {
+fn publication_keeps_closure_with_large_history() {
     let definition = version();
     let mut properties = HashMap::from([(
         version_key(definition.identity()),
@@ -614,18 +580,6 @@ fn publication_and_marker_writes_keep_closure_with_large_history() {
     assert!(
         matches!(&result.updates[..], [crate::iceberg::TableUpdate::SetProperties{updates}] if updates.len()==1 && updates[&version_key(definition.identity())]==encode_version(&definition).unwrap())
     );
-    let marker = KeyedMarkerWrite {
-        markers: BTreeMap::from([(
-            marker_name(),
-            ConnectorMarkerValue {
-                format: format(),
-                content: Bytes::from_static(b"new"),
-            },
-        )]),
-    };
-    let writes = super::write::marker_properties(&base, &marker).unwrap();
-    let (key, value) = marker.markers.iter().next().unwrap();
-    assert_eq!(writes[&marker_key(key)], encode_marker(key, value).unwrap());
 }
 
 #[test]
@@ -776,4 +730,32 @@ fn managed_binding_requires_matching_documents_or_a_complete_snapshot_pair() {
             );
         }
     }
+}
+
+#[test]
+fn damaged_head_keeps_the_independent_root_but_cannot_be_read_as_an_empty_publication() {
+    let base = with_snapshots(
+        metadata(properties()),
+        vec![HashMap::from([(
+            record_key("novarocks.mv", "publication"),
+            "broken".into(),
+        )])],
+    );
+    let (observed, damage) =
+        project_observed_view(&base, &request(&base), committed(&base)).unwrap();
+    assert!(!observed.roots["novarocks.mv"].dangling);
+    let error = damage.expect("damaged private record");
+    assert_eq!(observed.current_refresh_state.unwrap_err(), error);
+    assert!(
+        matches!(project_view(&base, &request(&base), committed(&base)), Err(KeyedDocumentReadError::Invalid(original)) if original == error)
+    );
+
+    let other = with_snapshots(
+        metadata(properties()),
+        vec![HashMap::from([(
+            record_key("other", "publication"),
+            "broken".into(),
+        )])],
+    );
+    assert!(project_observed_view(&other, &request(&other), committed(&other)).is_err());
 }

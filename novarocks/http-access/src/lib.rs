@@ -17,8 +17,11 @@
 
 //! HTTP access decisions made before request-body or application state access.
 
-mod host;
-mod identity;
+mod security;
+pub use security::*;
+mod origin;
+pub use origin::PublicOrigin;
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -28,8 +31,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::MethodRouter,
 };
-
-pub use identity::ManagementIdentity;
 
 pub const WORKER_ANNOUNCE_PATH: &str = "/novarocks/v1/announce";
 pub const CLUSTER_PATH: &str = "/novarocks/v1/cluster";
@@ -48,24 +49,24 @@ pub enum ForwardedPolicy {
     #[default]
     Reject,
     Ignore,
+    Accept,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ListenerPurpose {
     Primary(HttpRole),
-    LocalClient,
+    Diagnostics,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccessLevel {
     Public,
     ManagementRead,
-    AuthenticatedUser,
+    Statement,
+    Continuation,
     ManagementWrite,
 }
 
-/// Validated authority from this local request. Page URLs retain this authority
-/// across a loopback port forward.
 #[derive(Clone)]
 pub struct LocalBaseUri(String);
 
@@ -79,27 +80,20 @@ impl LocalBaseUri {
 pub struct HttpAccess {
     purpose: ListenerPurpose,
     forwarded: ForwardedPolicy,
-    management_read_enabled: bool,
 }
 
 impl HttpAccess {
-    pub fn primary(
-        role: HttpRole,
-        forwarded: ForwardedPolicy,
-        management_read_enabled: bool,
-    ) -> Self {
+    pub fn primary(role: HttpRole, forwarded: ForwardedPolicy) -> Self {
         Self {
             purpose: ListenerPurpose::Primary(role),
             forwarded,
-            management_read_enabled,
         }
     }
 
-    pub fn local_client(forwarded: ForwardedPolicy) -> Self {
+    pub fn diagnostics() -> Self {
         Self {
-            purpose: ListenerPurpose::LocalClient,
-            forwarded,
-            management_read_enabled: true,
+            purpose: ListenerPurpose::Diagnostics,
+            forwarded: ForwardedPolicy::Reject,
         }
     }
 
@@ -116,7 +110,8 @@ impl HttpAccess {
         S: Clone + Send + Sync + 'static,
     {
         if level == AccessLevel::ManagementWrite
-            || level == AccessLevel::AuthenticatedUser
+            || self.purpose == ListenerPurpose::Diagnostics
+            || matches!(level, AccessLevel::Statement | AccessLevel::Continuation)
                 && self.purpose == ListenerPurpose::Primary(HttpRole::Worker)
         {
             return router;
@@ -125,27 +120,45 @@ impl HttpAccess {
             path,
             methods.route_layer(middleware::from_fn(
                 move |mut request: Request, next: Next| async move {
-                    match level {
-                        AccessLevel::Public => {}
-                        AccessLevel::ManagementRead => {
-                            if !self.management_read_enabled {
-                                return StatusCode::FORBIDDEN.into_response();
+                    if matches!(level, AccessLevel::ManagementRead | AccessLevel::Statement) {
+                        let Some(auth) = request
+                            .extensions()
+                            .get::<Arc<dyn Authenticator>>()
+                            .cloned()
+                        else {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        };
+                        let Some(origin) = request.extensions().get::<PublicOrigin>() else {
+                            return StatusCode::BAD_REQUEST.into_response();
+                        };
+                        let purpose = if level == AccessLevel::Statement {
+                            IdentityUse::Statement
+                        } else {
+                            IdentityUse::ManagementRead
+                        };
+                        let result = auth
+                            .authenticate(request.headers(), origin.secure, purpose)
+                            .await;
+                        request.headers_mut().remove(header::AUTHORIZATION);
+                        match result {
+                            Ok(identity) => {
+                                request.extensions_mut().insert(identity);
                             }
-                            let Some(identity) =
-                                ManagementIdentity::from_headers(request.headers())
-                            else {
-                                return unauthorized_management_read();
-                            };
-                            request.extensions_mut().insert(identity);
-                        }
-                        AccessLevel::AuthenticatedUser => {
-                            if self.purpose != ListenerPurpose::LocalClient {
-                                return StatusCode::FORBIDDEN.into_response();
+                            Err(AuthenticationError::PermissionDenied)
+                                if level == AccessLevel::Statement
+                                    && request.method() == axum::http::Method::POST =>
+                            {
+                                request.extensions_mut().insert(ImpersonationDenied);
                             }
-                            // Statement and continuation identities are checked by
-                            // their respective local protocol owners.
+                            Err(
+                                AuthenticationError::Disabled
+                                | AuthenticationError::PermissionDenied,
+                            ) => return StatusCode::FORBIDDEN.into_response(),
+                            Err(AuthenticationError::Unauthorized) => return unauthorized(),
+                            Err(AuthenticationError::Unavailable) => {
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
                         }
-                        AccessLevel::ManagementWrite => unreachable!("write routes are unmounted"),
                     }
                     next.run(request).await
                 },
@@ -166,7 +179,7 @@ impl HttpAccess {
         S: Clone + Send + Sync + 'static,
         F: Fn(&HeaderMap) -> bool + Clone + Send + Sync + 'static,
     {
-        if self.purpose != ListenerPurpose::LocalClient {
+        if self.purpose != ListenerPurpose::Diagnostics {
             return router;
         }
         router.route(
@@ -207,21 +220,26 @@ impl HttpAccess {
     pub fn finish(self, router: Router) -> Router {
         router.layer(middleware::from_fn(
             move |mut request: Request, next: Next| async move {
-                if self.purpose == ListenerPurpose::LocalClient {
-                    let Some(base) = local_base_uri(request.headers()) else {
-                        return (
-                            StatusCode::FORBIDDEN,
-                            "Host must name localhost, 127.0.0.1, or [::1]",
-                        )
-                            .into_response();
-                    };
-                    request.extensions_mut().insert(base);
-                }
                 // Airlift 451 REJECT matches every X-Forwarded-* header.
                 if self.forwarded == ForwardedPolicy::Reject
                     && request.headers().keys().any(is_forwarding_header)
                 {
                     return StatusCode::NOT_ACCEPTABLE.into_response();
+                }
+                if self.purpose != ListenerPurpose::Diagnostics {
+                    let tls = request
+                        .extensions()
+                        .get::<ConnectionFacts>()
+                        .is_some_and(|facts| facts.tls);
+                    if let Some(origin) =
+                        PublicOrigin::resolve(request.headers(), tls, self.forwarded)
+                    {
+                        request.extensions_mut().insert(origin);
+                    } else if request.headers().contains_key(header::HOST)
+                        || self.forwarded == ForwardedPolicy::Accept
+                    {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
                 }
                 next.run(request).await
             },
@@ -229,27 +247,22 @@ impl HttpAccess {
     }
 }
 
-fn local_base_uri(headers: &HeaderMap) -> Option<LocalBaseUri> {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let value = hosts.next()?.to_str().ok()?;
-    if hosts.next().is_some() {
-        return None;
-    }
-    host::base_uri(value).map(LocalBaseUri)
-}
+/// The SQL protocol reports this failure as an unregistered QueryResults.
+#[derive(Clone, Copy)]
+pub struct ImpersonationDenied;
 
 fn is_forwarding_header(name: &header::HeaderName) -> bool {
     name.as_str().starts_with("x-forwarded-")
 }
 
-fn unauthorized_management_read() -> Response {
+fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(
             header::WWW_AUTHENTICATE,
             HeaderValue::from_static("Basic realm=\"Trino\""),
         )],
-        "Management reads require an explicit username",
+        "Authentication required",
     )
         .into_response()
 }

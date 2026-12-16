@@ -854,6 +854,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 stop.view(),
                 1024,
                 2048,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
             &capacity,

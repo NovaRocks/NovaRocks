@@ -30,7 +30,6 @@ impl ControlSource {
     pub(super) async fn prepare_public_view_ddl(
         &self,
         body: &mut Body,
-        entrance: &ManagementEntrance,
         planning: ConnectorControlPlanningPin,
         action: &PublicMvDdl,
     ) -> Result<(), MvProviderFailure> {
@@ -44,7 +43,6 @@ impl ControlSource {
         use novarocks_connector_types::{
             ConnectorObjectKind, ConnectorPropertyChange, ConnectorViewIdentity,
         };
-        use novarocks_mv::management::PublicMvMutationKey;
         let view = ConnectorViewIdentity {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             namespace: self.target.namespace().into(),
@@ -67,14 +65,6 @@ impl ControlSource {
             }
             _ => None,
         };
-        let names = std::iter::once(PublicMvMutationKey::Name(view.clone()))
-            .chain(destination.iter().cloned().map(PublicMvMutationKey::Name));
-        body.public_mutation.push(
-            entrance
-                .acquire_public_mv_mutation(names, self.cancelled_or_refused(body.cancel.clone()))
-                .await
-                .map_err(|error| shared(SharedFailureCause::new(error)))?,
-        );
         self.check_business_refusal()?;
         let context =
             crate::connector::context_for_planning_pin_typed(&planning, body.context.clone())
@@ -255,23 +245,6 @@ impl ControlSource {
                 ))));
             }
         };
-        let catalog = planning
-            .binding()
-            .catalog_handle()
-            .map_err(connector)?
-            .clone();
-        body.public_mutation.push(
-            entrance
-                .acquire_public_mv_mutation(
-                    [PublicMvMutationKey::View {
-                        catalog,
-                        uuid: current.version.uuid,
-                    }],
-                    self.cancelled_or_refused(body.cancel.clone()),
-                )
-                .await
-                .map_err(|error| shared(SharedFailureCause::new(error)))?,
-        );
         self.check_business_refusal()?;
         if comment_column {
             use crate::catalog_application::query_catalog::relation::{
@@ -282,6 +255,9 @@ impl ControlSource {
                     original,
                     documents,
                 }) => {
+                    body.input
+                        .activity
+                        .protect(&documents.table, &documents.object_id);
                     body.comment_storage = Some(CommentStorageObservation {
                         view: current.clone(),
                         table: original,
@@ -388,6 +364,34 @@ impl ControlSource {
                         "Cross-schema materialized view renames are not supported".into(),
                     )));
                 }
+                use crate::catalog_application::query_catalog::relation::{
+                    NamedViewStorage, observe_drop_storage,
+                };
+                if let NamedViewStorage::Managed { documents, .. } =
+                    observe_drop_storage(&planning, &current, context.clone())
+                        .await
+                        .map_err(|error| projection_failure(error.into()))?
+                {
+                    body.input
+                        .activity
+                        .protect(&documents.table, &documents.object_id);
+                    body.exact_management_target = Some(
+                        novarocks_mv::management::ManagedMvTarget::try_new(
+                            planning
+                                .binding()
+                                .catalog_handle()
+                                .map_err(connector)?
+                                .clone(),
+                            documents.table.clone(),
+                            documents.object_id.clone(),
+                        )
+                        .map_err(|error| invalid(error.to_string()))?,
+                    );
+                    body.public_view = Some(novarocks_connector_types::ConnectorCurrentView {
+                        identity: target.clone(),
+                        ..current
+                    });
+                }
                 ConnectorMaterializedViewMutation::Rename {
                     view,
                     expected_uuid,
@@ -489,7 +493,7 @@ impl ControlSource {
             },
         )
         .map_err(invalid)?;
-        if !current.eligibility().rewrite_serving
+        if current.servable_publication().is_none()
             || current
                 .versions
                 .binding_document

@@ -223,6 +223,7 @@ pub enum PluginState {
     NotApplicable,
     Replaced,
     Absent,
+    Active,
     ActiveNoEffect,
     Rejected,
 }

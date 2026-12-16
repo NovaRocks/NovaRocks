@@ -56,6 +56,10 @@ enum Action {
         target: Target,
         token: String,
     },
+    OmitAggregateStateSummary {
+        target: Target,
+        token: String,
+    },
     KnownCommitted {
         target: Target,
         directory: PathBuf,
@@ -158,9 +162,6 @@ impl DocumentExpiryClaim {
             }
         }
         self.ensure_active(context)
-    }
-    pub(crate) async fn closed(&self) {
-        self.claim.cancellation().cancelled().await;
     }
     pub(crate) fn ensure_active(
         &self,
@@ -373,6 +374,28 @@ impl MvTestControls {
             "MV test action has no active unclaimed authorization for this FE launch and target"
                 .into(),
         )
+    }
+
+    pub(crate) fn omit_aggregate_state_summary(
+        &self,
+        catalog: &str,
+        namespace: &str,
+        mv: &str,
+    ) -> Result<bool, String> {
+        for authorized in &self.actions {
+            if let Action::OmitAggregateStateSummary { target, token } = &authorized.action
+                && target.matches(catalog, namespace, mv)
+                && let Ok(mut claim) = authorized.grant.claim_once(self.process)
+            {
+                claim.record_hit().map_err(|error| error.to_string())?;
+                eprintln!(
+                    "{} catalog={catalog} namespace={namespace} mv={mv} token={token}",
+                    novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED
+                );
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn claim_content_target_enumeration_close(
@@ -732,6 +755,10 @@ fn same_selection(left: &Action, right: &Action) -> bool {
             Action::ContentTargetEnumerationClose { target: a, .. },
             Action::ContentTargetEnumerationClose { target: b, .. },
         )
+        | (
+            Action::OmitAggregateStateSummary { target: a, .. },
+            Action::OmitAggregateStateSummary { target: b, .. },
+        )
         | (Action::KnownCommitted { target: a, .. }, Action::KnownCommitted { target: b, .. }) => {
             a == b
         }
@@ -773,7 +800,9 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
         "accelerator-wipe" => &["action", "family"],
         "document-observation" => &["action", "catalog", "namespace", "mv", "level"],
         "document-expiry" => &["action", "catalog", "namespace", "mv", "token", "directory"],
-        "mv-content-target-enumeration-close" => &["action", "catalog", "namespace", "mv", "token"],
+        "mv-omit-aggregate-state-summary" | "mv-content-target-enumeration-close" => {
+            &["action", "catalog", "namespace", "mv", "token"]
+        }
         "recovery-hold" => &[
             "action",
             "catalog",
@@ -835,6 +864,16 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
         mv: text("mv")?.into(),
     };
     Ok(match action {
+        "mv-omit-aggregate-state-summary" => {
+            let token = text("token")?;
+            if token.contains(['\n', '\r']) {
+                return Err("MV aggregate state token contains a line break".into());
+            }
+            Action::OmitAggregateStateSummary {
+                target,
+                token: token.into(),
+            }
+        }
         "mv-content-target-enumeration-close" => {
             let token = text("token")?;
             if token.contains(['\n', '\r']) {
@@ -1969,6 +2008,7 @@ pub(crate) mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
@@ -2157,9 +2197,14 @@ pub(crate) mod tests {
                 .claim_document_expiry("ice", "sales", "orders", token)
                 .unwrap();
             let stop = ConnectorStopOwner::new();
-            let context =
-                ConnectorRequestContext::try_new(Instant::now() + budget, stop.view(), 1024, 4096)
-                    .unwrap();
+            let context = ConnectorRequestContext::try_new(
+                Instant::now() + budget,
+                stop.view(),
+                1024,
+                4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap();
             let waiting = claim.after_planning(&context);
             tokio::pin!(waiting);
             assert!(futures::poll!(&mut waiting).is_pending());

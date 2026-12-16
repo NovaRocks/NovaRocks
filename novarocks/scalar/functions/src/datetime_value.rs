@@ -29,6 +29,18 @@ pub fn naive_to_date32(date: NaiveDate) -> i32 {
     date.num_days_from_ce() - UNIX_EPOCH_DAY_OFFSET
 }
 
+/// Write an ISO date across the full Date32 domain, including signed extended years.
+pub(crate) fn write_date(out: &mut (impl std::fmt::Write + ?Sized), days: i32) -> std::fmt::Result {
+    let (year, month, day) = date32_to_gregorian(days);
+    if year < 0 {
+        write!(out, "-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        write!(out, "+{year}-{month:02}-{day:02}")
+    } else {
+        write!(out, "{year:04}-{month:02}-{day:02}")
+    }
+}
+
 pub fn date32_to_naive(days: i32) -> Option<NaiveDate> {
     NaiveDate::from_num_days_from_ce_opt(UNIX_EPOCH_DAY_OFFSET.checked_add(days)?)
 }
@@ -507,6 +519,17 @@ pub(crate) fn trino_whitespace(ch: char) -> bool {
         | '\u{205f}' | '\u{3000}')
 }
 
+/// Parse one materialized date with Trino whitespace semantics.
+pub fn parse_trino_date32(text: &str) -> Option<i32> {
+    parse_trino_date32_untrimmed(text.trim_matches(trino_whitespace))
+}
+
+pub fn parse_trino_date32_untrimmed(text: &str) -> Option<i32> {
+    let Ok(value) =
+        parse_trino_date32_untrimmed_observed(text, |_| Ok::<_, std::convert::Infallible>(()));
+    value
+}
+
 /// Explicit Trino ARRAY date-cast text profile of this original date author.
 /// Unlike the legacy NaiveDate entry it preserves the complete Date32 range.
 /// No SQL input limit, new parser module, fallback or global policy is installed.
@@ -628,7 +651,7 @@ const DAYS_PER_GREGORIAN_ERA: i64 = 146097;
 
 /// The forward half of the same calendar geometry. Callers validate month/day
 /// and bound the year to nine decimal digits.
-pub(crate) fn gregorian_epoch_day_from_valid_parts(year: i64, month: i64, day: i64) -> i64 {
+pub fn gregorian_epoch_day_from_valid_parts(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;

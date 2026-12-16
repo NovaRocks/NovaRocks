@@ -35,39 +35,16 @@ impl DdlPropertyConstantPort for UnreachedEvaluation {
 }
 
 #[test]
-fn rebuild_binds_only_for_iceberg_materialized_views_without_arguments() {
+fn rebuild_is_not_a_table_procedure() {
     use novarocks_sql_parser::ast::TrinoStatement;
     use novarocks_sql_parser::parser::parse_statement;
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let control = SqlCompileControl::unbounded();
-    let bind = |sql: &str| {
-        let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(sql).unwrap()
-        else {
-            panic!("MV procedure syntax");
-        };
-        bind_materialized_view_execute(sql, &statement, &provider, "ice", &control)
-    };
     let TrinoStatement::TableExecute(table) =
         parse_statement("ALTER TABLE ice.db.t EXECUTE rebuild").unwrap()
     else {
         panic!("table procedure syntax");
     };
     assert!(declared_table_procedure_kind(&table.procedure_name).is_none());
-    assert_eq!(
-        bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild").unwrap(),
-        TableProcedureKind::Rebuild
-    );
-    assert!(bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild(1)").is_err());
-    assert!(bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild WHERE x > 1").is_err());
-    assert_eq!(
-        bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE optimize")
-            .unwrap_err()
-            .user_error()
-            .unwrap()
-            .code(),
-        NOT_FOUND.code
-    );
 }
 
 #[test]

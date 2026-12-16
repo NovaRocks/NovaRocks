@@ -170,6 +170,7 @@ fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
         stop.view(),
         4096,
         64 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }
@@ -688,7 +689,7 @@ async fn unavailable_guard_readiness() -> (
         crate::mv::domain::readiness::MvReadinessPort::from_product(
             service,
             tokio::runtime::Handle::current(),
-            super::super::test_admission::management_entrance(),
+            Default::default(),
         ),
         store,
     )

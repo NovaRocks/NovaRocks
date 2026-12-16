@@ -49,6 +49,20 @@ class FixtureConfigTests(unittest.TestCase):
                          exclusive["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"])
         self.assertEqual(config["exclusive_fixture"]["publication_hook_control_uri"], "http://127.0.0.1:29005")
 
+    def test_upgrade_releases_only_the_retired_sql_port(self):
+        self.render()
+        path = self.output / "role-bindings.json"
+        original = json.loads(path.read_text())
+        previous = json.loads(path.read_text())
+        previous["ports"]["trino"] = 8640
+        path.write_text(json.dumps(previous))
+        config = tomllib.loads(self.render().read_text())
+        self.assertEqual(json.loads(path.read_text()), original)
+        env = env_values(self.output / "env.sh")
+        self.assertEqual(env["NOVA_ENV_TRINO_PORT"], env["NOVA_ENV_FE_HTTP_PORT"])
+        self.assertEqual(int(config["cluster"]["trino_port"]), original["ports"]["fe_http"])
+        self.assertNotIn("local-client", (self.output / "roles/coordinator/novarocks.properties").read_text())
+
     def test_regeneration_preserves_role_identities_and_runtime_data(self):
         self.render()
         before = (self.output / "role-bindings.json").read_bytes()

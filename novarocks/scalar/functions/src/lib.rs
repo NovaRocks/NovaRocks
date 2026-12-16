@@ -64,12 +64,16 @@ mod binding;
 mod binding_control;
 pub mod bitmap_value;
 pub mod builtin;
+mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
+mod position_order;
 mod scalar_construction;
 mod scalar_type_recipe;
+mod session_scalar;
 pub mod signature;
 pub use ordered_regexp::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow, RegexpText};
+pub use session_scalar::SessionScalar;
 pub mod calendar_julian;
 pub mod calendar_numeric;
 mod call_contract;
@@ -83,12 +87,20 @@ pub mod constant_diagnostic;
 pub mod control_values;
 pub mod datasketches_hll;
 pub mod datasketches_hll_failure;
+pub mod date_shift;
 pub mod datetime_value;
 pub mod decimal256_digits;
 pub mod decimal_text;
 mod effect_metadata;
 mod effect_refinement;
+mod element_text;
+pub mod json_sql;
+mod json_sql_selected;
 mod scoped_relation_effects;
+mod temporal_output;
+pub mod value_conversion;
+mod value_conversion_kernel;
+mod value_conversion_temporal;
 pub use scoped_relation_effects::*;
 mod evaluation;
 mod evaluation_failure;
@@ -1601,6 +1613,7 @@ fn select_exact_aggregate_overload<'a>(
 
 #[derive(Default)]
 pub struct EngineFunctionCatalogBuilder {
+    session_scalar: Option<SessionScalar>,
     definitions: BTreeMap<(Box<str>, FunctionKind), FunctionDefinition>,
     identities: BTreeSet<FunctionId>,
     partial_scalars: authoring::registration::PartialScalarRegistry,
@@ -1612,16 +1625,63 @@ impl EngineFunctionCatalogBuilder {
         Self::default()
     }
 
+    /// Copy the definitions that run entirely at SQL binding. The builder
+    /// still requires each execution definition and its checked installation.
+    pub fn with_session_scalars(metadata: &EngineFunctionCatalog) -> Self {
+        let mut builder = Self::new();
+        if let Some(scalar) = &metadata.session_scalar {
+            builder
+                .register_session_scalar(scalar.clone())
+                .expect("empty catalogue");
+        }
+        builder
+    }
+
+    pub fn register_session_scalar(
+        &mut self,
+        scalar: SessionScalar,
+    ) -> Result<(), FunctionCatalogError> {
+        let row = scalar.public_overload();
+        if self.session_scalar.is_some() || self.definition(row.name, row.kind).is_some() {
+            return Err(FunctionCatalogError::DuplicateDefinition {
+                name: row.name.into(),
+                kind: row.kind,
+            });
+        }
+        if !self.identities.insert(row.function_id.clone()) {
+            return Err(FunctionCatalogError::DuplicateFunctionIdentity {
+                identity: row.function_id.clone(),
+            });
+        }
+        self.session_scalar = Some(scalar);
+        Ok(())
+    }
+
     /// Add one builtin contributor's ordered overloads.
-    pub fn register_partial_scalar(
+    pub fn register_partial_scalar<S: Into<authoring::ScalarPattern>>(
         &mut self,
         bundle: &'static str,
-        part: authoring::ScalarPartialDefinition,
+        part: authoring::ScalarPartialDefinition<S>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());
         }
         self.partial_scalars.register(bundle, part)
+    }
+
+    /// Contribute a higher-order shape alongside ordinary scalar declarations.
+    /// A missing callback keeps the declaration visible to installation checks.
+    pub fn register_partial_collection_lambda(
+        &mut self,
+        bundle: &'static str,
+        signature: builtin::collection_lambda::CollectionLambdaSignature,
+        prepare: Option<builtin::collection_lambda::PrepareCollectionLambda>,
+    ) -> Result<(), FunctionCatalogError> {
+        if let Some(error) = &self.partial_scalar_finish_error {
+            return Err(error.clone());
+        }
+        self.partial_scalars
+            .register_lambda(bundle, signature, prepare)
     }
 
     /// Finish builtin author registration before adding Provider definitions
@@ -1664,7 +1724,11 @@ impl EngineFunctionCatalogBuilder {
         definition: &FunctionDefinition,
     ) -> Result<(Box<str>, FunctionKind), FunctionCatalogError> {
         let key = (definition.canonical_name.clone(), definition.kind);
-        if self.definitions.contains_key(&key) {
+        if self.definitions.contains_key(&key)
+            || (self.session_scalar.is_some()
+                && definition.kind == FunctionKind::Scalar
+                && definition.canonical_name() == SessionScalar::NAME)
+        {
             return Err(FunctionCatalogError::DuplicateDefinition {
                 name: definition.canonical_name.clone(),
                 kind: definition.kind,
@@ -1696,7 +1760,7 @@ impl EngineFunctionCatalogBuilder {
             return Err(FunctionCatalogError::EmptyCatalog);
         }
         let definitions = self.definitions.into_values().collect::<Vec<_>>();
-        let digest = digest_definitions(&definitions);
+        let digest = digest_definitions(&definitions, self.session_scalar.as_ref());
         let identities = definitions
             .iter()
             .enumerate()
@@ -1708,6 +1772,7 @@ impl EngineFunctionCatalogBuilder {
             })
             .collect();
         Ok(EngineFunctionCatalog {
+            session_scalar: self.session_scalar,
             definitions: definitions.into_boxed_slice(),
             digest,
             identities,
@@ -1724,6 +1789,7 @@ pub trait FunctionBundleContributor {
 
 #[derive(Clone)]
 pub struct EngineFunctionCatalog {
+    session_scalar: Option<SessionScalar>,
     definitions: Box<[FunctionDefinition]>,
     digest: [u8; 32],
     identities: BTreeMap<FunctionId, usize>,
@@ -1740,6 +1806,12 @@ impl fmt::Debug for EngineFunctionCatalog {
 }
 
 impl EngineFunctionCatalog {
+    pub fn session_scalar(&self, name: &str) -> Option<&SessionScalar> {
+        self.session_scalar
+            .as_ref()
+            .filter(|_| name.eq_ignore_ascii_case(SessionScalar::NAME))
+    }
+
     pub const fn digest(&self) -> [u8; 32] {
         self.digest
     }
@@ -1964,9 +2036,24 @@ fn validate_resolved_aggregate(
     Ok(resolved)
 }
 
-fn digest_definitions(definitions: &[FunctionDefinition]) -> [u8; 32] {
+fn digest_definitions(
+    definitions: &[FunctionDefinition],
+    session_scalar: Option<&SessionScalar>,
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(FUNCTION_CATALOG_DIGEST_DOMAIN);
+    if let Some(scalar) = session_scalar {
+        let row = scalar.public_overload();
+        hasher.update(b"session-scalar\0");
+        for part in [
+            row.function_id.as_str(),
+            row.overload_id.as_str(),
+            row.return_type,
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update([0]);
+        }
+    }
     hasher.update(
         u32::try_from(definitions.len())
             .expect("function definition count fits u32")
@@ -2852,7 +2939,7 @@ pub mod decimal_float_cast;
 pub mod float_decimal128;
 
 pub mod temporal_arithmetic;
-mod temporal_cast;
+pub mod temporal_cast;
 pub mod temporal_value;
 pub mod temporal_zone_rules;
 pub mod time_text_cast;

@@ -32,7 +32,8 @@ pub enum StatementTraceState {
 #[derive(Debug, Serialize)]
 pub struct StatementTrace<'a> {
     pub query_id: Option<&'a str>,
-    pub initial_next_uri: Option<&'a str>,
+    /// Retain presence only. The actual URL authorizes replay and cancellation.
+    pub initial_continuation: bool,
     pub pages: usize,
     pub update_type: Option<&'a str>,
     pub update_count: Option<u64>,
@@ -47,7 +48,7 @@ pub struct StatementTrace<'a> {
 #[derive(Clone, Default)]
 pub(crate) struct TraceProgress {
     pub query_id: Option<String>,
-    pub initial_next_uri: Option<String>,
+    pub initial_continuation: bool,
     pub pages: usize,
     pub update_type: Option<String>,
     pub update_count: Option<u64>,
@@ -63,7 +64,7 @@ impl TraceProgress {
     ) -> StatementTrace<'a> {
         StatementTrace {
             query_id: self.query_id.as_deref(),
-            initial_next_uri: self.initial_next_uri.as_deref(),
+            initial_continuation: self.initial_continuation,
             pages: self.pages,
             update_type: self.update_type.as_deref(),
             update_count: self.update_count,

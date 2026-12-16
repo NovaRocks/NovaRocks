@@ -334,14 +334,58 @@ impl AnalyzerContext<'_> {
         &self,
         expression: &ast::Expr,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let span = expression.span();
+        let value_type = FunctionValueType::new(
+            arrow::datatypes::DataType::Utf8View,
+            !matches!(expression, ast::Expr::CurrentUser(_)),
+        );
+        self.type_caller_value(
+            expression.span(),
+            value_type,
+            |session, ty, policy, control| {
+                let value = match expression {
+                    ast::Expr::CurrentUser(_) => Some(session.principal()),
+                    ast::Expr::CurrentCatalog(_) => session.catalog(),
+                    ast::Expr::CurrentSchema(_) => session.schema(),
+                    _ => unreachable!("session expression dispatched by the original syntax"),
+                };
+                let literal =
+                    value.map_or(LiteralValue::Null, |text| LiteralValue::String(text.into()));
+                typing::admit_syntax_constant(&literal, ty, policy, control)
+            },
+        )
+    }
+
+    pub(super) fn type_session_scalar(
+        &self,
+        scalar: &novarocks_functions::SessionScalar,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        self.type_caller_value(
+            span,
+            scalar.result().clone(),
+            |session, _, policy, control| {
+                scalar.evaluate(session.connector_identity().groups(), policy, control)
+            },
+        )
+    }
+
+    fn type_caller_value(
+        &self,
+        span: Span,
+        value_type: FunctionValueType,
+        evaluate: impl FnOnce(
+            &crate::sql_mode::StatementSessionEnvironment,
+            &FunctionValueType,
+            ConstantValidation,
+            &dyn PureCompileControl,
+        ) -> Result<
+            novarocks_functions::ConstantValue,
+            novarocks_functions::ConstantError,
+        >,
+    ) -> Result<TypedExpr, AnalyzeError> {
         if self.effects.observe_caller_session(span)? {
             // This declaration can guide scope selection without projecting a
             // caller value. An adopted attempt is refused before it escapes.
-            let value_type = FunctionValueType::new(
-                arrow::datatypes::DataType::Utf8View,
-                !matches!(expression, ast::Expr::CurrentUser(_)),
-            );
             let name = "<caller session>";
             return Ok(TypedExpr {
                 kind: ExprKind::ColumnRef {
@@ -358,19 +402,10 @@ impl AnalyzerContext<'_> {
                 span,
             )
         })?;
-        let (value, nullable) = match expression {
-            ast::Expr::CurrentUser(_) => (Some(session.principal()), false),
-            ast::Expr::CurrentCatalog(_) => (session.catalog(), true),
-            ast::Expr::CurrentSchema(_) => (session.schema(), true),
-            _ => unreachable!("session expression dispatched by the original syntax"),
-        };
         self.with_typing(span, |context, work| {
-            let value_type = FunctionValueType::new(arrow::datatypes::DataType::Utf8View, nullable);
-            let literal =
-                value.map_or(LiteralValue::Null, |text| LiteralValue::String(text.into()));
             work.flush()?;
-            let constant = typing::admit_syntax_constant(
-                &literal,
+            let constant = evaluate(
+                session,
                 &value_type,
                 context.constant_policy,
                 work.control(),
@@ -547,7 +582,7 @@ fn bind_temporal_syntax(
     let volatility = selected.semantics.volatility;
     let binding = analyzer.binding_finalizer().finish_with(
         selected,
-        novarocks_functions::builtin::temporal_context::FUNCTION_NAME,
+        novarocks_functions::authoring::TEMPORAL_SYNTAX_NAME,
         span,
         Origin::TemporalSelected {
             own_nullable: false,
@@ -557,7 +592,7 @@ fn bind_temporal_syntax(
     Ok(TypedExpr {
         value_type: target,
         kind: ExprKind::FunctionCall {
-            name: novarocks_functions::builtin::temporal_context::FUNCTION_NAME.into(),
+            name: novarocks_functions::authoring::TEMPORAL_SYNTAX_NAME.into(),
             volatility,
             binding,
             args: arguments.into(),
@@ -581,7 +616,7 @@ pub(super) fn authored_temporal_cast(
         finalizer.control,
         span,
         |context, work| {
-            use novarocks_functions::builtin::value_conversion as owner;
+            use novarocks_functions::value_conversion as owner;
             let nullable = safe || source.value_type.nullable();
             let target = target.with_nullable(nullable)?;
             let argument = function_argument(&source, constant_policy, work.control())?;
@@ -931,50 +966,71 @@ fn apply_conversions(
         )
         .into());
     }
-    args.into_iter().zip(conversions).enumerate().map(|(ordinal, (source, conversion))| {
-        work.step()?;
-        Ok(match conversion {
-            Conversion::Keep => source,
-            Conversion::RetypeLiteral(literal) => {
-                let materialized = matches!(source.kind, ExprKind::Constant(_));
-                literal_expression(literal, materialized)
-            }
-            Conversion::Cast(conversion) => cast_expression(source, conversion),
-            Conversion::ValueDomain(conversion) => {
-                let FunctionResultType::Scalar(result) = &conversion.binding.selected.result_type else {
-                    return Err(TypingError::InvalidShape("value conversion did not return a scalar").into());
-                };
-                let result = result.clone();
-                let volatility = conversion.binding.semantics.volatility;
-                let origin = match conversion.origin {
-                    typing::ValueConversionOrigin::ValueDomain => Origin::ValueDomainConversion {
-                        final_target: conversion.target,
-                    },
-                    typing::ValueConversionOrigin::ArrayCommonCoercion => Origin::ArrayCommonCoercion,
-                    typing::ValueConversionOrigin::OperatorDecimalFloat => Origin::OperatorDecimalFloatCoercion,
-                };
-                let conversion_span = originals.get(ordinal).map_or(span, |source| source.span());
-                let binding = finalizer.finish_with(
-                    conversion.binding,
-                    "implicit CAST",
-                    conversion_span,
-                    origin,
-                    Some(conversion.expected_result),
-                )?;
-                let expression = TypedExpr {
-                    kind: ExprKind::FunctionCall {
-                        name: novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME.into(),
-                        binding,
-                        volatility,
-                        args: vec![source].into(),
-                        distinct: false,
-                    },
-                    value_type: result,
-                };
-                if let Some(tail) = conversion.tail { cast_expression(expression, tail) } else { expression }
-            }
+    args.into_iter()
+        .zip(conversions)
+        .enumerate()
+        .map(|(ordinal, (source, conversion))| {
+            work.step()?;
+            Ok(match conversion {
+                Conversion::Keep => source,
+                Conversion::RetypeLiteral(literal) => {
+                    let materialized = matches!(source.kind, ExprKind::Constant(_));
+                    literal_expression(literal, materialized)
+                }
+                Conversion::Cast(conversion) => cast_expression(source, conversion),
+                Conversion::ValueDomain(conversion) => {
+                    let FunctionResultType::Scalar(result) =
+                        &conversion.binding.selected.result_type
+                    else {
+                        return Err(TypingError::InvalidShape(
+                            "value conversion did not return a scalar",
+                        )
+                        .into());
+                    };
+                    let result = result.clone();
+                    let volatility = conversion.binding.semantics.volatility;
+                    let origin = match conversion.origin {
+                        typing::ValueConversionOrigin::ValueDomain => {
+                            Origin::ValueDomainConversion {
+                                final_target: conversion.target,
+                            }
+                        }
+                        typing::ValueConversionOrigin::ArrayCommonCoercion => {
+                            Origin::ArrayCommonCoercion
+                        }
+                        typing::ValueConversionOrigin::OperatorDecimalFloat => {
+                            Origin::OperatorDecimalFloatCoercion
+                        }
+                    };
+                    let conversion_span =
+                        originals.get(ordinal).map_or(span, |source| source.span());
+                    let binding = finalizer.finish_with(
+                        conversion.binding,
+                        "implicit CAST",
+                        conversion_span,
+                        origin,
+                        Some(conversion.expected_result),
+                    )?;
+                    let expression = TypedExpr {
+                        kind: ExprKind::FunctionCall {
+                            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME
+                                .into(),
+                            binding,
+                            volatility,
+                            args: vec![source].into(),
+                            distinct: false,
+                        },
+                        value_type: result,
+                    };
+                    if let Some(tail) = conversion.tail {
+                        cast_expression(expression, tail)
+                    } else {
+                        expression
+                    }
+                }
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn literal_expression(literal: TypedLiteral, materialized: bool) -> TypedExpr {

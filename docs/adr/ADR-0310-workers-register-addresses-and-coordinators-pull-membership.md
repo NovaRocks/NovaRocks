@@ -6,9 +6,10 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Cluster management schema 7 and same-version Root support. Preserve worker registration, identity and expiry."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
+  - {id: ADR-0334, link: "ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md", scope: "Announcement TLS trust and forwarding in rule 4"}
   - id: ADR-0329
     scope: "Only the cluster diagnostics schema version changes from 5 to 6. Worker identity, registration and placement remain active."
     link: "ADR-0329-start-each-logical-execution-at-most-once.md"

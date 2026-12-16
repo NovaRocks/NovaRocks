@@ -18,7 +18,6 @@
 //! One original MV step retains each concrete phase and the product transition.
 
 mod aggregate;
-pub(super) mod aggregate_prefix;
 mod source;
 
 use super::{
@@ -175,7 +174,6 @@ enum Phase {
     Activate,
     Distributed,
     Decide,
-    Retire,
     PreCommit,
     Publish,
     Received,
@@ -367,15 +365,6 @@ impl MvRefreshStepOriginal {
                         .attach_publication_terminal(terminal.clone());
                     failure
                 });
-            }
-        }
-        if let Some(source) = &self.execution.source {
-            // The logical per-target activity ends here. Its independent GC,
-            // actual Distributed receipt and unknown publication stay in this Source.
-            if let Err(error) = source.release_business_activity()
-                && result.is_ok()
-            {
-                result = Err(error.into());
             }
         }
         if let Err(error) = &result {
@@ -674,12 +663,7 @@ impl StepExecution {
             && self.future.is_none()
             && let Some(source) = &self.source
         {
-            let settle_local_uncommitted = self.failure.is_some()
-                && !self
-                    .distributed_phase
-                    .as_ref()
-                    .is_some_and(|distributed_phase| distributed_phase.assembly_installed());
-            self.future = Some(source.close(settle_local_uncommitted));
+            self.future = Some(source.close());
             self.closing_started = true;
             if self.poll_phase(cx).is_pending() {
                 pending = true;
@@ -852,9 +836,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                     }
                 }
                 Phase::Decide => {
-                    use crate::mv::domain::refresh::decision::{
-                        VerificationDecision, verify_refresh,
-                    };
+                    use crate::mv::domain::refresh::decision::verify_refresh;
                     let distributed_phase = self.execution.distributed_phase.as_ref().unwrap();
                     let required = match source.requires_delete_verification() {
                         Ok(required) => required,
@@ -873,23 +855,14 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             "MV Distributed reported its independent deletion verification"
                         );
                     }
-                    use crate::query_execution::mv_assembly::refresh_handoff::AggregateResultVerification;
-                    match source.aggregate_result_verification() {
-                        Ok(None) => {}
-                        Ok(Some(verification)) => {
+                    match source.requires_result_withdrawals() {
+                        Ok(false) => {}
+                        Ok(true) => {
                             let result = if distributed_phase.verified_coverage() {
-                                let counts = distributed_phase.delete_verification();
-                                match verification {
-                                    AggregateResultVerification::ResultTable => {
-                                        aggregate::verify_aggregate_withdrawals(
-                                            "the result table",
-                                            counts,
-                                        )
-                                    }
-                                    AggregateResultVerification::LeadingPrefix(basis) => {
-                                        aggregate::verify_aggregate_prefix(&basis, counts)
-                                    }
-                                }
+                                aggregate::verify_aggregate_withdrawals(
+                                    "the result table",
+                                    distributed_phase.delete_verification(),
+                                )
                             } else {
                                 Err(service(
                                     "Aggregate MV result computation has incomplete split coverage",
@@ -912,13 +885,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         distributed_phase.verified_coverage(),
                         distributed_phase.delete_verification(),
                     ) {
-                        Ok(VerificationDecision::Publish) => {
-                            self.execution.phase = Phase::PreCommit
-                        }
-                        Ok(VerificationDecision::Retire(counts)) => {
-                            self.execution.future = Some(source.retire(counts));
-                            self.execution.phase = Phase::Retire;
-                        }
+                        Ok(()) => self.execution.phase = Phase::PreCommit,
                         Err(error) => {
                             self.execution.reject_execution(QueryServiceError::new(
                                 novarocks_query::session_error::QueryServiceErrorKind::Internal,
@@ -928,22 +895,6 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         }
                     }
                 }
-                Phase::Retire => match self.execution.poll_phase(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Err(error)) => {
-                        self.execution.reject_execution(error);
-                        return Poll::Ready(());
-                    }
-                    Poll::Ready(Ok(())) => {
-                        self.execution.reject_execution(source::domain_error(
-                            crate::mv::domain::application::MvApplicationError::new(
-                                crate::mv::domain::application::MvApplicationErrorKind::InvalidRequest,
-                                "MV delete verification failed and the target requires an explicit rebuild",
-                            ),
-                        ));
-                        return Poll::Ready(());
-                    }
-                },
                 Phase::PreCommit => {
                     if self.execution.future.is_none() {
                         if let Some(error) = self.execution.distributed_phase.as_mut().and_then(
@@ -1226,12 +1177,6 @@ pub(super) fn product_failure(error: MvProductError) -> MvPhaseFailure {
 
 fn product_error(error: MvProductError) -> QueryServiceError {
     if let Some(cause) = error.original_failure() {
-        if cause
-            .downcast_ref::<novarocks_mv::management::ManagementAdmissionError>()
-            .is_some_and(|error| error.is_retryable_name_admission())
-        {
-            return QueryServiceError::unavailable_with_cause(cause.clone());
-        }
         return QueryServiceError::from_failure_cause(cause.clone())
             .with_compile_control(error.compile_control_error());
     }
@@ -1279,35 +1224,6 @@ mod product_failure_tests {
             ),
         );
         assert_eq!(classify(&query), Class::RecoveryUnavailable);
-    }
-
-    #[test]
-    fn retryable_name_admission_retains_its_cause_and_service_class() {
-        use crate::mv::domain::staged_create::create_original::CreatePhaseFailure;
-        use novarocks_mv::management::{ManagementAdmissionError, NameStartupGrace};
-        use novarocks_query::session_error::QueryServiceErrorKind;
-
-        let original = ManagementAdmissionError::StartupGrace {
-            state: NameStartupGrace::Discovering,
-        };
-        let cause = SharedFailureCause::new(original);
-        let blocked = MvProductError::new(MvProductErrorKind::Unavailable, "MV name unavailable")
-            .with_original_failure(cause.clone());
-        let selected = product_error(blocked);
-        assert_eq!(selected.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(selected.execution_failure().is_none());
-        assert_eq!(selected.failure_cause(), Some(&cause));
-        let create = CreatePhaseFailure::name_admission(original);
-        assert_eq!(create.service.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(create.service.execution_failure().is_none());
-        assert_eq!(
-            create
-                .service
-                .failure_cause()
-                .unwrap()
-                .downcast_ref::<ManagementAdmissionError>(),
-            Some(&original),
-        );
     }
 
     #[test]

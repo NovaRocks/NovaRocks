@@ -84,9 +84,7 @@ fn write_config(
         )
     } else {
         (
-            format!(
-                "novarocks.local-client.port={secondary}\nnovarocks.cluster.heartbeat-interval-ms=100\nnovarocks.cluster.heartbeat-timeout-retries=10"
-            ),
+            "novarocks.cluster.heartbeat-interval-ms=100\nnovarocks.cluster.heartbeat-timeout-retries=10".into(),
             String::new(),
         )
     };
@@ -105,12 +103,10 @@ struct ConfigPair {
     runtime: TempDir,
     fe_config: TempDir,
     be_config: TempDir,
-    fe_trino_port: u16,
     fe_http_port: u16,
     be_http_port: u16,
     be_grpc_port: u16,
     be_control_grpc_port: u16,
-    fe_trino: Option<ReservedTcpPort>,
     fe_http: Option<ReservedTcpPort>,
     be_http: Option<ReservedTcpPort>,
     be_grpc: Option<ReservedTcpPort>,
@@ -121,12 +117,10 @@ struct ConfigPair {
 impl ConfigPair {
     fn new() -> Self {
         let runtime = tempfile::tempdir_in(runtime_dir()).expect("create smoke runtime");
-        let fe_trino = reserve_port();
         let fe_http = reserve_port();
         let be_http = reserve_port();
         let be_grpc = reserve_port();
         let be_control_grpc = reserve_port();
-        let fe_trino_port = fe_trino.port();
         let fe_http_port = fe_http.port();
         let be_http_port = be_http.port();
         let be_grpc_port = be_grpc.port();
@@ -145,7 +139,7 @@ impl ConfigPair {
             "fe",
             true,
             fe_http_port,
-            fe_trino_port,
+            0,
             None,
             &log,
             &state,
@@ -164,12 +158,10 @@ impl ConfigPair {
             runtime,
             fe_config,
             be_config,
-            fe_trino_port,
             fe_http_port,
             be_http_port,
             be_grpc_port,
             be_control_grpc_port,
-            fe_trino: Some(fe_trino),
             fe_http: Some(fe_http),
             be_http: Some(be_http),
             be_grpc: Some(be_grpc),
@@ -185,7 +177,6 @@ impl ConfigPair {
     }
 
     fn release_fe(&mut self) {
-        drop(self.fe_trino.take());
         drop(self.fe_http.take());
     }
 
@@ -337,7 +328,7 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
     const BE_OWNED_FAMILY: &str = "novarocks_task_execution_tasks_created_total";
     const FE_OWNED_FAMILY: &str = "novarocks_worker_registrations";
 
-    let info = http_request(pair.fe_trino_port, "GET", "/v1/info");
+    let info = http_request(pair.fe_http_port, "GET", "/v1/info");
     assert!(
         info.starts_with("HTTP/1.1 200") || info.starts_with("HTTP/1.0 200"),
         "the configured client port must serve Trino info: {info}"
@@ -347,7 +338,11 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
         main_info.contains(r#""environment":"server_binary_smoke""#),
         "{main_info}"
     );
-    assert!(http_request(pair.fe_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
+    assert!(http_request(pair.fe_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 401"));
+    assert!(
+        http_request_with_user(pair.fe_http_port, "HEAD", "/v1/statement", Some("alice"))
+            .starts_with("HTTP/1.1 200")
+    );
     let be_info = http_request(pair.be_http_port, "GET", "/v1/info");
     assert!(
         be_info.starts_with("HTTP/1.1 200")
@@ -356,16 +351,17 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
         "BE primary listener returned unexpected role info: {be_info}"
     );
     assert!(http_request(pair.be_http_port, "HEAD", "/v1/statement").starts_with("HTTP/1.1 404"));
-    for port in [pair.fe_trino_port, pair.fe_http_port, pair.be_http_port] {
+    for port in [pair.fe_http_port, pair.be_http_port] {
         assert!(http_request(port, "HEAD", "/metrics").starts_with("HTTP/1.1 401"));
     }
     assert!(
         http_request(pair.fe_http_port, "POST", "/novarocks/v1/announce")
             .starts_with("HTTP/1.1 401")
     );
-    for port in [pair.fe_trino_port, pair.be_http_port] {
-        assert!(http_request(port, "POST", "/novarocks/v1/announce").starts_with("HTTP/1.1 404"));
-    }
+    assert!(
+        http_request(pair.be_http_port, "POST", "/novarocks/v1/announce")
+            .starts_with("HTTP/1.1 404")
+    );
     assert_rejects_management(pair.be_grpc_port, "/metrics");
     assert_rejects_management(pair.be_control_grpc_port, "/metrics");
 
@@ -496,7 +492,6 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     assert_grantless_role_output(&all_in_one, "all-in-one");
 
     for port in [
-        pair.fe_trino_port,
         pair.fe_http_port,
         pair.be_http_port,
         pair.be_grpc_port,
@@ -622,7 +617,7 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
         "conflicting-fe",
         true,
         pair.fe_http_port,
-        pair.fe_trino_port,
+        0,
         None,
         &log,
         &format!(
@@ -663,17 +658,19 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
     let primary = reserve_port();
-    let local_occupied = reserve_port();
+    let https_occupied = reserve_port();
     let primary_port = primary.port();
-    let blocked_local = local_occupied.port();
+    let blocked_https = https_occupied.port();
     let configured = write_config(
         pair.runtime.path(),
-        "loopback-failure",
+        "https-failure",
         true,
         primary_port,
-        blocked_local,
+        0,
         None,
-        "",
+        &format!(
+            "http-server.https.enabled=true\nhttp-server.https.port={blocked_https}\ninternal-communication.https.required=true\n"
+        ),
         "",
     );
     drop(primary);
@@ -684,7 +681,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     drop(
         TcpListener::bind(("127.0.0.1", primary_port)).expect("primary must have actually exited"),
     );
-    drop(local_occupied);
+    drop(https_occupied);
 
     let configured = write_config(
         pair.runtime.path(),
@@ -710,16 +707,56 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
             })
             .unwrap()
     };
-    let sql = port("trino_port");
+    assert!(!ready.contains("trino_port=") && !ready.contains("https_port="));
     let primary = port("http_port");
-    assert!(sql > 0 && primary > 0 && sql != primary);
-    assert!(http_request(sql, "HEAD", "/v1/info").starts_with("HTTP/1.1 200"));
-    assert!(http_request(primary, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
+    assert!(primary > 0);
+    assert!(http_request(primary, "HEAD", "/v1/info").starts_with("HTTP/1.1 200"));
+    assert!(http_request(primary, "HEAD", "/v1/statement").starts_with("HTTP/1.1 401"));
+    assert!(
+        http_request_with_user(primary, "HEAD", "/v1/statement", Some("alice"))
+            .starts_with("HTTP/1.1 200")
+    );
     coordinator
         .interrupt_and_wait(Duration::from_secs(10))
         .unwrap();
-    for port in [primary, sql] {
-        drop(TcpListener::bind(("127.0.0.1", port)).expect("bound port must be released"));
+    drop(TcpListener::bind(("127.0.0.1", primary)).expect("bound port must be released"));
+    coordinator.release_diagnostics().unwrap();
+
+    let configured = write_config(
+        pair.runtime.path(),
+        "dual-fe",
+        true,
+        0,
+        0,
+        None,
+        "http-server.https.enabled=true\nhttp-server.https.port=0\ninternal-communication.https.required=true\n",
+        "",
+    );
+    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let ready = coordinator
+        .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
+        .unwrap()
+        .unwrap();
+    let port = |name: &str| {
+        ready
+            .split_ascii_whitespace()
+            .find_map(|v| v.strip_prefix(name))
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    };
+    let primary = port("http_port=");
+    let https = port("https_port=");
+    assert!(primary > 0 && https > 0 && primary != https);
+    assert!(
+        http_request_with_user(primary, "HEAD", "/v1/statement", Some("alice"))
+            .starts_with("HTTP/1.1 200")
+    );
+    coordinator
+        .interrupt_and_wait(Duration::from_secs(10))
+        .unwrap();
+    for port in [primary, https] {
+        drop(TcpListener::bind(("127.0.0.1", port)).unwrap());
     }
     coordinator.release_diagnostics().unwrap();
 }
@@ -787,7 +824,6 @@ exec "$@""#,
         child.release_diagnostics().unwrap();
         for port in [
             pair.fe_http_port,
-            pair.fe_trino_port,
             pair.be_grpc_port,
             pair.be_control_grpc_port,
             pair.be_http_port,
@@ -1055,25 +1091,19 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     }
     std::fs::remove_file(worker.join("novarocks.properties")).unwrap();
     std::fs::write(&config, properties.replace("coordinator=false\n", "")).unwrap();
-    let mistaken = invoke(&[]);
-    assert_eq!(mistaken.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&mistaken.stdout).unwrap();
-    assert_eq!(report["roles"][0]["role"], "coordinator");
-    assert_eq!(
-        report["diagnostics"][0]["key"],
-        "novarocks.local-client.port"
-    );
-    assert!(
-        report["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("coordinator=false")
-    );
     std::fs::write(
         worker.join("novarocks.properties"),
         "novarocks.local-client.port=0\n",
     )
     .unwrap();
+    let retired = invoke(&[]);
+    assert_eq!(retired.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&retired.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["key"],
+        "novarocks.local-client.port"
+    );
+    std::fs::remove_file(worker.join("novarocks.properties")).unwrap();
     let warning = invoke(&[]);
     assert!(warning.status.success(), "{warning:?}");
     assert!(

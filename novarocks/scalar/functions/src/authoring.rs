@@ -25,15 +25,21 @@ use crate::{
 };
 
 pub use crate::signature::{
-    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, Signature, TypeSpec,
-    render_value_type, write_type_name,
+    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, NestedOperation, Signature,
+    TypePath, TypeSpec, TypeStep, render_value_type, write_type_name,
 };
+pub use arrow_buffer::i256;
+pub use arrow_schema::DataType;
 pub use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, FunctionEffectDeclaration,
-    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
-    TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
+    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, DecimalOverflowPolicy,
+    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, NumberRef,
+    ObservableEffects, PICOS_PER_DAY, PureCompileControl, SemanticParameterKey,
+    SemanticParameterValue, TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType,
+    TemporalValue, ValueKind,
 };
 
+mod exact;
+pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
 mod diagnostic;
 pub(crate) mod registration;
 pub mod row;
@@ -56,9 +62,9 @@ pub struct ScalarFunctionFacts {
 }
 
 /// A contributor's ordered overloads for a scalar name.
-pub struct ScalarPartialDefinition {
+pub struct ScalarPartialDefinition<S = Signature> {
     pub facts: ScalarFunctionFacts,
-    pub overloads: Vec<ScalarOverload>,
+    pub overloads: Vec<ScalarOverload<S>>,
 }
 
 /// Verify the implementation needed by a winner without selecting a different overload.
@@ -82,6 +88,22 @@ pub enum ScalarResultType {
     },
     Argument {
         index: usize,
+        nullable: bool,
+    },
+    /// Take an exact nested declaration and change only its root nullability.
+    Child {
+        path: TypePath,
+        nullable: bool,
+    },
+    /// Wrap an exact declaration in a List, retaining the element's nullability.
+    Array {
+        element: TypePath,
+        nullable: bool,
+    },
+    /// Construct an unordered MAP with required keys and nullable values.
+    Map {
+        key: TypePath,
+        value: TypePath,
         nullable: bool,
     },
     Temporal {
@@ -109,8 +131,8 @@ pub type RefineEffectsHook = fn(
 ) -> Result<CallEffects, FunctionBindingError>;
 
 /// A statically declared signature and the implementation that executes it.
-pub struct ScalarOverload {
-    pub signature: Signature,
+pub struct ScalarOverload<S = Signature> {
+    pub signature: S,
     pub effects: FunctionEffectDeclaration,
     pub implementation_id: PureImplementationId,
     pub support_version: &'static str,
@@ -118,6 +140,40 @@ pub struct ScalarOverload {
     pub static_row_error: Option<StaticRowErrorHook>,
     pub refine_effects: Option<RefineEffectsHook>,
     pub implementation: ScalarImplementation,
+}
+
+/// Ordinary SQL candidates compete by argument types. Exact patterns also
+/// require an authorized purpose and a complete target.
+pub enum ScalarPattern {
+    Ordinary(Signature),
+    Exact(ExactPattern),
+}
+
+impl From<Signature> for ScalarPattern {
+    fn from(signature: Signature) -> Self {
+        Self::Ordinary(signature)
+    }
+}
+
+impl From<ExactPattern> for ScalarPattern {
+    fn from(pattern: ExactPattern) -> Self {
+        Self::Exact(pattern)
+    }
+}
+
+impl<S: Into<ScalarPattern>> ScalarOverload<S> {
+    fn into_pattern(self) -> ScalarOverload<ScalarPattern> {
+        ScalarOverload {
+            signature: self.signature.into(),
+            effects: self.effects,
+            implementation_id: self.implementation_id,
+            support_version: self.support_version,
+            result_type: self.result_type,
+            static_row_error: self.static_row_error,
+            refine_effects: self.refine_effects,
+            implementation: self.implementation,
+        }
+    }
 }
 
 pub enum ScalarImplementation {

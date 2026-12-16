@@ -294,6 +294,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let active_owner = Uuid::from_u128(1);

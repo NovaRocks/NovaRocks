@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Retire the active result allowance. Preserve original query identity, history retention and eviction."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
 partially-supersedes:
   - id: ADR-0217
     scope: "Replaces the history budget and expiry settings in decision 10."

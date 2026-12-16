@@ -158,7 +158,7 @@ impl RecentClientQueries {
 
     pub(super) fn next(
         &self,
-        principal: &str,
+        can_view: impl Fn(&str) -> bool,
         after: Option<&str>,
         now: Instant,
     ) -> Option<&HistoricalQuery> {
@@ -166,7 +166,7 @@ impl RecentClientQueries {
         self.rows
             .range::<[u8], _>((start, Bound::Unbounded))
             .map(|(_, row)| row)
-            .find(|row| row.created_at <= now && row.user.as_str() == principal)
+            .find(|row| row.created_at <= now && can_view(row.user.as_str()))
     }
 
     fn next_expiry(&self) -> Option<Instant> {

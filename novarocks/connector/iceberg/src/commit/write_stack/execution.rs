@@ -101,6 +101,10 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
         // The adapter is the only door back to the provider domain, and it is
         // bound to this exact generation, so a handle minted by any other
         // generation cannot open a writer here.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = self.binding.test_observation() {
+            slot.operation_identity("writer", &request.context);
+        }
         let handle = self.adapter.writer_handle(&request.handle)?.clone();
         if handle.table().default_partition_spec_id() < 0 {
             return Err(error(

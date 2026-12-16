@@ -255,9 +255,6 @@ pub(super) fn validate_aggregate_state_publication(
         || layout.is_none()
         || record.binding.as_ref() != layout
         || documents.roots.len() != 1
-        || !documents.markers_set.is_empty()
-        || !documents.markers_remove.is_empty()
-        || intent.full_refresh_markers.is_some()
         || intent.partition_replace.is_some()
         || !documents.versions.iter().any(|version| {
             Some(&version.identity()) == layout

@@ -1081,6 +1081,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             max_total_payload_bytes.min(1024),
             max_total_payload_bytes,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")
     }

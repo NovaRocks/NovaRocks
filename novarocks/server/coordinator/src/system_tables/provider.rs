@@ -54,7 +54,6 @@ pub(crate) fn materialized_view_states_registration()
         ("upstream_materialized_views", text_list, true),
         ("target_uuid", DataType::Utf8View, true),
         ("data_eligibility", DataType::Utf8View, true),
-        ("unsettled_effects", DataType::Int64, true),
     ]
     .into_iter()
     .map(|(name, ty, nullable)| SystemTableColumn {
@@ -73,17 +72,12 @@ pub(crate) fn materialized_view_states_registration()
 }
 fn manageability_parts(
     manageability: &novarocks_mv::readiness::MvListedManageability,
-    phase: novarocks_mv::management::MvManagementPhase,
 ) -> (&'static str, Option<&str>) {
-    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    use novarocks_mv::readiness::MvListedManageability as R;
     match manageability {
         R::ReadOnly(reason) => ("READ_ONLY", Some(reason)),
         R::Unavailable(reason) => ("UNAVAILABLE", Some(reason)),
-        R::Manageable => match phase {
-            P::Manageable | P::NotObserved => ("MANAGEABLE", None),
-            P::Managing => ("MANAGING", None),
-            other => ("READ_ONLY", Some(other.as_str())),
-        },
+        R::Manageable => ("MANAGEABLE", None),
     }
 }
 fn signed_fact(value: u64, fact: &str) -> Result<i64, SystemTableError> {
@@ -270,7 +264,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                 }
             }
             (SystemTableBinding::System, "runtime", "materialized_view_states") => {
-                let mut inventory = if (3..12).any(|column| request.requires(column)) {
+                let mut inventory = if (3..11).any(|column| request.requires(column)) {
                     self.source
                         .materialized_view_states(&request.key_constraint, request.context)
                         .await?
@@ -290,12 +284,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         let (manageability, reason) = facts
                             .manageability
                             .as_ref()
-                            .map(|state| {
-                                manageability_parts(
-                                    state,
-                                    novarocks_mv::management::MvManagementPhase::NotObserved,
-                                )
-                            })
+                            .map(manageability_parts)
                             .unwrap_or(("UNAVAILABLE", None));
                         batches
                             .push_values(&[
@@ -309,7 +298,6 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                                 SystemValueRef::Utf8List(&[]),
                                 SystemValueRef::Null,
                                 facts.target_uuid.as_deref().into(),
-                                SystemValueRef::Null,
                                 SystemValueRef::Null,
                             ])
                             .await?;
@@ -329,8 +317,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         .and_then(|p| p.logical_result_rows)
                         .map(|v| signed_fact(v, "publication row count"))
                         .transpose()?;
-                    let (manageability, reason) =
-                        manageability_parts(&state.manageability, state.phase);
+                    let (manageability, reason) = manageability_parts(&state.manageability);
                     let reason = reason.or_else(|| {
                         use novarocks_mv::persistence::keyed_documents::MvCurrentDataEligibility as E;
                         projection.data_eligibility().and_then(|state| match state {
@@ -384,9 +371,6 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                                 .data_eligibility()
                                 .map(|value| value.as_str())
                                 .into(),
-                            state
-                                .unsettled_effects
-                                .map_or(SystemValueRef::Null, SystemValueRef::Int64),
                         ])
                         .await?;
                 }

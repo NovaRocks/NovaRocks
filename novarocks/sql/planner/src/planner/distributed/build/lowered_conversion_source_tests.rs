@@ -34,7 +34,7 @@ use novarocks_scalar_types::{
 };
 use std::sync::Mutex;
 
-const CONVERSION: &str = "builtin.scalar/value_domain_conversion/v1";
+const CONVERSION: &str = "builtin.scalar/__value_domain_conversion/v1";
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<(CompilePhase, u32)>>,
@@ -287,12 +287,13 @@ fn conversion_journal_constant_input_preserves_original_none_and_full_binding_lo
     assert_eq!(actual.try_largeint().unwrap(), Some(7));
     let binding = receipt.captured().binding();
     assert_eq!(binding.function_id.as_str(), CONVERSION);
-    assert!(
-        binding
-            .selected
-            .overload
-            .as_str()
-            .contains("largeint_to_utf8_text")
+    assert_eq!(
+        binding.selected.overload,
+        novarocks_functions::authoring::ExactPattern::Conversion(
+            novarocks_functions::value_conversion::Conversion::LargeIntText
+        )
+        .identity()
+        .unwrap()
     );
     assert_eq!(
         binding.decimal_overflow_policy(),

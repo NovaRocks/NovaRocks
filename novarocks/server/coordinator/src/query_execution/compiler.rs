@@ -843,7 +843,7 @@ fn test_request_context_with_role(
             current_catalog.map(str::to_string),
             current_database.to_string(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
             Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -887,7 +887,7 @@ fn test_request_context_with_role(
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
         ),
     )
 }
@@ -956,11 +956,17 @@ fn require_backend_management_role(
 /// preparation identity instead of borrowing one that does not exist. It
 /// deliberately carries no credential — the connector authenticates through
 /// its installed control.
-pub(crate) fn typed_connector_session()
--> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
+pub(crate) fn typed_connector_session(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         uuid::Uuid::now_v7().to_string(),
-        "",
+        match context.identity() {
+            novarocks_connector_types::OperationIdentity::Statement(subject) => {
+                subject.user().as_ref()
+            }
+            novarocks_connector_types::OperationIdentity::Background => "",
+        },
         "UTC",
         "en_US",
         std::time::SystemTime::now(),
@@ -1054,7 +1060,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        typed_connector_session()?,
+        typed_connector_session(connector_context)?,
         Arc::clone(execution.session_property_inputs()),
     )?;
     let prepared = match execution.prepared_parameters() {

@@ -224,13 +224,47 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
         assert_eq!(error.stored_view_definition_source(), Some(sql.as_str()));
         view.analyze_ordinary_read(SqlSemanticSettings::default().with_statement_session(Some(
             StatementSessionEnvironment::new(
-                "reader".into(),
+                novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
                 Some("caller".into()),
                 Some("session_schema".into()),
             ),
         )))
         .unwrap();
     }
+}
+
+#[test]
+fn current_groups_uses_the_callers_session_even_through_a_view() {
+    let sql = "SELECT current_groups() AS x";
+    let error = assert_effect(analyze_definition(sql).unwrap_err(), CALLER_SESSION);
+    assert_source_location(&error, sql, "current_groups()");
+    let declared = FunctionValueType::new(
+        DataType::List(Arc::new(arrow::datatypes::Field::new(
+            "item",
+            DataType::Utf8,
+            true,
+        ))),
+        false,
+    );
+    let view = StoredViewCatalog::new(sql, declared.clone());
+    let error = assert_effect(view.analyze_mv().unwrap_err(), CALLER_SESSION);
+    assert_eq!(error.stored_view_definition_source(), Some(sql));
+    for (user, groups) in [
+        ("alice", vec![]),
+        ("bob", vec!["read".into(), "write".into()]),
+    ] {
+        let caller = novarocks_connector_types::ConnectorIdentity::new(user, groups).unwrap();
+        let session = StatementSessionEnvironment::new(caller, None, None);
+        view.analyze_ordinary_read(
+            SqlSemanticSettings::default().with_statement_session(Some(session)),
+        )
+        .unwrap();
+    }
+    let constant = "SELECT ARRAY['read'] AS x";
+    analyze_definition(constant).unwrap();
+    StoredViewCatalog::new(constant, declared)
+        .analyze_mv()
+        .unwrap();
 }
 
 #[test]

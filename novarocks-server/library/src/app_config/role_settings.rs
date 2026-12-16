@@ -32,7 +32,7 @@ use novarocks_memory::protection::{
 use novarocks_trino_http::QueryTextLimit;
 
 use super::{
-    NovaRocksConfig, StandaloneServerConfig, validate_application_configuration,
+    NovaRocksConfig, QuerySettings, validate_application_configuration,
     validate_coordinator_shutdown_timeouts,
 };
 use crate::deployment_config::{
@@ -867,23 +867,52 @@ fn apply_query_history(
 
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
-    local: &mut StandaloneServerConfig,
+    settings: &mut QuerySettings,
 ) -> Result<novarocks_query::sql::session::registry::SessionPropertyBaseline> {
-    for key in ["query.client.timeout", "query.max-length"] {
-        if input.role() != ClusterRole::Coordinator {
-            continue;
+    use novarocks_scalar_types::TimeZoneKey;
+
+    let zone = match input.lookup_env("TZ") {
+        Some(value) => value.into_string().ok(),
+        None => iana_time_zone::get_timezone().ok(),
+    };
+    settings.process_time_zone = zone.as_deref().and_then(TimeZoneKey::parse)
+        .ok_or_else(|| anyhow::anyhow!("Cannot determine the coordinator process time zone. Set TZ to a supported time zone name"))?;
+    input.record_default(
+        FilePurpose::Sidecar,
+        "novarocks.effective.process-time-zone",
+        RuntimeState::Effective(settings.process_time_zone.name().to_owned()),
+        DefaultSource::DerivedByOwner,
+        "Coordinator process time zone",
+    );
+    let key = "sql.forced-session-time-zone";
+    settings.forced_time_zone = match input.take_public(public_declaration(key))? {
+        Some(value) => {
+            let zone = TimeZoneKey::parse(value.as_str())
+                .ok_or_else(|| invalid(input, &value, "Invalid forced SQL session time zone"))?;
+            public_record(
+                input,
+                key,
+                &value,
+                zone.name(),
+                "Forced SQL session time zone",
+            );
+            Some(zone)
         }
+        None => None,
+    };
+    for key in ["query.client.timeout", "query.max-length"] {
         let value = input.take_public(public_declaration(key))?;
         let description = match key {
             "query.client.timeout" => {
                 if let Some(value) = &value {
-                    local.trino_client_timeout_ms = duration_ms(input, value)?;
+                    settings.client_timeout =
+                        std::time::Duration::from_millis(duration_ms(input, value)?);
                 }
                 "Client idle timeout in milliseconds"
             }
             _ => {
                 if let Some(value) = &value {
-                    local.trino_query_max_length = QueryTextLimit::new(scalar(
+                    settings.query_max_length = QueryTextLimit::new(scalar(
                         input,
                         value,
                         "Expected a UTF-16 code unit count",
@@ -894,9 +923,9 @@ pub(crate) fn apply_query_settings(
             }
         };
         let effective = if key == "query.client.timeout" {
-            local.trino_client_timeout_ms
+            settings.client_timeout.as_millis()
         } else {
-            u64::from(local.trino_query_max_length.units())
+            u128::from(settings.query_max_length.units())
         };
         match value {
             Some(ref value) => public_record(input, key, value, effective, description),

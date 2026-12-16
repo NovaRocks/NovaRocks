@@ -32,6 +32,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Instant;
 
+use novarocks_connector_types::{ConnectorIdentity, OperationIdentity};
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::task_execution::creation::{FrozenBytes, TaskCreationInput};
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
@@ -188,6 +189,7 @@ impl DecodedUpdateTask {
 
 /// A decoded establish request.
 pub struct DecodedEstablishParticipation {
+    identity: OperationIdentity,
     participation: ParticipationRef,
     envelope: OperationEnvelope,
     admission_ticket_id: AdmissionTicketId,
@@ -285,6 +287,7 @@ impl DecodedUpdateParticipation {
                         Arc::clone(&request.query_options) as Arc<dyn CodecOwnedContent>,
                         update.clone(),
                         request.initial_lease_valid_for(),
+                        request.identity.clone(),
                     )
                     .with_required_task_catalogs(true)
                     .with_query_deadline(request.query_deadline),
@@ -756,6 +759,22 @@ fn decode_update_participation(
                     "establish requires query options",
                 )
             })?;
+            use novarocks::establish_participation_request::Identity;
+            let identity = match establish.identity.as_ref() {
+                Some(Identity::Statement(statement)) => OperationIdentity::Statement(
+                    ConnectorIdentity::new(statement.user.as_str(), statement.groups.clone())
+                        .map_err(|reason| {
+                            invalid(establish_path.clone().field("statement"), reason)
+                        })?,
+                ),
+                Some(Identity::Background(_)) => OperationIdentity::Background,
+                None => {
+                    return Err(missing(
+                        establish_path.clone().field("identity"),
+                        "establish requires an explicit operation identity",
+                    ));
+                }
+            };
             let query_deadline = match (
                 query_options.query_max_run_time_ms,
                 establish.query_deadline_remaining_ms,
@@ -828,6 +847,7 @@ fn decode_update_participation(
             })?;
             Ok(DecodedUpdateParticipation::Establish(
                 DecodedEstablishParticipation {
+                    identity,
                     participation,
                     envelope,
                     admission_ticket_id,
@@ -1951,6 +1971,21 @@ pub fn encode_establish_participation(
             novarocks::UpdateParticipationRequest {
                 command: Some(novarocks::update_participation_request::Command::Establish(
                     novarocks::EstablishParticipationRequest {
+                        identity: Some(match request.identity() {
+                            OperationIdentity::Statement(subject) => {
+                                novarocks::establish_participation_request::Identity::Statement(
+                                    novarocks::ParticipationStatementIdentity {
+                                        user: subject.user().to_string(),
+                                        groups: subject.groups().to_vec(),
+                                    },
+                                )
+                            }
+                            OperationIdentity::Background => {
+                                novarocks::establish_participation_request::Identity::Background(
+                                    novarocks::ParticipationBackgroundIdentity {},
+                                )
+                            }
+                        }),
                         participation: Some(encode_participation_ref(request.participation())),
                         catalog_assignment: Some(catalog.clone()),
                         initial_runtime_filter: Some(initial_runtime_filter),

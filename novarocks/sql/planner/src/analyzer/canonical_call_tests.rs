@@ -457,7 +457,7 @@ fn canonical_resolved_helper_materializes_text_and_preserves_success_error_contr
             assert_bound(
                 &expression,
                 "date",
-                &[FunctionValueType::new(DataType::Utf8, true)],
+                &[FunctionValueType::new(DataType::Utf8View, true)],
                 &FunctionValueType::new(DataType::Date32, true),
             );
             let ExprKind::Cast {
@@ -471,7 +471,7 @@ fn canonical_resolved_helper_materializes_text_and_preserves_success_error_contr
             };
             assert_eq!(expr.value_type, argument.value_type);
             assert!(matches!(expr.kind, ExprKind::ColumnRef { .. }));
-            assert_eq!(*target, DataType::Utf8);
+            assert_eq!(*target, DataType::Utf8View);
             assert_eq!(*decimal_overflow_policy, DecimalOverflowPolicy::ReportError);
         } else {
             let error = result.unwrap_err();

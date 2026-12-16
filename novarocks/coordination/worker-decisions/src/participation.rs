@@ -3532,6 +3532,13 @@ impl LiveParticipationCore {
                 self.establishment_acknowledgement(OperationOutcome::Gone),
             ));
         }
+        // A retained acknowledgement still belongs to the original subject.
+        // After expiry the retirement fence above wins over every replay.
+        if candidate.semantics.identity != self.establishment.semantics.identity {
+            return Ok(EstablishReplayResult::Decided(
+                self.establishment_acknowledgement(OperationOutcome::ParticipationConflict),
+            ));
+        }
         match self.state {
             ParticipationState::Quiescing | ParticipationState::TerminalRetained => {
                 return Ok(EstablishReplayResult::Decided(

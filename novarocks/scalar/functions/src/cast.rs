@@ -46,7 +46,7 @@ use std::{error::Error, fmt};
 mod calendar;
 
 mod f3_scalar;
-pub(crate) use f3_scalar::{decimal_integral_coefficient, decimal_overflow_error};
+pub(crate) use f3_scalar::decimal_integral_coefficient;
 
 mod f3_array;
 
@@ -95,7 +95,7 @@ mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;
 mod variant_mode;
-pub(crate) use trino_array_leaf::{
+pub use trino_array_leaf::{
     FloatWidth as TrinoFloatWidth, decimal_to_float_bits as trino_decimal_to_float_bits,
 };
 
@@ -520,8 +520,8 @@ enum CastBody {
     TemporalCarrier {
         source: Source,
     },
-    TemporalWiden(crate::builtin::LosslessTemporalWiden),
-    TemporalText(crate::builtin::TemporalTextCast),
+    TemporalWiden(crate::value_conversion_temporal::LosslessTemporalWiden),
+    TemporalText(crate::value_conversion_temporal::TemporalTextCast),
     Text {
         source: Source,
     },
@@ -1413,10 +1413,6 @@ impl PreparedCastRecipe {
         }
     }
 
-    pub(crate) fn uses_hosted_value_conversion(&self) -> bool {
-        self.requires_hosted_value_conversion() || self.projects_layout()
-    }
-
     fn requires_hosted_value_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {
@@ -1539,6 +1535,33 @@ impl PreparedCastRecipe {
             }
         }
     }
+    /// Consume an already selected child at its actual column address. Keep
+    /// the selected-mode workspace alive until the callback has copied text.
+    pub(crate) fn with_element_text<T>(
+        &self,
+        argument: EvaluatedArgument<'_>,
+        item: usize,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
+        emit: impl FnOnce(&str) -> Result<T, KernelFailure>,
+    ) -> Result<Option<T>, crate::json_sql_selected::RowFailure> {
+        if let CastBody::Variant(
+            op @ variant_mode::Operation::From(variant_mode::Target::VarChar(_)),
+        ) = self.body
+        {
+            let Some(bytes) = variant_mode::variable_row(self, op, argument, 0, item, work)? else {
+                return Ok(None);
+            };
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| invalid("invalid text from selected VARCHAR conversion"))?;
+            work.work.flush()?;
+            return Ok(Some(emit(text)?));
+        }
+        self.with_json_varchar_row(argument, 0, item, work, |part, steps| {
+            steps.work.flush()?;
+            emit(part)
+        })
+    }
+
     /// Write one prepared JSON-to-VARCHAR row directly into the caller's
     /// already admitted output. JSON null and row errors remain distinct.
     pub(crate) fn with_json_varchar_row<T>(
@@ -1546,12 +1569,12 @@ impl PreparedCastRecipe {
         argument: EvaluatedArgument<'_>,
         ordinal: usize,
         logical_row: usize,
-        work: &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
         emit: impl FnOnce(
             &str,
-            &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+            &mut crate::json_sql_selected::RowWork<'_, '_>,
         ) -> Result<T, KernelFailure>,
-    ) -> Result<Option<T>, crate::builtin::json_sql_selected::RowFailure> {
+    ) -> Result<Option<T>, crate::json_sql_selected::RowFailure> {
         let CastBody::JsonValue(json_mode::Operation::From(json_mode::Target::Varchar(max))) =
             self.body
         else {
@@ -2748,3 +2771,36 @@ mod array_mode_tests;
 
 #[cfg(test)]
 mod tests;
+
+impl PreparedCastRecipe {
+    // A widening VARCHAR retag may change the declared domain even though
+    // the authorized conversion copies the original bytes unchanged.
+    pub(crate) fn copies_nested_bytes(&self) -> bool {
+        matches!(
+            self.body,
+            CastBody::Identity | CastBody::SelectedArray(f3_array::Body::ByteLayout)
+        ) && f3_array::same_byte_layout_family(self.source.data_type(), self.result.data_type())
+    }
+
+    pub(crate) fn into_nested_children(self) -> Vec<Self> {
+        match self.children {
+            CastChildren::None => Vec::new(),
+            CastChildren::Array(child) => vec![*child],
+            CastChildren::Map(children) => Vec::from(*children),
+            CastChildren::Row(children) => children.into_vec(),
+        }
+    }
+    pub(crate) fn nested_number(
+        &self,
+        argument: EvaluatedArgument<'_>,
+        row: usize,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
+    ) -> Result<Option<Vec<u8>>, crate::json_sql_selected::RowFailure> {
+        let CastBody::Number(operation) = self.body else {
+            return Err(invalid("missing NUMBER conversion operation").into());
+        };
+        number::evaluate_row(self, operation, argument, 0, row, work)
+    }
+}
+
+pub(crate) use f3_array::{byte_projection, same_byte_layout_family};

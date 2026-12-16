@@ -237,6 +237,7 @@ impl Fixture {
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             &runtime,
             query_cancellation.clone(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let window = window.retain_alias();

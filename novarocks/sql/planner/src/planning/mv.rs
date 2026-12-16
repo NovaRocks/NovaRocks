@@ -3732,10 +3732,13 @@ fn is_grouping_function(name: &str) -> bool {
 }
 
 fn is_unsafe_scalar_function(name: &str) -> bool {
-    matches!(
-        name,
-        "sleep" | "version" | "database" | "current_user" | "user"
-    )
+    crate::functions::builtin_sql_function_catalog()
+        .session_scalar(name)
+        .is_some()
+        || matches!(
+            name,
+            "sleep" | "version" | "database" | "current_user" | "user"
+        )
 }
 
 fn is_aggregate_function(name: &str) -> bool {
@@ -4788,6 +4791,7 @@ mod tests {
             "select database() from ice.ns.orders",
             "select version() from ice.ns.orders",
             "select user() from ice.ns.orders",
+            "select current_groups() from ice.ns.orders",
         ] {
             assert_rejects_with(sql, "projection/filter");
         }

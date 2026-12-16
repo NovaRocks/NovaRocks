@@ -347,7 +347,7 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
     let taken = ReadAccessSink::new();
     let driver = FinalPlanCompletionDriver::new(facts.clone());
     let completed=driver.complete(
-        request("SELECT data_eligibility, last_refresh_time, base_tables FROM system.runtime.materialized_view_states",
+        request("SELECT data_eligibility, manageability_reason, target_uuid, last_refresh_time, base_tables, manageability FROM system.runtime.materialized_view_states",
             SqlCompileIntent::Explain { level:ExplainLevel::Normal,analyze:false },control),
         source.scope.capacity.scope(),&taken,cpu.as_ref(),
     ).await.unwrap().unwrap();

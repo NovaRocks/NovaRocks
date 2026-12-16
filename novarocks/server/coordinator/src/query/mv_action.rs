@@ -178,7 +178,6 @@ pub(crate) enum MvCommandRequest {
         statement: MvRefreshRequest,
         requested: SqlMvTarget,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
-        procedure_presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     },
     Repartition {
         statement: MvRefreshRequest,
@@ -207,6 +206,7 @@ pub(super) enum StepRequest {
 }
 
 struct CommandInput {
+    activity: novarocks_mv::activity::MvActivityRegistration,
     state_store: StateStoreOriginalBinding,
     current_catalog: Option<String>,
     current_database: String,
@@ -292,6 +292,7 @@ mod tests;
 /// The old dependency tail remains in this SAME Root while the next serial
 /// step advances. The vector records actual prior Sources, not extra permits.
 struct MvCommandOriginal {
+    activity: Option<novarocks_mv::activity::MvActivityPermit>,
     input: Arc<CommandInput>,
     root: WorkScope,
     origin: novarocks_workload_control::ResultWindowAlias,
@@ -387,7 +388,14 @@ pub(crate) fn prepare_in(
     } else {
         None
     };
+    let activity = product.begin_activity().map_err(|_| {
+        CommandError::new(
+            CommandErrorKind::Rejected,
+            "MV activity admission is closed",
+        )
+    })?;
     let input = Arc::new(CommandInput {
+        activity: activity.registration(),
         state_store,
         current_catalog,
         current_database,
@@ -400,6 +408,7 @@ pub(crate) fn prepare_in(
     });
     Ok(Box::new(MvAction {
         original: Some(MvCommandOriginal {
+            activity: Some(activity),
             input,
             root,
             origin,
@@ -454,26 +463,6 @@ impl MvCommandOriginal {
                 .and_then(|()| {
                     use novarocks_query::session_control::StatementCommandCompletion;
                     let completion = match &self.input.request {
-                        MvCommandRequest::Refresh {
-                            procedure_presentation: Some(family),
-                            ..
-                        } => {
-                            use crate::table_maintenance::result::{
-                                MaintenanceReportShape, PreparedMaintenanceReport,
-                            };
-                            let producer =
-                                novarocks_query::api::LocalResultProducer::try_new_with_error(
-                                    &self.root,
-                                    self.origin.clone(),
-                                    *family,
-                                )?;
-                            let local = PreparedMaintenanceReport::prepare(
-                                producer,
-                                MaintenanceReportShape::EmptyProcedure,
-                            )?
-                            .finish_procedure(None)?;
-                            return Ok(StatementActionValue::Local(local));
-                        }
                         MvCommandRequest::Refresh { .. } => match self.refresh_rows {
                             Some(rows) => StatementCommandCompletion::new(rows),
                             None if self.refresh_proved_no_change
@@ -806,6 +795,9 @@ impl MvCommandOriginal {
                 Poll::Ready(Ok(_)) => {}
             }
         }
+        // Unknown effects retain their original evidence after the last
+        // physical request exits. They do not keep local objects occupied.
+        self.activity.take();
         if pending {
             Poll::Pending
         } else {

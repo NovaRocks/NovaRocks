@@ -66,10 +66,7 @@ pub(crate) enum MvRefreshPreparationOutput {
     Explain(Vec<String>),
     Refresh(Box<super::pure_reader::MvRefreshPrepared>),
     AggregateResult(Box<super::super::refresh_handoff::PreparedMvRefreshWork>),
-    AggregatePrefixRechecked,
-    ReplacementState(Box<super::super::aggregate_state_write::ReplacementStateBinding>),
     WriteAnalysis(Box<super::super::activation_preparation::MvWriteAnalysisPrepared>),
-    AggregatePrefix(Box<super::super::aggregate_prefix::CapturedAggregatePrefix>),
 }
 
 type Reader = Pin<
@@ -182,51 +179,6 @@ impl MvRefreshPreparationOriginal {
             io,
         })
     }
-    pub(crate) fn for_aggregate_prefix_recheck(
-        prepared: Arc<super::super::aggregate_state_write::PreparedPrivateAggregateRefresh>,
-        basis: super::super::aggregate_prefix::AggregatePrefixBasis,
-        context: ConnectorRequestContext,
-        io: Arc<MvRefreshPreparationIo>,
-    ) -> Arc<Self> {
-        let reader_io = Arc::clone(&io);
-        Arc::new(Self {
-            body: Mutex::new(Some(Body {
-                reader: Some(Box::pin(async move {
-                    basis.recheck(&prepared, &reader_io, &context).await?;
-                    Ok(MvRefreshPreparationOutput::AggregatePrefixRechecked)
-                })),
-                result: None,
-                received: false,
-            })),
-            poisoned: AtomicBool::new(false),
-            io,
-        })
-    }
-    pub(crate) fn for_aggregate_state_replacement(
-        prepared: Arc<super::super::aggregate_state_write::PreparedPrivateAggregateRefresh>,
-        created: super::super::create_publication::CreatedAggregateState,
-        source: IcebergMvCorePorts,
-        context: ConnectorRequestContext,
-        io: Arc<MvRefreshPreparationIo>,
-    ) -> Arc<Self> {
-        let reader_io = Arc::clone(&io);
-        Arc::new(Self {
-            body: Mutex::new(Some(Body {
-                reader: Some(Box::pin(async move {
-                    super::super::aggregate_state_write::observe_replacement_state(
-                        &prepared, created, &source, &reader_io, &context,
-                    )
-                    .await
-                    .map(Box::new)
-                    .map(MvRefreshPreparationOutput::ReplacementState)
-                })),
-                result: None,
-                received: false,
-            })),
-            poisoned: AtomicBool::new(false),
-            io,
-        })
-    }
     pub(crate) fn for_explain(
         input: super::super::refresh_explain::MvExplainPreparationInput,
         io: Arc<MvRefreshPreparationIo>,
@@ -258,26 +210,6 @@ impl MvRefreshPreparationOriginal {
                         .await
                         .map(Box::new)
                         .map(MvRefreshPreparationOutput::WriteAnalysis)
-                })),
-                result: None,
-                received: false,
-            })),
-            poisoned: AtomicBool::new(false),
-            io,
-        })
-    }
-    pub(crate) fn for_aggregate_prefix(
-        input: super::super::aggregate_prefix::AggregatePrefixPreparationInput,
-        io: Arc<MvRefreshPreparationIo>,
-    ) -> Arc<Self> {
-        let reader_io = Arc::clone(&io);
-        Arc::new(Self {
-            body: Mutex::new(Some(Body {
-                reader: Some(Box::pin(async move {
-                    super::super::aggregate_prefix::capture(input, &reader_io)
-                        .await
-                        .map(Box::new)
-                        .map(MvRefreshPreparationOutput::AggregatePrefix)
                 })),
                 result: None,
                 received: false,

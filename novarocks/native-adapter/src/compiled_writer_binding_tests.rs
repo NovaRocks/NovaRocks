@@ -123,6 +123,7 @@ fn bind(
         ProgramNodeId::new(1),
         recipe,
         &CompiledWriteTaskFacts {
+            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
@@ -224,6 +225,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
     bind_compiled_finish(
         ProgramNodeId::new(2),
         &CompiledWriteTaskFacts {
+            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]

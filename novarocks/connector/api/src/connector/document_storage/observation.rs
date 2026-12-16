@@ -552,19 +552,6 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         .into())
     }
 
-    /// Rebuild captures only the independently verified current binding root.
-    fn project_keyed_rebuild_documents_from_observed(
-        &self,
-        _request: &super::KeyedDocumentDefinitionRequest,
-        _table: &crate::connector::ConnectorTableMetadata,
-    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
-        Err(ConnectorError::new(
-            crate::connector::ConnectorErrorKind::Unsupported,
-            "document projection for an exact rebuild is unsupported",
-        )
-        .into())
-    }
-
     fn observe_keyed_document_definition<'a>(
         &'a self,
         _request: &'a super::KeyedDocumentDefinitionRequest,
@@ -626,16 +613,6 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         request: super::KeyedDocumentObservationRequest,
         evidence: crate::connector::ExternalMutationEvidence,
     ) -> Result<super::UnknownCommitEvidence, ConnectorError>;
-    fn decode_keyed_retirement_evidence(
-        &self,
-        _request: super::KeyedDocumentObservationRequest,
-        _evidence: crate::connector::ExternalMutationEvidence,
-    ) -> Result<super::UnknownCommitEvidence, ConnectorError> {
-        Err(ConnectorError::new(
-            crate::connector::ConnectorErrorKind::Unsupported,
-            "document observation capability does not decode retirement evidence",
-        ))
-    }
     fn decode_mv_storage_reset_evidence(
         &self,
         _request: super::KeyedDocumentObservationRequest,

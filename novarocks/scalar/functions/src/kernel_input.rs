@@ -69,6 +69,20 @@ impl<'a> EvaluationCheckpoints<'a> {
         Ok(())
     }
 
+    /// Charge the borrowed text once and observe both sides of a pure parser.
+    /// A refusal on return precedes any data error the caller might catch.
+    pub(crate) fn parse_text<T>(
+        &mut self,
+        text: &str,
+        parse: impl FnOnce(&str) -> T,
+    ) -> Result<T, KernelFailure> {
+        self.advance(text.len())?;
+        self.flush()?;
+        let result = parse(text);
+        self.flush()?;
+        Ok(result)
+    }
+
     /// Latch an outer failure from an operation using this scope.
     pub(crate) fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
         self.refusal.get_or_insert(cause).clone()
@@ -395,6 +409,54 @@ pub fn validate_type_observed(
 #[cfg(test)]
 mod source_finish_tests {
     use super::*;
+    // Only the private checkpoint scope exposes the parser entry and return edges.
+    #[test]
+    fn a_text_borrow_charges_bytes_once_before_parsing_and_polls_on_return() {
+        use std::sync::Mutex;
+        struct Trace {
+            calls: Mutex<Vec<u32>>,
+            stop: Option<usize>,
+        }
+        impl KernelEvaluationControl for Trace {
+            fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(units);
+                if self.stop == Some(calls.len()) {
+                    return Err(KernelFailure::Cancelled);
+                }
+                Ok(())
+            }
+            fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+                unreachable!()
+            }
+        }
+        let input = format!("{}!", "界".repeat(200));
+        let expected = [256, 256, 89, 0];
+        for stop in [None, Some(1), Some(2), Some(3), Some(4)] {
+            let control = Trace {
+                calls: Mutex::default(),
+                stop,
+            };
+            let mut work = EvaluationCheckpoints::new(&control);
+            let mut entered = false;
+            let result = work.parse_text(&input, |text| {
+                entered = true;
+                crate::datetime_value::parse_trino_date32(text)
+            });
+            assert_eq!(entered, stop.is_none() || stop == Some(4));
+            if stop.is_some() {
+                assert_eq!(result, Err(KernelFailure::Cancelled));
+                assert_eq!(work.flush(), Err(KernelFailure::Cancelled));
+            } else {
+                assert_eq!(result, Ok(None));
+            }
+            assert_eq!(
+                *control.calls.lock().unwrap(),
+                expected[..stop.unwrap_or(expected.len())]
+            );
+        }
+    }
+
     #[test]
     fn every_originating_outer_failure_has_no_optional_footer() {
         struct NoFooter;

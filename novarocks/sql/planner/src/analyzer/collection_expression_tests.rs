@@ -271,13 +271,13 @@ fn map_constructor_keeps_its_exact_overload_and_ordered_array_sources() {
     for (sql, overload, sources, child_types) in [
         (
             "SELECT map()",
-            "builtin.scalar/map/empty-v1",
+            "builtin.scalar/map/()->map<unknown,unknown>",
             &[][..],
             [DataType::Null, DataType::Null],
         ),
         (
             "SELECT map(ARRAY[1, 2], ARRAY['one', 'two'])",
-            "builtin.scalar/map/array-keys-array-values-v1",
+            "builtin.scalar/map/(list<any<K>>,list<any<V>>)->map<any<K>,any<V>>",
             &["SELECT ARRAY[1, 2]", "SELECT ARRAY['one', 'two']"][..],
             [DataType::Int32, DataType::Utf8View],
         ),
@@ -873,7 +873,6 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
 #[test]
 fn values_unknown_array_elements_use_the_exact_temporal_array_target() {
     use crate::analysis::ExprKind;
-    use novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION;
 
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);
@@ -899,7 +898,14 @@ fn values_unknown_array_elements_use_the_exact_temporal_array_target() {
         let ExprKind::FunctionCall { binding, args, .. } = &cell.kind else {
             panic!("VALUES freezes its original array common conversion");
         };
-        assert_eq!(binding.selected.overload.as_str(), ARRAY_COMMON_COERCION);
+        assert_eq!(
+            binding.selected.overload,
+            novarocks_functions::authoring::ExactPattern::Conversion(
+                novarocks_functions::value_conversion::Conversion::ArrayCommon
+            )
+            .identity()
+            .unwrap()
+        );
         assert_eq!(
             args[0].value_type.child_at(0).unwrap().data_type(),
             &DataType::Null

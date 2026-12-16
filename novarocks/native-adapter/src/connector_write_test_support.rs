@@ -285,6 +285,7 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
         never_cancelled(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        crate::typed_connector_test_support::test_support::operation_identity(),
     )
     .expect("request context")
 }

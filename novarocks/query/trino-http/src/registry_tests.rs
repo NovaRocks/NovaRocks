@@ -182,12 +182,19 @@ struct FixtureState {
     hold_after_cancel: bool,
     deadline_ms: Option<u64>,
 }
-struct Fixture {
+pub(crate) struct Fixture {
     state: Arc<FixtureState>,
     registry: Arc<TrinoQueryRegistry>,
     idle_timeout: Duration,
 }
 impl Fixture {
+    pub(crate) fn service_inputs() -> (Self, Arc<dyn QuerySessionFactory>, QueryControlService) {
+        let fixture = Self::new(true, false, Duration::from_secs(60));
+        let factory = Arc::new(Factory(fixture.state.clone()));
+        let control = fixture.state.control.clone();
+        (fixture, factory, control)
+    }
+
     fn new(held: bool, completion: bool, timeout: Duration) -> Self {
         Self::configured(
             held,
@@ -268,7 +275,12 @@ impl Fixture {
             deadline_ms,
         });
         let sessions: Arc<dyn QuerySessionFactory> = Arc::new(Factory(Arc::clone(&state)));
-        let registry = TrinoQueryRegistry::new(sessions, control, "root".into(), timeout);
+        let registry = TrinoQueryRegistry::new(
+            tokio::runtime::Handle::current(),
+            sessions,
+            control,
+            timeout,
+        );
         Self {
             state,
             registry,
@@ -286,6 +298,14 @@ impl Fixture {
     }
 
     fn register_sql(&self, sql: String, properties: Option<&str>) -> (Arc<QueryEntry>, Value) {
+        self.register_at("http://localhost:8080", sql, properties)
+    }
+    fn register_at(
+        &self,
+        base: &str,
+        sql: String,
+        properties: Option<&str>,
+    ) -> (Arc<QueryEntry>, Value) {
         let mut headers = HeaderMap::new();
         headers.insert("x-trino-user", HeaderValue::from_static("root"));
         headers.insert("x-trino-catalog", HeaderValue::from_static("input_lake"));
@@ -297,12 +317,10 @@ impl Fixture {
             );
         }
         let request = ParsedStatementRequest::parse(&headers, sql, "root").unwrap();
-        let first = self
-            .registry
-            .register(request, "http://localhost:8080".into());
+        let first = self.registry.register(request, base.into());
         let json = json(&first);
         let (id, slug, _) = locator(json["nextUri"].as_str().unwrap());
-        let entry = self.registry.lookup(&id, &slug).unwrap();
+        let entry = self.registry.lookup(&id, &slug, 0).unwrap();
         (entry, json)
     }
     fn observe(&self, query: &str, query_text: bool) -> Option<ClientQueryObservation> {
@@ -327,7 +345,7 @@ impl Fixture {
             .control
             .register_session(SessionIdentity::client_statement(
                 self.state.control.mint_client_query_id(),
-                "root",
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
         let owner = futures::FutureExt::now_or_never(
@@ -346,7 +364,7 @@ impl Fixture {
     fn captured(&self) -> Captured {
         self.state.captured.lock().unwrap().last().unwrap().clone()
     }
-    async fn started(&self) {
+    pub(crate) async fn started(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let notified = self.state.execution_started.notified();
@@ -407,7 +425,7 @@ impl Fixture {
         assert_eq!(self.state.completed.load(Ordering::Acquire), 0);
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 0);
     }
-    async fn assert_released(&self) {
+    pub(crate) async fn assert_released(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
             self.state
                 .host
@@ -427,7 +445,7 @@ impl Fixture {
         assert_eq!(self.state.terminal_drops.load(Ordering::Acquire), 1);
         assert_eq!(self.captured().scope.check(), Err(WorkError::Released));
     }
-    fn release_execute(&self) {
+    pub(crate) fn release_execute(&self) {
         self.state.held.store(false, Ordering::Release);
         self.state.release.notify_waiters();
     }
@@ -471,6 +489,10 @@ impl Fixture {
 }
 struct Factory(Arc<FixtureState>);
 impl QuerySessionFactory for Factory {
+    fn check_client_registration(&self) -> Result<(), QueryServiceError> {
+        Ok(())
+    }
+
     fn open_statement_session(
         &self,
         request: StatementSessionRequest,
@@ -939,7 +961,7 @@ async fn prepared_effects_are_frozen_on_the_successful_terminal_page() {
         assert_eq!(parts.next(), Some("0"));
         let slug = parts.next().unwrap();
         let id = parts.next().unwrap();
-        let entry = fixture.registry.lookup(id, slug).unwrap();
+        let entry = fixture.registry.lookup(id, slug, 0).unwrap();
         let terminal = get(&fixture.registry, &entry, 0).await;
         assert_eq!(terminal.headers[header], effect);
         assert_eq!(json(&terminal)["updateType"], kind);
@@ -960,7 +982,7 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
         .control
         .register_session(SessionIdentity::client_statement(
             fixture.state.control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let mut owner = futures::FutureExt::now_or_never(
@@ -1036,7 +1058,7 @@ async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statem
     let fixture = Fixture::new(false, false, timeout);
     let (entry, _) = fixture.register();
     let id = entry.id.to_string();
-    let slug = entry.slug.clone();
+    let slug = entry.uris.slug(0);
     // Use the same real monotonic clock as the production owner. Explicit
     // aging exercises expiry, while request notification reschedules its timer.
     *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
@@ -1044,7 +1066,7 @@ async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statem
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(25)).await;
     assert!(
-        fixture.registry.lookup(&id, &slug).is_some(),
+        fixture.registry.lookup(&id, &slug, 0).is_some(),
         "a valid request refreshes the entry"
     );
     *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
@@ -1058,7 +1080,7 @@ async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statem
     })
     .await
     .expect("registered expiry releases its sole registry entry");
-    assert!(fixture.registry.lookup(&id, &slug).is_none());
+    assert!(fixture.registry.lookup(&id, &slug, 0).is_none());
     let history = fixture.observe(&id, false).unwrap();
     assert_eq!(history.state, ClientQueryState::Failed);
     assert_eq!(history.error, Some(ABANDONED_QUERY));
@@ -1252,7 +1274,7 @@ async fn publish_complete_prefix_before_a_split_row_and_resume_after_actual_repl
         .control
         .register_session(SessionIdentity::client_statement(
             fixture.state.control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let owner = futures::FutureExt::now_or_never(
@@ -1355,7 +1377,8 @@ async fn malformed_or_overflowing_tokens_are_not_found_without_starting_the_stat
     use tower::ServiceExt;
     let fixture = Fixture::standard();
     let (entry, _) = fixture.register();
-    let access = novarocks_http_access::HttpAccess::local_client(
+    let access = novarocks_http_access::HttpAccess::primary(
+        novarocks_http_access::HttpRole::Coordinator,
         novarocks_http_access::ForwardedPolicy::Reject,
     );
     let router = access.finish(crate::routes::routes(
@@ -1367,7 +1390,9 @@ async fn malformed_or_overflowing_tokens_are_not_found_without_starting_the_stat
         for method in ["GET", "HEAD", "DELETE"] {
             let uri = format!(
                 "/v1/statement/executing/{}/{}/{}",
-                entry.id, entry.slug, token
+                entry.id,
+                entry.uris.slug(0),
+                token
             );
             let response = router
                 .clone()
@@ -1453,7 +1478,7 @@ async fn internal_root_tracks_source_and_published_rows_separately() {
     let lease = control
         .register_session(SessionIdentity::client_statement(
             control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let mut owner = control

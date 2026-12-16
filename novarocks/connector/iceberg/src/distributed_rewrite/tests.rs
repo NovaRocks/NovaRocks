@@ -362,19 +362,15 @@ fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route(
     assert_admission_left_no_io(&warehouse, &listener);
 }
 
-fn admission_context(catalog_type: &str) -> ConnectorRequestContext {
+fn admission_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
-    .with_initiation(if catalog_type == "hive" {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
-    } else {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
-    })
 }
 
 fn admission_table(
@@ -466,7 +462,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             novarocks_connector_types::testkit::connector_write_operation_id(),
             owner.clone(),
             operation,
-            admission_context("hive"),
+            admission_context(),
         )
         .unwrap();
         let mut layout = |_| Ok(());
@@ -548,7 +544,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             },
             _ => unreachable!("rewrite has data or lineage input"),
         };
-        let context = admission_context("hive");
+        let context = admission_context();
         let exact = freeze_rewrite_write_input_request(&metadata, &proposed, &context).unwrap();
         validate_session_write_input_request(&proposed, &exact, &context).unwrap();
         let ordinary = freeze_write_input_request(&metadata, &proposed, &context).unwrap();
@@ -677,10 +673,7 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
             IcebergDistributedRewriteControl::new(descriptor, incarnation, runtime, provider)
                 .unwrap();
         let table = ConnectorTableHandle::try_new(adapter.key.instance_id.clone(), Bytes::from_static(br#"{"namespace":"db","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).unwrap();
-        let mut context = admission_context("rest");
-        context = context.with_initiation(
-            novarocks_connector_api::connector::ConnectorRequestInitiation::Statement,
-        );
+        let context = admission_context();
         let observed = adapter
             .runtime
             .observe_table_for_request("db", "t", &context)
@@ -753,7 +746,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
             novarocks_connector_types::testkit::connector_write_operation_id(),
             adapter.key.clone(),
             operation,
-            admission_context("hive"),
+            admission_context(),
         )
         .expect("request");
         let mut layout = |_| Ok(());

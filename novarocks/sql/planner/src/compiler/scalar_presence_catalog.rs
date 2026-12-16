@@ -175,6 +175,13 @@ impl ScalarPresenceCatalog {
     }
 }
 impl SqlFunctionCatalog for ScalarPresenceCatalog {
+    fn session_scalar(&self, name: &str) -> Option<&novarocks_functions::SessionScalar> {
+        match &self.installed {
+            Some(installed) => installed.metadata().session_scalar(name),
+            None => self.original.session_scalar(name),
+        }
+    }
+
     fn scalar_time_dependencies(
         &self,
         binding: &ResolvedFunctionBinding,

@@ -1400,6 +1400,7 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request")
     .with_physical_read_bytes(bytes.child());

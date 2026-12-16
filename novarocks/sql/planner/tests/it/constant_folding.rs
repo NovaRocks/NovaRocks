@@ -491,7 +491,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }).expect("the original SQL fold observes the selected clock overload");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
@@ -514,7 +514,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     );
     assert!(!expression_sources(&physical).any(|(_, _, node)| {
         matches!(&node.kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }));
 }
 
@@ -538,7 +538,7 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/value_domain_conversion/temporal_zone/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Conversion(novarocks_functions::value_conversion::Conversion::TemporalZone).identity().unwrap())
     }).expect("the original SQL fold observes the selected local timestamp conversion");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
@@ -629,5 +629,28 @@ fn nested_scalar_folds_preserve_the_original_error_scope() {
                 }
             );
         }
+    }
+}
+
+#[test]
+fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
+    for (name, arguments) in [
+        ("contains", "ARRAY[1, 2, 3], 2"),
+        ("array_position", "ARRAY[1, 2, 3], 3"),
+        ("array_sort", "ARRAY[3, 1, 2, NULL]"),
+        ("array_join", "ARRAY['a', 'b', NULL], ','"),
+        ("array_distinct", "ARRAY[1, 2]"),
+        ("array_max", "ARRAY[1, 2]"),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let owner = compile(&format!("SELECT {name}({arguments})"), &probe);
+        let id = format!("builtin.scalar/{name}/v1");
+        assert!(
+            expression_sources(&owner).any(|(_, _, node)| matches!(
+                &node.kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == id
+            )),
+            "{name}"
+        );
     }
 }

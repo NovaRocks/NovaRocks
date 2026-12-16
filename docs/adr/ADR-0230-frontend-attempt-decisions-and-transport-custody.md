@@ -4,7 +4,7 @@ title: "Frontend attempt decisions use the shared runtime and original transport
 domain: [distributed-query-lifecycle, frontend-architecture, memory-governance]
 status: superseded
 supersedes: []
-superseded-by: ADR-0332
+superseded-by: ADR-0335
 partially-superseded-by:
   - id: ADR-0328
     scope: "FE prepayment per control or observation send. Ordinary admission, attempt decisions and custody through actual exit remain active."

@@ -164,7 +164,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn context(stop: &ConnectorStopOwner, deadline: Instant) -> ConnectorRequestContext {
-        ConnectorRequestContext::try_new(deadline, stop.view(), 1024, 4096).unwrap()
+        ConnectorRequestContext::try_new(
+            deadline,
+            stop.view(),
+            1024,
+            4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
     }
 
     #[derive(Default)]
@@ -652,6 +659,7 @@ mod original_outcome_tests {
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

@@ -1761,6 +1761,7 @@ async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_foot
         business_stop.view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_io_admission(io.clone());
@@ -1770,9 +1771,14 @@ async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_foot
         "positive bytes alone are not a registered obligation"
     );
     io.publication_obligation_started();
-    let foreign_context =
-        ConnectorRequestContext::try_new(context.deadline(), business_stop.view(), 1024, 4096)
-            .unwrap();
+    let foreign_context = ConnectorRequestContext::try_new(
+        context.deadline(),
+        business_stop.view(),
+        1024,
+        4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
     assert!(
         io.existing_metadata_obligation(&root.owner.scope(), &foreign_context)
             .is_err(),
@@ -1945,6 +1951,7 @@ async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
         stop.view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_io_admission(io.clone());

@@ -169,6 +169,7 @@ fn setup<F: RowFunction<Output = Text, State = ()>>(
         instance.contract().result_type().data_type(),
         inputs[0].array().data_type()
     );
+    // Offset limits apply to the materialized output, including repeated rows.
     assert!(instance.permits_selected_row_reuse());
     for index in 0..inputs.len() {
         assert!(instance.supports_scalar_broadcast(index))

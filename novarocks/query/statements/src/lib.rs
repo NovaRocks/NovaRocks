@@ -33,6 +33,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 pub mod api;
+pub mod identity;
 
 /// Immutable request state captured exactly once at statement admission.
 pub mod admitted_query_context;

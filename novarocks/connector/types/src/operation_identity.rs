@@ -105,3 +105,127 @@ impl ConnectorCleanupOperationId {
         *self.0.as_bytes()
     }
 }
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Effective identity of one runtime operation. Never part of a static recipe.
+#[derive(Clone)]
+pub struct ConnectorIdentity(Arc<IdentitySnapshot>);
+
+struct IdentitySnapshot {
+    user: Arc<str>,
+    groups: Box<[String]>,
+    observation: OnceLock<SnapshotObservation>,
+}
+
+// Observation is local to an allocation, not part of the operation's semantics.
+impl PartialEq for ConnectorIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.user() == other.user() && self.groups() == other.groups()
+    }
+}
+impl Eq for ConnectorIdentity {}
+
+impl std::hash::Hash for ConnectorIdentity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.user().hash(state);
+        self.groups().hash(state);
+    }
+}
+
+impl std::fmt::Debug for ConnectorIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorIdentity")
+            .field("group_count", &self.groups().len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Role-local observation of complete snapshots through their last alias.
+#[derive(Clone, Default)]
+pub struct IdentitySnapshotTracker(Arc<Mutex<IdentitySnapshotStatus>>);
+
+#[derive(Clone, Copy, Default)]
+pub struct IdentitySnapshotStatus {
+    pub snapshots: usize,
+    pub requested_bytes: usize,
+}
+
+impl IdentitySnapshotTracker {
+    pub fn status(&self) -> IdentitySnapshotStatus {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+struct SnapshotObservation {
+    tracker: IdentitySnapshotTracker,
+    bytes: usize,
+}
+
+impl Drop for SnapshotObservation {
+    fn drop(&mut self) {
+        let mut status = self
+            .tracker
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        status.snapshots -= 1;
+        status.requested_bytes -= self.bytes;
+    }
+}
+
+impl ConnectorIdentity {
+    pub fn new(user: impl Into<Arc<str>>, mut groups: Vec<String>) -> Result<Self, &'static str> {
+        let user = user.into();
+        if user.trim().is_empty() || groups.iter().any(|group| group.trim().is_empty()) {
+            return Err("operation user and group names must be nonempty");
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        Ok(Self(Arc::new(IdentitySnapshot {
+            user,
+            groups: groups.into(),
+            observation: OnceLock::new(),
+        })))
+    }
+
+    pub fn user(&self) -> &Arc<str> {
+        &self.0.user
+    }
+
+    pub fn groups(&self) -> &[String] {
+        &self.0.groups
+    }
+
+    /// Observation never grants capacity. Clones share the original receipt.
+    pub fn observe_snapshot(&self, tracker: &IdentitySnapshotTracker) {
+        use novarocks_scalar_types::owned_resources::layout::arc_layout;
+        use std::alloc::Layout;
+        let (Ok(snapshot), Ok(user)) = (
+            arc_layout(Layout::new::<IdentitySnapshot>()),
+            arc_layout(Layout::for_value(self.user().as_ref())),
+        ) else {
+            return;
+        };
+        self.0.observation.get_or_init(|| {
+            let bytes = snapshot.size()
+                + user.size()
+                + std::mem::size_of_val(self.groups())
+                + self.groups().iter().map(String::capacity).sum::<usize>();
+            let mut status = tracker.0.lock().unwrap_or_else(|error| error.into_inner());
+            status.snapshots += 1;
+            status.requested_bytes += bytes;
+            SnapshotObservation {
+                tracker: tracker.clone(),
+                bytes,
+            }
+        });
+    }
+}
+
+/// Background work has no statement subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperationIdentity {
+    Statement(ConnectorIdentity),
+    Background,
+}

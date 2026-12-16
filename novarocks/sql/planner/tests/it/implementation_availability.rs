@@ -166,14 +166,14 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
     assert!(
         error
             .message()
-            .contains("builtin.scalar/map/array-keys-array-values-v1")
+            .contains("builtin.scalar/map/(list<any<K>>,list<any<V>>)->map<any<K>,any<V>>")
     );
 }
 
 #[test]
 fn concat_array_widening_preserves_the_original_common_conversion_in_the_package() {
     use novarocks_expression_types::ExprKind;
-    use novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION;
+
     use novarocks_sql_testkit::try_sql_source_with_declared_fields;
 
     let fields = [
@@ -201,7 +201,13 @@ fn concat_array_widening_preserves_the_original_common_conversion_in_the_package
                 let ExprKind::FunctionCall { function, args } = &expression.kind else {
                     continue;
                 };
-                if function.overload.as_str() != ARRAY_COMMON_COERCION {
+                if function.overload
+                    != novarocks_functions::authoring::ExactPattern::Conversion(
+                        novarocks_functions::value_conversion::Conversion::ArrayCommon,
+                    )
+                    .identity()
+                    .unwrap()
+                {
                     continue;
                 }
                 let source = unit.definition(args[0]).expect("original ARRAY operand");

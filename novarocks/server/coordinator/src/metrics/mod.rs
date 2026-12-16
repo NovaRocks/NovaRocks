@@ -717,3 +717,21 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access::Authenticator> {
+    use novarocks_http_security::{PreparedAuthentication, config::*};
+    PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Insecure],
+        allow_insecure_http: allow,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![],
+        groups: None,
+    })
+    .unwrap()
+    .start(1)
+    .unwrap()
+}

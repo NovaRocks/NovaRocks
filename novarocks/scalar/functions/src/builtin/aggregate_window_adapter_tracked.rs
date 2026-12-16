@@ -23,9 +23,6 @@ use crate::builtin::aggregate_array::ArrayKernel;
 use crate::builtin::aggregate_concat::ListaggKernel;
 use crate::builtin::aggregate_concat_core::listagg_emission;
 use crate::builtin::aggregate_extrema_dispatch::PreparedExtrema;
-use crate::builtin::array_order::{is_orderable_type, stable_positions};
-use crate::builtin::array_scalar_output::scratch;
-use crate::builtin::array_structure::append_segment;
 use crate::builtin::{
     aggregate_array::is_scalar_json, aggregate_array_core::PreparedAggregateJsonKey,
 };
@@ -37,6 +34,7 @@ use crate::control_values::{
 use crate::kernel_control::{KernelControlObservation, compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
+use crate::position_order::{append_segment, is_orderable_type, scratch, stable_positions};
 use crate::scalar_output_operation::with_scalar_output_peak;
 use crate::selected_copy::{checked_utf8_output_offset, list_from_segments_in};
 use crate::*;

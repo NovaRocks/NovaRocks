@@ -966,7 +966,6 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             if !matches!(
                 same.checked.descriptor.attribution,
                 AttributionPlan::KeyedSlotChange { .. }
-                    | AttributionPlan::FencedKeyedMarkers { .. }
             ) || (same.positive_proof.is_none() && same.negative_slot_proof.is_none())
                 || same
                     .cleanup_report
@@ -1262,8 +1261,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                 snapshot_id,
                 ..
             } => CommitProof::applied(Some(snapshot_id)).with_table_uuid(table_uuid.to_string()),
-            PositiveAttributionObservation::PropertyMarker { table_uuid, .. }
-            | PositiveAttributionObservation::KeyedMarkers { table_uuid, .. } => {
+            PositiveAttributionObservation::PropertyMarker { table_uuid, .. } => {
                 CommitProof::applied(None).with_table_uuid(table_uuid.to_string())
             }
             PositiveAttributionObservation::ViewOperation { view_uuid, .. } => match view_uuid {
@@ -2740,6 +2738,7 @@ mod tests {
                     stop.view(),
                     64 * 1024,
                     1024 * 1024,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
                 crate::resources::IcebergCatalogRuntime::new(runtime),
@@ -3010,6 +3009,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             64,
             128,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         journal

@@ -30,6 +30,9 @@ use tower::ServiceExt;
 
 fn request(method: Method, path: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut request = Request::builder().method(method).uri(path);
+    if !headers.iter().any(|(name, _)| *name == "host") {
+        request = request.header("host", "node.test");
+    }
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
@@ -51,21 +54,16 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
         AccessLevel::Public,
         get(|| async { "info" }),
     );
-    let router =
-        access.route(
-            router,
-            "/metrics",
-            AccessLevel::ManagementRead,
-            get(
-                |Extension(user): Extension<ManagementIdentity>| async move {
-                    user.username().to_owned()
-                },
-            ),
-        );
+    let router = access.route(
+        router,
+        "/metrics",
+        AccessLevel::ManagementRead,
+        get(|Extension(user): Extension<RequestIdentity>| async move { user.user }),
+    );
     let router = access.route(
         router,
         "/statement",
-        AccessLevel::AuthenticatedUser,
+        AccessLevel::Statement,
         post(|| async { StatusCode::OK }),
     );
     let router = access.route(
@@ -90,12 +88,44 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
                 .is_some_and(|value| value == "Bearer test-action")
         },
     );
-    access.finish(router)
+    struct TestAuth(bool);
+    #[async_trait::async_trait]
+    impl Authenticator for TestAuth {
+        async fn authenticate(
+            &self,
+            headers: &HeaderMap,
+            secure: bool,
+            _: IdentityUse,
+        ) -> Result<RequestIdentity, AuthenticationError> {
+            if !self.0 {
+                return Err(AuthenticationError::Disabled);
+            }
+            let user = headers
+                .get("x-trino-user")
+                .ok_or(AuthenticationError::Unauthorized)?
+                .to_str()
+                .unwrap()
+                .to_string();
+            Ok(RequestIdentity {
+                principal: user.clone(),
+                mapped_user: user.clone(),
+                original_user: user.clone(),
+                user,
+                groups: vec![],
+                method: crate::Method::Insecure,
+                secure,
+            })
+        }
+    }
+    let auth: Arc<dyn Authenticator> = Arc::new(TestAuth(
+        access.purpose == ListenerPurpose::Primary(HttpRole::Coordinator),
+    ));
+    access.finish(router).layer(Extension(auth))
 }
 
 #[tokio::test]
 async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
-    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
     let calls = Arc::new(AtomicUsize::new(0));
     let router = app(access, Arc::clone(&calls));
     for method in [Method::GET, Method::HEAD] {
@@ -132,7 +162,7 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     for (method, path, expected) in [
         (Method::GET, "/statement", StatusCode::METHOD_NOT_ALLOWED),
@@ -158,7 +188,7 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
 
 #[tokio::test]
 async fn disabled_backend_self_report_is_forbidden_for_declared_reads() {
-    let access = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, false);
+    let access = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject);
     let router = app(access, Default::default());
     for method in [Method::GET, Method::HEAD] {
         assert_eq!(
@@ -175,139 +205,96 @@ async fn disabled_backend_self_report_is_forbidden_for_declared_reads() {
 }
 
 #[tokio::test]
-async fn local_host_precedes_forwarding_identity_and_internal_handlers() {
-    let access = HttpAccess::local_client(ForwardedPolicy::Reject);
+async fn diagnostics_require_private_transport_and_separate_authorization() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let router = app(access, Arc::clone(&calls));
-    let rejected = ask(
-        &router,
-        Method::GET,
-        "/metrics",
-        &[
-            ("host", "not.local"),
-            ("x-forwarded-host", "localhost"),
-            ("x-trino-user", "mira"),
-        ],
-    )
-    .await;
-    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
-    let rejected = ask(
-        &router,
-        Method::GET,
-        "/info",
-        &[("host", "localhost"), ("host", "localhost")],
-    )
-    .await;
-    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
-    let rejected = ask(
-        &router,
-        Method::GET,
-        "/metrics",
-        &[("host", "localhost"), ("X-Forwarded-Experimental", "1")],
-    )
-    .await;
-    assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
+    let router = app(HttpAccess::diagnostics(), calls.clone());
     assert_eq!(
-        ask(&router, Method::GET, "/metrics", &[("host", "localhost")])
+        ask(&router, Method::POST, "/diagnostics", &[])
             .await
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let denied = ask(
-        &router,
-        Method::POST,
-        "/diagnostics",
-        &[("host", "localhost"), ("x-trino-user", "mira")],
-    )
-    .await;
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(calls.load(Ordering::Relaxed), 0);
-    let diagnostic = ask(
-        &router,
-        Method::POST,
-        "/diagnostics",
-        &[
-            ("host", "localhost"),
-            ("authorization", "Bearer test-action"),
-        ],
-    )
-    .await;
-    assert_eq!(diagnostic.status(), StatusCode::NO_CONTENT);
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-}
-
-#[tokio::test]
-async fn ignoring_forwarding_never_changes_the_validated_local_authority() {
-    let access = HttpAccess::local_client(ForwardedPolicy::Ignore);
-    let router = access.finish(access.route(
-        Router::new(),
-        "/authority",
-        AccessLevel::Public,
-        get(|Extension(base): Extension<LocalBaseUri>| async move { base.into_string() }),
-    ));
-    let response = ask(
-        &router,
-        Method::GET,
-        "/authority",
-        &[
-            ("host", "localhost:0012345"),
-            ("x-forwarded-host", "example.test"),
-            ("x-forwarded-proto", "https"),
-            ("forwarded", "host=example.test;proto=https"),
-        ],
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
-        b"http://localhost:12345"
+        ask(
+            &router,
+            Method::POST,
+            "/diagnostics",
+            &[("authorization", "Bearer test-action")]
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        ask(&router, Method::POST, "/statement", &[]).await.status(),
+        StatusCode::NOT_FOUND
     );
 }
 
-#[test]
-fn management_identity_prefers_basic_then_original_and_disallows_impersonation() {
-    for (input, expected) in [
-        (vec![("authorization", "bAsIc bWlyYTo=")], Some("mira")),
-        (vec![("authorization", "Basic bWlyYTo")], Some("mira")),
-        (vec![("authorization", "Basic bWlyYQ==")], Some("mira")),
-        (vec![("authorization", "Basic 6To=")], Some("é")),
-        (vec![("x-trino-original-user", "mira")], Some("mira")),
-        (vec![("x-trino-user", "mira")], Some("mira")),
-        (
-            vec![("x-trino-original-user", ""), ("x-trino-user", "mira")],
-            Some("mira"),
-        ),
-        (
-            vec![("x-trino-original-user", "mira"), ("x-trino-user", "mira")],
-            Some("mira"),
-        ),
-        (vec![], None),
-        (vec![("x-trino-user", " ")], None),
-        (vec![("authorization", "Basic Og==")], None),
-        (vec![("authorization", "Basic bWlyYTpwdw==")], None),
-        (
-            vec![("authorization", "Bearer token"), ("x-trino-user", "mira")],
-            None,
-        ),
-        (
-            vec![
-                ("authorization", "Basic bWlyYTo="),
-                ("x-trino-original-user", "other"),
-            ],
-            None,
-        ),
-        (
-            vec![("x-trino-original-user", "mira"), ("x-trino-user", "other")],
-            None,
-        ),
-        (
-            vec![("x-trino-user", "mira"), ("x-trino-user", "mira")],
-            None,
-        ),
+#[tokio::test]
+async fn proxy_precedence_and_connection_security_are_independent() {
+    let resolve = |mode| {
+        let access = HttpAccess::primary(HttpRole::Coordinator, mode);
+        access.finish(Router::new().route(
+            "/",
+            get(|Extension(origin): Extension<PublicOrigin>| async move {
+                format!("{} {}", origin.secure, origin.base)
+            }),
+        ))
+    };
+    let headers = [
+        ("x-forwarded-proto", "https, http"),
+        ("x-forwarded-host", "first:444, second"),
+        ("x-forwarded-host", "third"),
+        ("x-forwarded-port", "888"),
+        ("x-forwarded-prefix", "/lake/"),
+    ];
+    assert_eq!(
+        ask(
+            &resolve(ForwardedPolicy::Reject),
+            Method::GET,
+            "/",
+            &headers
+        )
+        .await
+        .status(),
+        StatusCode::NOT_ACCEPTABLE
+    );
+    for (mode, expected) in [
+        (ForwardedPolicy::Ignore, "false http://node.test"),
+        (ForwardedPolicy::Accept, "true https://first:444/lake"),
     ] {
-        let request = request(Method::GET, "/metrics", &input);
-        let identity = ManagementIdentity::from_headers(request.headers());
-        let username = identity.as_ref().map(ManagementIdentity::username);
-        assert_eq!(username, expected);
+        let response = ask(&resolve(mode), Method::GET, "/", &headers).await;
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap(),
+            expected
+        );
+    }
+    let mut headers = headers.to_vec();
+    headers.push((
+        "forwarded",
+        r#"for=client;host="[::1]:80";proto=http, host=other"#,
+    ));
+    let tls = resolve(ForwardedPolicy::Accept).layer(Extension(ConnectionFacts {
+        peer: "127.0.0.1:12".parse().unwrap(),
+        tls: true,
+    }));
+    let response = ask(&tls, Method::GET, "/", &headers).await;
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        "true http://[::1]/lake"
+    );
+    for pair in [
+        ("x-forwarded-host", "x@h"),
+        ("x-forwarded-prefix", "//other"),
+        ("x-forwarded-host", "name:65536"),
+        ("x-forwarded-proto", "ftp"),
+        ("x-forwarded-prefix", "/a?b"),
+    ] {
+        assert_eq!(
+            ask(&tls, Method::GET, "/", &[pair]).await.status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 }

@@ -93,6 +93,11 @@ pub(super) fn raw_establish(
             proto::UpdateParticipationRequest {
                 command: Some(proto::update_participation_request::Command::Establish(
                     proto::EstablishParticipationRequest {
+                        identity: Some(
+                            proto::establish_participation_request::Identity::Background(
+                                proto::ParticipationBackgroundIdentity {},
+                            ),
+                        ),
                         catalog_assignment: Some(catalog::ParticipationCatalogAssignment {
                             mode: Some(mode),
                         }),

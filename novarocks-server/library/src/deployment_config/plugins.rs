@@ -17,7 +17,12 @@
 
 use crate::deployment_config::public_declaration;
 
+use super::{DefaultSource, RoleValue, declared};
+use novarocks_http_security::config::{GroupCase, GroupFile, PasswordFile};
+use std::collections::BTreeMap;
 use std::fs;
+use std::time::Duration;
+
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -67,6 +72,13 @@ pub(super) fn inspect_role(
     };
     let dynamic = directory.catalog_mode() == CatalogManagementMode::DevMemory;
     for rule in &registry.upstream.plugin_files {
+        // Authentication files are selected during listener preparation.
+        if matches!(
+            rule.id.as_str(),
+            "password-authenticator" | "group-provider"
+        ) {
+            continue;
+        }
         let default = rule
             .default_path
             .as_deref()
@@ -277,5 +289,264 @@ fn prepare_memory_store(
         origin,
         PluginState::ActiveNoEffect,
     );
+    Ok(())
+}
+
+const PASSWORD_KEYS: &[&str] = &[
+    "password-authenticator.name",
+    "file.password-file",
+    "file.refresh-period",
+    "file.auth-token-cache.max-size",
+];
+const GROUP_KEYS: &[&str] = &[
+    "group-provider.name",
+    "file.group-file",
+    "file.refresh-period",
+    "group-provider.group-case",
+];
+
+pub(super) fn security_property(key: &str) -> bool {
+    PASSWORD_KEYS.contains(&key) || GROUP_KEYS.contains(&key)
+}
+
+#[derive(Default)]
+pub(super) struct SecurityPlugins {
+    pub passwords: Vec<PasswordFile>,
+    pub groups: Option<GroupFile>,
+    pub password_sources: Vec<Source>,
+    pub group_source: Option<Source>,
+}
+
+pub(super) fn security_plugins(
+    directory: &mut RoleDirectory,
+    password: bool,
+) -> Result<SecurityPlugins, Diagnostic> {
+    let mut plugins = SecurityPlugins::default();
+    for rule in &directory.registry().upstream.plugin_files {
+        if !matches!(
+            rule.id.as_str(),
+            "password-authenticator" | "group-provider"
+        ) {
+            continue;
+        }
+        let path = directory.loader_path(
+            rule.default_path
+                .as_deref()
+                .expect("security plugin default path"),
+        );
+        let source = path_source(&path);
+        if rule.id == "group-provider" {
+            load_security_plugin(directory, &mut plugins, rule, &path, source, false)?;
+            continue;
+        }
+        let key = "password-authenticator.config-files";
+        let selection = directory.take_public(public_declaration(key))?;
+        if !password {
+            if let Some(value) = selection {
+                return Err(directory.error(
+                    &value.source,
+                    DiagnosticKind::WrongBinding,
+                    Some("Select PASSWORD authentication"),
+                ));
+            }
+            record(
+                directory.report_mut(),
+                rule,
+                source,
+                PluginState::NotApplicable,
+            );
+            continue;
+        }
+        if let Some(value) = selection {
+            let paths = parse_list(value.as_str())
+                .into_iter()
+                .map(|p| directory.loader_path(p))
+                .collect::<Vec<_>>();
+            if paths.is_empty() {
+                return Err(directory.error(
+                    &value.source,
+                    DiagnosticKind::MissingValue,
+                    Some("Expected at least one password authenticator file"),
+                ));
+            }
+            directory.record_value(
+                key,
+                &value,
+                RuntimeState::Effective(value.as_str().to_owned()),
+                "Ordered password authenticator files",
+            );
+            if !paths.contains(&path) {
+                record(directory.report_mut(), rule, source, PluginState::Replaced);
+            }
+            for selected in paths {
+                let source = if value.is_sensitive() {
+                    value.source.clone()
+                } else {
+                    path_source(&selected)
+                };
+                load_security_plugin(directory, &mut plugins, rule, &selected, source, true)?;
+            }
+        } else {
+            directory.record_default(
+                FilePurpose::Server,
+                key,
+                RuntimeState::Effective(rule.default_path.clone().expect("registered path")),
+                DefaultSource::Trino,
+                "Password authenticator file",
+            );
+            load_security_plugin(directory, &mut plugins, rule, &path, source, true)?;
+        }
+    }
+    Ok(plugins)
+}
+
+fn load_security_plugin(
+    directory: &mut RoleDirectory,
+    plugins: &mut SecurityPlugins,
+    rule: &PluginFile,
+    path: &Path,
+    origin: Source,
+    password: bool,
+) -> Result<(), Diagnostic> {
+    let unreadable = |error: io::Error| {
+        directory.error(
+            &origin,
+            DiagnosticKind::UnreadableFile(error.kind()),
+            Some("Selected authentication plugin file"),
+        )
+    };
+    let Some(mut file) = open_role_plugin(path).map_err(unreadable)? else {
+        if password {
+            return Err(directory.error(
+                &origin,
+                DiagnosticKind::MissingFile,
+                Some("Selected password authenticator file"),
+            ));
+        }
+        record(directory.report_mut(), rule, origin, PluginState::Absent);
+        return Ok(());
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    let settings = properties::read(&bytes).map_err(|error| {
+        let mut source = origin.clone();
+        source.line = Some(error.line);
+        source.key = error.key;
+        directory.error(
+            &source,
+            error.kind.into(),
+            Some("Authentication plugin properties"),
+        )
+    })?;
+    let keys = if password { PASSWORD_KEYS } else { GROUP_KEYS };
+    let mut values: BTreeMap<String, RoleValue> = BTreeMap::new();
+    for (key, raw) in settings {
+        let source = Source {
+            key: Some(key.clone()),
+            line: Some(raw.line),
+            ..origin.clone()
+        };
+        if !keys.contains(&key.as_str()) {
+            return Err(directory.error(
+                &source,
+                DiagnosticKind::UnsupportedPlugin(Impact::Security),
+                Some("Unsupported authentication plugin setting"),
+            ));
+        }
+        let value = directory.resolve_plugin(&key, source, raw)?;
+        let declaration = declared(FilePurpose::Plugin, &key);
+        directory.record_value(
+            &key,
+            &value,
+            RuntimeState::Effective(value.as_str().to_owned()),
+            declaration.description,
+        );
+        values.insert(key, value);
+    }
+    let required = |key: &str| {
+        values.get(key).ok_or_else(|| {
+            directory.error(
+                &Source {
+                    key: Some(key.to_owned()),
+                    ..origin.clone()
+                },
+                DiagnosticKind::MissingValue,
+                Some("Required authentication plugin setting"),
+            )
+        })
+    };
+    let name = required(keys[0])?;
+    if name.as_str() != "file" {
+        return Err(directory.error(
+            &name.source,
+            DiagnosticKind::UnsupportedPlugin(Impact::Security),
+            Some("Only the file plugin is supported"),
+        ));
+    }
+    let data = required(keys[1])?;
+    if data.as_str().is_empty() {
+        return Err(directory.error(
+            &data.source,
+            DiagnosticKind::MissingValue,
+            Some("Expected a nonempty file path"),
+        ));
+    }
+    let path = directory.loader_path(data.as_str());
+    let refresh = match values.get("file.refresh-period") {
+        Some(value) => super::http::refresh_interval(value.as_str(), 1).ok_or_else(|| {
+            directory.error(
+                &value.source,
+                DiagnosticKind::InvalidValue,
+                Some("Expected a refresh period of at least 1ms"),
+            )
+        })?,
+        None => Duration::from_secs(5),
+    };
+    if password {
+        let cache_size = match values.get("file.auth-token-cache.max-size") {
+            Some(value) => value
+                .as_str()
+                .parse::<i32>()
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| {
+                    directory.error(
+                        &value.source,
+                        DiagnosticKind::InvalidValue,
+                        Some("Expected a nonnegative cache size up to 2147483647"),
+                    )
+                })?,
+            None => 1000,
+        };
+        plugins.passwords.push(PasswordFile {
+            path,
+            refresh,
+            cache_size,
+        });
+        plugins.password_sources.push(data.source.clone());
+    } else {
+        let case = match values.get("group-provider.group-case") {
+            None => GroupCase::Keep,
+            Some(value) => match value.as_str().to_ascii_uppercase().as_str() {
+                "KEEP" => GroupCase::Keep,
+                "LOWER" => GroupCase::Lower,
+                "UPPER" => GroupCase::Upper,
+                _ => {
+                    return Err(directory.error(
+                        &value.source,
+                        DiagnosticKind::InvalidValue,
+                        Some("Expected KEEP, LOWER or UPPER"),
+                    ));
+                }
+            },
+        };
+        plugins.groups = Some(GroupFile {
+            path,
+            refresh,
+            case,
+        });
+        plugins.group_source = Some(data.source.clone());
+    }
+    record(directory.report_mut(), rule, origin, PluginState::Active);
     Ok(())
 }

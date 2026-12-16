@@ -5,9 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0217, ADR-0308, ADR-0332]
+partially-superseded-by: [ADR-0217, ADR-0308, ADR-0334, ADR-0335]
 partially-superseded-scope:
-  ADR-0332: "Replace result budgets and settlement on terminal fetch. Keep original presentation and immutable page replay."
+  ADR-0335: "Replace result budgets and settlement on terminal fetch. Keep original presentation and immutable page replay."
   ADR-0217: "The dual MySQL/Trino transition and connection-index model are retired; command-result projection is completed by ADR-0217. Explicit Trino facts, root framing, replay/acknowledgement, settlement, session effects, security and actual-exit rules remain active."
   ADR-0308: "Statement statistics replace the placeholder values. Optional stage tree backing retains its original charge through replay and response aliases."
 date: 2026-10-28

@@ -18,8 +18,7 @@
 use super::*;
 use novarocks_scalar_types::ValueLogicalType;
 
-const CONVERSION: &str =
-    novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID;
+const CONVERSION: &str = "builtin.scalar/__value_domain_conversion/v1";
 const ARRAY_LITERAL: &str = "builtin.scalar/__array_literal/v1";
 const CONCAT: &str = "builtin.scalar/concat/v1";
 

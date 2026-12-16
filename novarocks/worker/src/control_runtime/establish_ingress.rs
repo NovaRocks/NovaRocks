@@ -64,6 +64,7 @@ pub(crate) struct EstablishProjection {
 }
 
 struct Sources {
+    identity: novarocks_connector_types::OperationIdentity,
     operation: TaskOperationId,
     participation: ParticipationRef,
     ticket: AdmissionTicketId,
@@ -80,6 +81,7 @@ struct Sources {
 impl Sources {
     fn new(request: EstablishParticipation, payload: PayloadId) -> Self {
         let EstablishParticipationParts {
+            identity,
             envelope,
             participation,
             admission_ticket_id,
@@ -92,6 +94,7 @@ impl Sources {
             query_deadline,
         } = request.into_owned_parts();
         Self {
+            identity,
             operation: envelope.operation_id(),
             participation,
             ticket: admission_ticket_id,
@@ -112,6 +115,7 @@ impl Sources {
             ticket: self.ticket,
             payload: self.payload,
             semantics: EstablishSemanticFacts {
+                identity: novarocks_execution_types::operation_identity_fingerprint(&self.identity),
                 requires_task_catalogs: self.requires_task_catalogs,
                 catalog: self.catalog.fingerprint(),
                 shared_filter: self.filter.fingerprint(),
@@ -129,6 +133,7 @@ impl Sources {
             &self.filter,
             &self.options,
             &self.credential,
+            &self.identity,
         )
         .with_query_deadline(self.query_deadline)
     }

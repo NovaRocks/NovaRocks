@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::connector::connector_request_context_for_execution_on_runtime;
-use crate::mv::domain::readiness::{MvCandidateReader, MvReadinessPort};
+use crate::mv::domain::readiness::MvReadinessPort;
 use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
 use crate::query_execution::kernels::{
@@ -131,7 +131,6 @@ pub(crate) struct CoordinatorQueryCompiler {
     system_tables: SystemTableQueryKernel,
     runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
     mv_readiness: Arc<MvReadinessPort>,
-    mv_candidate_reader: MvCandidateReader,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -189,7 +188,6 @@ impl CoordinatorQueryCompiler {
         view: ViewExecutionKernel,
         system_tables: SystemTableQueryKernel,
         mv_readiness: Arc<MvReadinessPort>,
-        mv_candidate_reader: MvCandidateReader,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         executors: (
             DispatchExecutor,
@@ -208,7 +206,6 @@ impl CoordinatorQueryCompiler {
             system_tables,
             runtime_metadata: None,
             mv_readiness,
-            mv_candidate_reader,
             mv_storage_observation,
             dispatch_executor,
             connector_blocking_io,
@@ -355,13 +352,12 @@ impl CoordinatorQueryCompiler {
             self.query.catalog_application().cloned(),
             Arc::clone(self.query.typed_connector_control()),
             Arc::clone(self.query.unified_statistics()),
-            self.mv_candidate_reader.clone(),
+            self.mv_readiness.candidate_reader(),
             Arc::clone(&self.mv_storage_observation),
             self.dispatch_executor.clone(),
             self.connector_blocking_io.clone(),
             Arc::clone(self.view.view_service()),
             self.system_tables.system_relations().clone(),
-            Arc::clone(&self.mv_readiness),
             Arc::new(crate::RequiredConstantInterpreter::new(
                 Arc::clone(&self.sealed_functions),
                 self.constant_policy,

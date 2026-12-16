@@ -18,7 +18,6 @@ mod binding_v5;
 
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
-pub(super) const RETIREMENT_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~retirement";
 pub(super) const PUBLICATION_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~publication";
 pub(super) const STORAGE_RESET_KEY: &str = "novarocks.doc.v2.record.novarocks.mv~storage-reset";
 
@@ -85,7 +84,6 @@ pub(super) struct Slot {
 }
 #[derive(Debug, Default)]
 pub(super) struct Properties {
-    markers: Vec<MarkerEnvelope>,
     pub versions: BTreeMap<String, Document>,
     pub slots: BTreeMap<String, Slot>,
     pub roots: BTreeMap<String, String>,
@@ -346,7 +344,10 @@ pub(super) fn properties(value: &Value) -> Result<Properties> {
                         ),
                     "marker integrity mismatch"
                 );
-                parsed.markers.push(v);
+                ensure!(
+                    v.owner != "novarocks.mv",
+                    "unexpected native MV marker on S"
+                );
             }
             "root" => {
                 token(suffix)?;
@@ -378,6 +379,10 @@ pub(super) fn records(summary: &Value) -> Result<BTreeMap<String, String>> {
         let (owner, name) = suffix.split_once('~').context("invalid record key")?;
         token(owner)?;
         token(name)?;
+        ensure!(
+            owner != "novarocks.mv" || matches!(key.as_str(), PUBLICATION_KEY | STORAGE_RESET_KEY),
+            "unexpected native MV record on S"
+        );
         let text = value.as_str().context("record must be string")?;
         let parsed = record(text)?;
         eprintln!(
@@ -1127,209 +1132,9 @@ pub(super) fn interpretation_definition(
     }
     Ok(hex(revision))
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum MarkerScope {
-    Publication,
-    Binding,
-}
-
-pub(super) struct Retirement {
-    pub retired: [u8; 16],
-    pub operation: [u8; 16],
-    pub revision: [u8; 32],
-}
-
-pub(super) fn retirement(frame: &str) -> Result<Retirement> {
-    let record = record(frame)?;
-    ensure!(record.binding.is_none(), "retirement record binds a B");
-    let fields = proto(
-        &record.payload,
-        &[(1, 0), (2, 2), (3, 2), (4, 0), (5, 0), (6, 0), (7, 2)],
-        &[],
-    )?;
-    version(&fields, 1, "retirement")?;
-    for tag in 4..=6 {
-        let field = fields
-            .iter()
-            .find(|(n, _)| *n == tag)
-            .context("missing retirement count")?;
-        ensure!(
-            i64::try_from(field.1.int()?).is_ok(),
-            "retirement count exceeds Int64"
-        );
-    }
-    if let Some((_, fingerprint)) = fields.iter().find(|(n, _)| *n == 7) {
-        ensure!(
-            fingerprint.bytes()?.len() == 16,
-            "invalid retirement fingerprint"
-        );
-    }
-    Ok(Retirement {
-        retired: required(&fields, 2)?
-            .try_into()
-            .context("invalid retired publication")?,
-        operation: required(&fields, 3)?
-            .try_into()
-            .context("invalid retirement operation")?,
-        revision: Sha256::digest(frame.as_bytes()).into(),
-    })
-}
-
-#[derive(Debug)]
-pub(super) struct Marker {
-    pub name: String,
-    pub scope: MarkerScope,
-    pub identity: Vec<u8>,
-    pub retirement_revision: Option<[u8; 32]>,
-}
-
 fn frame64(bytes: &mut Vec<u8>, value: &[u8]) {
     bytes.extend_from_slice(&(value.len() as u64).to_be_bytes());
     bytes.extend_from_slice(value);
-}
-
-pub(super) fn markers(properties: &Properties) -> Result<Vec<Marker>> {
-    properties
-        .markers
-        .iter()
-        .filter(|item| item.owner == "novarocks.mv")
-        .map(|item| {
-            let raw = decode_base64url(&item.content)?;
-            let fields = proto(
-                &raw,
-                &[
-                    (1, 0),
-                    (2, 2),
-                    (3, 2),
-                    (4, 2),
-                    (5, 2),
-                    (6, 2),
-                    (7, 2),
-                    (8, 2),
-                ],
-                &[],
-            )?;
-            ensure!(fields.len() == 3, "marker must carry a scope and one body");
-            let identity = fields[1].1.bytes()?;
-            let (scope, tag) = match fields[1].0 {
-                2 if identity.len() == 16 => (MarkerScope::Publication, 1u32),
-                3 if identity.len() == 32 => (MarkerScope::Binding, 2u32),
-                _ => bail!("invalid MV marker scope"),
-            };
-            let marker_version: u32 = if fields[2].0 == 4 { 2 } else { 1 };
-            version(&fields, u64::from(marker_version), "marker")?;
-            let body = fields[2].1.bytes()?;
-            let mut attempt = None;
-            let mut retirement_revision = None;
-            let name = match fields[2].0 {
-                4 | 5 => {
-                    ensure!(
-                        scope == MarkerScope::Publication,
-                        "attempt marker must scope to P"
-                    );
-                    let shape = if fields[2].0 == 4 {
-                        &[
-                            (1, 2),
-                            (2, 2),
-                            (3, 2),
-                            (4, 2),
-                            (5, 0),
-                            (6, 2),
-                            (7, 2),
-                            (8, 0),
-                            (9, 2),
-                            (10, 2),
-                            (11, 0),
-                            (12, 0),
-                        ][..]
-                    } else {
-                        &[(1, 2)]
-                    };
-                    let attempt_fields = proto(body, shape, &[3])?;
-                    let id = required(&attempt_fields, 1)?;
-                    ensure!(id.len() == 16, "invalid marker attempt identity");
-                    attempt = Some(id);
-                    if fields[2].0 == 4 {
-                        "pending"
-                    } else {
-                        "pending-released"
-                    }
-                }
-                6 => {
-                    let changes = proto(body, &[(1, 2)], &[1])?;
-                    ensure!(
-                        !changes.is_empty(),
-                        "needs-rebuild marker lost its change evidence"
-                    );
-                    let mut prior = 0;
-                    for (_, change) in changes {
-                        let fields = proto(change.bytes()?, &[(1, 0), (2, 2), (3, 2)], &[])?;
-                        ensure!(fields.len() == 3, "incomplete binding change evidence");
-                        let kind = fields[0].1.int()?;
-                        ensure!(
-                            kind > prior && kind <= 5,
-                            "invalid rebuild change kind order"
-                        );
-                        prior = kind;
-                        ensure!(
-                            required(&fields, 2)?.len() == 32 && required(&fields, 3)?.len() == 32,
-                            "rebuild marker revision is not an exact identity"
-                        );
-                    }
-                    "needs-rebuild"
-                }
-                7 => {
-                    let invalid = proto(body, &[(1, 0), (2, 2)], &[])?;
-                    ensure!(
-                        invalid
-                            .first()
-                            .is_some_and(|(n, v)| *n == 1 && matches!(v.int(), Ok(1 | 2)))
-                            && !std::str::from_utf8(required(&invalid, 2)?)?
-                                .trim()
-                                .is_empty(),
-                        "invalid-definition marker lacks its typed diagnostic"
-                    );
-                    "invalid-definition"
-                }
-                8 => {
-                    let invalid = proto(body, &[(1, 2)], &[])?;
-                    ensure!(scope == MarkerScope::Publication, "Invalid must scope to P");
-                    retirement_revision = Some(
-                        required(&invalid, 1)?
-                            .try_into()
-                            .context("invalid marker lacks its retirement revision")?,
-                    );
-                    "invalid"
-                }
-                _ => bail!("missing MV marker body"),
-            };
-            ensure!(
-                item.name == name
-                    && item.format.owner == item.owner
-                    && item.format.name == name
-                    && item.format.version == marker_version,
-                "MV marker key does not match its typed body"
-            );
-            let mut binding = Vec::new();
-            frame64(&mut binding, b"novarocks.mv.marker-binding");
-            binding.extend_from_slice(&marker_version.to_be_bytes());
-            binding.extend_from_slice(&tag.to_be_bytes());
-            frame64(&mut binding, identity);
-            if let Some(attempt) = attempt {
-                frame64(&mut binding, attempt);
-            }
-            ensure!(
-                hex(&Sha256::digest(binding)) == item.binding,
-                "MV marker key does not match its exact scope"
-            );
-            Ok(Marker {
-                name: name.to_string(),
-                scope,
-                identity: identity.to_vec(),
-                retirement_revision,
-            })
-        })
-        .collect()
 }
 
 pub(super) fn iceberg_object_identity(raw: &[u8]) -> Result<&[u8]> {

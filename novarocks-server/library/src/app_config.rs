@@ -267,10 +267,32 @@ mod cluster_hb_tests {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct QuerySettings {
+    pub client_timeout: std::time::Duration,
+    pub query_max_length: novarocks_trino_http::QueryTextLimit,
+    pub process_time_zone: novarocks_scalar_types::TimeZoneKey,
+    pub forced_time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
+}
+
+impl Default for QuerySettings {
+    fn default() -> Self {
+        Self {
+            client_timeout: std::time::Duration::from_millis(default_trino_client_timeout_ms()),
+            query_max_length: Default::default(),
+            process_time_zone: novarocks_scalar_types::TimeZoneKey::UTC,
+            forced_time_zone: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 #[cfg_attr(test, derive(Deserialize))]
 #[cfg_attr(not(test), derive(Default))]
 pub struct NovaRocksConfig {
+    #[cfg_attr(test, serde(skip))]
+    pub query_settings: QuerySettings,
+
     #[cfg(test)]
     #[cfg_attr(test, serde(default = "default_log_level"))]
     pub log_level: String,
@@ -555,6 +577,7 @@ impl Default for NovaRocksConfig {
             state_store: None,
             application: ApplicationConfig::default(),
             rejected_foundationdb_client: None,
+            query_settings: QuerySettings::default(),
             standalone_server: None,
             _connector: (),
             cluster: ClusterConfig::default(),
@@ -707,6 +730,7 @@ fn default_standalone_mv_partition_state_max_entries() -> usize {
     10_000
 }
 
+#[cfg(test)]
 impl StandaloneServerConfig {
     pub(crate) fn validated_trino_time_zone(
         &self,

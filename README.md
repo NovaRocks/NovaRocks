@@ -194,13 +194,10 @@ cargo run -p novarocks-server -- run --etc-dir ./novarocks-worker.example
 Connect with the Trino CLI:
 
 ```bash
-trino --server http://127.0.0.1:8080 --user root
+trino --server http://127.0.0.1:8081 --user root
 ```
 
-The FE local SQL listener binds to `127.0.0.1`. The FE READY line reports its
-actual `trino_port`, the process ID, and the distinct main `http_port`. Send
-client SQL to the local listener. Use the main listener for health probes and
-management reads with an `X-Trino-User` header.
+Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/deployment/distributed.md#客户端身份与主监听) before allowing remote access.
 `query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
 已登记属性使用 `SET SESSION query_timeout = N`、`SET SESSION group_concat_max_len = N`

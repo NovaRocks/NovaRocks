@@ -967,7 +967,6 @@ async fn frozen_requests_match_stable_rest_goldens() {
         let (name, golden) = match shape {
             RequestShape::SnapshotProducing => ("snapshot", include_str!("golden/snapshot.json")),
             RequestShape::MetadataOnly => ("metadata", include_str!("golden/metadata.json")),
-            RequestShape::FencedMarkers => unreachable!("fenced markers have a dedicated test"),
             RequestShape::Create => ("create", include_str!("golden/create.json")),
             RequestShape::DocumentExpiry => unreachable!("expiry has a separate golden"),
             RequestShape::RefRetention => {
@@ -1161,6 +1160,7 @@ fn artifactless_context(
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }

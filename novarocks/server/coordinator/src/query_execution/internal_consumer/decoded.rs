@@ -18,7 +18,6 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
@@ -31,7 +30,7 @@ use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
-use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
+use novarocks_result_types::{InternalResultDomain, RootOutputKind};
 use std::sync::{Arc, Mutex};
 
 use super::{
@@ -82,28 +81,10 @@ impl Binding {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Domain {
-    Statistics,
-    DeleteVerification,
-}
-impl Domain {
-    fn kind(self) -> RootOutputKind {
-        RootOutputKind::InternalFacts(match self {
-            Self::Statistics => InternalResultDomain::StatisticsArtifactV1,
-            Self::DeleteVerification => InternalResultDomain::DeleteVerificationV1,
-        })
-    }
-}
-
-enum Payload {
-    Statistics(StatisticsArtifactList),
-    DeleteVerification(DeleteVerificationCounts),
-}
 struct Staged {
     binding: Binding,
     end: RootResultEnd,
-    payload: InternalResultValue<Payload>,
+    payload: InternalResultValue<StatisticsArtifactList>,
     // Preserve the actual attempt's original table through business handoff.
     _credentials: Option<Arc<AttemptCredentialStorage>>,
 }
@@ -142,22 +123,10 @@ impl Holder {
         *receiving = Receiving::Staged(Box::new(staged));
         Ok(())
     }
-    fn take(
-        &self,
-        token: ComputationReadyToken,
-        domain: Domain,
-    ) -> Result<Staged, QueryExecutionError> {
+    fn take(&self, token: ComputationReadyToken) -> Result<Staged, QueryExecutionError> {
         let mut receiving = self.receiving.lock().unwrap_or_else(|e| e.into_inner());
         match &*receiving {
-            Receiving::Staged(staged) if staged.binding.matches(token, staged.end) => {
-                if !matches!(
-                    (domain, staged.payload.value()),
-                    (Domain::Statistics, Payload::Statistics(_))
-                        | (Domain::DeleteVerification, Payload::DeleteVerification(_))
-                ) {
-                    return Err(domain_error("decoded output receiver has a foreign domain"));
-                }
-            }
+            Receiving::Staged(staged) if staged.binding.matches(token, staged.end) => {}
             Receiving::Taken(original) if *original == token => {
                 return Err(domain_error("decoded result was already transferred"));
             }
@@ -205,7 +174,7 @@ impl StatisticsComputationOutput {
         &mut self,
         token: ComputationReadyToken,
     ) -> Result<ReadyStatisticsComputation, QueryExecutionError> {
-        let staged = self.holder.take(token, Domain::Statistics)?;
+        let staged = self.holder.take(token)?;
         // Project the original positive payload before releasing the decoded
         // value's carrier. No manifest/compute authority crosses publication.
         let binding = self
@@ -224,10 +193,9 @@ impl StatisticsComputationOutput {
                     ),
                 )
             })?;
-        let (artifacts, artifact_index) = staged.payload.hand_off(|payload, _| match payload {
-            Payload::Statistics(artifacts) => Ok(artifacts.into_parts()),
-            _ => Err(domain_error("statistics has no original artifact payload")),
-        })?;
+        let (artifacts, artifact_index) = staged
+            .payload
+            .hand_off(|artifacts, _| artifacts.into_parts());
         Ok(ReadyStatisticsComputation {
             _binding: binding,
             artifacts,
@@ -242,7 +210,6 @@ impl StatisticsComputationOutput {
 
 struct DecodedComputationConsumer {
     plan: PlanSeal,
-    domain: Domain,
     claims: AttemptHandoffClaimPort,
     holder: Arc<Holder>,
     cancellation: QueryCancellationView,
@@ -263,12 +230,11 @@ type DecodedConsumerParts = (
 fn validate_contract(
     description: &FrozenExecutionDescription,
     plan: PlanSeal,
-    domain: Domain,
 ) -> Result<(), QueryExecutionError> {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || description.effect() != ExecutionEffect::None
         || !description.matches_plan_seal(plan)
-        || !matches!(description.row_carrier(), Ok(ResultRowCarrier::Relayed { kind, client_rows: None }) if kind == domain.kind())
+        || !matches!(description.row_carrier(), Ok(ResultRowCarrier::Relayed { kind, client_rows: None }) if kind == RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1))
     {
         return Err(domain_error(
             "decoded computation requires its exact internal contract",
@@ -280,11 +246,10 @@ fn validate_contract(
 fn construct(
     description: &FrozenExecutionDescription,
     plan: PlanSeal,
-    domain: Domain,
     state: InternalDomainState,
     runtime: DecodedConsumerRuntime,
 ) -> Result<DecodedConsumerParts, QueryExecutionError> {
-    validate_contract(description, plan, domain)?;
+    validate_contract(description, plan)?;
     let cpu = DomainCpuCustody::try_new(
         state,
         runtime.binding,
@@ -303,7 +268,6 @@ fn construct(
     let (offers, claims) = attempt_handoff_mailbox();
     let consumer: Arc<dyn InternalComputationConsumer> = Arc::new(DecodedComputationConsumer {
         plan,
-        domain,
         claims,
         holder: Arc::clone(&holder),
         cancellation: runtime.cancellation,
@@ -337,7 +301,6 @@ pub(crate) fn statistics_computation_consumer(
     let (consumer, offers, holder) = construct(
         description,
         plan,
-        Domain::Statistics,
         InternalDomainState::Statistics(decoder),
         runtime,
     )?;
@@ -382,83 +345,6 @@ pub(crate) fn prepare_statistics_computation(
     Ok((prepared, output))
 }
 
-pub(crate) struct DeleteVerificationComputationOutput {
-    holder: Arc<Holder>,
-    storage: ConnectorTableObjectId,
-    snapshot: i64,
-}
-
-impl DeleteVerificationComputationOutput {
-    pub(crate) fn take_ready_for(
-        &mut self,
-        token: ComputationReadyToken,
-        storage: &ConnectorTableObjectId,
-        snapshot: i64,
-    ) -> Result<DeleteVerificationCounts, QueryExecutionError> {
-        if storage != &self.storage || snapshot != self.snapshot {
-            return Err(domain_error(
-                "delete verification targets a different storage snapshot",
-            ));
-        }
-        self.holder
-            .take(token, Domain::DeleteVerification)?
-            .payload
-            .hand_off(|payload, _| match payload {
-                Payload::DeleteVerification(receipt) => Ok(receipt),
-                _ => Err(domain_error(
-                    "delete verification has no original receipt payload",
-                )),
-            })
-    }
-
-    pub(crate) fn cpu_custody(&self) -> Arc<DomainCpuCustody> {
-        Arc::clone(&self.holder.cpu)
-    }
-}
-
-pub(crate) fn prepare_delete_verification_computation(
-    description: FrozenExecutionDescription,
-    template: crate::query_execution::artifact::PreparedDistributedAttemptTemplate,
-    options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
-    storage: ConnectorTableObjectId,
-    snapshot: i64,
-    runtime: DecodedConsumerRuntime,
-) -> Result<
-    (
-        crate::query_execution::logical_execution::PreparedLogicalComputation,
-        DeleteVerificationComputationOutput,
-    ),
-    QueryExecutionError,
-> {
-    let description = description.into_internal_computation().map_err(|_| {
-        domain_error("delete verification requires a frozen internal computation contract")
-    })?;
-    let (consumer, offers, holder) = construct(
-        &description,
-        template.manifest_template().plan(),
-        Domain::DeleteVerification,
-        InternalDomainState::DeleteVerification(None),
-        runtime,
-    )?;
-    let prepared = crate::query_execution::logical_execution::PreparedLogicalComputation::new(
-        description,
-        template,
-        options,
-        consumer,
-        offers,
-        crate::query_execution::logical_execution::ComputationDiagnostics::None,
-    )
-    .map_err(|_| domain_error("delete verification differs from its Template"))?;
-    Ok((
-        prepared,
-        DeleteVerificationComputationOutput {
-            holder,
-            storage,
-            snapshot,
-        },
-    ))
-}
-
 impl InternalComputationConsumer for DecodedComputationConsumer {
     fn begin_local_close(&self) {
         self.holder.cpu.begin_close();
@@ -493,10 +379,9 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
         let claims = self.claims.claim(&source);
         let holder = Arc::clone(&self.holder);
         let cancellation = self.cancellation.clone();
-        let domain = self.domain;
         let valid = binding.plan == self.plan
             && stream.activation() == binding.activation
-            && matches!(stream.carrier(), ResultRowCarrier::Relayed { kind, client_rows: None } if kind == domain.kind());
+            && matches!(stream.carrier(), ResultRowCarrier::Relayed { kind, client_rows: None } if kind == RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1));
         Box::pin(async move {
             let mut source = Some(source);
             let mut owns_activation = false;
@@ -578,32 +463,25 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                     holder.as_ref(),
                 )
                 .await?;
-                if matches!(domain, Domain::Statistics) {
-                    // Artifact membership needs a separate post-success CPU job.
-                    holder.cpu.finish_statistics().await?;
-                    wait_read_only_completion(
-                        &mut completion,
-                        &mut protocol,
-                        binding,
-                        &cancellation,
-                        &mut stream,
-                        #[cfg(test)]
-                        holder.as_ref(),
-                    )
-                    .await?;
-                }
+                // Artifact membership needs a separate post-success CPU job.
+                holder.cpu.finish_statistics().await?;
+                wait_read_only_completion(
+                    &mut completion,
+                    &mut protocol,
+                    binding,
+                    &cancellation,
+                    &mut stream,
+                    #[cfg(test)]
+                    holder.as_ref(),
+                )
+                .await?;
                 if let Some(reason) = cancellation.reason() {
                     return Err(cancelled(reason));
                 }
                 let payload = holder
                     .cpu
                     .take()?
-                    .try_transform(|slot, _| match domain {
-                        Domain::Statistics => slot.into_statistics().map(Payload::Statistics),
-                        Domain::DeleteVerification => slot
-                            .into_delete_verification()
-                            .map(Payload::DeleteVerification),
-                    })
+                    .try_transform(|slot, _| slot.into_statistics())
                     .map_err(|_| {
                         domain_error("internal computation lost its checked domain output")
                     })?;

@@ -1077,7 +1077,8 @@ async fn plan_query_for_ctas_source_async(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::typed_connector_session().map_err(internal_failure)?,
+        crate::query_execution::compiler::typed_connector_session(connector_context)
+            .map_err(internal_failure)?,
         Arc::clone(execution.session_property_inputs()),
     )
     .map_err(internal_failure)?;
@@ -2140,7 +2141,7 @@ mod typed_compile_source_tests {
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
         );
         let gate = CtasSourceExecutionGate::new([7; 32], Arc::new(()), execution);
         let input = ExecutionFailureInput::new(
@@ -2699,6 +2700,7 @@ mod governed_adjudication_observation_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let evidence = ExternalMutationEvidence::try_new(

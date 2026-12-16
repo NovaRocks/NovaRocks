@@ -444,7 +444,7 @@ fn array_concat_materializes_only_the_conversions_selected_by_the_call() {
         buffer::{NullBuffer, OffsetBuffer},
         datatypes::Field,
     };
-    use novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION;
+
     let functions =
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = novarocks_scalar_types::SemanticParameters::default();
@@ -492,7 +492,7 @@ fn array_concat_materializes_only_the_conversions_selected_by_the_call() {
     ] {
         let typed = compile(sql, &columns, &context);
         let conversions=typed.unit().definitions().iter().filter(|definition|matches!(
-            &definition.kind,ExprKind::FunctionCall{function,..} if function.overload.as_str()==ARRAY_COMMON_COERCION
+            &definition.kind,ExprKind::FunctionCall{function,..} if function.overload==novarocks_functions::authoring::ExactPattern::Conversion(novarocks_functions::value_conversion::Conversion::ArrayCommon).identity().unwrap()
         )).count();
         assert_eq!(conversions, count, "{sql}");
         let result = evaluate(&typed, &data);

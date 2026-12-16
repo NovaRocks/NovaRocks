@@ -175,9 +175,8 @@ pub(crate) async fn run(
             return;
         }
     };
-    let session_request =
-        StatementSessionRequest::new(entry.id.clone(), request.principal(), value)
-            .with_client_query_claim(claim);
+    let session_request = StatementSessionRequest::new(entry.id.clone(), request.identity(), value)
+        .with_client_query_claim(claim);
     let mut admission = session_request.admission().subscribe();
     let mut session = match sessions.open_statement_session(session_request) {
         Ok(session) => SessionClose(Some(session)),

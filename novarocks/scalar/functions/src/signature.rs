@@ -25,14 +25,19 @@
 
 mod constraints;
 mod display;
+mod nested;
 pub use constraints::{DecimalResult, IntervalPattern};
 pub use display::{render_value_type, write_type_name};
+pub(crate) use nested::NestedRule;
+pub use nested::{NestedOperation, TypePath, TypeStep};
 pub use novarocks_scalar_types::ComparisonDomain;
 use std::sync::Arc;
 
 use crate::FunctionValueType;
 use arrow_schema::{DataType, Field};
-use novarocks_scalar_types::{CharacterKind, TemporalPrecision, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{
+    CharacterKind, TemporalPrecision, TemporalType, ValueKind, ValueLogicalType,
+};
 
 /// Literal parameters of a Trino character declaration. Widths are SQL
 /// type facts, independent of the Utf8 carrier and the current value.
@@ -60,6 +65,19 @@ pub enum CharacterWidth {
 /// before the result hook and separately from the winner's operation checks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeSpec {
+    /// SQL UNKNOWN, distinct from a wildcard or a coerced NULL.
+    Unknown,
+    /// The nominal NUMBER domain, independent of its byte carrier.
+    Number,
+    /// A direct JSON text reader preserves CHAR padding and untyped NULL.
+    JsonText,
+    /// A SQL/JSON binary reader takes the original Binary, BinaryView or UNKNOWN.
+    JsonBinary,
+    /// A document reader accepts nominal JSON or UNKNOWN without coercion.
+    JsonDocument,
+    /// A direct SQL DECIMAL(p,s) input. Unlike coefficient-only operations
+    /// this requires a nonnegative scale and never promotes another type.
+    SqlDecimal,
     Boolean,
     Int8,
     Int16,
@@ -78,6 +96,8 @@ pub enum TypeSpec {
     Bitmap,
     Date,
     Datetime,
+    /// A complete SQL clock or interval, including the exact qualifier.
+    FixedTemporal(TemporalType),
     Time(&'static str),
     TimeWithTimeZone(&'static str),
     /// Bind one complete interval qualifier. Distinct names bind independently.
@@ -86,6 +106,13 @@ pub enum TypeSpec {
     IntervalDifference(&'static str),
     Timestamp(&'static str),
     TimestampWithTimeZone(&'static str),
+    /// A timestamp result widened to the fractional precision of a bound interval.
+    TimestampWithStep {
+        precision: &'static str,
+        interval: &'static str,
+    },
+    /// Anonymous result fields, each nullable independently of the ROW itself.
+    AnonymousRow(Vec<TypeSpec>),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
     /// `DataType::Decimal128(_, _)` without binding an argument variable.
     #[allow(
@@ -142,8 +169,19 @@ pub struct Signature {
     pub args: Vec<TypeSpec>,
     pub ret: TypeSpec,
     pub variadic: bool,
+    pub(crate) nested_rule: Option<NestedRule>,
+    pub(crate) operations: Vec<(TypePath, NestedOperation)>,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
     compact_public_arguments: bool,
+    pub(crate) explicit_result_layout: bool,
+    pub(crate) exact_inputs: bool,
+    pub(crate) json_groups: Option<JsonGroups>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum JsonGroups {
+    Array,
+    Pairs,
 }
 
 impl Signature {
@@ -153,18 +191,50 @@ impl Signature {
             ret,
             variadic: false,
             requirement: None,
+            nested_rule: None,
+            operations: Vec::new(),
             compact_public_arguments: false,
+            explicit_result_layout: false,
+            exact_inputs: false,
+            json_groups: None,
         }
     }
 
     pub fn variadic(args: Vec<TypeSpec>, ret: TypeSpec) -> Self {
         Self {
-            args,
-            ret,
             variadic: true,
-            requirement: None,
-            compact_public_arguments: false,
+            ..Self::new(args, ret)
         }
+    }
+
+    /// Zero or more already lowered JSON values.
+    pub fn json_array() -> Self {
+        Self {
+            json_groups: Some(JsonGroups::Array),
+            ..Self::variadic(vec![TypeSpec::Json], TypeSpec::Json)
+        }
+    }
+
+    /// All text keys followed by the same number of JSON values.
+    pub fn json_pairs() -> Self {
+        Self {
+            json_groups: Some(JsonGroups::Pairs),
+            ..Self::variadic(vec![TypeSpec::JsonText, TypeSpec::Json], TypeSpec::Json)
+        }
+    }
+
+    /// Accept only the original domains and directly readable layouts.
+    /// These ordinary declarations still participate in Exact and Generic.
+    pub fn with_exact_inputs(mut self) -> Self {
+        self.exact_inputs = true;
+        self
+    }
+
+    /// Permit a requested 32-bit offset output at an explicit SQL boundary.
+    /// An ordinary call still produces a View regardless of the inputs.
+    pub fn with_explicit_result_layout(mut self) -> Self {
+        self.explicit_result_layout = true;
+        self
     }
 
     /// Check operations only on the selected instantiation, including exact replay.
@@ -206,6 +276,9 @@ impl Signature {
                 });
             } else {
                 argument.write_public_sql(&mut arguments);
+                if self.json_groups == Some(JsonGroups::Pairs) && index == 0 {
+                    arguments.push_str("...");
+                }
             }
         }
         if self.variadic {
@@ -225,7 +298,11 @@ impl Signature {
     }
 
     pub fn canonical(&self) -> String {
-        let mut value = String::from("(");
+        let mut value = String::from(match self.json_groups {
+            Some(JsonGroups::Array) => "json-array(",
+            Some(JsonGroups::Pairs) => "json-pairs(",
+            None => "(",
+        });
         for (index, argument) in self.args.iter().enumerate() {
             if index > 0 {
                 value.push(',');
@@ -249,6 +326,7 @@ impl TypeSpec {
             | Self::Decimal128Of(_)
             | Self::Decimal256Of(_)
             | Self::AnyDecimal128
+            | Self::SqlDecimal
             | Self::Character(_, CharacterWidth::Argument(_))
             | Self::Time(_)
             | Self::TimeWithTimeZone(_)
@@ -267,6 +345,10 @@ impl TypeSpec {
 
     fn write_public_sql(&self, output: &mut String) {
         match self {
+            Self::Unknown => output.push_str("unknown"),
+            Self::Number => output.push_str("number"),
+            Self::JsonText => output.push_str("varchar(x)"),
+            Self::FixedTemporal(ty) => output.push_str(&display::temporal_name(*ty)),
             Self::Boolean => output.push_str("boolean"),
             Self::Int8 => output.push_str("tinyint"),
             Self::Int16 => output.push_str("smallint"),
@@ -276,10 +358,10 @@ impl TypeSpec {
             Self::Float64 => output.push_str("double"),
             Self::Utf8 => output.push_str("varchar"),
             Self::Character(_, _) => self.write_canonical(output),
-            Self::Json => output.push_str("json"),
+            Self::Json | Self::JsonDocument => output.push_str("json"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
-            Self::Binary => output.push_str("varbinary"),
+            Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
@@ -287,12 +369,30 @@ impl TypeSpec {
             | Self::TimeWithTimeZone(_)
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
+            Self::TimestampWithStep { precision, .. } => {
+                output.push_str("timestamp(max(");
+                output.push_str(precision);
+                output.push_str(",r))");
+            }
+            Self::AnonymousRow(fields) => {
+                output.push_str("row(");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    field.write_public_sql(output);
+                }
+                output.push(')');
+            }
             Self::Interval(pattern, _) => output.push_str(pattern.public_sql()),
             Self::IntervalDifference(_) => output.push_str("interval day(9) to second(r)"),
             Self::Comparison(_) => output.push('T'),
             Self::Extrema(variable) => output.push_str(variable),
             Self::DecimalResult(result) => output.push_str(result.public_sql()),
-            Self::AnyDecimal128 | Self::Decimal128Of(_) | Self::Decimal256Of(_) => {
+            Self::SqlDecimal
+            | Self::AnyDecimal128
+            | Self::Decimal128Of(_)
+            | Self::Decimal256Of(_) => {
                 output.push_str("decimal(p,s)");
             }
             Self::DecimalIntegralOf(_) => output.push_str("decimal(rp,0)"),
@@ -325,6 +425,16 @@ impl TypeSpec {
 
     fn write_canonical(&self, output: &mut String) {
         match self {
+            Self::Unknown => output.push_str("unknown"),
+            Self::Number => output.push_str("number"),
+            Self::JsonText => output.push_str("json-text"),
+            Self::JsonBinary => output.push_str("json-binary"),
+            Self::JsonDocument => output.push_str("json-document"),
+            Self::FixedTemporal(ty) => {
+                output.push_str("fixed<");
+                output.push_str(&display::temporal_name(*ty));
+                output.push('>');
+            }
             Self::Boolean => output.push_str("bool"),
             Self::Int8 => output.push_str("i8"),
             Self::Int16 => output.push_str("i16"),
@@ -369,6 +479,26 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
+            Self::TimestampWithStep {
+                precision,
+                interval,
+            } => {
+                output.push_str("timestamp-max<");
+                output.push_str(precision);
+                output.push(',');
+                output.push_str(interval);
+                output.push('>');
+            }
+            Self::AnonymousRow(fields) => {
+                output.push_str("row<");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        output.push(',');
+                    }
+                    field.write_canonical(output);
+                }
+                output.push('>');
+            }
             Self::Interval(pattern, name) => {
                 output.push_str(pattern.key());
                 output.push('<');
@@ -408,6 +538,7 @@ impl TypeSpec {
                 }
             }
 
+            Self::SqlDecimal => output.push_str("decimal(p,s)"),
             Self::AnyDecimal128 => output.push_str("decimal128"),
             Self::List(item) => {
                 output.push_str("list<");
@@ -472,6 +603,10 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         // type variable in it has to go through unification, or the variable
         // would be left for the return type to realize with nothing bound.
         (spec, DataType::Null) if names_a_type(spec) => true,
+        (TypeSpec::JsonBinary, DataType::Binary | DataType::BinaryView) => true,
+        (TypeSpec::JsonDocument, DataType::LargeBinary) => true,
+        (TypeSpec::JsonText, DataType::Utf8 | DataType::Utf8View) => true,
+        (TypeSpec::FixedTemporal(ty), actual) => ty.carrier() == *actual,
         (TypeSpec::Boolean, DataType::Boolean) => true,
         (TypeSpec::Int8, DataType::Int8) => true,
         (TypeSpec::Int16, DataType::Int16) => true,
@@ -481,7 +616,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Float64, DataType::Float64) => true,
         (TypeSpec::Utf8, DataType::Utf8) => true,
         (TypeSpec::Utf8, DataType::LargeUtf8 | DataType::Utf8View) => true,
-        (TypeSpec::Json | TypeSpec::Variant, DataType::LargeBinary) => true,
+        (TypeSpec::Json | TypeSpec::Variant | TypeSpec::Number, DataType::LargeBinary) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
         (TypeSpec::Bitmap, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::Binary) => true,
@@ -491,6 +626,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Decimal128(precision, scale), DataType::Decimal128(p, s)) => {
             precision == p && scale == s
         }
+        (TypeSpec::SqlDecimal, DataType::Decimal128(p, s)) => sql_decimal(*p, *s),
         (TypeSpec::AnyDecimal128, DataType::Decimal128(_, _)) => true,
         // Named decimals, like Any, fall through to the polymorphic pass
         // so the concrete decimal is bound before its use in the return type.
@@ -560,8 +696,12 @@ fn names_a_type(spec: &TypeSpec) -> bool {
     }
 }
 
+fn sql_decimal(precision: u8, scale: i8) -> bool {
+    (1..=38).contains(&precision) && (0..=precision as i8).contains(&scale)
+}
+
 pub(crate) fn integral_decimal_precision(precision: u8, scale: i8) -> Option<u8> {
-    if (1..=38).contains(&precision) && (0..=precision as i8).contains(&scale) {
+    if sql_decimal(precision, scale) {
         Some(precision - scale as u8 + u8::from(scale > 0))
     } else {
         None
@@ -578,6 +718,15 @@ pub(crate) fn integral_decimal_precision(precision: u8, scale: i8) -> Option<u8>
 /// appear in `args`).
 pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataType, String> {
     Ok(match spec {
+        TypeSpec::Unknown => DataType::Null,
+        TypeSpec::Number => DataType::LargeBinary,
+        TypeSpec::JsonText
+        | TypeSpec::JsonBinary
+        | TypeSpec::JsonDocument
+        | TypeSpec::SqlDecimal => {
+            return Err("a direct input pattern requires its original type".into());
+        }
+        TypeSpec::FixedTemporal(ty) => ty.carrier(),
         TypeSpec::Boolean => DataType::Boolean,
         TypeSpec::Int8 => DataType::Int8,
         TypeSpec::Int16 => DataType::Int16,
@@ -599,6 +748,8 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         | TypeSpec::TimeWithTimeZone(_)
         | TypeSpec::Interval(..)
         | TypeSpec::IntervalDifference(_)
+        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::TimestampWithStep { .. }
         | TypeSpec::Comparison(_)
         | TypeSpec::Extrema(_)
         | TypeSpec::DecimalResult(_)
@@ -716,7 +867,8 @@ impl Bindings<'_> {
             .find(|(n, _)| *n == name)
         {
             if matches!(mode, BindMode::TrinoCoercion) {
-                *bound = (*bound).max(precision);
+                // The candidate has already computed its common clock type.
+                *bound = precision;
                 return Ok(true);
             }
             return Ok(*bound == precision);
@@ -824,13 +976,7 @@ impl Bindings<'_> {
                 | DataType::List(_)
                 | DataType::LargeList(_)
                 | DataType::Struct(_)
-                | DataType::Map(_, _) => FunctionValueType::try_from_typed_binding(
-                    ty.typed_binding()
-                        .with_ordinary_execution_layout_with_construction(
-                            creation.storage(),
-                            creation.observer(),
-                        )?,
-                )?,
+                | DataType::Map(_, _) => creation.ordinary_layout(ty)?,
                 _ => ty.clone(),
             };
             creation.push(&self.entries)?;
@@ -1005,9 +1151,9 @@ fn merge_value_types_with_construction<E>(
         return Ok(None);
     }
     Ok(
-        (crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
+        (crate::value_conversion::assignment_domains_authorized_with_construction(
             left, &result, creation,
-        )? && crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
+        )? && crate::value_conversion::assignment_domains_authorized_with_construction(
             right, &result, creation,
         )?)
         .then_some(result),
@@ -1245,7 +1391,9 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         | TypeSpec::TimeWithTimeZone(name)
         | TypeSpec::Timestamp(name)
         | TypeSpec::TimestampWithTimeZone(name) => {
-            let Some(precision) = spec.temporal_precision(ty, mode) else {
+            let Some(precision) =
+                spec.temporal_precision(ty, bindings.temporal_precision(name), mode)
+            else {
                 return Ok(false);
             };
             bindings.bind_temporal_precision(name, precision, mode, creation)?
@@ -1263,7 +1411,10 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::Extrema(name) => {
             bindings.bind_value_with_construction(name, ty, BindMode::TrinoCoercion, creation)?
         }
-        TypeSpec::DecimalResult(_) | TypeSpec::IntervalDifference(_) => {
+        TypeSpec::DecimalResult(_)
+        | TypeSpec::IntervalDifference(_)
+        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::TimestampWithStep { .. } => {
             return Err(ConstructionFailure::Rule(
                 "a derived result cannot be a parameter".into(),
             ));
@@ -1418,6 +1569,15 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::LargeInt => {
             ty.logical_type() == ValueLogicalType::LargeInt && anchor_matches(spec, ty.data_type())
         }
+        TypeSpec::SqlDecimal => matches!(ty.value_type().kind(),
+            ValueKind::Scalar(DataType::Decimal128(p, s)) if sql_decimal(*p, *s)),
+        TypeSpec::Unknown => ty.data_type() == &DataType::Null,
+        TypeSpec::Number => ty.logical_type() == ValueLogicalType::Number,
+        TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
+        TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,
+        TypeSpec::JsonText => crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null,
+        // Final matching below uses the complete declared type including precision.
+        TypeSpec::FixedTemporal(_) => true,
         TypeSpec::Bitmap => {
             ty.data_type() == &DataType::Null
                 || (ty.logical_type() == ValueLogicalType::Bitmap
@@ -1651,5 +1811,27 @@ mod tests {
         let b = Bindings::default();
         let spec = TypeSpec::Any("T");
         assert!(realize(&spec, &b).is_err());
+    }
+
+    #[test]
+    fn uninhabited_map_key_carrier_constraint_refuses_nullable_key_and_entries() {
+        for (key_nullable, entries_nullable) in [(true, false), (false, true), (true, true)] {
+            let carrier = DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", DataType::Null, key_nullable),
+                            Field::new("value", DataType::Int32, true),
+                        ]
+                        .into(),
+                    ),
+                    entries_nullable,
+                )),
+                false,
+            );
+            assert!(!has_uninhabited_map_key_carrier(&carrier));
+        }
+        assert!(!has_uninhabited_map_key_carrier(&DataType::Null));
     }
 }

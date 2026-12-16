@@ -83,6 +83,49 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
 }
 
 #[test]
+fn current_groups_uses_the_installed_signature_and_the_current_statement() {
+    use arrow_array::{Array, ListArray, StringViewArray};
+    use novarocks_functions::ConstantValidation;
+
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let scalar = catalog.metadata().session_scalar("CURRENT_GROUPS").unwrap();
+    let mut rows = catalog
+        .public_function_overloads()
+        .filter(|row| row.name == "current_groups");
+    let row = rows.next().unwrap();
+    assert_eq!(scalar.bind(0).unwrap(), scalar.result());
+    assert!(scalar.bind(1).is_err());
+    assert!(rows.next().is_none());
+    assert_eq!(row.overload_id, scalar.public_overload().overload_id);
+    assert_eq!(row.kind, FunctionKind::Scalar);
+    assert_eq!(row.argument_types, "");
+    assert_eq!(row.return_type, "array(varchar)");
+    assert!(row.deterministic);
+    let control = CompileRecorder::new(None);
+    for groups in [vec!["read".to_owned(), "write".to_owned()], vec![]] {
+        let value = scalar
+            .evaluate(&groups, ConstantValidation::INPUT_DERIVED, &control)
+            .unwrap();
+        assert_eq!(value.value_type(), scalar.result());
+        let list = value
+            .pool()
+            .array()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(!list.is_null(0));
+        let values = list.value(0);
+        let strings = values.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert!(
+            strings
+                .iter()
+                .eq(groups.iter().map(|group| Some(group.as_str())))
+        );
+    }
+}
+
+#[test]
 fn public_aliases_resolve_to_the_overload_that_supplied_the_metadata() {
     let catalog = shared_installed_builtin_owner_catalogue();
     for alias in ["rand", "random"] {
@@ -195,11 +238,25 @@ fn interval_fields_publish_their_sql_signatures_from_installed_overloads() {
         ),
     ] {
         for name in names {
-            let identity = format!("builtin.scalar/{name}/{family}/v1");
-            let row = public
+            let definition = catalog
+                .metadata()
+                .definition(name, FunctionKind::Scalar)
+                .unwrap();
+            let declaration = definition.binding_declaration().unwrap();
+            let mut candidates = public
                 .iter()
-                .find(|row| row.overload_id.as_str() == identity)
-                .expect("installed interval field must be public");
+                .filter(|row| row.name == *name && row.argument_types == arguments);
+            let row = candidates
+                .next()
+                .unwrap_or_else(|| panic!("missing {name} for {family}"));
+            assert!(candidates.next().is_none());
+            assert_eq!(row.function_id, declaration.function_id());
+            assert!(
+                declaration
+                    .overloads()
+                    .iter()
+                    .any(|overload| &overload.identity == row.overload_id)
+            );
             assert_eq!(row.name, *name);
             assert_eq!((row.return_type, row.argument_types), ("bigint", arguments));
             assert!(row.deterministic);
@@ -367,4 +424,210 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
         assert!(actual.insert((row.name, row.argument_types, row.return_type)));
     }
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn json_public_forms_and_checked_installations_share_one_declaration() {
+    use novarocks_functions::{
+        FunctionIntrinsicRowError, FunctionVolatility, PureKernelAbi,
+        authoring::{ArgumentControl, FunctionNullBehavior},
+        testkit::CompileRecorder,
+    };
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let names = [
+        "unknown",
+        "boolean",
+        "tinyint",
+        "smallint",
+        "integer",
+        "bigint",
+        "real",
+        "double",
+        "decimal(p,s)",
+        "number",
+        "varchar(x)",
+        "char(x)",
+        "date",
+        "time(p)",
+        "time(p) with time zone",
+        "timestamp(p)",
+        "timestamp(p) with time zone",
+    ];
+    let scalar = catalog
+        .public_function_overloads()
+        .filter(|row| row.name == "json_scalar")
+        .collect::<Vec<_>>();
+    assert_eq!(scalar.len(), names.len());
+    assert_eq!(
+        scalar
+            .iter()
+            .map(|row| row.argument_types)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(names)
+    );
+    assert_eq!(
+        scalar
+            .iter()
+            .map(|row| row.overload_id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        names.len()
+    );
+    for &(op, name) in novarocks_functions::json_sql::FUNCTIONS {
+        let definition = catalog
+            .metadata()
+            .definition(name, FunctionKind::Scalar)
+            .unwrap();
+        let declaration = definition.binding_declaration().unwrap();
+        assert_eq!(declaration.function_id(), &op.function_id());
+        let public = matches!(name, "json_scalar" | "json_parse" | "json_format");
+        assert_eq!(
+            definition.visibility() == FunctionVisibility::Public,
+            public
+        );
+        let count = if name == "json_scalar" { 17 } else { 1 };
+        assert_eq!(declaration.overloads().len(), count);
+        let published = catalog
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .collect::<Vec<_>>();
+        assert_eq!(published.len(), if public { count } else { 0 });
+        for overload in declaration.overloads() {
+            if public {
+                let row = published
+                    .iter()
+                    .find(|row| row.overload_id == &overload.identity)
+                    .unwrap();
+                assert_eq!(row.function_id, declaration.function_id());
+                assert!(row.deterministic && row.description.is_empty());
+                assert_eq!(
+                    row.return_type,
+                    if name == "json_format" {
+                        "varchar"
+                    } else {
+                        "json"
+                    }
+                );
+            }
+            let effects = declaration.effect_declaration(&overload.identity).unwrap();
+            assert!(effects.environment_dependencies.is_empty());
+            assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            assert_eq!(
+                effects.null_behavior,
+                if op.constructs() {
+                    FunctionNullBehavior::CalledOnNull
+                } else {
+                    FunctionNullBehavior::Strict
+                }
+            );
+            if public {
+                assert_eq!(
+                    effects.own_row_error,
+                    if name == "json_parse" {
+                        FunctionIntrinsicRowError::MayRaise
+                    } else {
+                        FunctionIntrinsicRowError::NoRowError
+                    }
+                );
+            }
+            let installed = catalog
+                .installed_overload_observed(
+                    declaration.function_id(),
+                    FunctionKind::Scalar,
+                    &overload.identity,
+                    &control,
+                )
+                .unwrap();
+            let (implementation, support) = installed.checked_installation().unwrap();
+            assert_eq!(support, "json-value-row-v1");
+            assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
+            assert_eq!(
+                implementation.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/json-value-v1")
+            );
+        }
+    }
+}
+
+#[test]
+fn json_producers_replay_the_nominal_domain_through_coalesce() {
+    use novarocks_functions::testkit::CompileRecorder;
+    use novarocks_scalar_types::ValueLogicalType;
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let metadata = catalog.metadata();
+    let control = CompileRecorder::new(None);
+    let text = FunctionValueType::new(DataType::Utf8, false);
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let argument = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    for (name, types) in [
+        ("json_parse", vec![text.clone()]),
+        (
+            "json_scalar",
+            vec![FunctionValueType::new(DataType::Int64, false)],
+        ),
+        ("__json_object_null", vec![text.clone(), json.clone()]),
+        ("__json_array_absent", vec![json.clone()]),
+    ] {
+        let arguments = types.into_iter().map(argument).collect::<Vec<_>>();
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: None,
+        };
+        let bound = metadata
+            .resolve_bound_trusted(name, FunctionKind::Scalar, request, &control)
+            .unwrap();
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(json.clone())
+        );
+        let replay = metadata
+            .resolve_bound_trusted_at_overload(
+                &bound.function_id,
+                FunctionKind::Scalar,
+                &bound.selected.overload,
+                request,
+                &control,
+            )
+            .unwrap();
+        assert_eq!(bound.selected, replay.selected);
+        let mut forged = bound;
+        forged.selected.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::LargeBinary, false));
+        assert!(metadata.validate_bound(&forged, request, &control).is_err());
+        let FunctionResultType::Scalar(document) = replay.selected.result_type else {
+            panic!("expected a JSON scalar")
+        };
+        let arguments = [
+            argument(document),
+            argument(FunctionValueType::new(DataType::Null, true)),
+        ];
+        let combined = metadata
+            .resolve_bound_user(
+                "coalesce",
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                    expected_result_type: None,
+                },
+                &control,
+            )
+            .unwrap();
+        let FunctionResultType::Scalar(result) = combined.selected.result_type else {
+            panic!("expected a scalar")
+        };
+        assert_eq!(result.logical_type(), ValueLogicalType::Json);
+        assert_eq!(result.data_type(), &DataType::LargeBinary);
+    }
 }

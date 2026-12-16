@@ -60,6 +60,20 @@ pub struct CatalogWireTarget {
 }
 
 impl CatalogWireTarget {
+    pub(super) fn is_valid_for(&self, fault: super::PublicationFault) -> bool {
+        if fault == super::PublicationFault::HoldStateCreateSuccess {
+            return self.action == CatalogWireAction::PublishStagedTable
+                && self.name.is_none()
+                && self.destination.is_none()
+                && !self.namespace.is_empty()
+                && self
+                    .namespace
+                    .iter()
+                    .all(|part| !part.is_empty() && !part.contains(['/', '\u{1f}']));
+        }
+        self.is_valid()
+    }
+
     pub(super) fn is_valid(&self) -> bool {
         use CatalogWireAction as A;
         let namespace_only = matches!(self.action, A::NamespaceList | A::ListTables | A::ListViews);

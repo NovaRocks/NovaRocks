@@ -1120,13 +1120,10 @@ fn observed_later_error_keeps_first_uri_page_count_and_update_type() {
     assert_eq!(traces[1]["state"], "failed");
     assert_eq!(traces[1]["pages"], 3);
     assert_eq!(traces[1]["query_id"], "q");
-    assert_eq!(traces[0]["initial_next_uri"], traces[1]["initial_next_uri"]);
-    assert!(
-        traces[1]["initial_next_uri"]
-            .as_str()
-            .unwrap()
-            .ends_with("/next/0")
-    );
+    assert_eq!(traces[0]["initial_continuation"], true);
+    assert_eq!(traces[1]["initial_continuation"], true);
+    assert!(traces[1].get("initial_next_uri").is_none());
+    assert!(!traces[1].to_string().contains("/next/0"));
     assert_eq!(traces[1]["update_type"], "INSERT");
     assert_eq!(
         traces[1]["failure"]["Trino"]["message"],
@@ -1199,12 +1196,9 @@ fn observed_local_refusal_keeps_progress_and_original_cancellation() {
     assert_eq!(traces[0]["pages"], 2);
     assert_eq!(traces[0]["update_type"], "DELETE");
     assert_eq!(traces[0]["state"], "failed");
-    assert!(
-        traces[0]["initial_next_uri"]
-            .as_str()
-            .unwrap()
-            .ends_with("/next/0")
-    );
+    assert_eq!(traces[0]["initial_continuation"], true);
+    assert!(traces[0].get("initial_next_uri").is_none());
+    assert!(!traces[0].to_string().contains("/next/0"));
     assert!(traces[0]["failure"]["UnsupportedSessionHeader"].is_string());
     let requests = server.finish();
     assert_eq!(
@@ -1240,12 +1234,9 @@ fn observed_interrupted_response_retains_identity_without_a_retry() {
     assert_eq!(traces[0]["pages"], 1);
     assert_eq!(traces[0]["state"], "failed");
     assert!(traces[0]["failure"]["Transport"].is_string());
-    assert!(
-        traces[0]["initial_next_uri"]
-            .as_str()
-            .unwrap()
-            .ends_with("/next/0")
-    );
+    assert_eq!(traces[0]["initial_continuation"], true);
+    assert!(traces[0].get("initial_next_uri").is_none());
+    assert!(!traces[0].to_string().contains("/next/0"));
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].method, "POST");

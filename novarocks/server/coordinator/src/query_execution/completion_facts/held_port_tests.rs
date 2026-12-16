@@ -242,7 +242,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let session = service
         .register_session(SessionIdentity::client_statement(
             service.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let (mut fixture, client) =
@@ -375,17 +375,14 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let repository = runtime
         .block_on(StateStoreMvRepository::open(store, Default::default()))
         .unwrap();
-    let product =
-        novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(
-            repository,
-            Default::default(),
-            crate::mv::domain::test_admission::management_entrance(),
-            Default::default(),
-        );
+    let product = novarocks_mv::service::MvKeyedProductService::with_readiness(
+        repository,
+        Default::default(),
+    );
     let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         runtime.handle().clone(),
-        product.management_entrance().unwrap(),
+        product.activity_gate(),
     ));
     let owners = {
         let trc_catalog =
@@ -406,7 +403,6 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             blocking.clone(),
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
-            Arc::clone(&inventory),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),
@@ -422,6 +418,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(

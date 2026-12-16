@@ -24,7 +24,6 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use std::{sync::Mutex, task::Poll};
 use tokio::runtime::Handle;
-use tracing::info;
 
 #[cfg(novarocks_dev_controls)]
 mod root_observation_identity;
@@ -37,7 +36,9 @@ use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_mv::service::MvKeyedProductService;
 use novarocks_native_adapter::CoordinatorRpcTransport;
-use novarocks_native_adapter::management_http::{ManagementWork, MetricsHttpServer};
+use novarocks_native_adapter::management_http::{
+    ManagementWork, PrimaryHttpConfig, PrimaryHttpServers,
+};
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
@@ -80,15 +81,14 @@ pub struct CoordinatorApplicationOpenConfig {
 /// Inputs for the Coordinator-owned management listener.
 #[derive(Clone)]
 pub struct CoordinatorManagementConfig {
-    pub bind_ip: std::net::IpAddr,
+    pub primary_http: PrimaryHttpConfig,
     pub reference_host: ReferenceHost,
     pub installation_id: String,
     pub environment: String,
     pub node_version: NodeVersion,
     pub started_at: std::time::Instant,
     pub forwarded: ForwardedPolicy,
-    pub management_read_enabled: bool,
-    pub http_port: u16,
+    pub internal_https: bool,
     pub local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     /// This process's allocator and physical memory readings for `/metrics`;
     /// `None` exports no process memory series.
@@ -106,7 +106,7 @@ pub struct CoordinatorServingConfig {
     pub coordinator_drain_timeout: Duration,
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.
     pub coordinator_cleanup_timeout: Duration,
-    pub trino_listener: novarocks_trino_http::TrinoListenerSettings,
+    pub trino_service: novarocks_trino_http::TrinoServiceSettings,
     #[cfg(novarocks_dev_controls)]
     pub native_trust: Arc<RpcTrust>,
 }
@@ -139,7 +139,6 @@ struct CoordinatorRoleProducts {
     dml_service: Arc<crate::dml::DmlService>,
     statistics_application: Arc<crate::statistics::service::CoordinatorStatisticsApplicationPort>,
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    mv_candidate_reader: crate::mv::domain::readiness::MvCandidateReader,
     /// The role graph owns the sole MV process product.
     mv_product_service: Arc<MvKeyedProductService>,
     mv_service: Arc<crate::mv::CoordinatorMvProductAdapter>,
@@ -280,30 +279,17 @@ async fn build_coordinator_role_products(
 
     // The role composition root owns construction of the MV process product.
     // Coordinator adapters receive only its already-created readiness service.
-    use novarocks_mv::management::{DeploymentOwner, ManagementEntrance, ProcessIncarnation};
-    let mv_effect_policy = novarocks_mv::management::RemoteEffectPolicy::default();
-    let mv_management_entrance = Arc::new(ManagementEntrance::new(
-        DeploymentOwner::parse("local").expect("fixed MV local management owner"),
-        ProcessIncarnation::parse(process.as_uuid().to_string())
-            .expect("Coordinator process identity is UUIDv7"),
+    let mv_product_service = Arc::new(MvKeyedProductService::with_readiness(
+        mv_repository,
+        Arc::new(novarocks_mv::process_runtime::ProcessRuntime::default()),
     ));
-    let mv_product_service = Arc::new(
-        MvKeyedProductService::new_with_keyed_management_continuation(
-            mv_repository,
-            Arc::new(novarocks_mv::process_runtime::ProcessRuntime::default()),
-            mv_management_entrance,
-            mv_effect_policy,
-        ),
-    );
     let mv_readiness = crate::mv::domain::readiness::MvReadinessPort::from_product(
         mv_product_service
             .keyed_readiness_service()
             .expect("serving MV product must own readiness state"),
         #[cfg(any(test, novarocks_dev_controls))]
         tokio::runtime::Handle::current(),
-        mv_product_service
-            .management_entrance()
-            .expect("serving MV product owns management entrance"),
+        mv_product_service.activity_gate(),
     );
     #[cfg(novarocks_dev_controls)]
     let mv_readiness = match &host.test_session {
@@ -326,9 +312,6 @@ async fn build_coordinator_role_products(
             topology.clone(),
             Arc::clone(&mv_readiness),
             Arc::clone(&mv_storage_observation),
-            mv_product_service
-                .management_entrance()
-                .expect("serving MV product owns document-management authority"),
             host.constant_policy(),
             host.static_plan_carrier(),
             Arc::clone(&view_service),
@@ -369,7 +352,6 @@ async fn build_coordinator_role_products(
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
-            mv_readiness.clone(),
             host.required_constant_interpreter(),
         ),
         execution: (
@@ -394,7 +376,6 @@ async fn build_coordinator_role_products(
                 host.connector_blocking_io_supervisor(),
                 view_service.clone(),
                 system_relations.clone(),
-                mv_readiness.clone(),
                 host.required_constant_interpreter(),
             ),
             (
@@ -445,7 +426,6 @@ async fn build_coordinator_role_products(
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
-            mv_readiness.clone(),
             host.required_constant_interpreter(),
         ),
         connector_control: typed_connector_control.clone(),
@@ -473,7 +453,6 @@ async fn build_coordinator_role_products(
         dml_service,
         statistics_application,
         mv_readiness,
-        mv_candidate_reader,
         mv_product_service,
         mv_service,
         maintenance_ports,
@@ -500,7 +479,6 @@ fn build_coordinator_query_session_factory_from_role_products(
     let view_service = Arc::clone(&products.view_service);
     let statistics_application = Arc::clone(&products.statistics_application);
     let mv_readiness = Arc::clone(&products.mv_readiness);
-    let mv_candidate_reader = products.mv_candidate_reader.clone();
     let mv_service = Arc::clone(&products.mv_service);
     let maintenance_ports = products.maintenance_ports.clone();
     let mv_storage_observation = Arc::clone(&products.mv_storage_observation);
@@ -517,7 +495,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             view_service.clone(),
             products.system_relations.clone(),
             Arc::clone(&mv_readiness),
-            mv_candidate_reader,
             Arc::clone(&mv_storage_observation),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -571,10 +548,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&products.typed_connector_control),
             mv_service,
             Arc::clone(&mv_storage_observation),
-            products
-                .mv_product_service
-                .management_entrance()
-                .expect("serving MV product owns document-management authority"),
             host.constant_policy(),
             Arc::clone(&view_service),
             products.system_relations.clone(),
@@ -776,10 +749,11 @@ pub struct CoordinatorManagementServer {
     serving_reader: Arc<LateBoundCoordinatorServingSnapshotReader>,
     cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
-    metrics_http_server: MetricsHttpServer,
-    local_routes: axum::Router,
-    local_access: HttpAccess,
-    primary_endpoint: RpcEndpoint,
+    metrics_http_server: PrimaryHttpServers,
+    primary_access: HttpAccess,
+    sql: tokio::sync::watch::Sender<Option<axum::Router>>,
+    #[cfg(novarocks_dev_controls)]
+    diagnostics: Option<novarocks_native_adapter::management_http::DiagnosticServer>,
     identity: Arc<CoordinatorNodeIdentity>,
     environment: String,
 }
@@ -799,28 +773,28 @@ pub fn start_coordinator_management_server(
     host.install_executor_observations(&metrics_registry)
         .map_err(CoordinatorApplicationError::server)?;
     let lifecycle = host.serving_lifecycle();
-    let admission = lifecycle.admission();
-    let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {
-        if admission.phase().ever_ready {
-            drain_timeout
-        } else {
-            cleanup_timeout
-        }
-    });
-    #[cfg(novarocks_dev_controls)]
-    let work = work.with_test_scope(host.test_session.as_ref().map(|s| s.scope().clone()));
-    let serving_reader = Arc::new(LateBoundCoordinatorServingSnapshotReader::new(lifecycle));
+    let make_work = || {
+        let admission = lifecycle.admission();
+        let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {
+            if admission.phase().ever_ready {
+                drain_timeout
+            } else {
+                cleanup_timeout
+            }
+        });
+        #[cfg(novarocks_dev_controls)]
+        let work = work.with_test_scope(host.test_session.as_ref().map(|s| s.scope().clone()));
+        work
+    };
+    let serving_reader = Arc::new(LateBoundCoordinatorServingSnapshotReader::new(
+        lifecycle.clone(),
+    ));
     let cluster_reader = Arc::new(crate::topology::LateBoundWorkerClusterSnapshotReader::new(
         config.node_version.clone(),
     ));
     let convergence_reader =
         Arc::new(crate::metrics::LateBoundQueryLifecycleConvergenceReader::default());
-    let primary_access = HttpAccess::primary(
-        HttpRole::Coordinator,
-        config.forwarded,
-        config.management_read_enabled,
-    );
-    let local_access = HttpAccess::local_client(config.forwarded);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, config.forwarded);
     let identity = Arc::new(CoordinatorNodeIdentity::new(
         config.installation_id.clone(),
         host.coordinator_process_id(),
@@ -837,7 +811,7 @@ pub fn start_coordinator_management_server(
         .test_session
         .as_ref()
         .and_then(|session| session.statement.clone());
-    let management_routes = |access| {
+    let management_routes = |access, work: ManagementWork| {
         crate::metrics::coordinator_management_router_with_readers(
             Arc::clone(&metrics_registry),
             work.clone(),
@@ -863,40 +837,71 @@ pub fn start_coordinator_management_server(
             }
         }))
     };
-    let local_routes = management_routes(local_access);
-    let membership = host.worker_membership_ingress();
-    let primary = primary_access.finish(
-        management_routes(primary_access)
-            .merge(novarocks_trino_http::primary_statement_refusals(
-                primary_access,
-            ))
+    #[cfg(novarocks_dev_controls)]
+    let diagnostics = if let Some(owner) = &statement_observation {
+        let access = HttpAccess::diagnostics();
+        let work = make_work();
+        let router = access.finish(management_routes(access, work.clone()));
+        Some(
+            novarocks_native_adapter::management_http::DiagnosticServer::start(
+                owner
+                    .diagnostic_socket()
+                    .map_err(CoordinatorApplicationError::server)?,
+                router,
+                work,
+            )
+            .map_err(CoordinatorApplicationError::server)?,
+        )
+    } else {
+        None
+    };
+    let (sql, mounted) = tokio::sync::watch::channel::<Option<axum::Router>>(None);
+    let metrics_http_server = PrimaryHttpServers::start(&config.primary_http, || {
+        let work = make_work();
+        let membership = host.worker_membership_ingress();
+        let sql = mounted.clone();
+        let router = management_routes(primary_access, work.clone())
             .merge(crate::worker_announce::routes(
                 primary_access,
                 host.rpc_trust(),
                 move |endpoint, announcer| membership.register_backend(endpoint, announcer),
-            )),
-    );
-    #[cfg(novarocks_dev_controls)]
-    let primary = novarocks_native_adapter::management_http::ManagementResponseObservation::install(
-        host.test_session
-            .as_ref()
-            .and_then(|session| session.management_response.clone()),
-        primary,
-    );
-    let metrics_http_server = MetricsHttpServer::start_router_with_work(
-        "coordinator-management-http",
-        std::net::SocketAddr::new(config.bind_ip, config.http_port),
-        primary,
-        work,
-    )
+            ))
+            .fallback(move |request: axum::extract::Request| {
+                use axum::response::IntoResponse;
+                use tower::ServiceExt;
+                let mut service = sql.clone();
+                let installed = service.borrow_and_update().clone();
+                async move {
+                    match installed {
+                        Some(routes) => tokio::select! {
+                            biased;
+                            _ = service.changed() => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            result = routes.oneshot(request) => match result {
+                                Ok(response) => response,
+                                Err(never) => match never {},
+                            },
+                        },
+                        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            });
+        let primary = primary_access.finish(router);
+        #[cfg(novarocks_dev_controls)]
+        let primary =
+            novarocks_native_adapter::management_http::ManagementResponseObservation::install(
+                host.test_session
+                    .as_ref()
+                    .and_then(|session| session.management_response.clone()),
+                primary,
+            );
+        (primary, work)
+    })
     .map_err(CoordinatorApplicationError::server)?;
-    let primary_endpoint = RpcEndpoint::new(
-        config.reference_host.clone(),
-        metrics_http_server.bound_addr().port(),
-    )
-    .map_err(CoordinatorApplicationError::server)?;
+    let (scheme, port) = metrics_http_server.advertised(config.internal_https);
+    let primary_endpoint = RpcEndpoint::new(config.reference_host.clone(), port)
+        .map_err(CoordinatorApplicationError::server)?;
     identity
-        .publish_http(format!("http://{primary_endpoint}"))
+        .publish_http(format!("{scheme}://{primary_endpoint}"))
         .map_err(CoordinatorApplicationError::server)?;
     Ok(CoordinatorManagementServer {
         metrics_registry,
@@ -904,9 +909,10 @@ pub fn start_coordinator_management_server(
         cluster_reader,
         convergence_reader,
         metrics_http_server,
-        local_routes,
-        local_access,
-        primary_endpoint,
+        primary_access,
+        sql,
+        #[cfg(novarocks_dev_controls)]
+        diagnostics,
         identity,
         environment: config.environment.clone(),
     })
@@ -944,6 +950,12 @@ impl CoordinatorManagementServer {
     }
 
     pub fn poll_failure(&mut self) -> Result<Option<String>, CoordinatorApplicationError> {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(diagnostics) = &self.diagnostics
+            && diagnostics.finished()
+        {
+            return Ok(Some("private diagnostics terminated".into()));
+        }
         self.metrics_http_server
             .poll_failure()
             .map_err(CoordinatorApplicationError::server)
@@ -963,7 +975,12 @@ impl CoordinatorManagementServer {
     }
 
     pub fn stop(self) -> Result<(), String> {
-        self.metrics_http_server.stop()
+        let primary = self.metrics_http_server.stop();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(diagnostics) = self.diagnostics {
+            return primary.and(diagnostics.stop());
+        }
+        primary
     }
 }
 
@@ -1033,8 +1050,8 @@ pub async fn serve_ready_coordinator_session_factory(
     let server_result = run_client_listeners_with_supervision(
         #[cfg(novarocks_dev_controls)]
         Arc::clone(&config.native_trust),
-        ClientListenerInputs {
-            trino_listener: config.trino_listener,
+        ClientServiceInputs {
+            trino_service: config.trino_service,
             session_factory,
             query_control: products.query_control.clone(),
         },
@@ -1054,15 +1071,15 @@ pub async fn serve_ready_coordinator_session_factory(
     combine_server_and_shutdown(server_result, product_shutdown)
 }
 
-struct ClientListenerInputs {
-    trino_listener: novarocks_trino_http::TrinoListenerSettings,
+struct ClientServiceInputs {
+    trino_service: novarocks_trino_http::TrinoServiceSettings,
     session_factory: Arc<dyn QuerySessionFactory>,
     query_control: novarocks_query::session_control::QueryControlService,
 }
 
 async fn run_client_listeners_with_supervision(
     #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
-    listeners: ClientListenerInputs,
+    listeners: ClientServiceInputs,
     shutdown: &RoleStop,
     management_server: &mut CoordinatorManagementServer,
     host: &CoordinatorApplicationHost,
@@ -1073,26 +1090,18 @@ async fn run_client_listeners_with_supervision(
         management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
         return Ok(());
     }
-    let ClientListenerInputs {
-        trino_listener,
+    let ClientServiceInputs {
+        trino_service,
         session_factory,
         query_control,
     } = listeners;
-    let mut trino_server = match novarocks_trino_http::TrinoListener::bind_with_access(
-        &trino_listener,
+    let mut trino_server = novarocks_trino_http::TrinoService::start(
+        tokio::runtime::Handle::current(),
+        &trino_service,
         Arc::clone(&session_factory),
         query_control.clone(),
-        management_server.local_access,
-        management_server.local_routes.clone(),
-    )
-    .await
-    {
-        Ok(server) => server,
-        Err(error) => {
-            management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
-            return Err(CoordinatorApplicationError::server(error));
-        }
-    };
+        management_server.primary_access,
+    );
     let result = async {
         if shutdown.requested_at().is_some() {
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
@@ -1102,6 +1111,8 @@ async fn run_client_listeners_with_supervision(
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_trino(&trino_server.observation())
             .map_err(CoordinatorApplicationError::server)?;
+        // Admission still owns SERVER_STARTING_UP until the original readiness transition.
+        management_server.sql.send_replace(Some(trino_server.router()));
         #[cfg(novarocks_dev_controls)]
         let _root_observation_claim = root_observation_identity::emit(
             &native_trust,
@@ -1130,11 +1141,7 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        emit_coordinator_trino_ready(
-            trino_server.bound_addr(),
-            &trino_listener.user,
-            management_server,
-        );
+        emit_coordinator_trino_ready(management_server);
         tokio::select! {
             biased;
             _ = shutdown.wait() => {
@@ -1176,6 +1183,9 @@ async fn run_client_listeners_with_supervision(
     if result.is_err() {
         management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
     }
+    // Management stays available while the application closes its state store.
+    // Release SQL ownership here and interrupt unfinished request uploads.
+    management_server.sql.send_replace(None);
     trino_server.finalize();
     crate::application::trace_shutdown_stage("client_listener_join_started");
     let stopped = trino_server
@@ -1187,21 +1197,12 @@ async fn run_client_listeners_with_supervision(
 }
 
 // Design: ADR-0217 (docs/adr/ADR-0217-sole-trino-entry-and-application-owned-completion.md)
-fn emit_coordinator_trino_ready(
-    bind_addr: std::net::SocketAddr,
-    user: &str,
-    management: &CoordinatorManagementServer,
-) {
-    info!(
-        "Coordinator Trino listener bound to {} (user={})",
-        bind_addr, user
-    );
+fn emit_coordinator_trino_ready(management: &CoordinatorManagementServer) {
     println!(
-        "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={}",
+        "{} role=coordinator pid={} {} node_id={} environment={} process_id={}",
         novarocks_observation_markers::READY,
-        bind_addr.port(),
         std::process::id(),
-        management.primary_endpoint.port(),
+        management.metrics_http_server.ready_fields(),
         management.identity.node_id(),
         management.environment,
         management.identity.process_id(),
@@ -1210,7 +1211,7 @@ fn emit_coordinator_trino_ready(
 
 async fn wait_for_coordinator_listener_failure(
     management_server: &mut CoordinatorManagementServer,
-    trino_server: &mut novarocks_trino_http::TrinoListener,
+    trino_server: &mut novarocks_trino_http::TrinoService,
     host: &CoordinatorApplicationHost,
 ) -> String {
     loop {
@@ -1459,6 +1460,12 @@ mod tests {
 
         struct NoExecution;
         impl QuerySessionFactory for NoExecution {
+            fn check_client_registration(
+                &self,
+            ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+                Ok(())
+            }
+
             fn open_statement_session(
                 &self,
                 _: StatementSessionRequest,
@@ -1484,29 +1491,31 @@ mod tests {
                 novarocks_cluster_types::testkit::coordinator_process_id(),
             ),
         ));
-        let access = novarocks_http_access::HttpAccess::local_client(
+        let access = novarocks_http_access::HttpAccess::primary(
+            novarocks_http_access::HttpRole::Coordinator,
             novarocks_http_access::ForwardedPolicy::Reject,
         );
-        let mut listener = novarocks_trino_http::TrinoListener::bind_with_access(
-            &novarocks_trino_http::TrinoListenerSettings {
-                port: 0,
-                user: "root".into(),
-                ..Default::default()
-            },
+        let mut listener = novarocks_trino_http::TrinoService::start(
+            tokio::runtime::Handle::current(),
+            &Default::default(),
             Arc::new(NoExecution),
             control,
             access,
-            axum::Router::new(),
-        )
-        .await
-        .unwrap();
-        let address = listener.bound_addr();
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let routes = access
+            .finish(listener.router())
+            .layer(axum::Extension(crate::metrics::test_auth(true)));
+        let task = tokio::spawn(async move { axum::serve(socket, routes).await.unwrap() });
         for invalid in ["missing-assignment", "p=SELECT+1%3BSELECT+2"] {
             assert!(post(address, invalid).await.starts_with("HTTP/1.1 400"));
         }
         let queued = post(address, "p=SELECT+1").await;
         assert!(queued.starts_with("HTTP/1.1 200"));
         assert!(queued.contains("nextUri"));
+        task.abort();
+        let _ = task.await;
         listener.finalize();
         listener.wait_stopped().await.unwrap();
     }
@@ -1558,7 +1567,7 @@ mod tests {
         .unwrap();
         let request = StatementSessionRequest::new(
             products.query_control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             SessionValue::try_new(
                 None,
                 None,
@@ -1693,7 +1702,7 @@ mod tests {
     ) -> StatementSessionRequest {
         StatementSessionRequest::new(
             control.mint_client_query_id(),
-            principal,
+            novarocks_query::identity::StatementIdentity::declared(principal).unwrap(),
             novarocks_query::session_value::SessionValue::try_new(
                 None,
                 None,
@@ -1932,7 +1941,7 @@ mod tests {
         let property_probe = || {
             StatementSessionRequest::new(
                 products.query_control.mint_client_query_id(),
-                "cp2-cutover",
+                novarocks_query::identity::StatementIdentity::declared("cp2-cutover").unwrap(),
                 novarocks_query::session_value::SessionValue::try_new(
                     None,
                     None,
@@ -2966,7 +2975,7 @@ mod tests {
         ) -> StatementSessionRequest {
             StatementSessionRequest::new(
                 query,
-                principal,
+                novarocks_query::identity::StatementIdentity::declared(principal).unwrap(),
                 novarocks_query::session_value::SessionValue::try_new(
                     None,
                     None,

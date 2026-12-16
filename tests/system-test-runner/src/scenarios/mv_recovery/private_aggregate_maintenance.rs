@@ -316,6 +316,10 @@ pub(super) fn spark_rewrite(
   val before = table.currentSnapshot().snapshotId()
   require(before == {before}L, "Spark opened a different initial state head")
   val oldRows = spark.read.format("iceberg").option("snapshot-id", before.toString).load(qualified)
+  oldRows.select("_mv_key_0","_file","_pos").collect().filter(_.getString(0) == "east").foreach {{ row =>
+    val encoded = java.util.Base64.getEncoder.encodeToString(row.getString(1).getBytes("UTF-8"))
+    println(s"NOVAROCKS_T_EAST_ORIGINAL $before $encoded ${{row.getLong(2)}}")
+  }}
   val report = spark.sql("CALL ice_rest_mv.system.rewrite_data_files(table => '{namespace}.{table}', options => map('rewrite-all', 'true'))").collect()
   require(report.nonEmpty && report.head.getAs[java.lang.Number]("rewritten_data_files_count").longValue() > 0, "Spark did not rewrite any state files")
   table.refresh()

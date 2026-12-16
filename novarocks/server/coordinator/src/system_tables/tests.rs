@@ -332,6 +332,7 @@ fn context() -> ConnectorRequestContext {
         ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }
@@ -1002,6 +1003,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
         stop.view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     stop.request_stop();
@@ -1010,6 +1012,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
         ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     for (context, kind) in [
@@ -1042,6 +1045,7 @@ async fn original_view_provider_failure_precedes_a_concurrent_stop() {
         stop.view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let original = ConnectorError::new(
@@ -1080,7 +1084,6 @@ async fn original_view_provider_failure_precedes_a_concurrent_stop() {
 // fake fact source; SQLite and full completion coverage live with the Source.
 async fn state_mv(
     manageability: novarocks_mv::readiness::MvListedManageability,
-    phase: novarocks_mv::management::MvManagementPhase,
     publication: bool,
 ) -> MaterializedViewFacts {
     use crate::mv::domain::test_admission::{KeyedProjectionFixture, keyed_repository};
@@ -1118,8 +1121,6 @@ async fn state_mv(
     facts.state = Some(super::source::MaterializedViewStateFacts {
         projection,
         manageability,
-        phase,
-        unsettled_effects: Some(0),
     });
     facts
 }
@@ -1131,14 +1132,13 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
         registry.schemas(&SystemTableBinding::System),
         ["jdbc", "metadata", "runtime"]
     );
-    assert_eq!(registration.columns.len(), 12);
+    assert_eq!(registration.columns.len(), 11);
     assert_eq!(
         registration.columns[3].value_type.data_type(),
         &DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, Some("UTC".into()))
     );
     assert_eq!(registration.columns[9].name, "target_uuid");
     assert_eq!(registration.columns[10].name, "data_eligibility");
-    assert_eq!(registration.columns[11].name, "unsettled_effects");
     assert_eq!(
         registration.columns[9].value_type.data_type(),
         &DataType::Utf8View
@@ -1149,7 +1149,6 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
     );
     assert!(registration.columns[9].value_type.nullable());
     assert!(registration.columns[10].value_type.nullable());
-    assert!(registration.columns[11].value_type.nullable());
     let DataType::List(child) = registration.columns[7].value_type.data_type() else {
         panic!("array(varchar)")
     };
@@ -1159,9 +1158,9 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
 #[tokio::test]
 async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
     use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
-    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    use novarocks_mv::readiness::MvListedManageability as R;
     let mut source = Source::new();
-    source.mvs = vec![state_mv(R::Manageable, P::Manageable, true).await];
+    source.mvs = vec![state_mv(R::Manageable, true).await];
     source.upstream = Ok(vec!["ice.db.upstream".into()]);
     let source = Arc::new(source);
     let result = snapshot(
@@ -1169,7 +1168,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
         SystemTableBinding::System,
         "runtime",
         "materialized_view_states",
-        (0..12).collect(),
+        (0..11).collect(),
         SystemTableKeyConstraint::default(),
         1,
     )
@@ -1232,42 +1231,53 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
         "00000000-0000-0000-0000-000000000101"
     );
     assert_eq!(
-        b.column(11)
+        b.column(10)
             .as_any()
-            .downcast_ref::<Int64Array>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
-        0
+        "SERVABLE"
     );
     assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
+    let projected = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "runtime",
+        "materialized_view_states",
+        vec![5, 6, 9, 10],
+        SystemTableKeyConstraint::default(),
+        1,
+    )
+    .await
+    .unwrap();
+    let cropped = &projected.batches[0];
+    assert_eq!(cropped.num_columns(), 4);
+    for (dest, original) in [5, 6, 9, 10].into_iter().enumerate() {
+        assert_eq!(cropped.column(dest).to_data(), b.column(original).to_data());
+    }
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["inventory", "dependencies", "inventory"]
+    );
 }
 #[tokio::test]
 async fn state_manageability_preserves_reasons_and_missing_publication_without_dependency_io() {
-    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
-    for (readiness, phase, expected, reason) in [
-        (R::Manageable, P::NotObserved, "MANAGEABLE", None),
-        (R::Manageable, P::Managing, "MANAGING", None),
-        (
-            R::Manageable,
-            P::AwaitingConvergence,
-            "READ_ONLY",
-            Some("AWAITING_CONVERGENCE"),
-        ),
+    use novarocks_mv::readiness::MvListedManageability as R;
+    for (readiness, expected, reason) in [
+        (R::Manageable, "MANAGEABLE", None),
         (
             R::ReadOnly("foreign owner".into()),
-            P::Managing,
             "READ_ONLY",
             Some("foreign owner"),
         ),
         (
             R::Unavailable("catalog read failed".into()),
-            P::Manageable,
             "UNAVAILABLE",
             Some("catalog read failed"),
         ),
     ] {
         let mut source = Source::new();
-        source.mvs = vec![state_mv(readiness, phase, false).await];
+        source.mvs = vec![state_mv(readiness, false).await];
         source.upstream = Err(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
             "unrequested dependencies",
@@ -1306,7 +1316,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
 }
 #[tokio::test]
 async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
-    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    use novarocks_mv::readiness::MvListedManageability as R;
     let original = ConnectorError::new(
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",
@@ -1319,7 +1329,7 @@ async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are
             facts.manageability = Some(R::Unavailable("incompatible public definition".into()));
             facts
         } else {
-            state_mv(R::Manageable, P::Manageable, false).await
+            state_mv(R::Manageable, false).await
         };
         source.mvs = vec![facts];
         source.upstream = Err(original.clone());

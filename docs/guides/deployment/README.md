@@ -85,13 +85,13 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 
 各角色安装自己的 `catalog/*.properties` 和适用的 `novarocks/catalog-extensions/`。启用 Iceberg vended 凭据时，实际执行的 worker 使用其本地 catalog 身份取得所需凭据。通过 `novarocks.catalog.skip-catalogs` 保留原目录中跳过的 catalog。动态内存 catalog 适用于开发构建。
 
-主 HTTP 端口由 `http-server.http.port` 配置，可读 `/v1/info` 和健康探针。coordinator 的本机 SQL 用 `novarocks.local-client.port`，要求本机 Host 和已配置的用户。放置就绪使用 `/cluster-readyz`。指标和产品专有管理读取按各自策略携带 `X-Trino-User`。
+主 HTTP 端口由 `http-server.http.port` 配置，可读 `/v1/info` 和健康探针。coordinator 同一主入口提供 SQL。详见[客户端身份与主监听](distributed.md#客户端身份与主监听)。放置就绪使用 `/cluster-readyz`。指标和产品专有管理读取按各自策略携带 `X-Trino-User`。
 
 ## 从 Trino 484 迁移
 
 将手写目录或 Helm chart 1.45.0 渲染的 coordinator 和 worker ConfigMap 按角色保存，把需要保留的公共 catalog 文件复制到各自的 `catalog/`。保留原目录或渲染件，以便核对改动。运行 `bin/launcher run --etc-dir DIR --print-config --format json`，依照 `required_changes` 的路径和键调整文件。
 
-对缺省 chart，移除 `node.properties` 中的 `plugin.dir` 和 `config.properties` 中的 `query.max-memory`，coordinator 还须移除显式的 `query.max-memory-per-node`。补充共享秘密、coordinator 的本机 SQL 端口及实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
+对缺省 chart，移除 `node.properties` 中的 `plugin.dir` 和 `config.properties` 中的 `query.max-memory`，coordinator 还须移除显式的 `query.max-memory-per-node`。补充共享秘密和实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
 
 将环境覆盖与必改键分开记录。环境覆盖包括安装标识、数据目录、角色监听和发现入口。在同机运行多个 worker 时，按实际地址冲突给各实例配置不同的 Data、Control 和 HTTP 监听。预检再次通过后观察各角色的 READY、`/v1/info` 和 `system.runtime.nodes`，并执行一次实际数据读取。
 

@@ -270,6 +270,7 @@ fn capture_role(
             }
         }
     }
+    command.env("TZ", "UTC");
     command.envs(environment);
     if let Some(working_directory) = input.working_directory {
         command.current_dir(working_directory);

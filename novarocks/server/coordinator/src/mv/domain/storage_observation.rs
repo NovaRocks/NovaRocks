@@ -810,6 +810,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1,
             total_payload_bytes,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }

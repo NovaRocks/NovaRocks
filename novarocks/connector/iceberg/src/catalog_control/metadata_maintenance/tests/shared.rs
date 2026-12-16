@@ -18,8 +18,13 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch};
-use novarocks_connector_api::connector::{ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenancePlanningRequest};
+use novarocks_connector_api::connector::{
+    ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceOperation,
+    ConnectorMetadataMaintenancePlanningRequest,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch,
+};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
@@ -32,7 +37,9 @@ trait MaintenanceExecuteForTest {
         request: ConnectorMetadataMaintenanceExecuteRequest,
     ) -> Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>;
 }
-impl MaintenanceExecuteForTest for novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession {
+impl MaintenanceExecuteForTest
+    for novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession
+{
     async fn execute(
         &self,
         request: ConnectorMetadataMaintenanceExecuteRequest,
@@ -47,6 +54,7 @@ fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
 }
@@ -1004,19 +1012,15 @@ fn admission_runtime(
     (executor, warehouse, runtime, listener)
 }
 
-fn admission_context(catalog_type: &str) -> novarocks_connector_api::connector::ConnectorRequestContext {
+fn admission_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
-    .with_initiation(if catalog_type == "hive" {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
-    } else {
-        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
-    })
 }
 
 fn admission_table(
@@ -1045,8 +1049,7 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
         instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
         incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
     };
-    let adapter =
-        IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
+    let adapter = IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
     for operation in [
         ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
             key.instance_id.clone(),
@@ -1063,7 +1066,7 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             key.clone(),
             operation,
-            admission_context("hive"),
+            admission_context(),
         )
         .expect("request");
         let error = executor

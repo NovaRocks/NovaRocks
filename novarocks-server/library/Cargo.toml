@@ -8,10 +8,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+iana-time-zone = "0.1"
+tokio-util = { workspace = true, features = ["rt"] }
 novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
+novarocks-http-security.workspace = true
 novarocks-attempt.workspace = true
 novarocks-config-declaration.workspace = true
 novarocks-config-value.workspace = true

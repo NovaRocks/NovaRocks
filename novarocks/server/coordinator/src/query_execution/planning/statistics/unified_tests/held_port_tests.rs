@@ -140,7 +140,7 @@ fn empty_completion_owners(
     let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         runtime,
-        product.management_entrance().unwrap(),
+        product.activity_gate(),
     ));
     drop(repository);
     drop(product);
@@ -163,7 +163,6 @@ fn empty_completion_owners(
             blocking,
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
-            Arc::clone(&inventory),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),
@@ -225,7 +224,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let session = service
         .register_session(SessionIdentity::client_statement(
             service.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let (mut fixture, client) =
@@ -315,6 +314,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(

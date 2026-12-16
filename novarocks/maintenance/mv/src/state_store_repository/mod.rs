@@ -1002,6 +1002,16 @@ impl StateStoreMvRepositoryExecution<'_> {
             .install_keyed_projection(operation_id, facts, expected)
             .await
     }
+    pub(crate) async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: keyed::LoadedKeyedMvProjection,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        self.write_repository()
+            .relocate_keyed_projection(operation_id, facts, expected)
+            .await
+    }
     pub async fn delete_keyed_projection(
         &self,
         operation_id: Uuid,
@@ -1033,13 +1043,41 @@ impl WriteRepository<'_> {
         facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
         expected: Option<keyed::LoadedKeyedMvProjection>,
     ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
-        let target = facts.target();
         if expected
             .as_ref()
-            .is_some_and(|loaded| loaded.projection.facts.target() != target)
+            .is_some_and(|loaded| loaded.projection.facts.target() != facts.target())
         {
             return Err(invalid("keyed projection replacement target differs"));
         }
+        self.write_projection(operation_id, facts, expected).await
+    }
+
+    async fn relocate_keyed_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: keyed::LoadedKeyedMvProjection,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        let old = &expected.projection.facts;
+        if old.target() == facts.target()
+            || old.target().catalog() != facts.target().catalog()
+            || old.source_revision().target_object_id != facts.source_revision().target_object_id
+        {
+            return Err(invalid(
+                "keyed projection relocation requires the same catalog and object under a new name",
+            ));
+        }
+        self.write_projection(operation_id, facts, Some(expected))
+            .await
+    }
+
+    async fn write_projection(
+        &self,
+        operation_id: Uuid,
+        facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
+        expected: Option<keyed::LoadedKeyedMvProjection>,
+    ) -> Result<keyed::LoadedKeyedMvProjection, MvRepositoryError> {
+        let target = facts.target();
         self.run(InstallProjection {
             operation_id,
             facts,
@@ -1119,6 +1157,39 @@ trait WriteCommand: Clone + Send + Sync + 'static {
         transaction: &mut T,
     ) -> Result<Self::Output, T::Error>;
 }
+async fn allocate_projection_id<T: WriteAccess + ?Sized>(
+    transaction: &mut T,
+    operation_id: Uuid,
+    index: Key,
+    index_condition: Precondition,
+) -> Result<i64, T::Error> {
+    let sequence = sequence_key().map_err(|error| T::from_store(invalid_state_store(error)))?;
+    let (id, condition) = match transaction.read_get(&sequence).await? {
+        Some(row) => {
+            let old: DecodedMvRecord<MvSequence> = decode_record(&sequence, &row.value)
+                .map_err(|error| T::from_store(invalid_state_store(error)))?;
+            (
+                old.value.last_allocated_id.checked_add(1).ok_or_else(|| {
+                    T::from_store(invalid_state_store("MV ID sequence exhausted"))
+                })?,
+                Precondition::Version(row.version),
+            )
+        }
+        None => (1, Precondition::Absent),
+    };
+    put_sequence(
+        transaction,
+        operation_id,
+        MvSequence {
+            last_allocated_id: id,
+        },
+        condition,
+    )
+    .await?;
+    put_target_lookup(transaction, operation_id, index, id, index_condition).await?;
+    Ok(id)
+}
+
 #[derive(Clone)]
 struct InstallProjection {
     operation_id: Uuid,
@@ -1154,27 +1225,76 @@ impl WriteCommand for InstallProjection {
                 let stored = codec::decode_keyed_projection(&root, &record.value)
                     .map_err(|error| T::from_store(invalid_state_store(error)))?
                     .value;
-                if stored.mv_id != expected.projection.mv_id || stored.facts.target() != target {
+                let original_target = stored.facts.target();
+                if stored.mv_id != expected.projection.mv_id
+                    || original_target != expected.projection.facts.target()
+                    || stored.facts.source_revision().target_object_id
+                        != expected.projection.facts.source_revision().target_object_id
+                {
                     return Err(T::from_store(conflict_state_store(
                         "keyed projection root identity differs",
                     )));
                 }
                 let previous = keyed::keyed_dependencies(stored.mv_id, &stored.facts);
-                let current = transaction.read_get(&index).await?.ok_or_else(|| {
-                    T::from_store(conflict_state_store("keyed target index vanished"))
-                })?;
-                let lookup: DecodedMvRecord<MvTargetLookup> = decode_record(&index, &current.value)
+                let original_index = target_key(&original_target)
                     .map_err(|error| T::from_store(invalid_state_store(error)))?;
+                let current = transaction
+                    .read_get(&original_index)
+                    .await?
+                    .ok_or_else(|| {
+                        T::from_store(conflict_state_store("keyed target index vanished"))
+                    })?;
+                let lookup: DecodedMvRecord<MvTargetLookup> =
+                    decode_record(&original_index, &current.value)
+                        .map_err(|error| T::from_store(invalid_state_store(error)))?;
                 if lookup.value.mv_id != expected.projection.mv_id {
                     return Err(T::from_store(conflict_state_store(
                         "keyed target index changed",
                     )));
                 }
-                (
-                    expected.projection.mv_id,
-                    Precondition::Version(record.version),
-                    previous,
-                )
+                if stored.facts.source_revision().target_object_id
+                    == facts.source_revision().target_object_id
+                {
+                    if original_target != target {
+                        transaction
+                            .write_delete(original_index, Precondition::Version(current.version))
+                            .await?;
+                        put_target_lookup(
+                            transaction,
+                            operation_id,
+                            index,
+                            stored.mv_id,
+                            Precondition::Absent,
+                        )
+                        .await?;
+                    }
+                    (
+                        stored.mv_id,
+                        Precondition::Version(record.version),
+                        previous,
+                    )
+                } else {
+                    // Reusing a storage name does not transfer the old object's identity.
+                    replace_dependency_indexes(
+                        transaction,
+                        operation_id,
+                        stored.mv_id,
+                        &previous,
+                        &[],
+                    )
+                    .await?;
+                    transaction
+                        .write_delete(root, Precondition::Version(record.version))
+                        .await?;
+                    let id = allocate_projection_id(
+                        transaction,
+                        operation_id,
+                        index,
+                        Precondition::Version(current.version),
+                    )
+                    .await?;
+                    (id, Precondition::Absent, Vec::new())
+                }
             }
             None => {
                 if transaction.read_get(&index).await?.is_some() {
@@ -1182,32 +1302,9 @@ impl WriteCommand for InstallProjection {
                         "MV target exists before keyed create",
                     )));
                 }
-                let sequence =
-                    sequence_key().map_err(|error| T::from_store(invalid_state_store(error)))?;
-                let (id, condition) = match transaction.read_get(&sequence).await? {
-                    Some(row) => {
-                        let old: DecodedMvRecord<MvSequence> = decode_record(&sequence, &row.value)
-                            .map_err(|error| T::from_store(invalid_state_store(error)))?;
-                        (
-                            old.value.last_allocated_id.checked_add(1).ok_or_else(|| {
-                                T::from_store(invalid_state_store("MV ID sequence exhausted"))
-                            })?,
-                            Precondition::Version(row.version),
-                        )
-                    }
-                    None => (1, Precondition::Absent),
-                };
-                put_sequence(
-                    transaction,
-                    operation_id,
-                    MvSequence {
-                        last_allocated_id: id,
-                    },
-                    condition,
-                )
-                .await?;
-                put_target_lookup(transaction, operation_id, index, id, Precondition::Absent)
-                    .await?;
+                let id =
+                    allocate_projection_id(transaction, operation_id, index, Precondition::Absent)
+                        .await?;
                 (id, Precondition::Absent, Vec::new())
             }
         };

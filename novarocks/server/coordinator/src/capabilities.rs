@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::ConnectorControlRegistry;
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::catalog_application::{command as catalog_command, iceberg_ref_command};
 use crate::connector::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvCandidateReader;
+use crate::mv::domain::readiness::MvReadinessPort;
 use crate::query_execution::dml::{add_files, ctas, delete, insert, mutation, truncate};
 use crate::query_execution::kernels as domain;
 use crate::query_execution::maintenance::TableMaintenanceService;
@@ -67,8 +67,7 @@ pub(crate) struct QueryCompilerPorts {
     worker_topology: WorkerTopologyService,
     view_service: Arc<dyn ViewService>,
     system_relations: Arc<SystemTableRegistry>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    mv_candidate_reader: MvCandidateReader,
+    mv_readiness: Arc<MvReadinessPort>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -89,8 +88,7 @@ impl QueryCompilerPorts {
         worker_topology: WorkerTopologyService,
         view_service: Arc<dyn ViewService>,
         system_relations: Arc<SystemTableRegistry>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-        mv_candidate_reader: MvCandidateReader,
+        mv_readiness: Arc<MvReadinessPort>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         dispatch_executor: DispatchExecutor,
         connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -112,7 +110,6 @@ impl QueryCompilerPorts {
             view_service,
             system_relations,
             mv_readiness,
-            mv_candidate_reader,
             mv_storage_observation,
             dispatch_executor,
             connector_blocking_io,
@@ -150,7 +147,6 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         view,
         system_tables,
         ports.mv_readiness,
-        ports.mv_candidate_reader,
         ports.mv_storage_observation,
         (ports.dispatch_executor, ports.connector_blocking_io),
         ports.constant_policy,
@@ -479,7 +475,6 @@ pub struct MvCommandPorts {
     readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     refresh_service: Arc<CoordinatorMvProductAdapter>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
-    management_entrance: Arc<novarocks_mv::management::ManagementEntrance>,
 }
 
 impl MvCommandPorts {
@@ -495,7 +490,6 @@ impl MvCommandPorts {
         typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
         refresh_service: Arc<CoordinatorMvProductAdapter>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
-        management_entrance: Arc<novarocks_mv::management::ManagementEntrance>,
         constant_policy: novarocks_functions::ConstantValidation,
         view_service: Arc<dyn ViewService>,
         system_relations: Arc<SystemTableRegistry>,
@@ -514,27 +508,24 @@ impl MvCommandPorts {
             readiness: refresh_service.readiness_port(),
             refresh_service,
             storage_observation,
-            management_entrance,
         }
     }
 }
 
 pub fn mv_command_executor(ports: MvCommandPorts) -> mv_command::MvCommandExecutor {
-    let iceberg_ports =
-        crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new_with_management_entrance(
-            Arc::clone(&ports.functions),
-            Arc::clone(&ports.catalog_service),
-            ports.catalog_application.clone(),
-            Arc::clone(&ports.connector_control),
-            Arc::clone(&ports.typed_connector_control),
-            Arc::clone(&ports.readiness),
-            Arc::clone(&ports.storage_observation),
-            Arc::clone(&ports.management_entrance),
-            ports.constant_policy,
-            ports.view_service,
-            ports.system_relations.clone(),
-            Arc::clone(&ports.sealed_functions),
-        );
+    let iceberg_ports = crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new(
+        Arc::clone(&ports.functions),
+        Arc::clone(&ports.catalog_service),
+        ports.catalog_application.clone(),
+        Arc::clone(&ports.connector_control),
+        Arc::clone(&ports.typed_connector_control),
+        Arc::clone(&ports.readiness),
+        Arc::clone(&ports.storage_observation),
+        ports.constant_policy,
+        ports.view_service,
+        ports.system_relations.clone(),
+        Arc::clone(&ports.sealed_functions),
+    );
     mv_command::MvCommandExecutor::new(iceberg_ports, ports.refresh_service)
 }
 
@@ -668,7 +659,6 @@ pub(crate) struct MvRefreshProviderActivationPorts {
     worker_topology: WorkerTopologyService,
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_management_entrance: Arc<novarocks_mv::management::ManagementEntrance>,
 }
 
 impl MvRefreshProviderActivationPorts {
@@ -686,7 +676,6 @@ impl MvRefreshProviderActivationPorts {
         worker_topology: WorkerTopologyService,
         mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_management_entrance: Arc<novarocks_mv::management::ManagementEntrance>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
         view_service: Arc<dyn ViewService>,
@@ -708,7 +697,6 @@ impl MvRefreshProviderActivationPorts {
             worker_topology,
             mv_readiness,
             mv_storage_observation,
-            mv_management_entrance,
         }
     }
 }
@@ -730,21 +718,19 @@ pub(crate) fn mv_refresh_provider_activation(
         ports.static_plan_carrier,
         Arc::clone(&ports.sealed_functions),
     );
-    let mv_ports =
-        crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new_with_management_entrance(
-            ports.functions,
-            ports.catalog_service,
-            Some(ports.catalog_application),
-            ports.connector_control,
-            ports.typed_connector_control,
-            ports.mv_readiness,
-            ports.mv_storage_observation,
-            ports.mv_management_entrance,
-            ports.constant_policy,
-            ports.view_service,
-            ports.system_relations.clone(),
-            ports.sealed_functions,
-        );
+    let mv_ports = crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new(
+        ports.functions,
+        ports.catalog_service,
+        Some(ports.catalog_application),
+        ports.connector_control,
+        ports.typed_connector_control,
+        ports.mv_readiness,
+        ports.mv_storage_observation,
+        ports.constant_policy,
+        ports.view_service,
+        ports.system_relations.clone(),
+        ports.sealed_functions,
+    );
     Arc::new(
         crate::query_execution::mv_assembly::iceberg_activation::IcebergMvRefreshProviderActivation::new(
             query_kernel,

@@ -977,7 +977,7 @@ fn internal_value_conversion_preserves_the_supplied_catalog_boundary() {
     };
     assert_eq!(
         binding.function_id.as_str(),
-        "builtin.scalar/value_domain_conversion/v1"
+        "builtin.scalar/__value_domain_conversion/v1"
     );
     assert_eq!(
         args[0].value_type.logical_type(),

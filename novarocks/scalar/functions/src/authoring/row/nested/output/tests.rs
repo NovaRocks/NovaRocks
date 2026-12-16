@@ -90,3 +90,67 @@ fn view_extent_propagates_the_value_array_representation() {
         assert_eq!(detail.required, Some(i32::MAX as u64 + 1));
     }
 }
+
+#[test]
+fn large_list_checks_units_and_the_full_signed_offset() {
+    let ty = DataType::LargeList(Arc::new(Field::new_list_field(DataType::Int64, true)));
+    check_span(&ty, i32::MAX as usize, 1).unwrap();
+    for (base, length, boundary) in [
+        (i64::MAX as usize, 1, SingleOutput),
+        (0, i64::MAX as usize + 1, MinimumUnit),
+    ] {
+        let failure = check_span(&ty, base, length).unwrap_err();
+        let fact = failure.failure_fact();
+        let detail = fact.representation().unwrap();
+        assert_eq!(detail.layout.code.get(), 47);
+        assert_eq!(detail.boundary, boundary);
+        assert_eq!(detail.required, Some(1 << 63));
+        assert_eq!(detail.extent_limit, Some(i64::MAX as u64));
+    }
+}
+
+#[test]
+fn conversion_checks_the_whole_unit_before_the_first_child_and_total_after_success() {
+    use super::RowFailure;
+    let ty = DataType::List(Arc::new(Field::new_list_field(DataType::Null, true)));
+    let limit = i32::MAX as usize;
+    let mut entered = false;
+    for (base, length, boundary) in [(0, limit + 1, MinimumUnit), (limit, 1, SingleOutput)] {
+        let outcome = super::convert_list(&ty, base, length, || {
+            entered = true;
+            Ok(())
+        });
+        assert_eq!(entered, base != 0);
+        let Err(RowFailure::Call(failure)) = outcome else {
+            panic!("expected layout refusal")
+        };
+        assert_limit(failure, 63, boundary);
+    }
+    let error = super::convert_list::<()>(&ty, limit, 1, || {
+        Err(RowFailure::Data(crate::RowDataError::new(
+            0,
+            "child conversion failed",
+        )))
+    });
+    assert!(matches!(error, Err(RowFailure::Data(_))));
+}
+
+#[test]
+fn fixed_geometry_checks_arity_then_wide_product_and_actual_backing() {
+    use crate::selected_copy::checked_list_geometry;
+    let limit = i32::MAX as usize;
+    checked_list_geometry(1, limit).unwrap();
+    checked_list_geometry(0, 0).unwrap();
+    assert_limit(
+        checked_list_geometry(2, limit + 1).unwrap_err(),
+        46,
+        MinimumUnit,
+    );
+    assert_limit(
+        checked_list_geometry(2, limit.div_ceil(2)).unwrap_err(),
+        46,
+        SingleOutput,
+    );
+    let failure = checked_list_geometry(usize::MAX, 0).unwrap_err();
+    assert_eq!(failure.failure_fact().class(), FailureClass::Representation);
+}

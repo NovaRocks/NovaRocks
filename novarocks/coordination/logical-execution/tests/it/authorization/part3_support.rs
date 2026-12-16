@@ -163,6 +163,7 @@ pub(crate) fn issue(
             Arc::new(Secret),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     let op = original.envelope().operation_id();
     let AttemptAuthorizationDecision::EstablishAuthorized(reference) = authorize(

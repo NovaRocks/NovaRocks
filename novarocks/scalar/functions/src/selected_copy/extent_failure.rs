@@ -56,6 +56,7 @@ enum ExtentCause {
         source: Option<std::alloc::LayoutError>,
     },
     Format {
+        boundary: RepresentationBoundary,
         layout: CopyLayout,
         required: Option<u128>,
         maximum: usize,
@@ -76,6 +77,7 @@ impl fmt::Display for CopyExtentFailure {
                 layout,
                 required,
                 maximum,
+                ..
             } => write!(
                 f,
                 "copy {layout:?} output requires {required:?} units beyond its format limit {maximum}"
@@ -112,16 +114,15 @@ impl FailureProjection for CopyExtentFailure {
                     },
                 )
             }
-            // A layout-preserving copy of already-valid same-format inputs
-            // proves an insufficient complete-output API, not an impossible
-            // logical value. Do not infer MinimumUnit from a one-row call.
+            // Only an explicit minimum append unit proves MinimumUnit.
             ExtentCause::Format {
                 layout,
                 required,
                 maximum,
+                boundary,
             } => FailureFact::new(FailureClass::Representation, reason(259)).with_representation(
                 RepresentationFacts {
-                    boundary: RepresentationBoundary::SingleOutput,
+                    boundary: *boundary,
                     layout: RepresentationLayout {
                         domain: domain::KERNEL,
                         code: NonZeroU16::new(*layout as u16).unwrap(),
@@ -161,7 +162,21 @@ impl CopyError {
         required: Option<u128>,
         maximum: usize,
     ) -> Self {
+        Self::format_boundary(
+            layout,
+            required,
+            maximum,
+            RepresentationBoundary::SingleOutput,
+        )
+    }
+    pub(crate) fn format_boundary(
+        layout: CopyLayout,
+        required: Option<u128>,
+        maximum: usize,
+        boundary: RepresentationBoundary,
+    ) -> Self {
         Self::Extent(CopyExtentFailure(Box::new(ExtentCause::Format {
+            boundary,
             layout,
             required,
             maximum,

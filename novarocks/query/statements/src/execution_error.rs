@@ -195,11 +195,6 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             K::ExceededFunctionMemoryLimit
         } else if self.fact().class() == FailureClass::Data
             && self.fact().reason()
-                == novarocks_function_types::kernel_failure::DATE_RESULT_OUT_OF_RANGE
-        {
-            K::DateResultOutOfRange
-        } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason()
                 == novarocks_function_types::kernel_failure::UNKNOWN_EPOCH_TIME_ZONE
         {
             K::UnknownEpochTimeZone
@@ -410,7 +405,6 @@ pub enum SqlExecutionErrorKind {
     InvalidCastArgument,
     InvalidFunctionArgument,
     ExceededFunctionMemoryLimit,
-    DateResultOutOfRange,
     UnknownEpochTimeZone,
     Data,
     MergeTargetRowMultipleMatches,
@@ -451,7 +445,6 @@ impl SqlExecutionErrorDescriptor {
                 1105,
                 "HY000",
             ),
-            DateResultOutOfRange => ("query.execution.date_result_out_of_range", 1105, "HY000"),
             UnknownEpochTimeZone => ("query.execution.unknown_epoch_time_zone", 1105, "HY000"),
             Data => ("query.execution.invalid_data", 1105, "HY000"),
             MergeTargetRowMultipleMatches => (
@@ -506,7 +499,11 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededFunctionMemoryLimit)
         .descriptor,
-    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::DateResultOutOfRange).descriptor,
+    ErrorCodeDescriptor {
+        code: ErrorCodeId::new("query.execution.date_result_out_of_range"),
+        phase: ErrorPhase::Execution,
+        status: ErrorCodeStatus::Deprecated,
+    },
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::UnknownEpochTimeZone).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Data).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MergeTargetRowMultipleMatches)
@@ -536,7 +533,6 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         InvalidCastArgument,
         InvalidFunctionArgument,
         ExceededFunctionMemoryLimit,
-        DateResultOutOfRange,
         UnknownEpochTimeZone,
         Data,
         MergeTargetRowMultipleMatches,
@@ -1037,13 +1033,13 @@ mod boundary_tests {
     #[test]
     fn temporal_value_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
-            DATE_RESULT_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
+            NUMERIC_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
         };
 
         for (reason, kind) in [
             (
-                DATE_RESULT_OUT_OF_RANGE,
-                SqlExecutionErrorKind::DateResultOutOfRange,
+                NUMERIC_OUT_OF_RANGE,
+                SqlExecutionErrorKind::NumericOutOfRange,
             ),
             (
                 UNKNOWN_EPOCH_TIME_ZONE,

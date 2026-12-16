@@ -390,6 +390,7 @@ mod tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 max_handle_bytes,
                 max_handle_bytes.max(1024),
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
         )

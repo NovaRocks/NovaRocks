@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub use crate::value_conversion_temporal::CastFailure;
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_scalar_types::{
     FunctionValueType, IntervalField, PICOS_PER_DAY, PICOS_PER_MINUTE, PICOS_PER_SECOND,
@@ -24,8 +25,7 @@ use novarocks_scalar_types::{
 
 use crate::temporal_value::{
     LiteralError, ParsedTemporal, cast_precision, date_to_timestamp, interval_leading_magnitude,
-    parse_interval, parse_time_cast_observed, parse_timestamp_cast_observed, round_time,
-    round_timestamp,
+    parse_interval, parse_time_cast, parse_timestamp_cast, round_time, round_timestamp,
 };
 use crate::temporal_zone_rules::{
     TemporalZoneSource, joda_local_to_utc, offset_seconds, utc_to_local,
@@ -35,7 +35,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const MICROS_PER_DAY: i64 = SECONDS_PER_DAY * 1_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Type {
+pub enum Type {
     Temporal(TemporalType),
     Date,
     Text,
@@ -71,7 +71,7 @@ impl Type {
         }
     }
 
-    pub(crate) fn temporal(self) -> Option<TemporalType> {
+    pub fn temporal(self) -> Option<TemporalType> {
         match self.normalized() {
             Self::Temporal(ty) => Some(ty),
             _ => None,
@@ -80,14 +80,14 @@ impl Type {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Dependencies {
+pub enum Dependencies {
     None,
     Zone,
     Clock,
 }
 
 impl Dependencies {
-    pub(crate) fn keys(self) -> &'static [SemanticParameterKey] {
+    pub fn keys(self) -> &'static [SemanticParameterKey] {
         use SemanticParameterKey::{StatementStartUtc, TimeZone};
         match self {
             Self::None => &[],
@@ -98,14 +98,24 @@ impl Dependencies {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Pair {
+pub struct Pair {
     pub(crate) source: Type,
     pub(crate) target: Type,
     pub(crate) dependencies: Dependencies,
 }
 
 impl Pair {
-    pub(crate) fn bind(source: &FunctionValueType, target: &FunctionValueType) -> Option<Self> {
+    pub fn source(self) -> Type {
+        self.source
+    }
+    pub fn target(self) -> Type {
+        self.target
+    }
+    pub fn dependencies(self) -> Dependencies {
+        self.dependencies
+    }
+
+    pub fn bind(source: &FunctionValueType, target: &FunctionValueType) -> Option<Self> {
         Self::bind_types(Type::project(source)?, Type::project(target)?)
     }
 
@@ -158,12 +168,30 @@ impl Pair {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Facts {
-    pub(crate) zone: Option<TimeZoneKey>,
-    pub(crate) start: Option<StatementStartUtc>,
+pub struct Facts {
+    pub zone: Option<TimeZoneKey>,
+    pub start: Option<StatementStartUtc>,
 }
 
 impl Facts {
+    /// Capture only the references checked for this selected call. Other
+    /// statement parameters may belong to different lexical scopes.
+    pub fn from_contract(
+        contract: &crate::ScalarCallContract,
+    ) -> Result<Self, crate::KernelFailure> {
+        use novarocks_scalar_types::SemanticParameterValue;
+        let mut facts = Self::default();
+        for reference in &contract.effects().environment {
+            match contract.parameters().require(*reference).map_err(|_| {
+                crate::kernel_control::invalid("missing or mismatched temporal parameter")
+            })? {
+                SemanticParameterValue::StatementStartUtc(start) => facts.start = Some(*start),
+                SemanticParameterValue::TimeZone(zone) => facts.zone = Some(*zone),
+            }
+        }
+        Ok(facts)
+    }
+
     fn clock(self) -> Result<(i64, i32), LiteralError> {
         let zone = self.zone.ok_or(LiteralError::InvalidZone)?;
         let start = self.start.ok_or(LiteralError::Range)?;
@@ -183,7 +211,7 @@ impl Facts {
 }
 
 #[derive(Debug)]
-pub(crate) enum Input<'a> {
+pub enum Input<'a> {
     Date(i32),
     Integral(i64),
     Text(&'a str),
@@ -191,23 +219,14 @@ pub(crate) enum Input<'a> {
 }
 
 #[derive(Debug)]
-pub(crate) enum Output {
+pub enum Output {
     Date(i32),
     Bigint(i64),
     Temporal(TemporalValue),
 }
 
 impl Pair {
-    pub(crate) fn convert(self, input: Input<'_>, facts: Facts) -> Result<Output, LiteralError> {
-        self.convert_observed(input, facts, || Ok(()))
-    }
-
-    pub(crate) fn convert_observed<E: From<LiteralError>>(
-        self,
-        input: Input<'_>,
-        facts: Facts,
-        step: impl FnMut() -> Result<(), E>,
-    ) -> Result<Output, E> {
+    pub fn convert(self, input: Input<'_>, facts: Facts) -> Result<Output, LiteralError> {
         let target = self.target.normalized();
         if target == Type::Date {
             let local = match input {
@@ -216,7 +235,7 @@ impl Pair {
                     utc_to_local(zone, TemporalZoneSource::Joda, instant)
                         .map_err(|_| LiteralError::Range)?
                 }
-                _ => return Err(LiteralError::DifferentTemporalFamilies.into()),
+                _ => return Err(LiteralError::DifferentTemporalFamilies),
             };
             let day = i32::try_from(local.micros().div_euclid(MICROS_PER_DAY))
                 .map_err(|_| LiteralError::Range)?;
@@ -226,26 +245,26 @@ impl Pair {
             let (Input::Temporal(value), Some(TemporalType::Interval(qualifier))) =
                 (input, self.source.temporal())
             else {
-                return Err(LiteralError::DifferentTemporalFamilies.into());
+                return Err(LiteralError::DifferentTemporalFamilies);
             };
             let unit = interval_unit(qualifier.start());
             let signed = match value {
                 TemporalValue::IntervalYearMonth(months) => i128::from(months),
                 TemporalValue::IntervalDayTime(value) => value.as_picos(),
-                _ => return Err(LiteralError::DifferentTemporalFamilies.into()),
+                _ => return Err(LiteralError::DifferentTemporalFamilies),
             };
             return Ok(Output::Bigint(
                 i64::try_from(signed / unit).map_err(|_| LiteralError::IntervalRange)?,
             ));
         }
         let Type::Temporal(target) = target else {
-            return Err(LiteralError::DifferentTemporalFamilies.into());
+            return Err(LiteralError::DifferentTemporalFamilies);
         };
         let value = match input {
             Input::Date(days) => cast_date(days, target, facts)?,
             Input::Integral(value) => {
                 let TemporalType::Interval(qualifier) = target else {
-                    return Err(LiteralError::DifferentTemporalFamilies.into());
+                    return Err(LiteralError::DifferentTemporalFamilies);
                 };
                 let units = i128::from(value) * interval_unit(qualifier.start());
                 let result = if qualifier.is_year_month() {
@@ -260,7 +279,7 @@ impl Pair {
                 check_leading(result, qualifier)?;
                 result
             }
-            Input::Text(text) => cast_text(text, target, facts, step)?,
+            Input::Text(text) => cast_text(text, target, facts)?,
             Input::Temporal(value) => {
                 let source = self
                     .source
@@ -276,7 +295,13 @@ impl Pair {
 }
 
 fn cast_date(days: i32, target: TemporalType, facts: Facts) -> Result<TemporalValue, LiteralError> {
-    let local = date_to_timestamp(days, target.precision())?;
+    let local =
+        date_to_timestamp(days, target.precision()).map_err(|error| match (target, error) {
+            (TemporalType::TimestampWithTimeZone(_), LiteralError::DateMidnightOverflow) => {
+                LiteralError::Range
+            }
+            _ => error,
+        })?;
     let TemporalValue::Timestamp(value) = local.value else {
         unreachable!("the date conversion produces a local timestamp");
     };
@@ -295,30 +320,31 @@ fn cast_date(days: i32, target: TemporalType, facts: Facts) -> Result<TemporalVa
     }
 }
 
-fn cast_text<E: From<LiteralError>>(
+fn cast_text(
     text: &str,
     target: TemporalType,
     facts: Facts,
-    mut step: impl FnMut() -> Result<(), E>,
-) -> Result<TemporalValue, E> {
+) -> Result<TemporalValue, LiteralError> {
     use TemporalType::*;
     Ok(match target {
         Timestamp(_) | TimestampWithTimeZone(_) => {
-            parse_timestamp_cast_observed(
-                trim_cast_text(text, &mut step)?,
+            parse_timestamp_cast(
+                text.trim_matches(crate::datetime_value::trino_whitespace),
                 target,
                 facts.zone,
-                step,
             )?
             .value
         }
         Time(precision) => {
-            let (picos, _) = parse_time_cast_observed(text, precision, false, step)?;
+            let (picos, _) = parse_time_cast(text, precision, false)?;
             TemporalValue::Time(picos)
         }
         TimeWithTimeZone(precision) => {
-            let (picos, parsed) =
-                parse_time_cast_observed(trim_cast_text(text, &mut step)?, precision, true, step)?;
+            let (picos, parsed) = parse_time_cast(
+                text.trim_matches(crate::datetime_value::trino_whitespace),
+                precision,
+                true,
+            )?;
             let offset_minutes = match parsed {
                 Some(offset) => offset,
                 None => minutes(facts.clock()?.1)?,
@@ -334,28 +360,6 @@ fn cast_text<E: From<LiteralError>>(
             value
         }
     })
-}
-
-fn trim_cast_text<'a, E>(
-    text: &'a str,
-    step: &mut impl FnMut() -> Result<(), E>,
-) -> Result<&'a str, E> {
-    use crate::datetime_value::trino_whitespace;
-    let mut start = 0;
-    for ch in text.chars().take_while(|&ch| trino_whitespace(ch)) {
-        step()?;
-        start += ch.len_utf8();
-    }
-    let mut end = text.len();
-    for ch in text[start..]
-        .chars()
-        .rev()
-        .take_while(|&ch| trino_whitespace(ch))
-    {
-        step()?;
-        end -= ch.len_utf8();
-    }
-    Ok(&text[start..end])
 }
 
 fn cast_temporal(

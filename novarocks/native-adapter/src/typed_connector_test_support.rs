@@ -30,6 +30,16 @@ pub mod test_support {
     use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
 
+    pub(crate) fn operation_identity() -> novarocks_connector_types::OperationIdentity {
+        novarocks_connector_types::OperationIdentity::Statement(
+            novarocks_connector_types::ConnectorIdentity::new(
+                "alice",
+                vec!["sales".into(), "staff".into()],
+            )
+            .unwrap(),
+        )
+    }
+
     pub fn encoded_payload(
         category: novarocks_connector_types::ConnectorCodecCategory,
         value: impl Into<bytes::Bytes>,
@@ -170,11 +180,12 @@ pub mod test_support {
     pub fn installed_read_execution_with_factory_version(
         version: [u8; 32],
     ) -> ConnectorExecutionReadBinding {
-        installed_read_execution_with_provider(version, None)
+        installed_read_execution_with_provider(version, None, None)
     }
 
-    pub fn installed_read_execution_with_provider(
+    fn installed_read_execution_with_provider(
         version: [u8; 32],
+        probe: Option<std::sync::Arc<PendingReadProbe>>,
         provider: Option<
             std::sync::Arc<
                 dyn novarocks_connector_api::connector::read_stack::ConnectorReadPageSourceProvider,
@@ -185,6 +196,7 @@ pub mod test_support {
         let binding = codec.adapter.binding();
         ConnectorExecutionReadBinding::new(
             std::sync::Arc::new(FixtureFactory {
+                probe,
                 provider,
                 binding: novarocks_connector_types::ConnectorReadBinding::new(
                     binding.descriptor().clone(),
@@ -299,6 +311,7 @@ pub mod test_support {
         }
     }
     struct FixtureFactory {
+        probe: Option<std::sync::Arc<PendingReadProbe>>,
         binding: novarocks_connector_types::ConnectorReadBinding,
         provider: Option<
             std::sync::Arc<
@@ -315,7 +328,7 @@ pub mod test_support {
 
         fn create_page_source_provider(
             &self,
-            _: &novarocks_connector_api::connector::ConnectorRequestContext,
+            request: &novarocks_connector_api::connector::ConnectorRequestContext,
             _: novarocks_connector_api::connector::ConnectorExecutionResources,
             _: novarocks_connector_api::connector::read_stack::ConnectorPageSourceProviderOptions,
         ) -> Result<
@@ -324,6 +337,9 @@ pub mod test_support {
             >,
             novarocks_connector_types::ConnectorError,
         > {
+            if let Some(probe) = &self.probe {
+                *probe.identity.lock().unwrap() = Some(request.identity().clone());
+            }
             Ok(self
                 .provider
                 .clone()
@@ -334,6 +350,8 @@ pub mod test_support {
     /// A real opened stream which parks until its owning Task closes it.
     #[derive(Default)]
     pub struct PendingReadProbe {
+        pub identity: std::sync::Mutex<Option<novarocks_connector_types::OperationIdentity>>,
+        pub user: std::sync::Mutex<Option<String>>,
         pub opens: std::sync::atomic::AtomicUsize,
         pub closes: std::sync::atomic::AtomicUsize,
     }
@@ -380,7 +398,7 @@ pub mod test_support {
     {
         fn create_page_stream(
             &self,
-            _: &novarocks_connector_api::connector::read_stack::ConnectorSession,
+            session: &novarocks_connector_api::connector::read_stack::ConnectorSession,
             _: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
             _: &novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
             _: u64,
@@ -395,6 +413,7 @@ pub mod test_support {
             novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream,
             novarocks_connector_types::ConnectorError,
         > {
+            *self.0.user.lock().unwrap() = Some(session.user().to_owned());
             self.0
                 .opens
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -406,6 +425,7 @@ pub mod test_support {
     ) -> ConnectorExecutionReadBinding {
         installed_read_execution_with_provider(
             [1; 32],
+            Some(probe.clone()),
             Some(std::sync::Arc::new(PendingFixtureProvider(probe))),
         )
     }
@@ -890,6 +910,7 @@ mod tests {
             cancellation,
             1 << 20,
             1 << 22,
+            crate::typed_connector_test_support::test_support::operation_identity(),
         )
         .expect("request context")
         .with_execution_source(

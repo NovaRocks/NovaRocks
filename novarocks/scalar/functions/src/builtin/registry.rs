@@ -21,22 +21,9 @@
 //! candidates. Resolution iterates candidates in registration order
 //! (strict-match first, then polymorphic — see [`super::resolver`]).
 //!
-//! Coverage today is approximately the full set of NovaRocks scalar
-//! built-ins. A handful of functions whose return type depends on:
-//!
-//! - cross-argument type widening (`if`, `ifnull`, `coalesce`, `case`),
-//! - complex composite-type construction (`struct`, `named_struct`,
-//!   `map`, `map_from_arrays`, `map_entries`, `arrays_zip`,
-//!   `map_concat`, `array_generate`, `array_sum`, `array_avg`,
-//!   `array_flatten`, `array_intersect`, `array_repeat`,
-//!   `array_difference`, `array_cum_sum`, `str_to_map`,
-//!   `approx_top_k`),
-//!
-//! intentionally **not** registered here. Resolution returns
-//! `UnknownFunction` (or `NoMatchingSignature`) for those, and the
-//! caller falls back to the legacy hand-written `infer_*` path. Step B's
-//! cast-match pass (TBD) plus a dedicated decimal-aware return-type
-//! deriver will cover the cases above.
+//! This inventory covers the legacy contributor only. Authored overloads
+//! (including mixed scalar and collection lambda names) are registered by
+//! their bundles and resolved through the assembled function catalogue.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -353,178 +340,6 @@ fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Int64,
         ),
     );
-
-    // ARRAY_POSITION returns the one-based BIGINT position, or zero.
-    add(
-        m,
-        "array_position",
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Any("T"),
-            ],
-            TypeSpec::Int64,
-        )
-        .with_widening(),
-    );
-
-    // array_contains(List<T>, T) -> bool. Widening for the same reason as
-    // array_position: T is only the comparison type.
-    add(
-        m,
-        "contains",
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Any("T"),
-            ],
-            TypeSpec::Boolean,
-        )
-        .with_widening(),
-    );
-
-    // Each comparison resolves an identical common element domain.
-    for name in ["contains_sequence", "arrays_overlap"] {
-        let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![array.clone(), array], TypeSpec::Boolean).with_widening(),
-        );
-    }
-
-    // Element-preserving transforms of one list.
-    for name in ["array_distinct", "array_sort"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-            ),
-        );
-    }
-
-    // array_remove(List<T>, T) -> List<T>
-    add(
-        m,
-        "array_remove",
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Any("T"),
-            ],
-            TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-        )
-        .with_widening(),
-    );
-
-    add(
-        m,
-        "slice",
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Int64,
-                TypeSpec::Int64,
-            ],
-            TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-        ),
-    );
-
-    // array_min / array_max : List<T> -> T
-    for name in ["array_min", "array_max"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![TypeSpec::List(Box::new(TypeSpec::Any("T")))],
-                TypeSpec::Any("T"),
-            ),
-        );
-    }
-
-    add(
-        m,
-        "element_at",
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Int64,
-            ],
-            TypeSpec::Any("T"),
-        ),
-    );
-
-    // __array_element_at(List<T>, Int32) -> T
-    //
-    // The index is 32-bit because that is what both sides already use: the
-    // analyzer casts a subscript to `Int32` when it lowers one, and the
-    // executor refuses any other width. A wider declaration named a call
-    // neither of them makes.
-    for index in [TypeSpec::Int32, TypeSpec::Int64] {
-        add(
-            m,
-            "__array_element_at",
-            LegacySignature::new(
-                vec![TypeSpec::List(Box::new(TypeSpec::Any("T"))), index],
-                TypeSpec::Any("T"),
-            ),
-        );
-    }
-
-    add(
-        m,
-        super::array_element_at_owner::SUBSCRIPT_NAME,
-        LegacySignature::new(
-            vec![
-                TypeSpec::List(Box::new(TypeSpec::Any("T"))),
-                TypeSpec::Int64,
-            ],
-            TypeSpec::Any("T"),
-        ),
-    );
-
-    let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
-    add(
-        m,
-        "array_join",
-        LegacySignature::new(vec![array.clone(), TypeSpec::Utf8], TypeSpec::Utf8),
-    );
-    add(
-        m,
-        "array_join",
-        LegacySignature::new(vec![array, TypeSpec::Utf8, TypeSpec::Utf8], TypeSpec::Utf8),
-    );
-
-    let item = TypeSpec::Any("T");
-    add(
-        m,
-        "repeat",
-        LegacySignature::new(
-            vec![item.clone(), TypeSpec::Int64],
-            TypeSpec::List(Box::new(item)),
-        ),
-    );
-
-    for count in [2, 3] {
-        add(
-            m,
-            "sequence",
-            LegacySignature::new(
-                vec![TypeSpec::Int64; count],
-                TypeSpec::List(Box::new(TypeSpec::Int64)),
-            ),
-        );
-    }
-    add(
-        m,
-        "sequence",
-        LegacySignature::new(
-            vec![TypeSpec::Date, TypeSpec::Date],
-            TypeSpec::List(Box::new(TypeSpec::Date)),
-        ),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -532,42 +347,6 @@ fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_map_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    add(
-        m,
-        "split_to_map",
-        LegacySignature::new(
-            vec![TypeSpec::Utf8, TypeSpec::Utf8, TypeSpec::Utf8],
-            TypeSpec::Map(Box::new(TypeSpec::Utf8), Box::new(TypeSpec::Utf8)),
-        ),
-    );
-    // map_keys(Map<K, V>) -> List<K>
-    add(
-        m,
-        "map_keys",
-        LegacySignature::new(
-            vec![TypeSpec::Map(
-                Box::new(TypeSpec::Any("K")),
-                Box::new(TypeSpec::Any("V")),
-            )],
-            TypeSpec::List(Box::new(TypeSpec::Any("K"))),
-        ),
-    );
-
-    // map_values(Map<K, V>) -> List<V>
-    add(
-        m,
-        "map_values",
-        LegacySignature::new(
-            vec![TypeSpec::Map(
-                Box::new(TypeSpec::Any("K")),
-                Box::new(TypeSpec::Any("V")),
-            )],
-            TypeSpec::List(Box::new(TypeSpec::Any("V"))),
-        ),
-    );
-
-    // map_size(Map<K, V>) -> Int32 (matches legacy)
-
     // Map-preserving value functions. Lambda-bearing transforms are bound by
     // the dynamic exact resolver because their lambda contract is part of the
     // selected argument shape.
@@ -582,36 +361,6 @@ fn register_map_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Map(Box::new(TypeSpec::Any("K")), Box::new(TypeSpec::Any("V"))),
         ),
     );
-
-    for name in ["element_at", "__map_element_at", "__map_subscript"] {
-        // The empty UNKNOWN Map has an uninhabited key domain. Preserve
-        // its independent evaluated probe without key coercion.
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![
-                    TypeSpec::MapWithUninhabitedKey {
-                        map: "M",
-                        value: "V",
-                    },
-                    TypeSpec::AnyType,
-                ],
-                TypeSpec::Any("V"),
-            ),
-        );
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![
-                    TypeSpec::Map(Box::new(TypeSpec::Any("K")), Box::new(TypeSpec::Any("V"))),
-                    TypeSpec::Any("K"),
-                ],
-                TypeSpec::Any("V"),
-            ),
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -873,14 +622,6 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         "json_query",
         LegacySignature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], TypeSpec::Json),
     );
-
-    for &(function, name) in super::json_sql::FUNCTIONS {
-        add(
-            m,
-            name,
-            LegacySignature::from_signature(function.signature()),
-        );
-    }
 
     // One document in, one answer out.
     for name in ["to_json", "json_keys"] {

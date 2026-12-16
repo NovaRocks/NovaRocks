@@ -63,6 +63,7 @@ fn attempt_context(
         stop.view(),
         4096,
         65536,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_vended_credential_lease_sink(Arc::clone(&sink));

@@ -13,6 +13,7 @@ fn context() -> ConnectorRequestContext {
         ConnectorStopOwner::new().view(),
         crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }
@@ -102,7 +103,6 @@ impl ConnectorDocumentStorageObservation for Observation {
             },
             before_first_data_publication: false,
             slots: Default::default(),
-            markers: Default::default(),
             versions: Default::default(),
             roots: Default::default(),
             current_records: vec![],
@@ -238,10 +238,10 @@ fn full_token_becomes_expiry_authority_only_after_the_exact_lease_validates_it()
         admission: admitted.clone(),
         expected_metadata: metadata(),
         expected_snapshot: Some(7),
-        mutation: KeyedMutation::Expiry(KeyedExpiry {
+        mutation: KeyedMutation::Expiry(Box::new(KeyedExpiry {
             observation: token,
             remove_snapshots: Default::default(),
-        }),
+        })),
     };
     assert!(
         make(raw.token)

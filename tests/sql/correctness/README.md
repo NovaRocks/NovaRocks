@@ -121,7 +121,7 @@ declarations. Prepare the shared project using the [fixture guide](../../../dock
 
 | 唯一后续产品 owner | 必须承接的现有保护 |
 |---|---|
-| 7B3 | LNP-3A、LNP-3D 对应恢复/配置/paused/known-committed/Unknown/迟到提交/管理 case，及 `mv/lake-publication-restart-rebuild`；非聚合冷恢复与管理接续 |
+| 7B3 | 非聚合冷恢复、配置、原请求已提交或结果未知、迟到提交与管理接续。保留 `mv/content-late-landing`、`mv/content-unknown-publication` 和 `mv/name-grace-restart` 的独立请求证据。 |
 | 7B4 | spine SUM/COUNT、T/S/P 聚合状态、聚合冷恢复及后续刷新；实际物化结果和独立预期同时保护 |
 | 7B5 | V/S 身份、view 发现/CREATE/DROP、fixture/REST 路由、实际 materialized S 读取/fallback；前序已迁移场景的 V/S 适配 |
 | 7B11 | `mv_rest_document_graph.rs`、`mv_recovery.rs` / `mv_uea7_storage.rs` 的独立文档图与 shared-document-revisions；文档格式切换时成对替换 package/provenance 消费者 |

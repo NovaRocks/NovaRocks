@@ -68,46 +68,6 @@ fn json() -> FunctionValueType {
     logical(DataType::LargeBinary, ValueLogicalType::Json)
 }
 
-#[test]
-fn sealed_map_key_profile_retains_the_original_comparable_domain() {
-    let key = physical(DataType::Utf8);
-    let item = physical(DataType::Int64);
-    let arguments = [
-        value(crate::signature::declared_list(&key, true).unwrap()),
-        value(crate::signature::declared_list(&item, true).unwrap()),
-    ];
-    let binding = resolve("map", FunctionKind::Scalar, &arguments);
-    let control = crate::binding_test_control();
-    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
-    let entry = catalog
-        .installed_overload_observed(
-            &binding.function_id,
-            binding.kind,
-            &binding.selected.overload,
-            control,
-        )
-        .unwrap();
-    let (installed, _) = entry.checked_installation().unwrap();
-    assert_eq!(installed.implementation.abi, crate::PureKernelAbi::ScalarV1);
-    let admit = |selected| {
-        entry.admit_selected_lifecycle_observed(
-            selected,
-            arguments.len(),
-            crate::PureCallLifecycle::Scalar,
-            control,
-        )
-    };
-    admit(&binding.selected).unwrap();
-    let mut unsupported = binding.selected.clone();
-    unsupported.result_type =
-        FunctionResultType::Scalar(crate::signature::declared_map(&json(), &item, true).unwrap());
-    assert!(matches!(
-        admit(&unsupported),
-        Err(FunctionBindingError::UnavailableImplementation(overload))
-            if overload == unsupported.overload
-    ));
-}
-
 fn json_item(nullable: bool) -> Arc<Field> {
     Arc::new(
         Field::new("item", DataType::LargeBinary, nullable).with_metadata(
@@ -449,14 +409,9 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
 #[test]
 fn json_producer_domains_follow_exact_registered_owners() {
     let catalog = builtin_engine_function_catalog();
-    for (name, arguments) in [
-        ("json_parse", vec![value(physical(DataType::Utf8))]),
-        ("json_scalar", vec![value(physical(DataType::Int64))]),
-        (
-            "json_query",
-            vec![value(json()), value(physical(DataType::Utf8))],
-        ),
-    ] {
+    {
+        let name = "json_query";
+        let arguments = [value(json()), value(physical(DataType::Utf8))];
         let binding = resolve(name, FunctionKind::Scalar, &arguments);
         assert_eq!(
             output(&binding).logical_type(),
@@ -647,155 +602,6 @@ fn value_domain_aggregate_states_preserve_complete_source_identity() {
 }
 
 #[test]
-fn array_literal_and_sortby_preserve_complete_json_child_identity() {
-    let arguments = [value(json()), value(json())];
-    let literal = resolve("__array_literal", FunctionKind::Scalar, &arguments);
-    assert_eq!(
-        output(&literal),
-        &physical(DataType::List(json_item(true)))
-            .with_nullable(false)
-            .unwrap()
-    );
-    assert!(!output(&literal).nullable());
-    let mixed = [value(json()), value(physical(DataType::LargeBinary))];
-    let catalog = builtin_engine_function_catalog();
-    for arguments in [mixed.clone(), [mixed[1].clone(), mixed[0].clone()]] {
-        assert!(matches!(
-            catalog.resolve_bound_user(
-                "__array_literal",
-                FunctionKind::Scalar,
-                request(&arguments),
-                crate::binding_test_control()
-            ),
-            Err(FunctionBindingError::NoMatchingOverload)
-        ));
-    }
-    let strings = [
-        value(physical(DataType::Utf8)),
-        value(physical(DataType::Utf8)),
-    ];
-    let text_literal = resolve_with_materialized_assignments("__array_literal", &strings);
-    assert_eq!(
-        output(&text_literal).data_type(),
-        &DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)))
-    );
-    assert_eq!(
-        output(&text_literal).child_at(0).unwrap().logical_type(),
-        ValueLogicalType::Physical
-    );
-    assert!(!output(&text_literal).nullable());
-    assert!(
-        text_literal
-            .selected
-            .argument_types
-            .iter()
-            .all(|argument| argument == &FunctionArgumentType::Value(physical(DataType::Utf8View)))
-    );
-    assert!(
-        catalog
-            .validate_bound(
-                &text_literal,
-                request(&mixed),
-                crate::binding_test_control()
-            )
-            .is_err()
-    );
-}
-
-#[test]
-fn array_constructor_infers_independently_of_outer_expected_type_and_rejects_forged_selection() {
-    let catalog = builtin_engine_function_catalog();
-    let default = resolve("__array_literal", FunctionKind::Scalar, &[]);
-    assert_eq!(
-        output(&default).data_type(),
-        &DataType::List(Arc::new(Field::new("item", DataType::Null, true)))
-    );
-    assert!(!output(&default).nullable());
-    let expected =
-        FunctionValueType::from_legacy_declared_projection(DataType::List(json_item(false)), false);
-    let conflicting = FunctionValueType::from_legacy_declared_projection(
-        DataType::List(Arc::new(Field::new("item", DataType::Utf8, false))),
-        false,
-    );
-    for outer in [
-        expected.clone(),
-        conflicting,
-        physical(DataType::Utf8),
-        json(),
-    ] {
-        let context = FunctionBindingRequest {
-            expected_result_type: Some(&outer),
-            ..request(&[])
-        };
-        let binding = catalog
-            .resolve_bound_user(
-                "__array_literal",
-                FunctionKind::Scalar,
-                context,
-                crate::binding_test_control(),
-            )
-            .unwrap();
-        assert_eq!(output(&binding), output(&default));
-        catalog
-            .validate_bound(&binding, context, crate::binding_test_control())
-            .unwrap();
-        catalog
-            .validate_bound(&binding, request(&[]), crate::binding_test_control())
-            .unwrap();
-        let mut forged = binding;
-        forged.selected.result_type = FunctionResultType::Scalar(outer);
-        for expected_result_type in [None, Some(&expected)] {
-            assert!(matches!(
-                catalog.validate_bound(
-                    &forged,
-                    FunctionBindingRequest {
-                        expected_result_type,
-                        ..request(&[])
-                    },
-                    crate::binding_test_control()
-                ),
-                Err(crate::FunctionBindingError::InvalidBinding(_))
-            ));
-        }
-    }
-    assert!(
-        FunctionValueType::try_from_legacy_declared_projection(
-            DataType::List(Arc::new(
-                Field::new("item", DataType::Utf8, true).with_metadata(
-                    std::collections::HashMap::<String, String>::from([(
-                        novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_string(),
-                        "variant".to_string(),
-                    )]),
-                ),
-            )),
-            false,
-            ValueLogicalType::Physical,
-        )
-        .is_err()
-    );
-    let arguments = [value(physical(DataType::Int64))];
-    let binding = catalog
-        .resolve_bound_user(
-            "__array_literal",
-            FunctionKind::Scalar,
-            FunctionBindingRequest {
-                expected_result_type: Some(&expected),
-                ..request(&arguments)
-            },
-            crate::binding_test_control(),
-        )
-        .unwrap();
-    let DataType::List(item) = output(&binding).data_type() else {
-        panic!("list result");
-    };
-    assert_eq!(item.data_type(), &DataType::Int64);
-    assert_eq!(
-        novarocks_scalar_types::field_logical_type(item).unwrap(),
-        ValueLogicalType::Physical
-    );
-}
-
-#[test]
 fn transform_keeps_the_installed_lambda_and_arity_refusals_distinct() {
     let catalog = builtin_engine_function_catalog();
     let source = value(physical(DataType::List(json_item(true))));
@@ -897,68 +703,6 @@ fn retired_variant_function_names_are_absent_in_the_catalogue() {
             ),
             "{name}"
         );
-    }
-}
-
-#[test]
-fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
-    let catalog = builtin_engine_function_catalog();
-    let control = crate::binding_test_control();
-    let source = physical(DataType::List(json_item(true)));
-    let ordinary = value(source.clone());
-    for (name, arity, body_type) in [
-        ("filter", 1, DataType::Boolean),
-        ("any_match", 1, DataType::Boolean),
-        ("all_match", 1, DataType::Boolean),
-        ("array_sort", 2, DataType::Int32),
-    ] {
-        let candidate = catalog
-            .begin_higher_order_binding(name, 0, &ordinary, 1, arity, control)
-            .unwrap();
-        assert_eq!(candidate.collection_target(), &source);
-        assert_eq!(candidate.parameter_types().len(), arity);
-        for child in candidate.parameter_types() {
-            assert_eq!(Some(child.clone()), source.child_at(0));
-        }
-        let arguments = |carrier| {
-            [
-                ordinary.clone(),
-                FunctionArgument::Lambda {
-                    parameter_types: candidate.parameter_types().clone(),
-                    result_type: FunctionValueType::new(carrier, true),
-                },
-            ]
-        };
-        for wrong in [DataType::Null, DataType::Int64] {
-            assert_eq!(
-                catalog.finish_higher_order_binding(
-                    &candidate,
-                    request(&arguments(wrong)),
-                    control
-                ),
-                Err(FunctionBindingError::NoMatchingOverload),
-                "{name}",
-            );
-        }
-        let args = arguments(body_type);
-        let selected = catalog
-            .finish_higher_order_binding(&candidate, request(&args), control)
-            .unwrap();
-        assert_eq!(&selected.function_id, candidate.function_id());
-        assert_eq!(&selected.selected.overload, candidate.overload());
-        catalog
-            .validate_frozen_selection(
-                &selected.function_id,
-                selected.kind,
-                &selected.selected,
-                request(&args),
-                control,
-            )
-            .unwrap();
-        assert!(matches!(
-            catalog.begin_higher_order_binding(name, 0, &ordinary, 0, arity, control),
-            Err(FunctionBindingError::NoMatchingOverload)
-        ));
     }
 }
 

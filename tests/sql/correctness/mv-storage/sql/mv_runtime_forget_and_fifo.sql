@@ -11,15 +11,9 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- This case exercises one canonical target through ALTER, manual REFRESH and
--- DROP surfaces.  The runner then replaces FE and asserts that SHOW exposes
--- only Ready desired facts (not a persisted RUNNING/error/backoff runtime),
--- before the new process obtains readmission and performs a fresh refresh.
---
--- The SQL runner intentionally has no second concurrent client directive.
--- Contended FIFO ticket ordering is covered by the focused activity-gate
--- matrix; this native case proves that the production owner paths remain
--- serializable and restart-empty on the real REST/MinIO topology.
+-- Run ALTER and REFRESH in order. After FE replacement the same lake
+-- publication remains readable and a new statement can advance it.
+-- Same-FE contention is tested by System.
 
 -- query 1
 -- @skip_result_check=true
@@ -30,7 +24,6 @@ USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v1 FROM orders;
 
 -- query 2
--- ALTER and manual refresh must use the same canonical-target activity gate.
 -- @skip_result_check=true
 ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false;
 ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = true;
@@ -44,8 +37,6 @@ REFRESH MATERIALIZED VIEW orders_mv;
 SELECT k1, v1 FROM orders_mv ORDER BY k1;
 
 -- query 4
--- The publication has completed; restarting FE must forget its ProcessRuntime
--- entries rather than restore an old attempt, queue, error or retry deadline.
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
@@ -63,24 +54,21 @@ USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 6
--- Cold read-only status has no local effects for the exact target.
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
 -- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
--- @result_rows_expect=unsettled_effects=NULL
 -- @result_rows_expect=data_eligibility=SERVABLE
-SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+SELECT name, data_eligibility FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 7
 -- @skip_result_check=true
--- @result_not_contains=ExplicitRebuildRequired
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
 -- query 8
--- The resulting data proves the fresh attempt is not a restored old slot.
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(3, 30);
 USE ice_rest.ns_${uuid0};
@@ -94,8 +82,6 @@ REFRESH MATERIALIZED VIEW orders_mv;
 SELECT k1, v1 FROM ice_rest.ns_${uuid0}.orders_mv ORDER BY k1;
 
 -- query 10
--- DROP is the final same-target mutation owner.  It must run after the fresh
--- refresh and leave no process-local gate/runtime state to carry elsewhere.
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};

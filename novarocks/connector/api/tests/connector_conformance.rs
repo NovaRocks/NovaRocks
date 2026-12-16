@@ -288,6 +288,7 @@ fn spi5b_context(
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         max_total_payload_bytes,
         max_total_payload_bytes,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("SPI-5B request context")
 }

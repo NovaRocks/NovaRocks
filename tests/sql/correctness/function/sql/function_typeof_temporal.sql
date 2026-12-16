@@ -35,3 +35,33 @@ INSERT INTO ${case_db}.temporal_typeof_input VALUES ROW(
 -- query 3
 SELECT typeof(local_value) AS local_type, typeof(zoned_value) AS zoned_type
 FROM ${case_db}.temporal_typeof_input;
+
+-- query 4
+SELECT with_timezone(NULL, 'UTC'),
+       typeof(with_timezone(NULL, 'UTC')),
+       typeof(with_timezone(DATE '2024-01-01', 'UTC')),
+       typeof(with_timezone(CAST(NULL AS TIMESTAMP(0)), 'UTC'));
+
+-- query 5
+SELECT at_timezone(NULL, 'UTC'),
+       at_timezone(NULL, INTERVAL '1' HOUR),
+       at_timezone(CAST(NULL AS TIMESTAMP(0) WITH TIME ZONE), INTERVAL '1' HOUR),
+       CAST(NULL AS TIMESTAMP(0) WITH TIME ZONE) AT TIME ZONE INTERVAL '1' HOUR;
+
+-- query 6
+SELECT at_timezone(TIMESTAMP '2024-01-01 00:00:00 UTC', INTERVAL '1' HOUR),
+       TIMESTAMP '2024-01-01 00:00:00 UTC' AT TIME ZONE INTERVAL '1' HOUR;
+
+-- query 7
+SELECT date_diff('day', TIMESTAMP '2024-01-01 00:00:00', NULL),
+       date_diff('day', NULL, TIMESTAMP '2024-01-01 00:00:00'),
+       date_diff('day', NULL, NULL),
+       date_diff('hour', TIME '12:00:00', NULL), date_diff('hour', NULL, TIME '12:00:00'),
+       date_diff('hour', TIME '12:00:00+08:00', NULL), date_diff('hour', NULL, TIME '12:00:00+08:00'),
+       date_diff('hour', CAST(NULL AS TIME(0)), TIME '12:00:00'),
+       date_diff('hour', CAST(NULL AS TIME(0) WITH TIME ZONE), TIME '12:00:00+08:00');
+
+-- query 8
+SELECT to_unixtime(NULL), to_unixtime(CAST(NULL AS TIMESTAMP(0) WITH TIME ZONE)),
+       date_format(NULL, '%Y'), date_format(CAST(NULL AS TIMESTAMP(0)), '%Y'),
+       date_parse(NULL, '%Y'), date_parse(CAST(NULL AS VARCHAR(1)), '%Y');

@@ -38,6 +38,7 @@ fn context(max_bytes: usize) -> ConnectorRequestContext {
         ConnectorStopOwner::new().view(),
         1,
         max_bytes,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("valid request context")
 }

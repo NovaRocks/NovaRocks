@@ -34,16 +34,11 @@ pub enum TargetReadiness {
     Unavailable(String),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeAttempt<P> {
-    pub publication_id: P,
+pub struct ProcessRuntime<T> {
+    inner: Mutex<BTreeMap<T, RuntimeEntry>>,
 }
 
-pub struct ProcessRuntime<T, P> {
-    inner: Mutex<BTreeMap<T, RuntimeEntry<P>>>,
-}
-
-impl<T, P> Default for ProcessRuntime<T, P> {
+impl<T> Default for ProcessRuntime<T> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(BTreeMap::new()),
@@ -57,40 +52,31 @@ impl<T, P> Default for ProcessRuntime<T, P> {
 pub(crate) struct ProjectionOrder {
     pub generation: u64,
     pub installed: Option<crate::repository::MvProjectionVersion>,
-    /// The generation of the observation currently in flight, if any.
-    ///
-    /// A reservation clears `installed` before it reads the provider, because
-    /// what the process knows about the target stops being current the moment
-    /// a new observation starts. It then releases this cell for the duration
-    /// of that read, so a reader arriving in between would otherwise conclude
-    /// that no successful observation exists -- which is true only in the same
-    /// sense that a letter in the post has not arrived. This says which it is,
-    /// so a reader can wait for the observation it would otherwise misreport.
-    pub pending: Option<u64>,
-    /// Woken when a reservation settles, so waiters do not poll.
-    pub settled: std::sync::Arc<tokio::sync::Notify>,
+    pending: std::sync::Weak<ProjectionObservation>,
+    pub settled: Arc<tokio::sync::Notify>,
+}
+
+/// Only the live observation or deletion guard holds a strong reference.
+/// Dropping a cancelled future wakes readers without acquiring the order lock.
+pub(crate) struct ProjectionObservation(Arc<tokio::sync::Notify>);
+impl Drop for ProjectionObservation {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
 }
 
 impl ProjectionOrder {
-    /// Release an in-flight observation, if this generation still owns it.
-    ///
-    /// A superseded reservation must not clear the marker: the generation that
-    /// replaced it owns the in-flight state, and its waiters are waiting for
-    /// that one.
-    pub fn settle(&mut self, generation: u64) {
-        if self.pending == Some(generation) {
-            self.pending = None;
-            self.settled.notify_waiters();
-        }
+    pub fn reserve(&mut self) -> Arc<ProjectionObservation> {
+        let pending = Arc::new(ProjectionObservation(self.settled.clone()));
+        self.pending = Arc::downgrade(&pending);
+        pending
     }
-
-    /// Discard an in-flight observation because a new ordered event replaced
-    /// it. Its own completion will find itself superseded and settle nothing,
-    /// so the marker is released here instead.
+    pub fn pending(&self) -> bool {
+        self.pending.strong_count() != 0
+    }
     pub fn supersede(&mut self) {
-        if self.pending.take().is_some() {
-            self.settled.notify_waiters();
-        }
+        self.pending = std::sync::Weak::new();
+        self.settled.notify_waiters();
     }
 }
 
@@ -107,26 +93,23 @@ impl ProjectionOrder {
 }
 
 #[derive(Clone, Debug)]
-struct RuntimeEntry<P> {
+struct RuntimeEntry {
     projection_order: Arc<tokio::sync::Mutex<ProjectionOrder>>,
     readiness: TargetReadiness,
-    active: Option<RuntimeAttempt<P>>,
 }
 
-impl<P> Default for RuntimeEntry<P> {
+impl Default for RuntimeEntry {
     fn default() -> Self {
         Self {
             projection_order: Arc::new(tokio::sync::Mutex::new(ProjectionOrder::default())),
             readiness: TargetReadiness::Unobserved,
-            active: None,
         }
     }
 }
 
-impl<T, P> ProcessRuntime<T, P>
+impl<T> ProcessRuntime<T>
 where
     T: Clone + Ord,
-    P: Copy + Eq,
 {
     pub(crate) fn projection_order(&self, target: T) -> Arc<tokio::sync::Mutex<ProjectionOrder>> {
         Arc::clone(
@@ -202,62 +185,7 @@ where
             .or_default()
             .readiness = TargetReadiness::Ready;
     }
-
-    pub fn begin(&self, target: T, publication_id: P) -> bool {
-        let mut entries = self
-            .inner
-            .lock()
-            .expect("MV application runtime lock poisoned");
-        let entry = entries.entry(target).or_default();
-        if entry.active.is_some() {
-            return false;
-        }
-        entry.active = Some(RuntimeAttempt { publication_id });
-        true
-    }
-
-    pub fn finish(&self, target: &T, publication_id: P) {
-        let mut entries = self
-            .inner
-            .lock()
-            .expect("MV application runtime lock poisoned");
-        if let Some(entry) = entries.get_mut(target)
-            && entry
-                .active
-                .as_ref()
-                .is_some_and(|active| active.publication_id == publication_id)
-        {
-            entry.active = None;
-        }
-    }
-
-    pub fn has_active_publications(&self) -> bool {
-        self.inner
-            .lock()
-            .expect("MV application runtime lock poisoned")
-            .values()
-            .any(|entry| entry.active.is_some())
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ProcessRuntime, TargetReadiness};
-
-    #[test]
-    fn runtime_tracks_one_publication_and_readiness_per_target() {
-        let runtime = ProcessRuntime::<String, u64>::default();
-        let target = "ice.analytics.orders_mv".to_string();
-        assert!(runtime.begin(target.clone(), 7));
-        assert!(!runtime.begin(target.clone(), 8));
-        runtime.set_unavailable(target.clone(), "accelerator projection failed".into());
-        assert!(matches!(
-            runtime.readiness(&target),
-            TargetReadiness::Unavailable(_)
-        ));
-        runtime.finish(&target, 7);
-        assert!(!runtime.has_active_publications());
-        runtime.set_ready(target.clone());
-        assert_eq!(runtime.readiness(&target), TargetReadiness::Ready);
-    }
-}
+mod tests;

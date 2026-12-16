@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Remove ordinary joint prepayment and BE control slot gates. Preserve control progress and separate observation connections."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
 partially-supersedes:
   - id: ADR-0227
     scope: "Rule 6 advance reply pricing for FE control sends only. Keep ordinary reply layout checks and rule 4."

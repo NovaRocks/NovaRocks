@@ -62,6 +62,7 @@ use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
 /// printable form at all.
 #[derive(Clone)]
 pub struct ParticipationEstablishFacts {
+    pub identity: novarocks_connector_types::OperationIdentity,
     pub query_deadline: Option<std::time::Instant>,
     pub requires_task_catalogs: bool,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
@@ -196,6 +197,7 @@ const ATTEMPT_CREDENTIAL_DOMAIN: CredentialDomainId = CredentialDomainId::new(1)
 /// is keyed by backend and why a scheduled backend with no contribution is an
 /// error rather than an empty install.
 pub struct AttemptEstablishFacts {
+    identity: novarocks_connector_types::OperationIdentity,
     catalogs: CatalogEstablishFacts,
     filters: BTreeMap<WorkerProcessId, Arc<dyn CodecOwnedContent>>,
     query_options: Arc<dyn CodecOwnedContent>,
@@ -258,6 +260,7 @@ impl AttemptEstablishFacts {
             }),
             filters,
             query_options,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         ))
     }
 
@@ -268,6 +271,7 @@ impl AttemptEstablishFacts {
         filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
         leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
+        identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, TaskExecutionError> {
         let leases = leases.into_iter().collect::<Vec<_>>();
         let definitions = if mode == CatalogManagementMode::DevMemory {
@@ -331,6 +335,7 @@ impl AttemptEstablishFacts {
             CatalogEstablishFacts::Managed(managed),
             filters,
             query_options,
+            identity,
         ))
     }
 
@@ -338,8 +343,10 @@ impl AttemptEstablishFacts {
         catalogs: CatalogEstablishFacts,
         filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
+        identity: novarocks_connector_types::OperationIdentity,
     ) -> Self {
         Self {
+            identity,
             catalogs,
             filters: filters
                 .into_iter()
@@ -409,6 +416,7 @@ impl ParticipationEstablishSource for AttemptEstablishFacts {
             }
         };
         Ok(ParticipationEstablishFacts {
+            identity: self.identity.clone(),
             query_deadline: self.query_deadline,
             requires_task_catalogs: matches!(&self.catalogs, CatalogEstablishFacts::Managed(_)),
             catalog_binding: Arc::clone(&binding.catalog),
@@ -742,6 +750,7 @@ mod tests {
             }),
             QueryOptions::default(),
             &leases,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         for (participation, handle) in tasks {

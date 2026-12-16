@@ -56,3 +56,6 @@ SELECT
     ROW(NUMBER 'NaN') IS NOT DISTINCT FROM ROW(NUMBER 'NaN') AS row_identical,
     MAP(ARRAY['n'], ARRAY[NUMBER '1.0']) =
         MAP(ARRAY['n'], ARRAY[NUMBER '1.00']) AS map_eq;
+
+-- query 5
+SELECT typeof(json_scalar(NULL)), json_scalar(NULL) IS NULL, JSON 'null' IS NULL;

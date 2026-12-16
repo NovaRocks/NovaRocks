@@ -38,23 +38,23 @@ id
 1
 2
 
--- query 15
+-- query 16
 -- types	bigint
 remaining_namespaces
 0
 
--- query 17
+-- query 18
 -- types	bigint
 id
 1
 2
 
--- query 20
+-- query 21
 -- types	bigint
 visible_relations
 0
 
--- query 21
+-- query 22
 -- types	varchar	boolean	varchar
 name	public_schema_matches	storage_kind
 private_probe_mv	true	RESULT

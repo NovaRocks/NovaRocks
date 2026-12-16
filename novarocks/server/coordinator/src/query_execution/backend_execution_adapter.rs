@@ -338,8 +338,13 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 Some(capacity.window_alias()),
             )?);
             let (logical_binding, composition) = self.runtime.logical_composition(false)?;
+            let identity = original
+                .operation_identity
+                .clone()
+                .ok_or_else(|| refused("Missing Read statement identity"))?;
             let (description, template, options) = read.take().unwrap().into_parts();
             let factory = ProductionDormantAttemptFactory {
+                identity,
                 logical_binding,
                 statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
@@ -474,6 +479,10 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 prepared.diagnostics,
                 ComputationDiagnostics::Profile
             ))?;
+            let identity = original
+                .operation_identity
+                .clone()
+                .ok_or_else(|| refused("Missing computation statement identity"))?;
             let PreparedLogicalComputation {
                 description,
                 template,
@@ -484,6 +493,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 initial_credentials,
             } = computation.take().unwrap();
             let factory = ProductionDormantAttemptFactory {
+                identity,
                 logical_binding,
                 statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
@@ -561,6 +571,7 @@ enum OriginalAttemptMetadataSource {
 }
 
 struct ProductionManifestAttemptProjection {
+    identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
     statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
@@ -1186,6 +1197,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct ProductionDormantAttemptFactory {
+    identity: novarocks_connector_types::OperationIdentity,
     statement: Option<super::logical_execution::StatementExecutionProjection>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
@@ -1234,6 +1246,7 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
         let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ProductionManifestAttemptProjection {
+            identity: self.identity.clone(),
             statement: self.statement.clone(),
             statement_deadline: request
                 .cancellation()
@@ -1502,6 +1515,7 @@ impl ProductionManifestAttemptProjection {
                 cancellation.clone(),
                 timeout_ms,
             ),
+            self.identity.clone(),
         )
         .map_err(projection_message)?;
         // The original action strongly owns and drives this source until all
@@ -1749,6 +1763,7 @@ impl ProductionManifestAttemptProjection {
             runtime_filters,
             query_options,
             leases.leases().iter().map(|lease| lease.descriptor()),
+            self.identity.clone(),
         )
         .map_err(|error| projection_message(error.to_string()))?
         .with_query_deadline(query_deadline);

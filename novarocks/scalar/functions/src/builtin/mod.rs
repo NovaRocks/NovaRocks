@@ -26,18 +26,7 @@ pub mod resolver;
 mod array_invocation_diagnostic_probe_owner;
 pub mod catalogue;
 
-mod date_field;
-mod date_pattern;
-mod date_shift;
-pub(crate) mod date_shift_owner;
-#[doc(hidden)]
-pub mod temporal_context;
-pub(crate) mod temporal_output;
-pub mod value_conversion;
-mod value_conversion_kernel;
-mod value_conversion_owner;
-mod value_conversion_temporal;
-pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
+use crate::temporal_output;
 
 #[cfg(test)]
 mod binding_control_tests;
@@ -102,19 +91,11 @@ pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
-pub mod json_sql;
-pub(crate) mod json_sql_selected;
-mod map_concat;
-mod map_concat_owner;
 pub mod map_entries_core;
 mod map_entries_owner;
 mod map_entries_selected;
-pub mod map_projection_core;
-mod map_projection_owner;
-mod map_projection_selected;
 pub mod nullif;
 mod nullif_owner;
-mod parse_json_owner;
 mod row_owner;
 mod row_value;
 mod sleep_owner;
@@ -136,41 +117,12 @@ mod window_value_owner;
 #[cfg(test)]
 mod window_value_tests;
 
-mod string_failure;
-
 pub mod calendar_time_text_shared;
 #[cfg(test)]
 mod calendar_time_text_shared_tests;
 
-pub mod array_literal_core;
-mod array_literal_owner;
 pub mod collection_lambda;
-mod collection_selected;
-mod map_constructor;
-mod map_element_at_owner;
 pub mod map_lookup_core;
-
-pub mod array_access_core;
-mod array_access_selected;
-mod array_element_at_owner;
-
-mod array_concat;
-mod array_concat_owner;
-mod array_concat_ws;
-mod array_generation;
-pub(crate) mod array_generation_owner;
-mod array_join;
-mod array_join_owner;
-mod array_order;
-pub(crate) mod array_order_owner;
-mod array_relation;
-mod array_relation_owner;
-mod array_scalar_output;
-mod array_slice;
-mod array_slice_owner;
-mod array_structure;
-mod array_structure_owner;
-
 pub mod regexp_count;
 
 pub mod collection_cardinality_core;
@@ -178,7 +130,6 @@ pub mod collection_offset_count;
 
 mod assert_true_owner;
 mod scalar_rows_owner;
-mod split_to_map;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

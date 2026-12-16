@@ -21,9 +21,8 @@ mod server;
 mod settings;
 mod update_type;
 pub use request::QueryTextLimit;
-pub use routes::primary_statement_refusals;
-pub use server::TrinoListener;
-pub use settings::TrinoListenerSettings;
+pub use server::TrinoService;
+pub use settings::TrinoServiceSettings;
 
 mod body;
 mod columns;

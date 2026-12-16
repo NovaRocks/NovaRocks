@@ -83,21 +83,43 @@ echo ORDERS_PUBLICATION_CAPTURED
 
 -- query 7
 -- @skip_result_check=true
-REFRESH MATERIALIZED VIEW orders_mv;
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 8
-SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=2
+REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 9
+-- @skip_result_check=true
+SET SESSION ice_rest.incremental_refresh_enabled = false;
+
+-- query 10
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 11
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=2
+REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 12
+SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
+
+-- query 13
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(4, 40, 'north'),
   ROW(5, 0, 'skip');
 
--- query 10
+-- query 14
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
--- query 11
+-- query 15
 -- @result_contains=ORDERS_PUBLICATION_UNCHANGED
 shell: set -eu
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' orders_mv)"
@@ -106,21 +128,33 @@ current="$(curl --silent --show-error --fail "$target" | jq -er '."metadata-loca
 test "$current" = "$(cat "$checkpoint")"
 echo ORDERS_PUBLICATION_UNCHANGED
 
--- query 12
+-- query 16
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,table-commits=2,full-refreshes=1,logical-rows=2
 -- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW orders_mv;
+
+-- query 17
+-- @skip_result_check=true
+-- @expect_update_count=3
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,full-refresh-last=true,logical-rows=3,total-records=3
 REFRESH MATERIALIZED VIEW orders_mv;
 
--- query 13
+-- query 18
 SELECT order_id, amount, region FROM orders_mv ORDER BY order_id;
 
--- query 14
+-- query 19
+-- @skip_result_check=true
+RESET SESSION ice_rest.incremental_refresh_enabled;
+
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_mv;
 DROP TABLE ice_rest.ns_${uuid0}.orders ;
 DROP SCHEMA ice_rest.ns_${uuid0};
 
--- query 15
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 shell: rm -f "${TMPDIR:-/tmp}/novarocks-orders-publication-${uuid0}"

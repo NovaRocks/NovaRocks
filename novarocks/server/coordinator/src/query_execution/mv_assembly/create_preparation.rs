@@ -36,10 +36,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
-use novarocks_mv::{
-    management::{PublicMvMutationKey, PublicMvMutationObligation},
-    persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-};
+use novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments;
 use std::sync::Arc;
 
 fn unsupported_mv_create(message: &'static str) -> PreparationError {
@@ -87,10 +84,6 @@ async fn prepare_create_inner(
         );
     }
     let names = NamedCreate::new(&lease, &target, input.operation);
-    let name = io
-        .acquire_public_mv_key(&input.ports, PublicMvMutationKey::Name(names.view.clone()))
-        .await?;
-    let mut names_owned = vec![name];
     input.context.original_operation_control().check_active()?;
     let capabilities = io.view_capabilities(&lease, input.context.clone()).await?;
     if !capabilities.load {
@@ -110,22 +103,9 @@ async fn prepare_create_inner(
     let replacement = if let Some(existing) = existing {
         match existing.kind {
             ConnectorObjectKind::MaterializedView { .. } if input.statement.if_not_exists => {
-                return Ok(PreparedNamedCreate::AlreadyExists {
-                    _names: names_owned,
-                });
+                return Ok(PreparedNamedCreate::AlreadyExists);
             }
             ConnectorObjectKind::MaterializedView { .. } if input.statement.replace => {
-                let catalog = lease.binding().catalog_handle()?.clone();
-                names_owned.push(
-                    io.acquire_public_mv_key(
-                        &input.ports,
-                        PublicMvMutationKey::View {
-                            catalog,
-                            uuid: existing.version.uuid,
-                        },
-                    )
-                    .await?,
-                );
                 Some(observe_replace_target(&lease, existing, input.context.clone(), io).await?)
             }
             ConnectorObjectKind::MaterializedView { .. } => {
@@ -288,7 +268,6 @@ async fn prepare_create_inner(
     Ok(PreparedNamedCreate::Apply {
         storage,
         public,
-        names: Arc::new(names_owned),
         replacement: replacement.map(Arc::new),
     })
 }
@@ -317,6 +296,7 @@ async fn observe_replace_target(
         lease, &original, &public, context,
     )
     .map_err(super::refresh_preparation::io_gate::document_error)?;
+    io.protect(&current.view.table, &current.view.object_id);
     Ok(ObservedMvReplacement {
         public,
         storage: *original,
@@ -407,12 +387,9 @@ pub(crate) enum PreparedNamedCreate {
     Apply {
         storage: Arc<IcebergMvCreatePlan>,
         public: Arc<PreparedMvPublicDefinition>,
-        names: Arc<Vec<PublicMvMutationObligation>>,
         replacement: Option<Arc<ObservedMvReplacement>>,
     },
-    AlreadyExists {
-        _names: Vec<PublicMvMutationObligation>,
-    },
+    AlreadyExists,
 }
 
 pub(crate) struct ObservedMvReplacement {
@@ -519,6 +496,7 @@ mod tests {
             stop.view(),
             4096,
             64 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(io.clone());
@@ -538,11 +516,10 @@ mod tests {
             original,
         ));
         let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let entrance = crate::mv::domain::test_admission::management_entrance();
         let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
             novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
-            entrance.clone(),
+            Default::default(),
         ));
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         let ports = {
@@ -553,7 +530,7 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
-            IcebergMvCorePorts::new_with_management_entrance(
+            IcebergMvCorePorts::new(
                 Arc::new(
                     novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
                 ),
@@ -563,7 +540,6 @@ mod tests {
                 host,
                 readiness,
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
-                entrance,
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,

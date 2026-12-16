@@ -91,6 +91,7 @@ pub(in crate::commit) fn request_context() -> ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         64 * 1024,
         1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
 }
@@ -1683,7 +1684,6 @@ fn a_document_publication_prepares_exact_keyed_records_closure_and_session_marke
             binding: Some(binding.identity()),
             payload: Bytes::from_static(b"result"),
         }],
-        ..Default::default()
     };
     let prepared = crate::document_storage::keyed::write::publication_updates(
         &super::test_support::staged_table_metadata(),
@@ -4023,6 +4023,7 @@ fn prepared_logical_rows_require_exact_adapter_and_live_context_and_exclude_ordi
         stop.view(),
         65536,
         1048576,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     stop.request_stop();
@@ -4185,6 +4186,7 @@ fn async_finish_first_poll_cancellation_is_authoritatively_uncommitted() {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let statistics = Vec::new();
@@ -4257,6 +4259,7 @@ fn cancelled_abort_retires_only_the_proven_unstarted_empty_session() {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     stop.request_stop();
@@ -4480,6 +4483,7 @@ fn complete_received_abort_deletes_only_the_actual_sealed_writer_output() {
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     stop.request_stop();
@@ -4545,6 +4549,7 @@ fn complete_received_first_poll_refusal_cleans_same_output_without_publication()
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let publication = ConnectorWriteFinishPublication::None;
@@ -4764,6 +4769,7 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
                     stop.view(),
                     64 * 1024,
                     1024 * 1024,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
                 if cancelled {
@@ -5434,6 +5440,7 @@ fn cancelled_data_stack_aborts_open_streams_before_deleting_original_objects() {
         stop.view(),
         64 * 1024,
         1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let (mut writer, schema) = open_streaming_data_writer(&lake, context);

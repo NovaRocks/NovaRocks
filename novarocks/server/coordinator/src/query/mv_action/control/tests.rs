@@ -138,6 +138,7 @@ async fn same_nonclone_drop_guard_uses_only_applied_finite_requests_after_root_c
         stop.view(),
         1024,
         4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_io_admission(io.clone());

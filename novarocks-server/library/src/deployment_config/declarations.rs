@@ -292,7 +292,10 @@ impl DeclarationRegistry {
                     .find(|key| key.kind == KeyKind::Canonical),
                 _ => None,
             };
-            let recognized = known.is_some() || declaration.purpose == FilePurpose::Sidecar;
+            let recognized = known.is_some()
+                || declaration.purpose == FilePurpose::Sidecar
+                || (declaration.purpose == FilePurpose::Plugin
+                    && super::plugins::security_property(declaration.key));
             let valid_owner = !declaration.owner.name.is_empty()
                 && (!declaration.policy.needs_recovery()
                     || declaration
@@ -415,7 +418,7 @@ pub(crate) fn public_declaration(key: &str) -> &'static PropertyDeclaration {
 }
 
 use DefaultPolicy::{DerivedByOwner, Fixed, Required, Trino, Unavailable};
-use FilePurpose::{Node, Server, Sidecar};
+use FilePurpose::{Node, Plugin, Server, Sidecar};
 use Policy::{AcceptedNoEffect, Resource, Supported};
 use Roles::{Be, Both, Fe};
 use ValueSyntax::{Boolean, DataSize, Duration, Enum, List, NonEmptyText, Text};
@@ -445,6 +448,20 @@ macro_rules! role_inputs {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
+    Plugin, "password-authenticator.name", Both, Supported(Enum(&["file"])), Required,
+        "PASSWORD authenticator implementation";
+    Plugin, "group-provider.name", Both, Supported(Enum(&["file"])), Required,
+        "Group provider implementation";
+    Plugin, "file.password-file", Both, Supported(NonEmptyText), Required,
+        "Password hash file", true;
+    Plugin, "file.group-file", Both, Supported(NonEmptyText), Required,
+        "Group membership file", true;
+    Plugin, "file.refresh-period", Both, Supported(Duration), Trino("5s"),
+        "Password or group file refresh interval (minimum 1ms)";
+    Plugin, "file.auth-token-cache.max-size", Both, Supported(Text), Trino("1000"),
+        "Cached results per password file generation (0 disables)";
+    Plugin, "group-provider.group-case", Both, Supported(Enum(&["KEEP", "LOWER", "UPPER"])), Trino("KEEP"),
+        "Group name normalization";
     Node, "node.data-dir", Both, Supported(NonEmptyText), Unavailable,
         "Launcher data directory";
     Node, "node.environment", Both, Supported(NonEmptyText), Required,
@@ -464,21 +481,37 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "node-scheduler.include-coordinator", Fe, AcceptedNoEffect(Impact::Performance), Trino("true"),
         "Trino coordinator scheduling preference";
     Server, "http-server.http.enabled", Both, Supported(Boolean), Trino("true"),
-        "Required HTTP listener";
+        "Enable the primary HTTP listener";
     Server, "http-server.http.port", Both, Supported(Text), Trino("8080"),
         "Role HTTP port, with zero selecting an ephemeral port";
     Server, "http-server.https.enabled", Both, Supported(Boolean), Trino("false"),
-        "Whether public HTTPS was requested";
-    Server, "http-server.process-forwarded", Both, Supported(Enum(&["REJECT", "IGNORE", "ACCEPT"])), Trino("REJECT"),
+        "Enable the primary HTTPS listener";
+    Server, "http-server.https.port", Both, Supported(Text), Trino("8443"),
+        "Role HTTPS port, with zero selecting an ephemeral port";
+    Server, "http-server.https.keystore.path", Both, Supported(NonEmptyText), Unavailable,
+        "PEM certificate chain and matching unencrypted PKCS#1 or PKCS#8 private key", true;
+    Server, "http-server.https.ssl-context.refresh-time", Both, Supported(Duration), Trino("1m"),
+        "HTTPS PEM refresh interval";
+    Server, "http-server.net.max-idle-time", Both, Supported(Duration), Trino("200s"),
+        "HTTP and HTTPS connection idle timeout";
+    Server, "http-server.process-forwarded", Both, Supported(Enum(&["REJECT", "IGNORE", "ACCEPT", "true", "false"])), Trino("REJECT"),
         "Policy for forwarded request headers";
-    Server, "http-server.authentication.type", Both, Supported(List), Unavailable,
-        "Explicit HTTP authentication policy";
-    Server, "http-server.authentication.allow-insecure-over-http", Both, Supported(Boolean), Unavailable,
+    Server, "http-server.authentication.type", Both, Supported(List), Trino("insecure"),
+        "Ordered authentication methods for effective HTTPS";
+    Server, "http-server.authentication.allow-insecure-over-http", Both, Supported(Boolean), DerivedByOwner("Trino HTTPS, forwarded mode and authentication methods"),
         "Whether HTTP self-identification is permitted";
-    Server, "management.user", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
-    Server, "management.user.https-enabled", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
+    Server, "http-server.authentication.insecure.user-mapping.pattern", Both, Supported(Text), Unavailable,
+        "INSECURE identity mapping pattern", true;
+    Server, "http-server.authentication.insecure.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
+        "INSECURE identity mapping rules", true;
+    Server, "http-server.authentication.password.user-mapping.pattern", Both, Supported(Text), Unavailable,
+        "PASSWORD identity mapping pattern", true;
+    Server, "http-server.authentication.password.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
+        "PASSWORD identity mapping rules", true;
+    Server, "management.user", Both, Supported(NonEmptyText), Unavailable,
+        "Fixed management read identity", true;
+    Server, "management.user.https-enabled", Both, Supported(Boolean), Trino("false"),
+        "Apply the fixed management identity to HTTPS";
     Server, DISCOVERY_URI, Both, Supported(List), Unavailable,
         "HTTP(S) discovery URI list; required for workers, optional on the coordinator";
     Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
@@ -486,13 +519,13 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
         "Whether public HTTPS is required for internal communication";
     Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS keystore requires HTTPS support" => "Support TLS on the public HTTP endpoint";
+        "Internal HTTPS keystore is unsupported" => "Support internal TLS stores beyond automatic certificates";
     Server, "internal-communication.https.keystore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS keystore password requires HTTPS support", true => "Support TLS on the public HTTP endpoint";
+        "Internal HTTPS keystore password is unsupported", true => "Support internal TLS stores beyond automatic certificates";
     Server, "internal-communication.https.truststore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS truststore requires HTTPS support" => "Support TLS on the public HTTP endpoint";
+        "Internal HTTPS truststore is unsupported" => "Support internal TLS stores beyond automatic certificates";
     Server, "internal-communication.https.truststore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS truststore password requires HTTPS support", true => "Support TLS on the public HTTP endpoint";
+        "Internal HTTPS truststore password is unsupported", true => "Support internal TLS stores beyond automatic certificates";
     Server, "catalog.management", Both, Supported(Enum(&["static", "dynamic"])), Trino("static"),
         "Role catalog management source";
     Server, "catalog.store", Fe, Supported(Enum(&["memory"])), Unavailable,
@@ -501,6 +534,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Directory of public static catalog definitions";
     Server, "catalog.disabled-catalogs", Both, Supported(List), Unavailable,
         "Public catalog names omitted from the static batch";
+    Server, "sql.forced-session-time-zone", Fe, Supported(NonEmptyText), Unavailable,
+        "Forced time zone for SQL sessions";
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
@@ -551,8 +586,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Selects event listener files";
     Server, "exchange-manager.config-file", Both, Supported(NonEmptyText), Unavailable,
         "Selects the exchange manager file";
-    Server, "password-authenticator.config-files", Both, Policy::Unsupported(Impact::Security), Trino("etc/password-authenticator.properties"),
-        "Selects password authenticator files" => "Support Trino-compatible password authentication";
+    Server, "password-authenticator.config-files", Both, Supported(List), Trino("etc/password-authenticator.properties"),
+        "Ordered password authenticator files";
     Server, "plugin.dir", Both, Policy::Unsupported(Impact::Security), Trino("plugin"),
         "Selects directories from which Trino loads plugin code" => "Use the providers registered by NovaRocks";
     Sidecar, "novarocks.application.state-store-policy.max-attempts", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -593,12 +628,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "RPC client trust roots path, required in PEM mode";
     Sidecar, "novarocks.internal-communication.transport", Both, Supported(Text), Fixed("h2c"),
         "RPC transport";
-    Sidecar, "novarocks.local-client.default-time-zone", Fe, Supported(Text), Unavailable,
-        "Default SQL time zone";
-    Sidecar, "novarocks.local-client.port", Fe, Supported(Text), Required,
-        "Loopback SQL port";
-    Sidecar, "novarocks.local-client.user", Fe, Supported(Text), Fixed("root"),
-        "Loopback SQL user";
     Sidecar, "novarocks.public-source.http-server.http.port", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.node.bind-ip", Both, Supported(Text), Unavailable,
@@ -615,7 +644,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.novarocks.internal-communication.port", Be, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
-    Sidecar, "novarocks.public-source.novarocks.local-client.port", Fe, Supported(Text), Unavailable,
+    Sidecar, "novarocks.public-source.http-server.https.port", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
@@ -1036,11 +1065,15 @@ mod binding_tests {
             Err(RegistryError::DuplicateDeclaration(_))
         ));
 
+        const NODE_DATA: &[PropertyDeclaration] = role_inputs! {
+            Node, "node.data-dir", Both, Supported(NonEmptyText), Unavailable,
+                "Launcher data directory";
+        };
         const WRONG_DOMAIN: DeclarationSet = DeclarationSet {
             owner: SERVER,
             properties: &[PropertyDeclaration {
                 purpose: Server,
-                ..DECLARATIONS.properties[0]
+                ..NODE_DATA[0]
             }],
         };
         assert!(matches!(
@@ -1053,7 +1086,7 @@ mod binding_tests {
             properties: &[PropertyDeclaration {
                 policy: Policy::Unsupported(Impact::Security),
                 recovery: None,
-                ..DECLARATIONS.properties[0]
+                ..NODE_DATA[0]
             }],
         };
         assert!(matches!(

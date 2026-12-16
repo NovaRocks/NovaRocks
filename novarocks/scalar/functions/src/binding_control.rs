@@ -137,6 +137,10 @@ impl<'a> ScalarTypes<'a> {
             expected: None,
         }
     }
+    pub(crate) fn with_expected(mut self, expected: &'a FunctionValueType) -> Self {
+        self.expected = Some(expected);
+        self
+    }
     pub(crate) fn expected(self) -> Option<&'a FunctionValueType> {
         self.expected
     }
@@ -159,47 +163,6 @@ impl<'a> ScalarTypes<'a> {
     }
     pub(crate) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a FunctionValueType> {
         (0..self.len()).map(move |index| self.get(index).expect("scalar argument ordinal"))
-    }
-}
-
-/// Carrier projections borrow the same source; they do not clone DataType
-/// trees, allocate an index, or change the consumer's domain rules.
-#[derive(Clone, Copy)]
-pub(crate) struct ScalarCarriers<'a>(ScalarCarrierSource<'a>);
-#[derive(Clone, Copy)]
-enum ScalarCarrierSource<'a> {
-    Values(ScalarTypes<'a>),
-    DataTypes(&'a [arrow_schema::DataType]),
-}
-impl<'a> ScalarCarriers<'a> {
-    pub(crate) fn from_values(values: ScalarTypes<'a>) -> Self {
-        Self(ScalarCarrierSource::Values(values))
-    }
-    pub(crate) fn from_data_types(types: &'a [arrow_schema::DataType]) -> Self {
-        Self(ScalarCarrierSource::DataTypes(types))
-    }
-    pub(crate) fn len(self) -> usize {
-        match self.0 {
-            ScalarCarrierSource::Values(values) => values.len(),
-            ScalarCarrierSource::DataTypes(types) => types.len(),
-        }
-    }
-    pub(crate) fn get(self, index: usize) -> Option<&'a arrow_schema::DataType> {
-        match self.0 {
-            ScalarCarrierSource::Values(values) => {
-                values.get(index).map(FunctionValueType::data_type)
-            }
-            ScalarCarrierSource::DataTypes(types) => types.get(index),
-        }
-    }
-    pub(crate) fn iter(self) -> impl Clone + ExactSizeIterator<Item = &'a arrow_schema::DataType> {
-        (0..self.len()).map(move |index| self.get(index).expect("scalar carrier ordinal"))
-    }
-}
-impl std::ops::Index<usize> for ScalarCarriers<'_> {
-    type Output = arrow_schema::DataType;
-    fn index(&self, index: usize) -> &Self::Output {
-        self.get(index).expect("scalar carrier ordinal")
     }
 }
 

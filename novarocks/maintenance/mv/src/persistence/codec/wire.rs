@@ -76,17 +76,6 @@ pub(super) enum Schema {
     BindingDigests,
     StorageMappingDocument,
     StorageColumnMapping,
-    MarkerDocument,
-    PendingMarker,
-    SourceVersionWindow,
-    PendingReleasedMarker,
-    NeedsRebuildMarker,
-    BindingChange,
-    InvalidDefinitionMarker,
-    InvalidMarker,
-    RecoveryRecord,
-    RecoverySource,
-    RetirementRecord,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,53 +407,6 @@ const STORAGE_COLUMN: &[Field] = &[
     bytes(10),
     scalar(11),
 ];
-const MARKER: &[Field] = &[
-    scalar(1),
-    bytes(2),
-    bytes(3),
-    message(4, Schema::PendingMarker),
-    message(5, Schema::PendingReleasedMarker),
-    message(6, Schema::NeedsRebuildMarker),
-    message(7, Schema::InvalidDefinitionMarker),
-    message(8, Schema::InvalidMarker),
-];
-const PENDING_MARKER: &[Field] = &[
-    bytes(1),
-    bytes(2),
-    repeated_message(3, Schema::SourceVersionWindow),
-    bytes(4),
-    scalar(5),
-    bytes(6),
-    bytes(7),
-    scalar(8),
-    bytes(9),
-    bytes(10),
-    scalar(11),
-    scalar(12),
-];
-const SOURCE_VERSION_WINDOW: &[Field] = &[scalar(1), bytes(2), bytes(3)];
-const PENDING_RELEASED: &[Field] = &[bytes(1)];
-const NEEDS_REBUILD: &[Field] = &[repeated_message(1, Schema::BindingChange)];
-const BINDING_CHANGE: &[Field] = &[scalar(1), bytes(2), bytes(3)];
-const INVALID_DEFINITION: &[Field] = &[scalar(1), bytes(2)];
-const INVALID_MARKER: &[Field] = &[bytes(1)];
-const RECOVERY_RECORD: &[Field] = &[
-    scalar(1),
-    bytes(2),
-    scalar(3),
-    repeated_message(4, Schema::RecoverySource),
-];
-const RECOVERY_SOURCE: &[Field] = &[bytes(1), bytes(2), scalar(3), bytes(4)];
-const RETIREMENT_RECORD: &[Field] = &[
-    scalar(1),
-    bytes(2),
-    bytes(3),
-    scalar(4),
-    scalar(5),
-    scalar(6),
-    bytes(7),
-];
-
 const DATA_VERSION_FORMAT: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4)];
 
 impl Schema {
@@ -518,17 +460,6 @@ impl Schema {
             Self::BindingDigests => BINDING_DIGESTS,
             Self::StorageMappingDocument => STORAGE_MAPPING,
             Self::StorageColumnMapping => STORAGE_COLUMN,
-            Self::MarkerDocument => MARKER,
-            Self::PendingMarker => PENDING_MARKER,
-            Self::SourceVersionWindow => SOURCE_VERSION_WINDOW,
-            Self::PendingReleasedMarker => PENDING_RELEASED,
-            Self::NeedsRebuildMarker => NEEDS_REBUILD,
-            Self::BindingChange => BINDING_CHANGE,
-            Self::InvalidDefinitionMarker => INVALID_DEFINITION,
-            Self::InvalidMarker => INVALID_MARKER,
-            Self::RecoveryRecord => RECOVERY_RECORD,
-            Self::RecoverySource => RECOVERY_SOURCE,
-            Self::RetirementRecord => RETIREMENT_RECORD,
         }
     }
 }

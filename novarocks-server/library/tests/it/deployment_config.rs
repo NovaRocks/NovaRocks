@@ -67,7 +67,7 @@ impl Directory {
         self.write(
             "novarocks.properties",
             match role {
-                "fe" => "novarocks.local-client.port=0\n",
+                "fe" => "",
                 "be" => "novarocks.internal-communication.control-port=19082\n",
                 _ => panic!("Unsupported test role {role}"),
             },
@@ -221,7 +221,7 @@ fn coordinator_rejects_both_spellings_of_retired_automatic_restart_settings() {
                 Some(&key),
             );
             assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-            assert_eq!(refusal.source.line, Some(2));
+            assert_eq!(refusal.source.line, Some(original.lines().count() + 1));
             assert!(
                 refusal.to_string().contains(
                     "Remove this key. Failed statements are no longer restarted automatically."
@@ -368,4 +368,252 @@ fn role_secrets_replace_the_builtin_namespace() {
     );
     let invalid = fixture.refuses("fe", DiagnosticKind::UnsupportedSecretProvider, None);
     assert!(!format!("{invalid:#}").contains("private-unsupported-provider"));
+}
+
+#[test]
+fn coordinator_prepares_shared_query_settings_and_rejects_retired_inputs() {
+    let fixture = Directory::role("fe");
+    fixture.config(
+        "fe",
+        concat!(
+            "query.client.timeout=31s\nquery.max-length=504\n",
+            "query.max-run-time=92s\nmax-recursion-depth=17\n",
+            "sql.forced-session-time-zone=Asia/Shanghai\n"
+        ),
+    );
+    let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
+        panic!("Expected FE")
+    };
+    assert_eq!(fe.config.query_settings.client_timeout.as_millis(), 31_000);
+    assert_eq!(fe.config.query_settings.query_max_length.units(), 504);
+    assert_eq!(
+        fe.config.query_settings.forced_time_zone.unwrap().name(),
+        "Asia/Shanghai"
+    );
+    for (key, value) in [
+        ("sql.forced-session-time-zone", "Invalid/Zone"),
+        ("query.client.timeout", "0.1s"),
+        ("query.max-length", "1000000001"),
+        ("max-recursion-depth", "0"),
+        ("query.max-run-time", "-1m"),
+    ] {
+        fixture.config("fe", &format!("{key}={value}\n"));
+        fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
+    }
+    fixture.config("fe", "");
+    for key in [
+        "novarocks.local-client.port",
+        "novarocks.local-client.user",
+        "novarocks.local-client.default-time-zone",
+    ] {
+        fixture.write("novarocks.properties", format!("{key}=unused\n"));
+        fixture.refuses("fe", DiagnosticKind::UnknownKey, Some(key));
+    }
+    let retired = "novarocks.public-source.novarocks.local-client.port";
+    fixture.write("novarocks.properties", format!("{retired}=unused\n"));
+    fixture.refuses("fe", DiagnosticKind::InvalidPublicSource, Some(retired));
+}
+
+#[test]
+fn listener_preflight_checks_each_role_before_query_availability() {
+    let insecure = "http-server.authentication.allow-insecure-over-http";
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for (key, value, expected) in [
+            (
+                "http-server.http.enabled",
+                "false",
+                DiagnosticKind::InvalidValue,
+            ),
+            (
+                "internal-communication.https.required",
+                "true",
+                DiagnosticKind::InvalidValue,
+            ),
+            (
+                "http-server.net.max-idle-time",
+                "-1s",
+                DiagnosticKind::InvalidValue,
+            ),
+            (
+                "http-server.net.max-idle-time",
+                "1",
+                DiagnosticKind::InvalidValue,
+            ),
+            (
+                "http-server.net.max-idle-time",
+                "9223372036854777856ms",
+                DiagnosticKind::InvalidValue,
+            ),
+            (
+                "http-server.authentication.type",
+                "JWT",
+                DiagnosticKind::Unsupported(Impact::Security),
+            ),
+        ] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, expected, Some(key));
+        }
+        fixture.config(role, &format!("{insecure}=false\n"));
+        if role == "fe" {
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(insecure));
+        } else {
+            fixture.prepare(role).unwrap();
+        }
+        fixture.config(
+            role,
+            &format!("{insecure}=false\nhttp-server.process-forwarded=true\n"),
+        );
+        fixture.prepare(role).unwrap();
+        fixture.config(role, "http-server.https.enabled=true\n");
+        let refusal = fixture.refuses(
+            role,
+            DiagnosticKind::MissingValue,
+            Some("http-server.https.keystore.path"),
+        );
+        assert!(refusal.to_string().contains("PKCS#12 or JKS"));
+        fixture.config(
+            role,
+            concat!(
+                "http-server.https.enabled=true\n",
+                "http-server.https.keystore.path=etc/secret-file.pem\n"
+            ),
+        );
+        fixture.write("secret-file.pem", "secret-byte-sequence");
+        let error = fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.https.keystore.path"),
+        );
+        assert!(!format!("{error:?}").contains("secret-"));
+        fixture.config(
+            role,
+            concat!(
+                "http-server.https.enabled=true\n",
+                "internal-communication.https.required=true\n",
+                "http-server.https.ssl-context.refresh-time=999.99ms\n"
+            ),
+        );
+        fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.https.ssl-context.refresh-time"),
+        );
+    }
+}
+
+#[test]
+fn automatic_http_certificate_changes_only_the_default_worker_reference_host() {
+    for (http_tls, rpc_tls, explicit, source, expected) in [
+        (false, true, "", "", "ip"),
+        (true, false, "", "", "encoded"),
+        (true, false, "", "IP", "ip"),
+        (true, true, "fe.example.org", "IP", "fe.example.org"),
+        (false, true, "", "IP_ENCODED_AS_HOSTNAME", "encoded"),
+    ] {
+        let fixture = Directory::role("be");
+        let mut node =
+            "node.environment=deployment_configuration\nnode.bind-ip=127.0.0.1\n".to_owned();
+        if !explicit.is_empty() {
+            node.push_str(&format!("node.internal-address={explicit}\n"));
+        }
+        if !source.is_empty() {
+            node.push_str(&format!("node.internal-address-source={source}\n"));
+        }
+        fixture.write("node.properties", node);
+        fixture.write("config.properties", format!(
+            "coordinator=false\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\ndiscovery.uri=https://127.0.0.1:8443\nhttp-server.https.enabled={http_tls}\ninternal-communication.https.required={http_tls}\n"
+        ));
+        if rpc_tls {
+            fixture.write(
+                "novarocks.properties",
+                "novarocks.internal-communication.transport=automatic\n",
+            );
+        }
+        let ResolvedServerLaunch::Be(be) = fixture.prepare("be").unwrap() else {
+            panic!("Expected BE")
+        };
+        let worker = be.rpc_trust.worker().unwrap();
+        let host = worker.advertised_endpoint().reference_host();
+        assert_eq!(host, worker.control_advertised_endpoint().reference_host());
+        match expected {
+            "ip" => assert!(host.is_ip()),
+            "encoded" => {
+                assert!(novarocks_rpc_trust::decode_ip_hostname(&host.to_string()).is_some())
+            }
+            name => assert_eq!(host.to_string(), name),
+        }
+    }
+}
+
+#[test]
+fn selected_authentication_plugins_report_invalid_sources_without_reading_orphans() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        fixture.write(
+            "password-authenticator.properties",
+            "password-authenticator.name=ldap\n",
+        );
+        fixture.prepare(role).unwrap();
+        fixture.config(role, "http-server.authentication.type=PASSWORD\n");
+        fixture.refuses(
+            role,
+            DiagnosticKind::UnsupportedPlugin(Impact::Security),
+            Some("password-authenticator.name"),
+        );
+        fixture.config(
+            role,
+            concat!(
+                "http-server.authentication.type=PASSWORD\n",
+                "password-authenticator.config-files=etc/one.properties,etc/two.properties\n",
+            ),
+        );
+        fixture.write(
+            "one.properties",
+            "password-authenticator.name=file\nfile.password-file=etc/one.db\n",
+        );
+        fixture.write(
+            "one.db",
+            "a:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
+        );
+        fixture.refuses(role, DiagnosticKind::MissingFile, None);
+        let second = fixture.write(
+            "two.properties",
+            "password-authenticator.name=file\nfile.password-file=etc/two.db\n",
+        );
+        fixture.write("two.db", "a:invalid-private-hash");
+        let refusal = fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("file.password-file"),
+        );
+        assert_eq!(refusal.source.path, second.canonicalize().unwrap());
+        assert_eq!(refusal.source.line, Some(2));
+        assert!(!format!("{refusal:?}").contains("invalid-private-hash"));
+        for (key, value) in [
+            ("file.refresh-period", "0.99ms"),
+            ("file.auth-token-cache.max-size", "-1"),
+        ] {
+            fixture.write("two.properties", format!("password-authenticator.name=file\nfile.password-file=etc/two.db\n{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+        }
+        fixture.config(
+            role,
+            concat!(
+                "http-server.authentication.insecure.user-mapping.pattern=(.*)\n",
+                "http-server.authentication.insecure.user-mapping.file=etc/mapping.json\n"
+            ),
+        );
+        fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.authentication.insecure.user-mapping.pattern"),
+        );
+        fixture.config(role, "");
+        fixture.write(
+            "group-provider.properties",
+            "group-provider.name=file\nfile.group-file=etc/groups\n",
+        );
+        fixture.refuses(role, DiagnosticKind::InvalidValue, Some("file.group-file"));
+    }
 }

@@ -5961,7 +5961,7 @@ mod tests {
                 };
                 assert_eq!(
                     binding.function_id.as_str(),
-                    novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID,
+                    "builtin.scalar/__value_domain_conversion/v1",
                 );
                 assert!(matches!(&args[0].kind, ExprKind::ColumnRef { .. }));
             }

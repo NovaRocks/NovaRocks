@@ -147,7 +147,7 @@ generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前
 任务已安装或终止时，仍须按原工作观察输入和临时数据的实际释放。
 FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留原位置。
 安装、终止证据或永久放弃才归还。成员登记不再携带准备位置。
-见 [ADR-0332](../../adr/ADR-0332-admit-statements-once-and-release-on-consumption.md)。
+见 [ADR-0335](../../adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)。
 
 这些路径说明当前所有权边界，最终验收仍须按下文分层报告实际测试证据。
 

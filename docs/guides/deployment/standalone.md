@@ -37,8 +37,7 @@ cargo build -p novarocks-server
 `node.environment`，各自声明 `node.id`、通告地址和数据目录。用
 `internal-communication.shared-secret` 引用同一部署凭据。
 
-coordinator 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
-`novarocks.local-client.user` 缺省为 `root`。coordinator 与 worker 各使用
+coordinator 与 worker 各使用
 `http-server.http.port` 声明各角色的主监听。worker 以 `discovery.uri` 指向 coordinator 主监听，Data 和 Control 分别缺省 9080 和 9081。它们共用公布主机并各自指定端口。
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
@@ -67,24 +66,22 @@ NOVAROCKS_READY role=worker grpc_port=9080 control_grpc_port=9081 advertise_host
 coordinator 在 Trino 客户端监听绑定后另行打印就绪 marker；具体端口取自本次实际绑定：
 
 ```text
-NOVAROCKS_READY role=coordinator trino_port=8080 pid=<pid> http_port=8081 node_id=example-fe environment=local_example process_id=<uuidv7>
+NOVAROCKS_READY role=coordinator pid=<pid> http_port=8081 node_id=example-fe environment=local_example process_id=<uuidv7>
 ```
 
 看到 marker 后再连接客户端。Trino CLI 使用当前 NovaRocks SQL 方言：
 
 ```bash
-trino --server http://127.0.0.1:8080 --user root --execute 'SELECT 1'
+trino --server http://127.0.0.1:8081 --user root --execute 'SELECT 1'
 ```
 
-Trino HTTP 只接受 Host 为 `localhost`、`127.0.0.1` 或 `[::1]` 的请求（可带数字端口），其他名称返回 403。
-`X-Trino-User` 必须与配置 `user` 相同，不匹配返回 401。该入口提供本机单用户访问，没有客户端 TLS 或非空认证；
-内部通信认证只作用于 coordinator/worker 的 RPC 通道。`--catalog` 与 `--schema` 由 CLI 放入每条语句的请求头，`USE` / `SET` 的会话变化随响应回写。
+coordinator 在主监听提供 SQL，默认使用 HTTP 自报用户名。密码、HTTPS 和代理配置见[分布式部署](distributed.md#客户端身份与主监听)。`--catalog` 与 `--schema` 由 CLI 放入每条语句的请求头，`USE` / `SET` 的会话变化随响应回写。
 
 Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语句事务没有因采用客户端协议而扩展。
 结果中的宽整数、无符号整数、opaque 与精度大于 38 的 decimal 在 Trino 呈现规划期返回不支持的具名错误。
 完成结果从准入后各页保留 `updateType`。空命令的 `columns` 为 `[]`；计数类命令提供 `rows bigint` 列，真实计数同时出现在数据行与 `updateCount`，没有真实计数时行值为 NULL 且不返回 `updateCount`。计数数据页仍带 `nextUri`，最后一行已发布且原业务完成后即可归还并发许可，客户端仍要领取终页。
 
-`query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
+`query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`http-server.http.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
 ## 本地 Iceberg
 
@@ -102,10 +99,9 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 `SHUTTING_DOWN`。coordinator 用 `/readyz` 摘流，用 `/cluster-readyz` 检查是否有可放置的同版本 worker。
 Trino 484 健康脚本从配置取主端口并访问 localhost，适用于固定非零端口且主监听可从 localhost 访问的部署。
 
-`/metrics` 等管理读取需要 `X-Trino-User`。默认返回 OpenMetrics 1.0，旧抓取器可发送
+`/metrics` 等管理读取在默认 HTTP 上需要 `X-Trino-User`。默认返回 OpenMetrics 1.0，旧抓取器可发送
 `Accept: text/plain; version=0.0.4`，JSON 客户端继续使用 `/metrics?type=json`。OpenMetrics
-为原名没有 `_total` 后缀的计数样本加上该后缀。本机 SQL、续页和取消使用 coordinator 本机端口，
-开发诊断也使用本机端口并经过原测试会话授权。
+为原名没有 `_total` 后缀的计数样本加上该后缀。SQL 与续页共用主入口。开发诊断使用独立授权的私有 Unix socket。
 
 worker Data 接受 task submission、status/result、普通 split/domain updates、catalog prune 和 peer
 exchange/runtime-filter RPC；Control 接受 `ApplyTaskControlOperations` 与 `Heartbeat`。
@@ -144,7 +140,7 @@ cargo run -p novarocks-server -- all-in-one \
 ```
 
 同一次 fixture 发布包含四份角色目录。all-in-one 使用其中的 coordinator 与 BE0。
-连接时使用 READY 中的实际 coordinator 本机端口，生成的固定端口也由 `NOVA_ENV_TRINO_PORT` 导出。
+连接时使用 READY 中的实际 coordinator 主端口，生成的固定端口也由 `NOVA_ENV_TRINO_PORT` 导出。
 
 当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待
@@ -161,7 +157,7 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 
 | 现象 | 处理方式 |
 | --- | --- |
-| 启动前报 endpoint overlap | 为 coordinator 本机 SQL、worker Data、worker Control 与两侧主 HTTP 分配不同端口；也检查 wildcard bind。 |
+| 启动前报 endpoint overlap | 为 worker Data、worker Control 与两侧主 HTTP 分配不同端口；也检查 wildcard bind。 |
 | 启动前报 process configuration mismatch | 两份配置的 logging 与 data-runtime sizing 必须相同。 |
 | coordinator 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 worker 的清单。 |
@@ -170,5 +166,5 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
 | 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
-| 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `novarocks.local-client.user`。 |
+| 连接 Trino 失败或返回 403/401 | 核对 READY 主端口、CLI 用户名与认证方式。 |
 | Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |

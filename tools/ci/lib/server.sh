@@ -51,7 +51,7 @@ ci_start_all_in_one_server() {
       "$binary_path" \
       "$coordinator_etc_dir" \
       "$worker_etc_dir"
-    export NO_PROXY=127.0.0.1,localhost
+    export NO_PROXY=127.0.0.1,localhost TZ=UTC
     exec "$binary_path" all-in-one \
         --coordinator-etc-dir "$coordinator_etc_dir" \
         --worker-etc-dir "$worker_etc_dir"
@@ -94,7 +94,7 @@ log, expected_pid = Path(sys.argv[1]), sys.argv[2]
 marker = "NOVAROCKS_READY "
 roles = {}
 common = {"role", "pid", "http_port", "node_id", "environment", "process_id"}
-ports_by_role = {"coordinator": ("trino_port",), "worker": ("grpc_port", "control_grpc_port")}
+ports_by_role = {"coordinator": (), "worker": ("grpc_port", "control_grpc_port")}
 uuid7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
 with log.open(errors="replace") as handle:
@@ -116,7 +116,7 @@ with log.open(errors="replace") as handle:
         required = common | set(ports)
         if role == "worker":
             required |= {"advertise_host", "control_endpoint"}
-        if not required.issubset(fields) or not uuid7.fullmatch(fields["process_id"]):
+        if "trino_port" in fields or not required.issubset(fields) or not uuid7.fullmatch(fields["process_id"]):
             raise SystemExit(1)
         for key in (*ports, "http_port"):
             port = fields[key]
@@ -140,7 +140,7 @@ with log.open(errors="replace") as handle:
 if roles.keys() != ports_by_role.keys() or roles["coordinator"]["process_id"] == roles["worker"]["process_id"]:
     raise SystemExit(1)
 coordinator = roles["coordinator"]
-print(*(coordinator[key] for key in ("trino_port", "http_port", "node_id", "process_id")))
+print(*(coordinator[key] for key in ("http_port", "http_port", "node_id", "process_id")))
 PYTHON
 }
 
@@ -193,12 +193,14 @@ while True:
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         raw = response.read()
-        proof.with_name(f"coordinator-page-{ordinal:04d}.json").write_bytes(raw)
         if response.status != 200:
             raise SystemExit(f"launcher coordinator probe returned HTTP {response.status}")
     finally:
         conn.close()
     page = json.loads(raw)
+    evidence = {key: value for key, value in page.items() if key not in ("nextUri", "partialCancelUri")}
+    evidence["has_continuation"] = page.get("nextUri") is not None
+    proof.with_name(f"coordinator-page-{ordinal:04d}.json").write_text(json.dumps(evidence))
     if "error" in page:
         raise SystemExit("launcher coordinator probe returned a Trino statement error")
     rows.extend(page.get("data", []))

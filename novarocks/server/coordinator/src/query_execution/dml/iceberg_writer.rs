@@ -1434,6 +1434,7 @@ mod provider_admission_before_shaping_tests {
             stop.view(),
             64 * 1024,
             1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let error = build_iceberg_write_plan(

@@ -90,8 +90,7 @@ pub struct WorkerServerConfig {
     pub bind_host: String,
     pub grpc_port: u16,
     pub control_grpc_port: u16,
-    pub metrics_http_port: u16,
-    pub metrics_bind_ip: std::net::IpAddr,
+    pub primary_http: crate::management_http::PrimaryHttpConfig,
     pub metrics_access: novarocks_http_access::HttpAccess,
     pub installation_id: novarocks_cluster_types::InstallationNodeId,
     pub environment: String,
@@ -252,7 +251,7 @@ pub struct WorkerApplicationHost {
     root_producer_pool: Arc<RootProducerPool>,
     task_completion_supervisor: Arc<novarocks_worker::TaskCompletionSupervisor>,
     worker_node: WorkerNodeRuntime,
-    metrics_http_server: MetricsHttpServer,
+    metrics_http_server: crate::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
     announce_task: WorkerAnnounceSupervisor,
 }
@@ -963,8 +962,7 @@ impl WorkerApplicationHost {
             bind_host,
             grpc_port,
             control_grpc_port,
-            metrics_http_port,
-            metrics_bind_ip,
+            primary_http,
             metrics_access,
             installation_id,
             environment,
@@ -1196,26 +1194,34 @@ impl WorkerApplicationHost {
                     }
                 }
             });
-            let management_work = ManagementWork::default();
-            let management_work = match role_stop {
-                Some(stop) => management_work
-                    .with_role_stop(stop, || crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT),
-                None => management_work,
-            };
             metrics_http_server = Some(
-                MetricsHttpServer::start(
-                    std::net::SocketAddr::new(metrics_bind_ip, metrics_http_port),
-                    metrics_access,
-                    metrics_registry,
-                    node_info,
-                    management_work,
+                crate::management_http::PrimaryHttpServers::start(&primary_http, || {
+                    let work = ManagementWork::default();
+                    let work = match role_stop.clone() {
+                        Some(stop) => {
+                            work.with_role_stop(stop, || crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT)
+                        }
+                        None => work,
+                    };
                     #[cfg(novarocks_dev_controls)]
-                    test_session
-                        .as_ref()
-                        .and_then(|session| session.management_response.clone()),
+                    let work = work.with_test_scope(
+                        test_session.as_ref().map(|session| session.scope().clone()),
+                    );
+                    let router = MetricsHttpServer::metrics_router(
+                        metrics_access,
+                        metrics_registry.clone(),
+                        node_info.clone(),
+                        work.clone(),
+                    );
                     #[cfg(novarocks_dev_controls)]
-                    test_session.as_ref().map(|session| session.scope().clone()),
-                )
+                    let router = crate::management_http::ManagementResponseObservation::install(
+                        test_session
+                            .as_ref()
+                            .and_then(|session| session.management_response.clone()),
+                        router,
+                    );
+                    (router, work)
+                })
                 .map_err(|error| {
                     WorkerApplicationError::new(WorkerApplicationErrorKind::Start, error)
                 })?,
@@ -1370,16 +1376,7 @@ impl WorkerApplicationHost {
                 Arc::clone(&control_endpoint),
                 native_trust,
                 #[cfg(novarocks_dev_controls)]
-                test_session.as_ref().is_some_and(|session| {
-                    session
-                        .scope()
-                        .grants_for(crate::role_test_control::DOMAIN)
-                        .iter()
-                        .any(|grant| {
-                            grant.parameters()["point"].as_str()
-                                == Some(crate::role_test_control::BEFORE_READY)
-                        })
-                }),
+                test_session.as_ref().map(|session| session.scope().clone()),
             )
             .map_err(|error| {
                 WorkerApplicationError::new(
@@ -1394,7 +1391,10 @@ impl WorkerApplicationHost {
             Ok(prepared) => prepared,
             Err(primary) => {
                 if let Some(http) = &metrics_http_server {
-                    http.begin_stop(crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT);
+                    http.begin_drain_at(
+                        std::time::Instant::now(),
+                        crate::rpc_server::SHUTDOWN_DRAIN_TIMEOUT,
+                    );
                 }
                 let admission = services.worker_node.begin_drain();
                 #[cfg(novarocks_dev_controls)]
@@ -1419,7 +1419,8 @@ impl WorkerApplicationHost {
                         .as_mut()
                         .map_or(Ok(()), |session| session.join_participation_output()),
                 );
-                let metrics = metrics_http_server.map_or(Ok(()), MetricsHttpServer::stop);
+                let metrics = metrics_http_server
+                    .map_or(Ok(()), crate::management_http::PrimaryHttpServers::stop);
                 return Err(append_cleanup_results(
                     primary,
                     [controls, workers, metrics],
@@ -1430,7 +1431,7 @@ impl WorkerApplicationHost {
         let metrics_http_server = metrics_http_server.expect("prepared management server");
         let grpc_server = grpc_server.expect("prepared Data server");
         let control_grpc_server = control_grpc_server.expect("prepared Control server");
-        let main_http_port = metrics_http_server.bound_addr().port();
+        let ports = metrics_http_server.ready_fields();
         let grpc_port = grpc_server.bound_addr().port();
         let control_grpc_port = control_grpc_server.bound_addr().port();
         let process_id = process_descriptor.process_id();
@@ -1438,7 +1439,7 @@ impl WorkerApplicationHost {
             #[cfg(novarocks_dev_controls)]
             test_session,
             ready_marker: format!(
-                "{} role=worker grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} http_port={main_http_port} node_id={installation_id} environment={environment} process_id={process_id} control_endpoint={control_endpoint}",
+                "{} role=worker grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} {ports} node_id={installation_id} environment={environment} process_id={process_id} control_endpoint={control_endpoint}",
                 novarocks_observation_markers::READY,
                 advertise_endpoint.host,
                 std::process::id()

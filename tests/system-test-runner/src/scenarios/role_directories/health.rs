@@ -163,7 +163,7 @@ impl Scenario for RoleHealthTrino484 {
             let network = fs::read_link(format!("/proc/{}/ns/net", role.pid))?;
             ensure!(
                 executable == binary
-                    && live.http_port == port
+                    && live.http_port == Some(port)
                     && live.etc_dir == prepared.nova_role_mount.join(&relative)
                     && live.installation_node_id == prepared.installation_ids[instance]
                     && live.environment == prepared.deployment.environment
@@ -334,7 +334,7 @@ fn verify_restart(
             && (replacement.pid, &replacement.process_start_token)
                 != (prior.pid, &prior.process_start_token)
             && live.installation_node_id == *expected_id
-            && live.http_port == port
+            && live.http_port == Some(port)
             && live.etc_dir == prepared.deployment.backends[0],
         "the replacement BE did not keep its installation identity and publish a new process"
     );

@@ -133,7 +133,14 @@ impl Fixture {
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         let stop = ConnectorStopOwner::new();
-        let context = ConnectorRequestContext::try_new(deadline, stop.view(), 1024, 4096).unwrap();
+        let context = ConnectorRequestContext::try_new(
+            deadline,
+            stop.view(),
+            1024,
+            4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
         let binding = runtime
             .resources()
             .planning_binding()

@@ -160,13 +160,13 @@ fn frame_until(
 }
 
 // Own the exact socket inode from bind onward, including startup failure paths.
-struct BoundSocketFile {
+pub struct BoundSocketFile {
     path: PathBuf,
     device: u64,
     inode: u64,
 }
 impl BoundSocketFile {
-    fn capture(path: PathBuf) -> io::Result<Self> {
+    pub fn capture(path: PathBuf) -> io::Result<Self> {
         let metadata = std::fs::symlink_metadata(&path)?;
         if !metadata.file_type().is_socket() {
             return Err(invalid("test-session endpoint is not the bound socket"));
@@ -177,7 +177,7 @@ impl BoundSocketFile {
             inode: metadata.ino(),
         })
     }
-    fn remove(&self) -> io::Result<()> {
+    pub fn remove(&self) -> io::Result<()> {
         let metadata = match std::fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),

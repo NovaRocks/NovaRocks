@@ -512,6 +512,33 @@ fn authored_candidate_order_is_bundle_order_then_author_order() {
 }
 
 #[test]
+fn hidden_scalar_installs_without_public_forms_and_requires_trusted_access() {
+    let mut hidden = part(vec![batch_overload(fixed(
+        TypeSpec::Int64,
+        TypeSpec::Int64,
+    ))]);
+    hidden.facts.visibility = FunctionVisibility::Hidden;
+    let metadata = bound([("private", hidden)]);
+    let catalog = installed(&metadata);
+    assert!(catalog.public_function_overloads().next().is_none());
+
+    let args = [argument(FunctionValueType::new(DataType::Int64, false))];
+    let public = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+    assert!(matches!(
+        public.bind(&Control),
+        Err(FunctionBindingError::HiddenFunction)
+    ));
+    let declaration = metadata.definitions()[0].binding_declaration().unwrap();
+    let trusted = CallCase::scalar(
+        NAME,
+        &catalog,
+        CallBinding::Trusted(declaration.function_id()),
+        &args,
+    );
+    certify_pair(&trusted, &declaration.overloads()[0].identity);
+}
+
+#[test]
 fn partial_registration_reports_conflicting_bundles_and_complete_definitions() {
     let mut builder = EngineFunctionCatalogBuilder::new();
     let bigint = fixed(TypeSpec::Int64, TypeSpec::Int64);
@@ -528,10 +555,13 @@ fn partial_registration_reports_conflicting_bundles_and_complete_definitions() {
             name, first_bundle: "first", second_bundle: "second",
         }) if name.as_ref() == NAME
     ));
+    let mut duplicate = batch_overload(bigint.clone());
+    duplicate.effects.value_stability = FunctionVolatility::Volatile;
+    duplicate.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
     assert!(matches!(
         builder.register_partial_scalar(
             "second",
-            part(vec![batch_overload(double.clone()), batch_overload(bigint.clone())]),
+            part(vec![batch_overload(double.clone()), duplicate]),
         ),
         Err(FunctionCatalogError::DuplicateScalarPartSignature {
             name, signature, first_bundle: "first", second_bundle: "second",
@@ -669,8 +699,22 @@ fn frozen_preparation_uses_the_original_schema_creator() {
     overload.result_type = Some(non_null_result);
     let catalog = installed(&bound([("batch", part(vec![overload]))]));
     let actual = [argument(FunctionValueType::new(DataType::Int64, false))];
-    let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &actual);
-    let pair = certify_pair(&case, &identity(&signature));
+    check_schema_creator(&catalog, &signature, &actual);
+
+    let signature = Signature::array_constructor();
+    let mut overload = batch_overload(signature.clone());
+    overload.effects.null_behavior = FunctionNullBehavior::CalledOnNull;
+    let catalog = installed(&bound([("arrays", part(vec![overload]))]));
+    check_schema_creator(&catalog, &signature, &actual);
+}
+
+fn check_schema_creator(
+    catalog: &PureEngineFunctionCatalog,
+    signature: &Signature,
+    actual: &[FunctionArgument],
+) {
+    let case = CallCase::scalar(NAME, catalog, CallBinding::User(NAME), actual);
+    let pair = certify_pair(&case, &identity(signature));
     let bound = pair.bound();
     assert!(!result(bound).nullable());
     let argument_uses = [Some(ExpressionUseId::new(2))];
@@ -1525,5 +1569,1206 @@ fn array_overloads_preserve_only_the_copyable_formals() {
                 b.data_type().clone(),
             );
         }
+    }
+}
+
+fn exact_metadata(
+    patterns: &[novarocks_functions::authoring::ExactPattern],
+) -> EngineFunctionCatalog {
+    exact_metadata_with(patterns, || ScalarImplementation::Batch(Box::new(batch)))
+}
+
+fn exact_metadata_with(
+    patterns: &[novarocks_functions::authoring::ExactPattern],
+    implementation: impl Fn() -> ScalarImplementation,
+) -> EngineFunctionCatalog {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    let facts = ScalarFunctionFacts {
+        name: patterns[0].name(),
+        visibility: FunctionVisibility::Hidden,
+        description: DESCRIPTION,
+    };
+    let overloads = patterns
+        .iter()
+        .copied()
+        .map(|signature| {
+            let mut effects = effects();
+            effects.environment_dependencies = signature.dependencies().into();
+            effects.argument_control = ArgumentControl::Eager;
+            ScalarOverload {
+                signature,
+                effects,
+                implementation: implementation(),
+                implementation_id: PureImplementationId::try_new("test/exact-batch/v1").unwrap(),
+                support_version: "test-v1",
+                result_type: None,
+                static_row_error: None,
+                refine_effects: None,
+            }
+        })
+        .collect();
+    builder
+        .register_partial_scalar("exact", ScalarPartialDefinition { facts, overloads })
+        .unwrap();
+    builder.seal_bound().unwrap()
+}
+
+#[test]
+fn exact_conversion_keeps_the_requested_purpose_target_and_control_prefix() {
+    use novarocks_functions::{
+        authoring::ExactPattern,
+        testkit::{CompileRecorder, Injection},
+        value_conversion::Conversion,
+    };
+    use novarocks_scalar_types::CompileControlError;
+    let ordinary = ExactPattern::Conversion(Conversion::Temporal);
+    let safe = ExactPattern::Conversion(Conversion::TryTemporal);
+    let metadata = exact_metadata(&[safe, ordinary]);
+    let catalogue = installed(&metadata);
+    let function = metadata.definitions()[0]
+        .binding_declaration()
+        .unwrap()
+        .function_id();
+    let args = [argument(FunctionValueType::new(DataType::Date32, false))];
+    let ty = TemporalType::Timestamp(TemporalPrecision::PICOSECONDS);
+    let target = typed_value(ValueKind::Temporal(ty), ty.carrier());
+    let mut case = CallCase::scalar(
+        ordinary.name(),
+        &catalogue,
+        CallBinding::Trusted(function),
+        &args,
+    );
+    assert!(case.bind(&Control).is_err());
+    case.request.expected_result_type = Some(&target);
+    assert_eq!(
+        case.bind(&Control).unwrap().selected.overload,
+        ordinary.identity().unwrap()
+    );
+    assert_ne!(ordinary.identity().unwrap(), safe.identity().unwrap());
+    for pattern in [ordinary, safe] {
+        let id = pattern.identity().unwrap();
+        let selected = pattern.resolve(&metadata, case.request, &Control).unwrap();
+        assert_eq!(selected.selected.overload, id);
+        let mut exact = CallCase::scalar(
+            pattern.name(),
+            &catalogue,
+            CallBinding::Exact {
+                function,
+                overload: &id,
+            },
+            &args,
+        );
+        exact.request = case.request;
+        let bound = exact.bind(&Control).unwrap();
+        assert_eq!(result(&bound), &target);
+        let fresh = exact.prepare_fresh(&bound, &Control).unwrap();
+        exact
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+            .unwrap();
+        let baseline = CompileRecorder::new(None);
+        let mut request_layout = |_: std::alloc::Layout| Ok::<_, &'static str>(());
+        let mut observe = |_| Ok(());
+        let mut creator = ValueSchemaCreation::new(
+            ValueTypeStorageLifetime::pure(),
+            &mut request_layout,
+            &mut observe,
+        );
+        metadata
+            .validate_frozen_selection_with_creator_in(
+                function,
+                FunctionKind::Scalar,
+                &bound.selected,
+                exact.request,
+                &mut creator,
+                &baseline,
+            )
+            .unwrap();
+        let trace = baseline.snapshot();
+        assert!(trace.violation.is_none() && !trace.events.is_empty());
+        for position in trace.injectable_positions() {
+            let refusal = CompileRecorder::new(Some(Injection {
+                position,
+                cause: CompileControlError::ResourceExhausted,
+            }));
+            assert!(matches!(
+                metadata.validate_frozen_selection_with_creator_in(
+                    function,
+                    FunctionKind::Scalar,
+                    &bound.selected,
+                    exact.request,
+                    &mut creator,
+                    &refusal
+                ),
+                Err(FunctionBindingCreationFailure::Binding(
+                    FunctionBindingError::Control(CompileControlError::ResourceExhausted)
+                ))
+            ));
+            assert_eq!(refusal.snapshot().events, trace.events[..position]);
+        }
+        exact.request.logical_argument_count = 0;
+        assert!(exact.bind(&Control).is_err());
+        exact.request.logical_argument_count = 1;
+        let wrong = FunctionValueType::new(DataType::Boolean, true);
+        exact.request.expected_result_type = Some(&wrong);
+        assert!(exact.bind(&Control).is_err());
+        assert!(
+            metadata
+                .validate_frozen_selection(
+                    function,
+                    FunctionKind::Scalar,
+                    &bound.selected,
+                    exact.request,
+                    &Control
+                )
+                .is_err()
+        );
+    }
+    let only_safe = exact_metadata(&[safe]);
+    assert!(
+        only_safe
+            .resolve_bound_trusted(safe.name(), FunctionKind::Scalar, case.request, &Control)
+            .is_err()
+    );
+}
+
+#[test]
+fn clock_calls_check_the_selected_result_and_the_original_frozen_references() {
+    use novarocks_functions::authoring::{ExactPattern, TemporalSyntax};
+    use novarocks_scalar_types::{
+        SemanticParameterId, SemanticParameterRef as Ref, SemanticParameterValue as Value,
+        SemanticParameters, StatementStartUtc, TimeZoneKey,
+    };
+    let date = ExactPattern::Syntax(TemporalSyntax::CurrentDate);
+    let stamp = ExactPattern::Syntax(TemporalSyntax::CurrentTimestamp);
+    let metadata = exact_metadata(&[date, stamp]);
+    let catalogue = installed(&metadata);
+    let function = metadata.definitions()[0]
+        .binding_declaration()
+        .unwrap()
+        .function_id();
+    let start = Ref::STATEMENT_START;
+    let zone = Ref::STATEMENT_TIME_ZONE;
+    let extra = SemanticParameterId::new(123);
+    let parameters = SemanticParameters::try_new([
+        (
+            start.id,
+            Value::StatementStartUtc(StatementStartUtc::try_new(1000, 1).unwrap()),
+        ),
+        (zone.id, Value::TimeZone(TimeZoneKey::UTC)),
+        (extra, Value::TimeZone(TimeZoneKey::UTC)),
+    ])
+    .unwrap();
+    let id = date.identity().unwrap();
+    let mut case = CallCase::scalar(
+        date.name(),
+        &catalogue,
+        CallBinding::Exact {
+            function,
+            overload: &id,
+        },
+        &[],
+    );
+    let target = FunctionValueType::new(DataType::Date32, false);
+    case.request.expected_result_type = Some(&target);
+    assert!(stamp.resolve(&metadata, case.request, &Control).is_err());
+    let ty = TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS);
+    let other = typed_value(ValueKind::Temporal(ty), ty.carrier())
+        .with_nullable(false)
+        .unwrap();
+    let other_request = FunctionBindingRequest {
+        expected_result_type: Some(&other),
+        ..case.request
+    };
+    assert!(date.resolve(&metadata, other_request, &Control).is_err());
+    assert_eq!(
+        stamp
+            .resolve(&metadata, other_request, &Control)
+            .unwrap()
+            .selected
+            .overload,
+        stamp.identity().unwrap()
+    );
+    let bound = case.bind(&Control).unwrap();
+    case.parameters = std::borrow::Cow::Borrowed(&parameters);
+    let valid = [start, zone];
+    case.environment = &valid;
+    let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+    let effects = fresh.call_contract().effects();
+    assert_eq!(effects.environment.as_ref(), &valid);
+    case.prepare_frozen(&bound, effects, &Control).unwrap();
+    let invalid = [
+        vec![],
+        vec![zone],
+        vec![start, start],
+        vec![start, zone, zone],
+        vec![
+            Ref {
+                id: zone.id,
+                ..start
+            },
+            zone,
+        ],
+        vec![
+            start,
+            Ref {
+                id: SemanticParameterId::new(876),
+                ..zone
+            },
+        ],
+    ];
+    for environment in &invalid {
+        case.environment = environment;
+        assert!(case.prepare_fresh(&bound, &Control).is_err());
+        assert!(case.prepare_frozen(&bound, effects, &Control).is_err());
+    }
+}
+
+mod ordinary;
+
+#[test]
+fn exact_replay_checks_the_logical_domain_even_when_both_carriers_match() {
+    use novarocks_functions::{
+        FunctionBindingSelection, ValueLogicalType, authoring::ExactPattern::Conversion as Pattern,
+        value_conversion::Conversion::*,
+    };
+    use novarocks_scalar_types::{
+        FunctionArgumentTypes, IntervalField::*, IntervalQualifier, ValueField,
+    };
+    let metadata = exact_metadata(&[
+        Pattern(SignedLargeInt),
+        Pattern(LargeIntSigned),
+        Pattern(OpaqueBinary),
+    ]);
+    let function = metadata.definitions()[0]
+        .binding_declaration()
+        .unwrap()
+        .function_id();
+    let check = |op, source: &FunctionValueType, target: &FunctionValueType, valid: bool| {
+        let arguments = [argument(source.clone())];
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: 1,
+            expected_result_type: Some(target),
+        };
+        let pattern = Pattern(op);
+        let selected = FunctionBindingSelection {
+            overload: pattern.identity().unwrap(),
+            argument_types: FunctionArgumentTypes::from_pure_boxed(Box::new([
+                FunctionArgumentType::Value(source.clone()),
+            ])),
+            result_type: FunctionResultType::Scalar(target.clone()),
+            aggregate: None,
+        };
+        let automatic =
+            metadata.resolve_bound_trusted(pattern.name(), FunctionKind::Scalar, request, &Control);
+        let explicit = pattern.resolve(&metadata, request, &Control);
+        let replay = metadata.validate_frozen_selection(
+            function,
+            FunctionKind::Scalar,
+            &selected,
+            request,
+            &Control,
+        );
+        if valid {
+            assert_eq!(automatic.unwrap().selected, selected);
+            assert_eq!(explicit.unwrap().selected, selected);
+            replay.unwrap();
+        } else {
+            assert!(matches!(
+                automatic,
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+            assert!(explicit.is_err());
+            assert!(matches!(
+                replay,
+                Err(FunctionBindingError::InvalidBinding(_))
+            ));
+        }
+    };
+    let large = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        true,
+        ValueLogicalType::LargeInt,
+    )
+    .unwrap();
+    let whole = TemporalPrecision::WHOLE_SECONDS;
+    for ty in [
+        TemporalType::Time(whole),
+        TemporalType::Interval(IntervalQualifier::new(Year, Month, 2, whole).unwrap()),
+        TemporalType::Interval(
+            IntervalQualifier::new(Day, Second, 2, TemporalPrecision::MICROSECONDS).unwrap(),
+        ),
+    ] {
+        let integer = FunctionValueType::new(ty.carrier(), true);
+        let temporal = typed_value(ValueKind::Temporal(ty), ty.carrier());
+        for (port, valid) in [(&integer, true), (&temporal, false)] {
+            check(SignedLargeInt, port, &large, valid);
+            check(LargeIntSigned, &large, port, valid);
+        }
+    }
+    let row = |first, second| {
+        let storage = ValueTypeStorageLifetime::pure();
+        let field = |name, kind| {
+            ValueField::new(
+                name,
+                ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+                storage.clone(),
+            )
+        };
+        typed_value(
+            ValueKind::Struct(Box::new([field("x", first), field("t", second)])),
+            DataType::Struct(
+                vec![
+                    arrow_schema::Field::new("x", DataType::Binary, true),
+                    arrow_schema::Field::new("t", DataType::Int64, true),
+                ]
+                .into(),
+            ),
+        )
+    };
+    let integer = ValueKind::Scalar(DataType::Int64);
+    let source = row(
+        ValueKind::Nominal(ValueLogicalType::Bitmap),
+        integer.clone(),
+    );
+    check(
+        OpaqueBinary,
+        &source,
+        &row(ValueKind::Binary, integer),
+        true,
+    );
+    check(
+        OpaqueBinary,
+        &source,
+        &row(
+            ValueKind::Binary,
+            ValueKind::Temporal(TemporalType::Time(whole)),
+        ),
+        false,
+    );
+}
+
+mod collections {
+    use super::*;
+    use arrow_schema::Field;
+    use novarocks_functions::authoring::{NestedOperation as Op, TypePath, TypeStep::*};
+    use novarocks_scalar_types::{IntervalField::*, IntervalQualifier, ValueLogicalType};
+
+    fn catalogue(signatures: &[Signature]) -> PureEngineFunctionCatalog {
+        installed(&bound([(
+            "collections",
+            part(signatures.iter().cloned().map(batch_overload).collect()),
+        )]))
+    }
+
+    // The exact and preparation interfaces consume the expressions after the
+    // selected conversions, including each original argument's root nullability.
+    fn replay(
+        catalog: &PureEngineFunctionCatalog,
+        chosen: &novarocks_functions::testkit::BoundCall,
+    ) {
+        let converted: Vec<_> = (0..chosen.selected.argument_types.len())
+            .map(|i| argument(formal(chosen, i).clone()))
+            .collect();
+        let exact = CallBinding::Exact {
+            function: &chosen.function_id,
+            overload: &chosen.selected.overload,
+        };
+        let mut case = CallCase::scalar(NAME, catalog, exact, &converted);
+        case.request.expected_result_type = Some(result(chosen));
+        let pair = certify_pair(&case, &chosen.selected.overload);
+        assert_eq!(pair.bound().selected, chosen.selected);
+    }
+
+    fn list(item: &FunctionValueType, nullable: bool) -> FunctionValueType {
+        typed_value(
+            ValueKind::List(item.value_type().clone()),
+            DataType::List(Arc::new(Field::new(
+                "item",
+                item.data_type().clone(),
+                item.nullable(),
+            ))),
+        )
+        .with_nullable(nullable)
+        .unwrap()
+    }
+
+    fn nominal(domain: ValueLogicalType) -> FunctionValueType {
+        FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, domain).unwrap()
+    }
+
+    fn unknown() -> FunctionValueType {
+        FunctionValueType::new(DataType::Null, true)
+    }
+
+    #[test]
+    fn array_constructor_preserves_original_row_names_and_root_nullability() {
+        let signature = Signature::array_constructor();
+        let mut overload = batch_overload(signature.clone());
+        overload.effects.null_behavior = FunctionNullBehavior::CalledOnNull;
+        let catalog = installed(&bound([("arrays", part(vec![overload]))]));
+        let public = catalog.public_function_overloads().next().unwrap();
+        assert_eq!(public.argument_types, "T...");
+        assert_eq!(public.return_type, "array(T)");
+        let outer = FunctionValueType::new(DataType::Utf8, false);
+        let mut empty = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &[]);
+        empty.request.expected_result_type = Some(&outer);
+        let empty = empty.bind(&Control).unwrap();
+        assert_eq!(result(&empty), &list(&unknown(), false));
+        replay(&catalog, &empty);
+        let row = |name: &str, nullable| {
+            FunctionValueType::new(
+                DataType::Struct(vec![Field::new(name, DataType::Int32, false)].into()),
+                nullable,
+            )
+        };
+        let inputs = [row("QuotedField", false), row("QuotedField", true)];
+        let selected = bind_types(&catalog, &inputs).unwrap();
+        assert_eq!(formal(&selected, 0), &inputs[0]);
+        assert_eq!(formal(&selected, 1), &inputs[1]);
+        assert_eq!(result(&selected), &list(&inputs[1], false));
+        replay(&catalog, &selected);
+        let bad = [argument(inputs[0].clone()), argument(row("other", true))];
+        for binding in [
+            CallBinding::User(NAME),
+            CallBinding::Exact {
+                function: &selected.function_id,
+                overload: &selected.selected.overload,
+            },
+        ] {
+            let case = CallCase::scalar(NAME, &catalog, binding, &bad);
+            assert!(
+                matches!(case.bind(&Control), Err(FunctionBindingError::UnavailableImplementation(id)) if id == identity(&signature))
+            );
+        }
+        assert!(matches!(
+            bind_types(&catalog, &[FunctionValueType::new(DataType::Null, false)]),
+            Err(FunctionBindingError::InvalidBinding(_))
+        ));
+        assert!(matches!(
+            bind_types(
+                &catalog,
+                &[
+                    nominal(ValueLogicalType::Json),
+                    nominal(ValueLogicalType::Variant)
+                ]
+            ),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+        let number = list(&nominal(ValueLogicalType::Number), false);
+        let integer = list(&FunctionValueType::new(DataType::Int32, true), true);
+        let selected = bind_types(&catalog, &[number.clone(), integer]).unwrap();
+        assert_eq!(formal(&selected, 0), &number);
+        let number = number.with_nullable(true).unwrap();
+        assert_eq!(formal(&selected, 1), &number);
+        assert_eq!(result(&selected), &list(&number, false));
+        replay(&catalog, &selected);
+    }
+
+    #[test]
+    fn array_ranges_keep_qualifiers_and_infer_precision_from_both_endpoints() {
+        let step = |pattern| Some(TypeSpec::Interval(pattern, "q"));
+        let day = step(IntervalPattern::DayTimeStep);
+        let year = step(IntervalPattern::YearMonthStep);
+        let signatures = [
+            Signature::array_range(TypeSpec::Int64, None),
+            Signature::array_range(TypeSpec::Int64, Some(TypeSpec::Int64)),
+            Signature::array_range(TypeSpec::Date, None),
+            Signature::array_range(TypeSpec::Date, day.clone()),
+            Signature::array_range(TypeSpec::Date, year.clone()),
+            Signature::array_range(TypeSpec::Timestamp("p"), day),
+            Signature::array_range(TypeSpec::Timestamp("p"), year),
+        ];
+        let catalog = catalogue(&signatures);
+        let public = catalog.public_function_overloads().collect::<Vec<_>>();
+        assert_eq!(public.len(), 7);
+        for (sig, args, ret) in [
+            (3, "date, date, interval day(q) to second(r)", "array(date)"),
+            (4, "date, date, interval year(q) to month", "array(date)"),
+            (
+                5,
+                "timestamp(p), timestamp(p), interval day(q) to second(r)",
+                "array(timestamp(max(p,r)))",
+            ),
+            (
+                6,
+                "timestamp(p), timestamp(p), interval year(q) to month",
+                "array(timestamp(p))",
+            ),
+        ] {
+            let row = public
+                .iter()
+                .find(|row| row.overload_id == &identity(&signatures[sig]))
+                .unwrap();
+            assert_eq!(row.argument_types, args);
+            assert_eq!(row.return_type, ret);
+        }
+        let temporal = |ty: TemporalType, nullable| {
+            typed_value(ValueKind::Temporal(ty), ty.carrier())
+                .with_nullable(nullable)
+                .unwrap()
+        };
+        let stamp = |p| {
+            temporal(
+                TemporalType::Timestamp(TemporalPrecision::new(p).unwrap()),
+                false,
+            )
+        };
+        let interval = |a, b, digits, nullable| {
+            temporal(
+                TemporalType::Interval(
+                    IntervalQualifier::new(a, b, 4, TemporalPrecision::new(digits).unwrap())
+                        .unwrap(),
+                ),
+                nullable,
+            )
+        };
+        let date = FunctionValueType::new(DataType::Date32, false);
+        let month = interval(Month, Month, 0, false);
+        for (base, endpoint) in [(3, date.clone()), (5, stamp(2))] {
+            for (i, step) in [
+                (0, interval(Day, Day, 0, false)),
+                (1, month.clone()),
+                (0, interval(Day, Second, 6, true)),
+                (1, interval(Year, Month, 0, true)),
+            ] {
+                let selected = bind_types(
+                    &catalog,
+                    &[endpoint.clone(), endpoint.clone(), step.clone()],
+                )
+                .unwrap();
+                assert_eq!(selected.selected.overload, identity(&signatures[base + i]));
+                assert_eq!(formal(&selected, 2), &step);
+                let item = if base == 5 && i == 0 && step.nullable() {
+                    stamp(6)
+                } else {
+                    endpoint.clone()
+                };
+                assert_eq!(result(&selected), &list(&item, step.nullable()));
+                replay(&catalog, &selected);
+            }
+        }
+        for p in 0..=2 {
+            for other in [unknown(), date.clone()] {
+                for (i, j) in [(0, 1), (1, 0)] {
+                    let mut inputs = [stamp(p), stamp(p), month.clone()];
+                    inputs[i] = other.clone();
+                    let selected = bind_types(&catalog, &inputs).unwrap();
+                    assert_eq!(
+                        formal(&selected, i),
+                        &stamp(p).with_nullable(other.nullable()).unwrap()
+                    );
+                    assert_eq!(formal(&selected, j), &stamp(p));
+                    assert_eq!(result(&selected), &list(&stamp(p), other.nullable()));
+                    replay(&catalog, &selected);
+                }
+            }
+        }
+        for p in [3, 5] {
+            assert!(
+                matches!(bind_types(&catalog, &[stamp(p),stamp(p),unknown()]),
+                Err(FunctionBindingError::AmbiguousOverload{candidates,..}) if candidates.len() == 2)
+            );
+        }
+        for (p, q) in [(5, 6), (6, 6), (7, 7), (9, 9), (12, 12)] {
+            let selected = bind_types(&catalog, &[stamp(p), stamp(q), unknown()]).unwrap();
+            assert_eq!(result(&selected), &list(&stamp(q), true));
+            replay(&catalog, &selected);
+        }
+        let selected = bind_types(&catalog, &[date.clone(), date.clone(), unknown()]).unwrap();
+        assert_eq!(result(&selected), &list(&date, true));
+        replay(&catalog, &selected);
+        for args in [vec![unknown(); 2], vec![unknown(); 3]] {
+            assert!(matches!(
+                bind_types(&catalog, &args),
+                Err(FunctionBindingError::AmbiguousOverload { .. })
+            ));
+        }
+    }
+
+    fn map_spec() -> TypeSpec {
+        TypeSpec::Map(Box::new(TypeSpec::Any("K")), Box::new(TypeSpec::Any("V")))
+    }
+
+    fn map(key: DataType, value: DataType, sorted: bool, nullable: bool) -> FunctionValueType {
+        let entries = DataType::Struct(
+            vec![Field::new("k", key, false), Field::new("v", value, true)].into(),
+        );
+        FunctionValueType::new(
+            DataType::Map(Arc::new(Field::new("pairs", entries, false)), sorted),
+            nullable,
+        )
+    }
+
+    #[test]
+    fn projection_copies_only_the_selected_child_and_defers_key_order() {
+        let source = map(DataType::LargeUtf8, DataType::Int32, true, true);
+        for (step, variable, expected) in [
+            (Key, "K", DataType::Utf8View),
+            (Value, "V", DataType::Int32),
+        ] {
+            let sig = fixed(
+                map_spec(),
+                TypeSpec::List(Box::new(TypeSpec::Any(variable))),
+            )
+            .with_map_projection(step);
+            let catalog = catalogue(&[sig]);
+            let selected = bind_types(&catalog, std::slice::from_ref(&source)).unwrap();
+            let formal = formal(&selected, 0);
+            if step == Value {
+                assert_eq!(formal, &source);
+            } else {
+                assert!(matches!(formal.data_type(), DataType::Map(_, true)));
+                assert_eq!(formal.child_at(0).unwrap().data_type(), &DataType::Utf8View);
+            }
+            assert_eq!(
+                result(&selected),
+                &list(&FunctionValueType::new(expected, true), true)
+            );
+            replay(&catalog, &selected);
+        }
+    }
+
+    #[test]
+    fn common_maps_freshen_fields_and_empty_maps_keep_an_independent_probe() {
+        let key = TypePath::new(0, &[Key]);
+        let sig = Signature::common_maps()
+            .with_operation(key, Op::MapHash)
+            .with_operation(key, Op::MapIdentical);
+        let catalog = catalogue(&[sig]);
+        let sources = [
+            map(DataType::Utf8, DataType::Int16, true, false),
+            map(DataType::LargeUtf8, DataType::Int64, true, true),
+        ];
+        let selected = bind_types(&catalog, &sources).unwrap();
+        let result_map = result(&selected);
+        let DataType::Map(entries, false) = result_map.data_type() else {
+            panic!("expected an unordered MAP")
+        };
+        assert_eq!(entries.name(), "entries");
+        assert_eq!(
+            result_map.child_at(0).unwrap().data_type(),
+            &DataType::Utf8View
+        );
+        assert_eq!(
+            result_map.child_at(1).unwrap().data_type(),
+            &DataType::Int64
+        );
+        for (index, source) in sources.iter().enumerate() {
+            assert_eq!(
+                formal(&selected, index),
+                &result_map.with_nullable(source.nullable()).unwrap()
+            );
+        }
+        replay(&catalog, &selected);
+        assert!(matches!(
+            bind_types(&catalog, &sources[..1]),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+        let nulls = bind_types(&catalog, &[unknown(), unknown()]).unwrap();
+        assert_eq!(
+            result(&nulls).child_at(0).unwrap().data_type(),
+            &DataType::Null
+        );
+        replay(&catalog, &nulls);
+
+        let empty_sig = Signature::new(
+            vec![
+                TypeSpec::MapWithUninhabitedKey {
+                    map: "M",
+                    value: "V",
+                },
+                TypeSpec::AnyType,
+            ],
+            TypeSpec::Any("V"),
+        );
+        let ordinary = Signature::new(vec![map_spec(), TypeSpec::Any("K")], TypeSpec::Any("V"))
+            .with_operation(key, Op::MapEqual);
+        let catalog = catalogue(&[ordinary, empty_sig.clone()]);
+        let probe = nominal(ValueLogicalType::Json);
+        let selected = bind_types(&catalog, &[result(&nulls).clone(), probe.clone()]).unwrap();
+        assert_eq!(selected.selected.overload, identity(&empty_sig));
+        assert_eq!(formal(&selected, 1), &probe);
+        replay(&catalog, &selected);
+    }
+
+    #[test]
+    fn anonymous_rows_keep_order_and_only_the_fields_are_nullable() {
+        let signature = Signature::array_of_rows(&["T1", "T2"]);
+        let catalog = catalogue(&[signature]);
+        let public = catalog.public_function_overloads().next().unwrap();
+        assert_eq!(public.argument_types, "array(T1), array(T2)");
+        assert_eq!(public.return_type, "array(row(T1,T2))");
+        let left = list(&FunctionValueType::new(DataType::Int32, false), false);
+        let right = list(&FunctionValueType::new(DataType::LargeBinary, false), true);
+        let selected = bind_types(&catalog, &[left, right]).unwrap();
+        let row = FunctionValueType::new(
+            DataType::Struct(
+                vec![
+                    Field::new("", DataType::Int32, true),
+                    Field::new("", DataType::BinaryView, true),
+                ]
+                .into(),
+            ),
+            false,
+        );
+        assert_eq!(result(&selected), &list(&row, true));
+        replay(&catalog, &selected);
+    }
+
+    #[test]
+    fn selected_operations_reject_only_the_winner_and_keep_cast_errors_distinct() {
+        let element = TypePath::new(0, &[Element]);
+        let array = TypeSpec::List(Box::new(TypeSpec::Any("E")));
+        let json = list(&nominal(ValueLogicalType::Json), false);
+        let variant = list(&nominal(ValueLogicalType::Variant), false);
+        let equal = fixed(array.clone(), TypeSpec::Boolean).with_operation(element, Op::Equal);
+        let catalog = catalogue(std::slice::from_ref(&equal));
+        let chosen = bind_types(&catalog, std::slice::from_ref(&json)).unwrap();
+        replay(&catalog, &chosen);
+        assert!(
+            matches!(bind_types(&catalog,std::slice::from_ref(&variant)),
+            Err(FunctionBindingError::UnavailableImplementation(id)) if id == identity(&equal))
+        );
+
+        let order =
+            fixed(array.clone(), TypeSpec::Boolean).with_operation(element, Op::NaturalOrder);
+        let catalog = catalogue(&[order]);
+        assert!(matches!(
+            bind_types(&catalog, std::slice::from_ref(&json)),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+
+        let cast = fixed(array.clone(), TypeSpec::Utf8).with_operation(element, Op::CastToVarchar);
+        let catalog = catalogue(&[cast]);
+        for input in [json.clone(), variant.clone()] {
+            let selected = bind_types(&catalog, &[input]).unwrap();
+            replay(&catalog, &selected);
+        }
+        assert!(matches!(
+            bind_types(&catalog, &[list(&json, false)]),
+            Err(FunctionBindingError::OperatorNotFound)
+        ));
+
+        // Both candidates require coercion. The second parameter selects BIGINT.
+        for missing_in_winner in [true, false] {
+            let candidate = |second, missing| {
+                let sig = Signature::new(vec![array.clone(), second], TypeSpec::Boolean);
+                if missing {
+                    sig.with_operation(element, Op::Equal)
+                } else {
+                    sig
+                }
+            };
+            let specific = candidate(TypeSpec::Int64, missing_in_winner);
+            let broad = candidate(TypeSpec::Float64, !missing_in_winner);
+            let catalog = catalogue(&[broad, specific.clone()]);
+            let selected = bind_types(
+                &catalog,
+                &[
+                    variant.clone(),
+                    FunctionValueType::new(DataType::Int32, false),
+                ],
+            );
+            if missing_in_winner {
+                assert!(
+                    matches!(selected,Err(FunctionBindingError::UnavailableImplementation(id)) if id == identity(&specific))
+                );
+            } else {
+                let selected = selected.unwrap();
+                assert_eq!(selected.selected.overload, identity(&specific));
+                replay(&catalog, &selected);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_result_paths_keep_field_nullability_and_normalize_byte_layouts() {
+        let array = |ty| TypeSpec::List(Box::new(ty));
+        let variable = TypeSpec::Any("E");
+        let template = array(array(variable.clone()));
+        let mut flatten =
+            batch_overload(fixed(template, array(variable)).with_direct_array_input(0));
+        flatten.result_type = Some(|_, _, _| {
+            Ok(ScalarResultType::Array {
+                element: TypePath::new(0, &[Element, Element]),
+                nullable: true,
+            })
+        });
+        let catalog = installed(&bound([("flatten", part(vec![flatten]))]));
+        let raw = list(
+            &list(&FunctionValueType::new(DataType::LargeUtf8, false), true),
+            false,
+        );
+        let selected = bind_types(&catalog, std::slice::from_ref(&raw)).unwrap();
+        assert_eq!(formal(&selected, 0), &raw);
+        assert_eq!(
+            result(&selected),
+            &list(&FunctionValueType::new(DataType::Utf8View, false), true)
+        );
+        replay(&catalog, &selected);
+
+        let mut field = batch_overload(fixed(TypeSpec::Any("T"), TypeSpec::Utf8));
+        field.result_type = Some(|_, _, _| {
+            Ok(ScalarResultType::Child {
+                path: TypePath::new(0, &[novarocks_functions::authoring::TypeStep::Field(0)]),
+                nullable: false,
+            })
+        });
+        let catalog = installed(&bound([("field", part(vec![field]))]));
+        let row = FunctionValueType::new(
+            DataType::Struct(vec![Field::new("nested", DataType::LargeUtf8, false)].into()),
+            false,
+        );
+        let selected = bind_types(&catalog, &[row]).unwrap();
+        assert_eq!(
+            result(&selected),
+            &FunctionValueType::new(DataType::Utf8View, false)
+        );
+        replay(&catalog, &selected);
+        assert!(matches!(
+            bind_types(&catalog, &[unknown()]),
+            Err(FunctionBindingError::InvalidBinding(_))
+        ));
+
+        let key = TypePath::new(0, &[Element]);
+        let mut map = batch_overload(
+            Signature::new(
+                vec![array(TypeSpec::Any("K")), array(TypeSpec::Any("V"))],
+                map_spec(),
+            )
+            .with_operation(key, Op::MapHash)
+            .with_operation(key, Op::MapIdentical),
+        );
+        map.result_type = Some(|args, _, _| {
+            Ok(ScalarResultType::Map {
+                key: TypePath::new(0, &[Element]),
+                value: TypePath::new(1, &[Element]),
+                nullable: args[0].nullable() || args[1].nullable(),
+            })
+        });
+        let mut empty = batch_overload(Signature::new(
+            vec![],
+            TypeSpec::Map(Box::new(TypeSpec::Unknown), Box::new(TypeSpec::Unknown)),
+        ));
+        empty.result_type = Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false }));
+        let catalog = installed(&bound([("maps", part(vec![map, empty]))]));
+        let selected = bind_types(&catalog, &[]).unwrap();
+        assert!(!result(&selected).nullable());
+        assert!(!result(&selected).child_at(0).unwrap().nullable());
+        assert_eq!(result(&selected).child_at(1).unwrap(), unknown());
+        replay(&catalog, &selected);
+        let ints = list(&FunctionValueType::new(DataType::Int32, false), false);
+        let json = list(&nominal(ValueLogicalType::Json), false);
+        let selected = bind_types(&catalog, &[ints.clone(), json.clone()]).unwrap();
+        assert_eq!(
+            result(&selected).child_at(1).unwrap(),
+            nominal(ValueLogicalType::Json)
+        );
+        replay(&catalog, &selected);
+        assert!(matches!(
+            bind_types(&catalog, &[json, ints]),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
+}
+
+#[test]
+fn exact_common_uses_recursive_leaves_and_bypasses_them_for_identical_layouts() {
+    use arrow_array::{Array, Int32Array, ListArray, types::Int32Type};
+    use novarocks_functions::{
+        ScalarEvaluationInstance,
+        authoring::{
+            ExactPattern,
+            row::{
+                ConversionNode, ConversionStep, Nested, NestedValue, NestedWriter,
+                RecursiveConversion,
+            },
+        },
+        testkit::CountingAllocator,
+        value_conversion::Conversion,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Leaf(Arc<AtomicUsize>);
+    impl RecursiveConversion for Leaf {
+        const PURPOSE: Conversion = Conversion::ArrayCommon;
+        fn convert(
+            &self,
+            plan: &ConversionNode,
+            source: NestedValue<'_, '_>,
+            target: &mut NestedWriter<'_, '_, Nested>,
+            _: &RowWork<'_>,
+        ) -> Result<(), RowFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(plan.step(), ConversionStep::Leaf);
+            plan.write_leaf(source, target)
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pattern = ExactPattern::Conversion(Conversion::ArrayCommon);
+    let metadata = exact_metadata_with(&[pattern], || {
+        ScalarImplementation::Row(RowKernelFactory::recursive_conversion(Leaf(calls.clone())))
+    });
+    let catalog = installed(&metadata);
+    let id = pattern.identity().unwrap();
+    let function = pattern.function_id().unwrap();
+    let scalar: ArrayRef = Arc::new(Int32Array::from(vec![8, 13]));
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([Some(
+        vec![Some(1), None],
+    )]));
+    for (input, ty, expected_calls) in [
+        (list.clone(), list.data_type().clone(), 0),
+        (scalar, DataType::Int64, 4),
+    ] {
+        let args = [argument(FunctionValueType::new(
+            input.data_type().clone(),
+            false,
+        ))];
+        let target = FunctionValueType::new(ty, true);
+        let mut case = CallCase::scalar(
+            pattern.name(),
+            &catalog,
+            CallBinding::Exact {
+                function: &function,
+                overload: &id,
+            },
+            &args,
+        );
+        case.request.expected_result_type = Some(&target);
+        let bound = case.bind(&Control).unwrap();
+        let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+        let frozen = case
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+            .unwrap();
+        for kernel in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(prepared) = kernel.into_prepared() else {
+                panic!("expected scalar")
+            };
+            let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                prepared,
+                Some(Arc::new(CountingAllocator::new(1024 * 1024))),
+            )
+            .unwrap();
+            let arguments = [EvaluatedArgument::Column(&input)];
+            let rows = instance
+                .evaluate(
+                    novarocks_functions::Selection::all(input.len()),
+                    &arguments,
+                    &Control,
+                )
+                .unwrap();
+            assert!(rows.errors().is_empty());
+            assert_eq!(rows.values().data_type(), target.data_type());
+            if expected_calls == 0 {
+                assert_eq!(rows.values().as_ref(), input.as_ref())
+            } else {
+                assert_eq!(
+                    rows.values()
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .as_ref(),
+                    &[8, 13]
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+    }
+}
+
+#[test]
+fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
+    use novarocks_functions::{PureKernelAbi, builtin::collection_lambda};
+    let signature = collection_lambda::signature("array_sort").unwrap();
+    for lambda_first in [true, false] {
+        for installed in [false, true] {
+            let mut builder = EngineFunctionCatalogBuilder::new();
+            let add_lambda = |builder: &mut EngineFunctionCatalogBuilder| {
+                builder
+                    .register_partial_collection_lambda(
+                        "comparator",
+                        signature,
+                        installed.then_some(collection_lambda::prepare_kernel),
+                    )
+                    .unwrap();
+            };
+            if lambda_first {
+                add_lambda(&mut builder);
+            }
+            let mut ordinary = part(vec![batch_overload(fixed(
+                TypeSpec::Int64,
+                TypeSpec::Int64,
+            ))]);
+            ordinary.facts.name = signature.name();
+            builder
+                .register_partial_scalar("ordinary", ordinary)
+                .unwrap();
+            if !lambda_first {
+                add_lambda(&mut builder);
+            }
+            let metadata = builder.seal_bound().unwrap();
+            let checked = metadata.checked_pure_installations().collect::<Vec<_>>();
+            assert_eq!(
+                metadata
+                    .definition(signature.name(), FunctionKind::Scalar)
+                    .unwrap()
+                    .binding_declaration()
+                    .unwrap()
+                    .overloads()
+                    .len(),
+                2
+            );
+            assert_eq!(checked.len(), if installed { 2 } else { 1 });
+            let abis = checked
+                .iter()
+                .map(|entry| entry.identity().implementation.abi)
+                .collect::<Vec<_>>();
+            assert!(abis.contains(&PureKernelAbi::ScalarV1));
+            assert_eq!(abis.contains(&PureKernelAbi::HigherOrderV1), installed);
+            let result = copy_definitions(&metadata).seal_checked_pure(checked);
+            if installed {
+                assert_eq!(result.unwrap().public_function_overloads().count(), 2);
+            } else {
+                assert!(
+                    matches!(result, Err(PureCatalogError::CheckedInstallationMismatch {
+                    overload, reason: "missing checked installation", ..
+                }) if overload == signature.overload())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_map_prepares_the_target_key_and_checks_the_converted_column() {
+    use arrow_array::{Array, Int32Array, MapArray, StructArray};
+    use arrow_buffer::OffsetBuffer;
+    use arrow_schema::Field;
+    use novarocks_functions::{
+        ScalarEvaluationInstance, Selection,
+        authoring::{
+            ExactPattern,
+            row::{
+                ConversionNode, ConversionStep, Map, Nested, NestedValue, NestedWriter,
+                RecursiveConversion,
+            },
+        },
+        testkit::CountingAllocator,
+        value_conversion::Conversion,
+    };
+    struct ConvertKeys;
+    impl RecursiveConversion for ConvertKeys {
+        const PURPOSE: Conversion = Conversion::ArrayCommon;
+        fn convert(
+            &self,
+            plan: &ConversionNode,
+            source: NestedValue<'_, '_>,
+            target: &mut NestedWriter<'_, '_, Nested>,
+            work: &RowWork<'_>,
+        ) -> Result<(), RowFailure> {
+            assert_eq!(plan.step(), ConversionStep::Map);
+            assert!(plan.checks_keys());
+            let key = plan.child(0)?;
+            assert_eq!(key.target().data_type(), &DataType::Int64);
+            let map = source.read::<Map<Nested, Nested>>()?.unwrap();
+            work.with_temporary_column::<Nested, _>(
+                plan.temporary_key_target()?,
+                map.len(),
+                |index, out| key.write_leaf(map.get(index)?.0, out),
+                |keys| {
+                    plan.check_non_null_keys(keys, map.len())?;
+                    plan.check_keys(keys, 0..map.len())?;
+                    target.typed::<Map<Nested, Nested>>(|out| {
+                        for index in 0..map.len() {
+                            out.entry(|k, v| {
+                                k.copy_from(keys.get(index)?)?;
+                                v.copy_from(map.get(index)?.1)
+                            })?;
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        }
+    }
+    let pattern = ExactPattern::Conversion(Conversion::ArrayCommon);
+    let metadata = exact_metadata_with(&[pattern], || {
+        ScalarImplementation::Row(RowKernelFactory::recursive_conversion(ConvertKeys))
+    });
+    let catalog = installed(&metadata);
+    let id = pattern.identity().unwrap();
+    let function = pattern.function_id().unwrap();
+    let fields = |key| {
+        vec![
+            Field::new("key", key, false),
+            Field::new("value", DataType::Int32, true),
+        ]
+        .into()
+    };
+    let entries = |key| Arc::new(Field::new("entries", DataType::Struct(fields(key)), false));
+    let source = FunctionValueType::new(DataType::Map(entries(DataType::Int32), false), true);
+    let target = FunctionValueType::new(DataType::Map(entries(DataType::Int64), false), true);
+    let rows = StructArray::new(
+        fields(DataType::Int32),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 1, 2, 3])),
+            Arc::new(Int32Array::from(vec![5, 6, 7, 8])),
+        ],
+        None,
+    );
+    let input: ArrayRef = Arc::new(MapArray::new(
+        entries(DataType::Int32),
+        OffsetBuffer::new(vec![0, 2, 4].into()),
+        rows,
+        None,
+        false,
+    ));
+    let args = [argument(source)];
+    let mut case = CallCase::scalar(
+        pattern.name(),
+        &catalog,
+        CallBinding::Exact {
+            function: &function,
+            overload: &id,
+        },
+        &args,
+    );
+    case.request.expected_result_type = Some(&target);
+    let bound = case.bind(&Control).unwrap();
+    let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+    let frozen = case
+        .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+        .unwrap();
+    for kernel in [fresh, frozen] {
+        let PreparedPureKernel::Scalar(prepared) = kernel.into_prepared() else {
+            panic!("expected scalar")
+        };
+        assert!(prepared.permits_selected_row_reuse());
+        assert!(prepared.supports_scalar_broadcast(0));
+        let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared,
+            Some(Arc::new(CountingAllocator::new(1024 * 1024))),
+        )
+        .unwrap();
+        let arguments = [EvaluatedArgument::Column(&input)];
+        let rows = instance
+            .evaluate(Selection::all(2), &arguments, &Control)
+            .unwrap();
+        assert_eq!(rows.errors().len(), 1);
+        assert_eq!(rows.errors()[0].selected_ordinal(), 0);
+        assert_eq!(rows.errors()[0].message(), "duplicate keys");
+        let values = rows.values().as_any().downcast_ref::<MapArray>().unwrap();
+        assert!(values.is_null(0));
+        assert_eq!(
+            values
+                .keys()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[2, 3]
+        );
     }
 }

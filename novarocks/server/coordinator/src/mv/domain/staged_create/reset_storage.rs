@@ -268,15 +268,6 @@ pub(crate) fn prepare_result_storage_reset(
         layout,
     )
     .map_err(|error| invalid(error.to_string()))?;
-    let resolved_markers = observed
-        .view
-        .markers
-        .iter()
-        .filter(|(key, _)| {
-            key.owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER
-        })
-        .map(|(key, marker)| (key.clone(), marker.digest(key)))
-        .collect();
     Ok(ConnectorCatalogMutationOperation::KeyedDocuments {
         intent: KeyedMutationIntent {
             admission: base.admission,
@@ -285,7 +276,6 @@ pub(crate) fn prepare_result_storage_reset(
             mutation: KeyedMutation::StorageReset(Box::new(KeyedMvStorageReset {
                 layout: preview,
                 documents,
-                resolved_markers,
             })),
         },
     })

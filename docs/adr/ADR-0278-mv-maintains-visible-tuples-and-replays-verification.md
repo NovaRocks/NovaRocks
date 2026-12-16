@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0333
+    scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, actual withdrawals and coverage remain in force."
+    link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"
   - id: ADR-0329
     scope: "Rule 6 permits rescheduling a failed step within the same statement on temporary shortages. Explicit recovery still verifies the original Pending record."
     link: "ADR-0329-start-each-logical-execution-at-most-once.md"

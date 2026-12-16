@@ -164,6 +164,7 @@ fn connector_context() -> &'static ConnectorRequestContext {
             ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     })

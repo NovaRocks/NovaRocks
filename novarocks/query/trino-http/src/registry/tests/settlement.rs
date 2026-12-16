@@ -302,7 +302,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
             false,
         )
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
     let replay = get(&fixture.registry, &entry, terminal_token).await;
     assert!(Arc::ptr_eq(&replay, &terminal));
@@ -837,6 +837,11 @@ async fn abandonment_settles_live_work_and_expiry_keeps_frozen_success() {
 
 #[test]
 fn loom_last_page_publication_and_end_take_one_original_outcome() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
     use crate::entry::{EntryState, Outcome, Production};
     use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
 
@@ -847,7 +852,7 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
             .control
             .register_session(SessionIdentity::client_statement(
                 fixture.state.control.mint_client_query_id(),
-                "root",
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
         let owner = futures::FutureExt::now_or_never(
@@ -949,7 +954,7 @@ async fn counted_insert_wakes_queued_query_before_terminal_get_or_body_exit() {
     let second = control
         .register_session(SessionIdentity::client_statement(
             control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
         ))
         .unwrap();
     let admission = fixture.state.host.root_admission();

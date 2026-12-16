@@ -39,12 +39,10 @@ use super::intrinsic::{BuiltinDisposition, builtin_disposition};
 #[cfg(test)]
 use super::resolver::ResolveError;
 use super::{registry, resolver};
-use crate::binding_control::{self, ScalarCarriers, ScalarTypes};
+use crate::binding_control::{self, ScalarTypes};
 use crate::scalar_construction::{borrow_creator, with_binding_creation};
 #[cfg(test)]
 use crate::signature::declared_list;
-#[cfg(test)]
-use crate::signature::declared_map;
 use crate::{FunctionBindingCreationFailure, FunctionVolatility};
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
 pub fn resolved_aggregate_signature_from_binding(
@@ -926,47 +924,6 @@ fn builtin_aggregate_declarations() -> Vec<AggregateDeclaration> {
 
 // These generic declarations still freeze an exact installed input domain.
 // Unsupported types must fail binding, before an optimizer can remove the call.
-fn validate_builtin_selected_domain(
-    name: &str,
-    arguments: ScalarCarriers<'_>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), FunctionBindingError> {
-    let shape = match name {
-        "zip" => {
-            (2..=5).contains(&arguments.len())
-                && observed_all(
-                    arguments.iter(),
-                    |ty| matches!(ty, DataType::List(_) | DataType::Null),
-                    work,
-                )?
-        }
-        "array_intersect" => {
-            arguments.len() == 2
-                && observed_all(
-                    arguments.iter(),
-                    |ty| matches!(ty, DataType::List(_) | DataType::Null),
-                    work,
-                )?
-        }
-        "map_entries" => arguments.len() == 1 && matches!(&arguments[0], DataType::Map(_, _)),
-        "flatten" => {
-            arguments.len() == 1
-                && match &arguments[0] {
-                    DataType::Null => true,
-                    DataType::List(outer) => {
-                        matches!(outer.data_type(), DataType::List(_) | DataType::Null)
-                    }
-                    _ => false,
-                }
-        }
-        _ => true,
-    };
-    if !shape {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    }
-    Ok(())
-}
-
 /// Existing MV state channels require a declared carrier at the source.
 /// A signature's generic UNKNOWN matching and integer widening cannot
 /// supply the serialized state or its scale.
@@ -1134,23 +1091,10 @@ fn scalar_result_nullable_from_types(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, FunctionBindingError> {
     Ok(match name {
-        name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-            !operation.constructs()
-                && (operation.null_on_error()
-                    || first_value.is_some_and(FunctionValueType::nullable))
-        }
         // Invalid JSON is a required Data failure.
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             first_value.is_some_and(FunctionValueType::nullable)
         }
-        super::array_element_at_owner::SUBSCRIPT_NAME => {
-            let child_nullable = first_value
-                .and_then(|list| list.value_type().child_type_at(0))
-                .is_none_or(|item| item.nullable());
-            child_nullable
-                || nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
-        }
-        // FIELD returns zero for NULL or absence, and a non-NULL first-match index otherwise.
         // A NULL predicate fails the assertion; successful evaluations are true.
         "assert_true"
         | "mv_group_row_id"
@@ -1172,7 +1116,6 @@ fn scalar_result_nullable_from_types(
         "coalesce" | "ifnull" | "nvl" => {
             nullable_arguments(0..logical_argument_count, true, &value_nullable, work)?
         }
-        "repeat" => value_nullable(1),
         "if" => nullable_arguments(1..logical_argument_count, false, &value_nullable, work)?,
         "case" => nullable_arguments(
             (1..logical_argument_count).step_by(2),
@@ -1217,14 +1160,6 @@ const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
 ];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
-    if let Some(name) = function_id
-        .as_str()
-        .strip_prefix("builtin.scalar/")
-        .and_then(|identity| identity.strip_suffix("/v1"))
-        && let Some(operation) = super::json_sql::JsonFunction::from_name(name)
-    {
-        return operation.returns_json().then_some(ValueLogicalType::Json);
-    }
     match function_id.as_str() {
         "builtin.scalar/json_query/v1" => Some(ValueLogicalType::Json),
         "builtin.scalar/hll_hash/v1" => Some(ValueLogicalType::Hll),
@@ -1247,13 +1182,12 @@ fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalT
     }
 }
 
-struct FixedScalarResultDecision<'a> {
-    source: Option<&'a FunctionValueType>,
+struct FixedScalarResultDecision {
     exact_physical: Option<DataType>,
     domain: Option<ValueLogicalType>,
     nullable: bool,
 }
-impl FixedScalarResultDecision<'_> {
+impl FixedScalarResultDecision {
     fn materialize(
         &self,
         result: FunctionValueType,
@@ -1282,9 +1216,6 @@ impl FixedScalarResultDecision<'_> {
         if let Some(domain) = self.domain {
             result = creation.value(result.data_type().clone(), true, domain)?;
         }
-        if let Some(source) = self.source {
-            result = source.clone();
-        }
         creation.nullable(&result, self.nullable)
     }
     fn matches(
@@ -1300,15 +1231,6 @@ impl FixedScalarResultDecision<'_> {
         if let Some(carrier) = &self.exact_physical {
             return Ok(actual.data_type() == carrier
                 && actual.logical_type() == ValueLogicalType::Physical);
-        }
-        if let Some(source) = self.source {
-            return source
-                .typed_binding()
-                .borrowed()
-                .same_physical_binding_ignoring_root_nullability_observed(
-                    actual.typed_binding().borrowed(),
-                    || work.step().map_err(FunctionBindingError::from),
-                );
         }
         if let Some(domain) = self.domain {
             original.matches_nominal_result_observed(
@@ -1367,87 +1289,14 @@ impl BuiltinScalarResolver {
 
     fn apply_argument_rules(
         &self,
-        argument_types: &mut Vec<FunctionValueType>,
+        argument_types: &mut [FunctionValueType],
         request: FunctionBindingRequest<'_>,
-        overload: &FunctionOverloadId,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), FunctionBindingError> {
         for _value in argument_types.iter() {
             work.step()?;
         }
-        let carriers = ScalarCarriers::from_values(ScalarTypes::from_values(argument_types));
-        validate_builtin_selected_domain(&self.canonical_name, carriers, work)?;
         validate_mv_state_arguments(&self.function_id, request.arguments, work)?;
-        let name = self.canonical_name.as_ref();
-        if let Some(operation) = super::json_sql::JsonFunction::from_name(name) {
-            operation.check_arguments(argument_types.iter().map(Some), work)?;
-        }
-        if matches!(
-            name,
-            "slice" | "array_distinct" | "array_sort" | "array_min" | "array_max" | "array_join"
-        ) && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.first()
-            && matches!(value_type.data_type(), DataType::List(_))
-        {
-            // These overloads consume the original item declaration. A
-            // carrier-only template may widen item nullability or rename it.
-            argument_types[0] = value_type.clone();
-        }
-        if let Some(operation) = super::array_relation_owner::operation(name) {
-            let item = argument_types[0]
-                .value_type()
-                .child_type_at(0)
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            if operation
-                .relation()
-                .validate_type_with_json_observed(item, |_| work.step())?
-                .is_err()
-            {
-                return Err(FunctionBindingError::UnavailableImplementation(
-                    overload.clone(),
-                ));
-            }
-        }
-        if name == "array_join" {
-            let item = argument_types[0]
-                .child_at(0)
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            work.flush()?;
-            super::array_join::ElementCast::bind(&item, work.control()).map_err(|error| {
-                use crate::cast::CastPrepareError;
-                match error {
-                    CastPrepareError::Illegal => FunctionBindingError::OperatorNotFound,
-                    CastPrepareError::Unsupported => {
-                        FunctionBindingError::UnavailableImplementation(overload.clone())
-                    }
-                    error => match error.control_error() {
-                        Some(control) => FunctionBindingError::Control(control),
-                        None => FunctionBindingError::InvalidBinding(error.to_string().into()),
-                    },
-                }
-            })?;
-        }
-        if super::array_order_owner::operation(name).is_some() {
-            if !super::array_order::is_trino_orderable(&argument_types[0], || work.step())? {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            }
-            if !super::array_order::supports(&argument_types[0], || work.step())? {
-                return Err(FunctionBindingError::UnavailableImplementation(
-                    overload.clone(),
-                ));
-            }
-        }
-        if matches!(name, "__map_element_at" | "__map_subscript" | "element_at")
-            && let Some(collection) = argument_types.first()
-            && let novarocks_scalar_types::ValueKind::Map { key, .. } =
-                collection.value_type().kind()
-            && novarocks_scalar_types::KeyRelation::Equal
-                .validate_type_observed(key, |_| work.step())?
-                .is_err()
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                overload.clone(),
-            ));
-        }
         if matches!(
             self.function_id.as_str(),
             "builtin.scalar/get_json_bool/v1"
@@ -1480,43 +1329,17 @@ impl BuiltinScalarResolver {
             }
         }
 
-        if matches!(
-            self.function_id.as_str(),
-            "builtin.scalar/cardinality/v1"
-                | "builtin.scalar/map_keys/v1"
-                | "builtin.scalar/map_values/v1"
-        ) {
+        if self.canonical_name.as_ref() == "cardinality" {
             let ([FunctionArgument::Value { value_type, .. }], [target]) =
-                (request.arguments, argument_types.as_mut_slice())
+                (request.arguments, argument_types)
             else {
                 return Err(FunctionBindingError::NoMatchingOverload);
             };
-            // Counting inspects only parent offsets. Projection copies the selected
-            // child directly and must keep its canonical output layout.
+            // Counting inspects only parent offsets.
             let keep_source = match (value_type.data_type(), target.data_type()) {
                 (DataType::List(_), DataType::List(_))
-                | (DataType::LargeList(_), DataType::LargeList(_)) => name == "cardinality",
-                (DataType::Map(source, source_sorted), DataType::Map(result, result_sorted))
-                    if source_sorted == result_sorted =>
-                {
-                    if name == "cardinality" {
-                        true
-                    } else {
-                        let (DataType::Struct(source), DataType::Struct(result)) =
-                            (source.data_type(), result.data_type())
-                        else {
-                            return Err(FunctionBindingError::NoMatchingOverload);
-                        };
-                        let index = usize::from(name == "map_values");
-                        novarocks_scalar_types::arrow_data_types_exact_observed::<
-                            FunctionBindingError,
-                        >(
-                            source[index].data_type(),
-                            result[index].data_type(),
-                            || work.step().map_err(FunctionBindingError::from),
-                        )?
-                    }
-                }
+                | (DataType::LargeList(_), DataType::LargeList(_)) => true,
+                (DataType::Map(_, left), DataType::Map(_, right)) => left == right,
                 _ => false,
             };
             work.step()?;
@@ -1529,32 +1352,13 @@ impl BuiltinScalarResolver {
         }
         Ok(())
     }
-    fn result_decision<'a>(
+    fn result_decision(
         &self,
-        request: FunctionBindingRequest<'a>,
+        request: FunctionBindingRequest<'_>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<FixedScalarResultDecision<'a>, FunctionBindingError> {
-        let source = if matches!(
-            self.canonical_name.as_ref(),
-            "slice" | "array_distinct" | "array_sort"
-        ) {
-            request
-                .arguments
-                .first()
-                .and_then(|argument| match argument {
-                    FunctionArgument::Value { value_type, .. }
-                        if matches!(value_type.data_type(), DataType::List(_)) =>
-                    {
-                        Some(value_type)
-                    }
-                    _ => None,
-                })
-        } else {
-            None
-        };
+    ) -> Result<FixedScalarResultDecision, FunctionBindingError> {
         let exact_physical = crate::json_canonical::projection_carrier(self.function_id.as_str());
         Ok(FixedScalarResultDecision {
-            source,
             exact_physical,
             domain: builtin_fixed_result_domain(&self.function_id),
             nullable: scalar_result_nullable(&self.canonical_name, request, work)?,
@@ -1572,12 +1376,7 @@ impl BuiltinScalarResolver {
                 self.overloads[index].clone(),
             ));
         }
-        self.apply_argument_rules(
-            &mut resolved.argument_types,
-            request,
-            &self.overloads[index],
-            work,
-        )?;
+        self.apply_argument_rules(&mut resolved.argument_types, request, work)?;
         resolved.return_type = self
             .result_decision(request, work)?
             .materialize(resolved.return_type)?;
@@ -1680,12 +1479,7 @@ impl BuiltinScalarResolver {
                 )
                 .map_err(binding_resolution_error)?,
             };
-            self.apply_argument_rules(
-                &mut decision.argument_types,
-                request,
-                &self.overloads[index],
-                work,
-            )?;
+            self.apply_argument_rules(&mut decision.argument_types, request, work)?;
             let result = self.result_decision(request, work)?;
             let mut argument_drift = None;
             let count_matches = decision.argument_types.len() == selected.argument_types.len();
@@ -1943,19 +1737,13 @@ impl FunctionBindingResolver for BuiltinUnnestResolver {
 }
 
 const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
-    "__array_literal",
     "__array_struct_subfield",
     "__json_path_exists",
     "__json_path_query",
     "__json_path_value",
     "__row_field",
     "__struct_subfield",
-    "flatten",
-    "array_intersect",
-    "zip",
     "nullif",
-    "map",
-    "map_concat",
     "map_entries",
     "named_struct",
     "row",
@@ -1970,7 +1758,6 @@ pub(crate) struct BuiltinDynamicScalarResolver {
     function_id: FunctionId,
     canonical_name: Box<str>,
     overload: FunctionOverloadId,
-    empty_map_overload: Option<FunctionOverloadId>,
 }
 
 fn dynamic_argument_data_types_with_creation<H>(
@@ -2088,55 +1875,11 @@ pub(super) fn array_struct_subfield_ordinal(
     })
 }
 
-fn list_item_type(data_type: &DataType) -> Option<DataType> {
-    match data_type {
-        DataType::List(item) => Some(item.data_type().clone()),
-        _ => None,
-    }
-}
-
-fn map_key_value_types(data_type: &DataType) -> Option<(DataType, DataType)> {
-    let DataType::Map(entries, _) = data_type else {
-        return None;
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        return None;
-    };
-    (fields.len() == 2).then(|| (fields[0].data_type().clone(), fields[1].data_type().clone()))
-}
-
-fn widen_dynamic_carriers<E>(
-    types: impl Iterator<Item = DataType>,
-    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, crate::scalar_construction::Failure<E>> {
-    let mut types = types;
-    let Some(mut result) = types.next() else {
-        return Ok(DataType::Null);
-    };
-    for value in types {
-        result = creation.wider(&result, &value)?;
-    }
-    Ok(result)
-}
 fn list_type_with_construction<E>(
     item: DataType,
     creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
 ) -> Result<DataType, crate::scalar_construction::Failure<E>> {
     Ok(DataType::List(creation.field("item", item, true)?))
-}
-fn map_type_with_construction<E>(
-    key: DataType,
-    value: DataType,
-    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, crate::scalar_construction::Failure<E>> {
-    creation.array::<Arc<arrow_schema::Field>>(2)?;
-    let fields = vec![
-        creation.field("key", key, false)?,
-        creation.field("value", value, true)?,
-    ];
-    creation.arc_slice::<Arc<arrow_schema::Field>>(fields.len())?;
-    let entries = creation.field("entries", DataType::Struct(fields.into()), false)?;
-    Ok(DataType::Map(entries, false))
 }
 /// Type-only projection of owner-bound dynamic scalar rules. This exists for
 /// legacy explain/type inspection callers; executable SQL always resolves the
@@ -2160,48 +1903,6 @@ fn dynamic_scalar_data_type_with_construction<E>(
     Ok(Some(match name {
         "__array_struct_subfield" => DataType::Null,
         "__struct_subfield" => DataType::Null,
-        "flatten" => match argument_types.first() {
-            Some(DataType::List(outer)) => match outer.data_type() {
-                DataType::List(inner) => {
-                    list_type_with_construction(inner.data_type().clone(), creation)?
-                }
-                _ => argument_types[0].clone(),
-            },
-            _ => DataType::Null,
-        },
-        "array_intersect" => list_type_with_construction(
-            widen_dynamic_carriers(argument_types.iter().filter_map(list_item_type), creation)?,
-            creation,
-        )?,
-        "zip" => {
-            creation.collected_vec::<Arc<arrow_schema::Field>>(argument_types.len())?;
-            let fields = argument_types
-                .iter()
-                .enumerate()
-                .map(|(index, data_type)| {
-                    let name = creation.col_name(index)?;
-                    creation.field_owned(
-                        name,
-                        list_item_type(data_type).unwrap_or(DataType::Null),
-                        true,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            creation.arc_slice::<Arc<arrow_schema::Field>>(fields.len())?;
-            let result = DataType::Struct(fields.into());
-            list_type_with_construction(result, creation)?
-        }
-        "map_concat" => {
-            let mut entries = argument_types.iter().filter_map(map_key_value_types);
-            let Some((mut key, mut value)) = entries.next() else {
-                return Ok(Some(DataType::Null));
-            };
-            for (next_key, next_value) in entries {
-                key = creation.wider(&key, &next_key)?;
-                value = creation.wider(&value, &next_value)?;
-            }
-            map_type_with_construction(key, value, creation)?
-        }
         "map_entries" => match argument_types.first() {
             Some(DataType::Map(entries, _)) => {
                 list_type_with_construction(entries.data_type().clone(), creation)?
@@ -2310,17 +2011,6 @@ fn dynamic_list<H>(
         crate::signature::declared_list_with_construction(item, nullable, cx)
     })
 }
-fn dynamic_map<H>(
-    key: &FunctionValueType,
-    value: &FunctionValueType,
-    nullable: bool,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| {
-        crate::signature::declared_map_with_construction(key, value, nullable, cx)
-    })
-}
 fn dynamic_struct<H>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
@@ -2372,7 +2062,6 @@ pub(super) fn row_field_ordinal(
 
 fn bind_dynamic_scalar_result_with_creation<H>(
     function_id: &FunctionId,
-    overload: &FunctionOverloadId,
     name: &str,
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
@@ -2442,109 +2131,11 @@ fn bind_dynamic_scalar_result_with_creation<H>(
             borrow_creator(&mut creation),
         );
     }
-    if name == "map" {
-        let [keys, values] = match request.arguments {
-            [] => {
-                return with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                    let unknown = cx.value(DataType::Null, true, ValueLogicalType::Physical)?;
-                    crate::signature::declared_map_with_construction(&unknown, &unknown, false, cx)
-                });
-            }
-            [
-                FunctionArgument::Value {
-                    value_type: keys, ..
-                },
-                FunctionArgument::Value {
-                    value_type: values, ..
-                },
-            ] => [keys, values],
-            _ => return Err(FunctionBindingError::NoMatchingOverload.into()),
-        };
-        let key = if keys.data_type() == &DataType::Null {
-            keys.clone()
-        } else {
-            full_list_item_with_creation(keys, work, borrow_creator(&mut creation))?
-        };
-        let value = if values.data_type() == &DataType::Null {
-            values.clone()
-        } else {
-            full_list_item_with_creation(values, work, borrow_creator(&mut creation))?
-        };
-        if matches!(
-            key.logical_type(),
-            ValueLogicalType::Json | ValueLogicalType::Variant
-        ) {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
-        }
-        if novarocks_scalar_types::KeyRelation::Identical
-            .validate_type_observed(key.value_type(), |_| work.step())?
-            .is_err()
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(overload.clone()).into());
-        }
-        return dynamic_map(
-            &key,
-            &value,
-            keys.nullable() || values.nullable(),
-            work,
-            borrow_creator(&mut creation),
-        );
-    }
-    if function_id.as_str() == "builtin.scalar/__array_literal/v1" {
-        let arguments = dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
-        return with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-            novarocks_scalar_types::array_constructor_result_with_construction(
-                &arguments,
-                cx.storage(),
-                cx.observer(),
-            )
-            .map_err(|error| match error {
-                novarocks_scalar_types::ArrayCommonTypeFailure::Construction(source) => source,
-                novarocks_scalar_types::ArrayCommonTypeFailure::Rule(reason) => {
-                    use novarocks_scalar_types::ArrayCommonRuleFailure as Rule;
-                    let error = match reason {
-                        Rule::IncompatibleDomains | Rule::IncompatibleScalarTypes => {
-                            FunctionBindingError::NoMatchingOverload
-                        }
-                        Rule::UnreviewedHeterogeneousFamily
-                        | Rule::UnreviewedLayoutReconciliation => {
-                            FunctionBindingError::UnavailableImplementation(overload.clone())
-                        }
-                        Rule::NonnullableUnknown | Rule::MissingListChild => {
-                            FunctionBindingError::InvalidBinding(
-                                "ARRAY common source has contradictory type facts".into(),
-                            )
-                        }
-                    };
-                    novarocks_scalar_types::ValueConstructionFailure::Observer(error.into())
-                }
-            })
-        });
-    }
-    if name == "array_intersect" {
-        let [
-            FunctionArgument::Value {
-                value_type: left, ..
-            },
-            FunctionArgument::Value {
-                value_type: right, ..
-            },
-        ] = request.arguments
-        else {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
-        };
-        let left = full_list_item_with_creation(left, work, borrow_creator(&mut creation))?;
-        let right = full_list_item_with_creation(right, work, borrow_creator(&mut creation))?;
-        let item = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-            cx.trino_common(&left, &right)
-        })?
-        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-        let nullable = scalar_result_nullable(name, request, work)?;
-        return dynamic_list(&item, nullable, work, creation);
-    }
     let argument_types =
         dynamic_argument_data_types_with_creation(request, work, borrow_creator(&mut creation))?;
-    validate_builtin_selected_domain(name, ScalarCarriers::from_data_types(&argument_types), work)?;
+    if name == "map_entries" && !matches!(argument_types.as_slice(), [DataType::Map(_, _)]) {
+        return Err(FunctionBindingError::NoMatchingOverload.into());
+    }
     let result = match name {
         "__struct_subfield" => {
             let Some(field_name) = utf8_constant(request.arguments.get(1), work)? else {
@@ -2640,37 +2231,6 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         borrow_creator(&mut creation),
     )?;
     match name {
-        "flatten" => {
-            let outer =
-                full_list_item_with_creation(value(0)?, work, borrow_creator(&mut creation))?;
-            let inner = full_list_item_with_creation(&outer, work, borrow_creator(&mut creation))?;
-            full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                crate::signature::declared_list_exact_with_construction(&inner, nullable, cx)
-            })?;
-        }
-        "zip" => {
-            let arguments =
-                dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.collected_vec::<(String, FunctionValueType)>(arguments.len())
-            })?;
-            let fields = arguments
-                .iter()
-                .map(|value| {
-                    work.step()?;
-                    let item =
-                        full_list_item_with_creation(value, work, borrow_creator(&mut creation))?;
-                    let item = dynamic_nullable(&item, true, work, borrow_creator(&mut creation))?;
-                    Ok((String::new(), item))
-                })
-                .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?;
-            full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                let row = crate::signature::declared_struct_fields_with_construction(
-                    fields, false, true, cx,
-                )?;
-                crate::signature::declared_list_exact_with_construction(&row, nullable, cx)
-            })?;
-        }
         "map_entries" => {
             let (key, value) =
                 full_map_items_with_creation(value(0)?, work, borrow_creator(&mut creation))?;
@@ -2785,16 +2345,6 @@ fn self_array_subfield(function_id: &FunctionId) -> bool {
 }
 
 impl BuiltinDynamicScalarResolver {
-    fn overload_for_request(&self, request: FunctionBindingRequest<'_>) -> &FunctionOverloadId {
-        if request.arguments.is_empty()
-            && let Some(empty) = &self.empty_map_overload
-        {
-            empty
-        } else {
-            &self.overload
-        }
-    }
-
     fn bind_selection_with_creation<H>(
         &self,
         request: FunctionBindingRequest<'_>,
@@ -2805,71 +2355,7 @@ impl BuiltinDynamicScalarResolver {
         if request.logical_argument_count != request.arguments.len() {
             return Err(FunctionBindingError::NoMatchingOverload.into());
         }
-        let overload = self.overload_for_request(request);
-        if self.canonical_name.as_ref() == "map_concat" {
-            let sources =
-                dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
-            if sources.len() < 2
-                || sources.iter().any(|source| {
-                    !matches!(source.data_type(), DataType::Map(_, _) | DataType::Null)
-                })
-            {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            let mut result = sources[0].clone();
-            for source in &sources[1..] {
-                work.step()?;
-                result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                    cx.trino_common(&result, source)
-                })?
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            }
-            if result.data_type() == &DataType::Null {
-                result = dynamic_map(&result, &result, true, work, borrow_creator(&mut creation))?;
-            }
-            let (key, value) =
-                full_map_items_with_creation(&result, work, borrow_creator(&mut creation))?;
-            // The output merge does not retain any input's physical sorted
-            // flag or field labels. Its member declarations are the common K/V.
-            result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                crate::signature::declared_map_exact_values_with_construction(
-                    &key,
-                    &value,
-                    result.nullable(),
-                    cx,
-                )
-            })?;
-            let admitted = novarocks_scalar_types::KeyRelation::Identical
-                .validate_type_observed(key.value_type(), |_| work.step())?;
-            if admitted.is_err() {
-                return Err(
-                    FunctionBindingError::UnavailableImplementation(overload.clone()).into(),
-                );
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.array::<FunctionArgumentType>(sources.len())
-            })?;
-            let targets = sources
-                .iter()
-                .map(|source| {
-                    let target = dynamic_nullable(
-                        &result,
-                        source.nullable(),
-                        work,
-                        borrow_creator(&mut creation),
-                    )?;
-                    Ok(FunctionArgumentType::Value(target))
-                })
-                .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?;
-            let argument_types =
-                with_binding_creation(creation, work, |cx| cx.publish_arguments(targets))?;
-            return Ok(FunctionBindingSelection {
-                overload: overload.clone(),
-                argument_types,
-                result_type: FunctionResultType::Scalar(result),
-                aggregate: None,
-            });
-        }
+        let overload = &self.overload;
         if self.canonical_name.as_ref() == "nullif" {
             let [
                 FunctionArgument::Value {
@@ -2919,137 +2405,12 @@ impl BuiltinDynamicScalarResolver {
         }
         let result = bind_dynamic_scalar_result_with_creation(
             &self.function_id,
-            overload,
             &self.canonical_name,
             request,
             work,
             borrow_creator(&mut creation),
         )?;
-        let argument_types = if self.canonical_name.as_ref() == "array_intersect" {
-            let item = result
-                .value_type()
-                .child_type_at(0)
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            if novarocks_scalar_types::KeyRelation::Identical
-                .validate_type_with_json_observed(item, |_| work.step())?
-                .is_err()
-            {
-                return Err(
-                    FunctionBindingError::UnavailableImplementation(overload.clone()).into(),
-                );
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.array::<FunctionArgumentType>(request.arguments.len())
-            })?;
-            request
-                .arguments
-                .iter()
-                .map(|argument| {
-                    work.step()?;
-                    let FunctionArgument::Value {
-                        value_type: source, ..
-                    } = argument
-                    else {
-                        return Err(FunctionBindingError::NoMatchingOverload.into());
-                    };
-                    let target = dynamic_nullable(
-                        &result,
-                        source.nullable(),
-                        work,
-                        borrow_creator(&mut creation),
-                    )?;
-                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
-                        source,
-                        &target,
-                        || work.step(),
-                    )? {
-                        return Err(FunctionBindingError::NoMatchingOverload.into());
-                    }
-                    Ok(FunctionArgumentType::Value(target))
-                })
-                .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?
-        } else if matches!(self.canonical_name.as_ref(), "flatten" | "zip") {
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.collected_vec::<FunctionArgumentType>(request.arguments.len())
-            })?;
-            request
-                .arguments
-                .iter()
-                .map(|argument| {
-                    work.step()?;
-                    let FunctionArgument::Value {
-                        value_type: source, ..
-                    } = argument
-                    else {
-                        return Err(FunctionBindingError::NoMatchingOverload.into());
-                    };
-                    let item = match self.canonical_name.as_ref() {
-                        "flatten"
-                            if !matches!(source.data_type(), DataType::List(field)
-                            if matches!(field.data_type(), DataType::List(_))) =>
-                        {
-                            &result
-                        }
-                        "zip" if source.data_type() == &DataType::Null => source,
-                        _ => return Ok(FunctionArgumentType::Value(source.clone())),
-                    };
-                    // SQL unknown can stand for a nullable List. Freeze the
-                    // concrete nested shape before preparing the selected kernel.
-                    let target =
-                        dynamic_list(item, source.nullable(), work, borrow_creator(&mut creation))?;
-                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
-                        source,
-                        &target,
-                        || work.step(),
-                    )? {
-                        return Err(FunctionBindingError::NoMatchingOverload.into());
-                    }
-                    Ok(FunctionArgumentType::Value(target))
-                })
-                .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?
-        } else if self.function_id.as_str() == "builtin.scalar/__array_literal/v1" {
-            let item = full_list_item_with_creation(&result, work, borrow_creator(&mut creation))?;
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.collected_vec::<FunctionArgumentType>(request.arguments.len())
-            })?;
-            request
-                .arguments
-                .iter()
-                .map(|argument| {
-                    let FunctionArgument::Value {
-                        value_type: source, ..
-                    } = argument
-                    else {
-                        return Err(FunctionBindingError::NoMatchingOverload.into());
-                    };
-                    let target = dynamic_nullable(
-                        &item.clone(),
-                        source.nullable(),
-                        work,
-                        borrow_creator(&mut creation),
-                    )?;
-                    work.step()?;
-                    if target.value_type().contains_number_leaf() {
-                        if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
-                            source,
-                            &target,
-                            || work.step(),
-                        )? {
-                            return Err(FunctionBindingError::NoMatchingOverload.into());
-                        }
-                    } else {
-                        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                            super::value_conversion::conversion_intermediate_type_with_construction(
-                                source, &target, cx,
-                            )
-                            .map_err(crate::scalar_construction::binding_owner_failure)
-                        })?;
-                    }
-                    work.step()?;
-                    Ok(FunctionArgumentType::Value(target))
-                })
-                .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?
-        } else {
+        let argument_types = {
             let original = binding_control::argument_types_with_creation(
                 request,
                 work,
@@ -3106,7 +2467,7 @@ impl BuiltinDynamicScalarResolver {
             if request.logical_argument_count != request.arguments.len() {
                 return Err(FunctionBindingError::NoMatchingOverload.into());
             }
-            if &selected.overload != self.overload_for_request(request) {
+            if selected.overload != self.overload {
                 return Err(
                     FunctionBindingError::UnknownOverload(selected.overload.clone()).into(),
                 );
@@ -3141,7 +2502,7 @@ impl FunctionBindingResolver for BuiltinDynamicScalarResolver {
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         binding_control::created_scope(control, |work| {
-            if overload != self.overload_for_request(request) {
+            if overload != &self.overload {
                 return Err(FunctionBindingError::UnknownOverload(overload.clone()).into());
             }
             self.bind_selection_with_creation::<std::convert::Infallible>(request, work, None)
@@ -3199,38 +2560,14 @@ fn scalar_overload_effects(
         name if super::window_offset_owner::operation(name).is_some() => {
             Some(super::window_offset_owner::effects())
         }
-        name if super::scalar_rows_owner::operation(name).is_some() => {
-            super::scalar_rows_owner::operation(name).map(super::scalar_rows_owner::effects)
-        }
+        "assert_true" => Some(super::scalar_rows_owner::effects()),
         name if super::control_owner::operation(name).is_some() => {
             Some(super::control_owner::effects(
                 super::control_owner::operation(name).expect("matched control operation"),
             ))
         }
-        name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-            Some(super::parse_json_owner::effects(operation))
-        }
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
-        }
-        "slice" => Some(super::array_slice_owner::effects()),
-        "repeat" => Some(super::array_generation_owner::effects(name)),
-        name if let Some(op) = super::array_relation_owner::operation(name) => {
-            Some(super::array_relation_owner::effects(op))
-        }
-        name if super::array_order_owner::operation(name).is_some() => {
-            Some(super::array_order_owner::effects())
-        }
-        "array_join" => Some(super::array_join_owner::effects()),
-        "__map_element_at" | "__map_subscript" | "element_at" => {
-            Some(super::map_element_at_owner::effects(name))
-        }
-        "__array_element_at" => Some(super::array_element_at_owner::effects()),
-        super::array_element_at_owner::SUBSCRIPT_NAME => {
-            Some(super::array_element_at_owner::subscript_effects())
-        }
-        name if super::map_projection_owner::operation(name).is_some() => {
-            Some(super::map_projection_owner::effects())
         }
         name if super::collection_cardinality_owner::operation(name).is_some() => {
             Some(super::collection_cardinality_owner::effects())
@@ -3292,12 +2629,7 @@ pub(super) fn scalar_definition_parts(
                     },
                     aggregate: None,
                 }
-            })
-            .chain((name == "array_sort").then(|| {
-                super::collection_lambda::signature(name)
-                    .expect("declared array_sort comparator")
-                    .declaration()
-            })),
+            }),
     )
     .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
         subject: "builtin scalar binding declaration",
@@ -3325,9 +2657,7 @@ pub(super) fn dynamic_definition_parts(
                 value: error.to_string().into(),
             }
         })?;
-    let overload_identity = if name == "map" {
-        "builtin.scalar/map/array-keys-array-values-v1".to_string()
-    } else if name == "nullif" {
+    let overload_identity = if name == "nullif" {
         format!("builtin.scalar/{name}/dynamic-v2")
     } else {
         format!("builtin.scalar/{name}/dynamic-v1")
@@ -3338,68 +2668,28 @@ pub(super) fn dynamic_definition_parts(
             value: error.to_string().into(),
         }
     })?;
-    let empty_map_overload = (name == "map")
-        .then(|| FunctionOverloadId::try_new("builtin.scalar/map/empty-v1"))
-        .transpose()
-        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "empty map scalar overload",
-            value: error.to_string().into(),
-        })?;
     let pure_effects = match name {
         name if super::json_path_owner::NAMES.contains(&name) => {
             Some(super::json_path_owner::effects())
         }
-        "map" => Some(super::array_literal_owner::map_effects()),
         "row" | "__row_field" => Some(super::row_owner::effects()),
         "__array_struct_subfield" => Some(super::array_struct_subfield_owner::effects()),
         "map_entries" => Some(super::map_entries_owner::effects()),
-        name if super::array_structure_owner::operation(name).is_some() => {
-            Some(super::array_structure_owner::effects())
-        }
-        "array_intersect" => Some(super::array_relation_owner::effects(
-            super::array_relation::Operation::Intersect,
-        )),
-        "map_concat" => Some(super::map_concat_owner::effects()),
-        "__array_literal" => Some(super::array_literal_owner::effects()),
         "nullif" => Some(super::nullif_owner::effects()),
         _ => None,
     };
     let public_signatures: &[(&str, &str)] = match name {
-        "__array_literal" => &[("T...", "array(T)")],
         // T is the selected field of the input row, named by the constant VARCHAR.
         "__array_struct_subfield" => &[("array(row(...)), varchar", "array(T)")],
         "map_entries" => &[("map(K,V)", "array(row(K,V))")],
-        "array_intersect" => &[("array(T), array(T)", "array(T)")],
-        "flatten" => &[("array(array(T))", "array(T)")],
-        "zip" => &[
-            ("array(T1), array(T2)", "array(row(T1,T2))"),
-            ("array(T1), array(T2), array(T3)", "array(row(T1,T2,T3))"),
-            (
-                "array(T1), array(T2), array(T3), array(T4)",
-                "array(row(T1,T2,T3,T4))",
-            ),
-            (
-                "array(T1), array(T2), array(T3), array(T4), array(T5)",
-                "array(row(T1,T2,T3,T4,T5))",
-            ),
-        ],
-        "map_concat" => &[("map(K,V), map(K,V), map(K,V)...", "map(K,V)")],
         "nullif" => &[("T, T", "T")],
         _ => &[],
     };
     let overload_declaration = if let Some(effects) = pure_effects {
         FunctionOverloadDeclaration::from_effects(
             overload.clone(),
-            if name == "map" {
-                "(array(K),array(V)), comparable K"
-            } else {
-                "owner-derived"
-            },
-            if name == "map" {
-                "map(K,V)"
-            } else {
-                "owner-derived"
-            },
+            "owner-derived",
+            "owner-derived",
             None,
             effects,
         )
@@ -3413,49 +2703,20 @@ pub(super) fn dynamic_definition_parts(
             aggregate: None,
         }
     };
-    let empty = empty_map_overload.iter().map(|empty| {
-        FunctionOverloadDeclaration::from_effects(
-            empty.clone(),
-            "()",
-            "map(unknown,unknown)",
-            None,
-            super::array_literal_owner::map_effects(),
-        )
-    });
     let declaration = FunctionBindingDeclaration::try_new(
         function_id.clone(),
         FunctionKind::Scalar,
-        std::iter::once(overload_declaration).chain(empty),
+        [overload_declaration],
     )
     .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
         subject: "dynamic scalar binding declaration",
         value: error.to_string().into(),
     })?;
-    let declaration = if let Some(empty) = &empty_map_overload {
-        declaration
-            .with_public_signatures([
-                (
-                    overload.clone(),
-                    vec![FunctionPublicSignature::new(
-                        "array(K), array(V)",
-                        "map(K,V)",
-                        "",
-                    )],
-                ),
-                (
-                    empty.clone(),
-                    vec![FunctionPublicSignature::new("", "map(unknown,unknown)", "")],
-                ),
-            ])
-            .map_err(public_signature_error)?
-    } else {
-        attach_public_signatures(declaration, public_signatures)?
-    };
+    let declaration = attach_public_signatures(declaration, public_signatures)?;
     let resolver = BuiltinDynamicScalarResolver {
         function_id,
         canonical_name: name.into(),
         overload,
-        empty_map_overload,
     };
     Ok((declaration, resolver))
 }
@@ -3514,16 +2775,8 @@ pub(crate) use contribute_legacy_builtin_functions as contribute_builtin_functio
 pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    super::array_structure_owner::register_reverse(builder)?;
-    super::array_concat_owner::register(builder)?;
-    builder.register(super::value_conversion::value_conversion_definition()?)?;
-    super::temporal_context::register(builder)?;
-    for &operation in super::date_shift_owner::FUNCTIONS {
-        builder.register(super::date_shift_owner::definition(operation)?)?;
-    }
     builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
-    builder.register(super::array_generation_owner::sequence_definition()?)?;
     for name in DYNAMIC_SCALAR_FUNCTIONS {
         let (declaration, resolver) = dynamic_definition_parts(name)?;
         let definition = match *name {
@@ -3534,17 +2787,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
                 super::array_struct_subfield_owner::definition(name, declaration, resolver)?
             }
             "map_entries" => super::map_entries_owner::definition(name, declaration, resolver)?,
-            name if super::array_structure_owner::operation(name).is_some() => {
-                super::array_structure_owner::dynamic_definition(name, declaration, resolver)?
-            }
-            "array_intersect" => {
-                super::array_relation_owner::dynamic_definition(name, declaration, resolver)?
-            }
-            "map_concat" => super::map_concat_owner::definition(name, declaration, resolver)?,
             "row" | "__row_field" => super::row_owner::definition(name, declaration, resolver)?,
-            "__array_literal" | "map" => {
-                super::array_literal_owner::definition(name, declaration, resolver)?
-            }
             "nullif" => super::nullif_owner::definition(declaration, resolver)?,
             _ => FunctionDefinition::bound_with_owner(
                 name,
@@ -3561,9 +2804,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
         builder.register(definition)?;
     }
     for (name, signatures) in registry::builtin_scalar_declarations() {
-        if name == "sequence" {
-            continue;
-        }
         let kind = match builtin_disposition(&name) {
             Some(BuiltinDisposition::InstalledScalar(_)) => FunctionKind::Scalar,
             Some(BuiltinDisposition::WindowBoundary) => FunctionKind::Window,
@@ -3600,39 +2840,11 @@ pub(crate) fn contribute_legacy_builtin_functions(
                 .iter()
                 .any(|overload| overload.identity == id)
             {
-                let shapes =
-                    match name.as_str() {
-                        "json_parse" => owned_public_signatures(&[("varchar(x)", "json")]),
-                        "json_scalar" => owned_public_signatures(&[
-                            ("unknown", "json"),
-                            ("boolean", "json"),
-                            ("tinyint", "json"),
-                            ("smallint", "json"),
-                            ("integer", "json"),
-                            ("bigint", "json"),
-                            ("real", "json"),
-                            ("double", "json"),
-                            ("decimal(p,s)", "json"),
-                            ("number", "json"),
-                            ("varchar(x)", "json"),
-                            ("char(x)", "json"),
-                            ("date", "json"),
-                            ("time(p)", "json"),
-                            ("time(p) with time zone", "json"),
-                            ("timestamp(p)", "json"),
-                            ("timestamp(p) with time zone", "json"),
-                        ]),
-                        _ => vec![typed.public_signature(builtin_fixed_result_domain(
-                            declaration.function_id(),
-                        ))],
-                    };
+                let shapes = vec![
+                    typed.public_signature(builtin_fixed_result_domain(declaration.function_id())),
+                ];
                 public_signatures.push((id, shapes));
             }
-        }
-        if name == "array_sort" {
-            let comparator =
-                super::collection_lambda::signature(&name).expect("declared array_sort comparator");
-            public_signatures.push((comparator.overload(), vec![comparator.public_signature()]));
         }
         let declaration = declaration
             .with_public_signatures(public_signatures)
@@ -3650,43 +2862,12 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::window_offset_owner::operation(name).is_some() => {
                 super::window_offset_owner::definition(name, declaration, resolver)?
             }
-            name if super::scalar_rows_owner::operation(name).is_some() => {
-                super::scalar_rows_owner::definition(name, declaration, resolver)?
-            }
+            "assert_true" => super::scalar_rows_owner::definition(&name, declaration, resolver)?,
             name if super::control_owner::operation(name).is_some() => {
                 super::control_owner::definition(name, declaration, resolver)?
             }
-            name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-                super::parse_json_owner::definition(operation, declaration, resolver)?
-            }
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
-            }
-            "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,
-            "repeat" => {
-                super::array_generation_owner::repeat_definition(&name, declaration, resolver)?
-            }
-            "array_sort" => super::array_order_owner::definition(
-                &name,
-                declaration,
-                resolver,
-                Some(super::collection_lambda::prepare_kernel),
-            )?,
-            name if super::array_order_owner::operation(name).is_some() => {
-                super::array_order_owner::definition(name, declaration, resolver, None)?
-            }
-            name if super::array_relation_owner::operation(name).is_some() => {
-                super::array_relation_owner::definition(name, declaration, resolver)?
-            }
-            "array_join" => super::array_join_owner::definition(&name, declaration, resolver)?,
-            "__map_element_at" | "__map_subscript" | "element_at" => {
-                super::map_element_at_owner::definition(&name, declaration, resolver)?
-            }
-            "__array_element_at" | super::array_element_at_owner::SUBSCRIPT_NAME => {
-                super::array_element_at_owner::definition(&name, declaration, resolver)?
-            }
-            name if super::map_projection_owner::operation(name).is_some() => {
-                super::map_projection_owner::definition(name, declaration, resolver)?
             }
             name if super::collection_cardinality_owner::operation(name).is_some() => {
                 super::collection_cardinality_owner::definition(name, declaration, resolver)?
@@ -4543,84 +3724,6 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
-        let catalog = builtin_engine_function_catalog();
-        let integer = FunctionValueType::new(DataType::Int32, false);
-        let list = FunctionValueType::new(
-            DataType::List(Arc::new(arrow_schema::Field::new(
-                "item",
-                DataType::Int32,
-                true,
-            ))),
-            false,
-        );
-        let map = FunctionValueType::new(
-            DataType::Map(
-                Arc::new(arrow_schema::Field::new(
-                    "entries",
-                    DataType::Struct(
-                        [
-                            Arc::new(arrow_schema::Field::new("key", DataType::Int32, false)),
-                            Arc::new(arrow_schema::Field::new("value", DataType::Int32, true)),
-                        ]
-                        .into(),
-                    ),
-                    false,
-                )),
-                false,
-            ),
-            false,
-        );
-        let boolean = FunctionValueType::new(DataType::Boolean, false);
-        let control = crate::binding_test_control();
-        for (name, value, arity, body) in [
-            ("any_match", &list, 1, &boolean),
-            ("all_match", &list, 1, &boolean),
-            ("filter", &list, 1, &boolean),
-            ("transform", &list, 1, &integer),
-            ("array_sort", &list, 2, &integer),
-            ("map_filter", &map, 2, &boolean),
-            ("transform_keys", &map, 2, &integer),
-            ("transform_values", &map, 2, &integer),
-        ] {
-            let argument = FunctionArgument::Value {
-                value_type: value.clone(),
-                constant: None,
-            };
-            let candidate = catalog
-                .begin_higher_order_binding(name, 0, &argument, 1, arity, control)
-                .unwrap();
-            assert_eq!(candidate.parameter_types().len(), arity);
-            let arguments = [
-                FunctionArgument::Value {
-                    value_type: candidate.collection_target().clone(),
-                    constant: None,
-                },
-                FunctionArgument::Lambda {
-                    parameter_types: candidate.parameter_types().clone(),
-                    result_type: body.clone(),
-                },
-            ];
-            let selected = catalog
-                .finish_higher_order_binding(
-                    &candidate,
-                    FunctionBindingRequest {
-                        arguments: &arguments,
-                        logical_argument_count: 2,
-                        expected_result_type: None,
-                    },
-                    control,
-                )
-                .unwrap();
-            assert_eq!(&selected.selected.overload, candidate.overload());
-            assert_eq!(
-                selected.admitted_execution_abi,
-                Some(crate::PureKernelAbi::HigherOrderV1)
-            );
-        }
-    }
-
-    #[test]
     fn mv_state_scalar_owners_validate_their_original_argument_channels() {
         let catalog = builtin_engine_function_catalog();
         let control = crate::binding_test_control();
@@ -4706,11 +3809,6 @@ mod tests {
         let catalog = build_builtin_engine_function_catalog().unwrap();
         for (name, arguments, expected) in [
             (
-                "json_parse",
-                vec![value_argument(DataType::Utf8, true, None)],
-                Own::MayRaise,
-            ),
-            (
                 "assert_true",
                 vec![value_argument(DataType::Boolean, true, None)],
                 Own::MayRaise,
@@ -4736,264 +3834,6 @@ mod tests {
                 .unwrap();
         }
     }
-
-    #[test]
-    fn array_ordering_binding_closes_comparator_domain() {
-        use novarocks_scalar_types::{
-            TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
-            ValueTypeStorageLifetime,
-        };
-
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow_schema::Field::new("item", ty, true)));
-        let row = |ty| DataType::Struct(vec![arrow_schema::Field::new("x", ty, true)].into());
-        let map = DataType::Map(
-            Arc::new(arrow_schema::Field::new(
-                "entries",
-                DataType::Struct(
-                    vec![
-                        arrow_schema::Field::new("key", DataType::Int64, false),
-                        arrow_schema::Field::new("value", DataType::Int64, true),
-                    ]
-                    .into(),
-                ),
-                false,
-            )),
-            false,
-        );
-        for ty in [map.clone(), row(list(map))] {
-            for name in ["array_sort", "array_min", "array_max"] {
-                let arguments = [value_argument(list(ty.clone()), true, None)];
-                assert!(
-                    matches!(
-                        catalog.resolve_bound_user(
-                            name,
-                            FunctionKind::Scalar,
-                            FunctionBindingRequest {
-                                expected_result_type: None,
-                                arguments: &arguments,
-                                logical_argument_count: arguments.len(),
-                            },
-                            crate::binding_test_control(),
-                        ),
-                        Err(FunctionBindingError::NoMatchingOverload)
-                    ),
-                    "{name}"
-                );
-            }
-        }
-        let mut supported = [
-            DataType::Null,
-            DataType::Int8,
-            DataType::Date32,
-            DataType::Decimal128(38, 2),
-            DataType::FixedSizeBinary(16),
-            list(row(DataType::Int64)),
-            row(list(DataType::Int64)),
-        ]
-        .into_iter()
-        .map(|item| FunctionValueType::from_legacy_declared_projection(item, true))
-        .collect::<Vec<_>>();
-        for temporal in [
-            TemporalType::TimeWithTimeZone(TemporalPrecision::PICOSECONDS),
-            TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS),
-        ] {
-            let storage = ValueTypeStorageLifetime::pure();
-            supported.push(
-                FunctionValueType::try_from_value(
-                    ValueTypeRef::try_new(ValueKind::Temporal(temporal), true, storage.clone())
-                        .unwrap(),
-                    ValueLayout::try_new(&temporal.carrier(), storage).unwrap(),
-                )
-                .unwrap(),
-            );
-        }
-        for item in supported {
-            let array = declared_list(&item, true).unwrap();
-            let arguments = [FunctionArgument::Value {
-                value_type: array.clone(),
-                constant: None,
-            }];
-            for name in ["array_sort", "array_min", "array_max"] {
-                let bound = resolve_exact_scalar(&catalog, name, &arguments);
-                catalog
-                    .validate_bound(
-                        &bound,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: 1,
-                        },
-                        crate::binding_test_control(),
-                    )
-                    .unwrap();
-                let expected = if name == "array_sort" { &array } else { &item };
-                assert_eq!(scalar_result(&bound), expected, "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn selected_collection_shapes_preserve_recursive_equality() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow_schema::Field::new("item", ty, true)));
-        for name in [
-            "contains",
-            "array_position",
-            "array_remove",
-            "array_distinct",
-        ] {
-            let mut arguments = vec![value_argument(
-                list(DataType::Decimal256(60, 2)),
-                true,
-                None,
-            )];
-            if name != "array_distinct" {
-                arguments.push(value_argument(DataType::Decimal256(60, 2), true, None));
-            }
-            let bound = resolve_exact_scalar(&catalog, name, &arguments);
-            catalog
-                .validate_bound(
-                    &bound,
-                    FunctionBindingRequest {
-                        expected_result_type: None,
-                        arguments: &arguments,
-                        logical_argument_count: arguments.len(),
-                    },
-                    crate::binding_test_control(),
-                )
-                .unwrap();
-        }
-        for name in ["contains", "array_position", "array_remove"] {
-            let item = list(DataType::FixedSizeBinary(16));
-            let arguments = [
-                value_argument(list(item.clone()), true, None),
-                value_argument(item, true, None),
-            ];
-            let bound = resolve_exact_scalar(&catalog, name, &arguments);
-            catalog
-                .validate_bound(
-                    &bound,
-                    FunctionBindingRequest {
-                        expected_result_type: None,
-                        arguments: &arguments,
-                        logical_argument_count: 2,
-                    },
-                    crate::binding_test_control(),
-                )
-                .unwrap();
-        }
-        for (name, types) in [
-            ("flatten", vec![list(DataType::Int64)]),
-            ("repeat", vec![DataType::Int64]),
-            ("zip", vec![]),
-            ("zip", vec![DataType::Int64]),
-            ("zip", vec![list(DataType::Int64)]),
-            ("zip", vec![list(DataType::Int64); 6]),
-            ("array_intersect", vec![list(DataType::Int64)]),
-            ("map_entries", vec![DataType::Int64]),
-        ] {
-            let arguments = types
-                .into_iter()
-                .map(|ty| value_argument(ty, true, None))
-                .collect::<Vec<_>>();
-            assert!(
-                catalog
-                    .resolve_bound_user(
-                        name,
-                        FunctionKind::Scalar,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: arguments.len()
-                        },
-                        crate::binding_test_control()
-                    )
-                    .is_err(),
-                "{name}"
-            );
-        }
-        for name in ["contains_sequence", "arrays_overlap"] {
-            let arguments = [
-                value_argument(list(DataType::Int32), true, None),
-                value_argument(list(DataType::Int64), true, None),
-            ];
-            let bound = resolve_exact_scalar(&catalog, name, &arguments);
-            for arg in bound.selected.argument_types.iter() {
-                let FunctionArgumentType::Value(arg) = arg else {
-                    panic!("array predicate argument")
-                };
-                assert_eq!(arg.data_type(), &list(DataType::Int64));
-            }
-            let incompatible = [
-                value_argument(list(DataType::Date32), true, None),
-                value_argument(list(DataType::Utf8), true, None),
-            ];
-            assert!(matches!(
-                catalog.resolve_bound_user(
-                    name,
-                    FunctionKind::Scalar,
-                    FunctionBindingRequest {
-                        expected_result_type: None,
-                        arguments: &incompatible,
-                        logical_argument_count: 2
-                    },
-                    crate::binding_test_control(),
-                ),
-                Err(FunctionBindingError::NoMatchingOverload)
-            ));
-        }
-    }
-    #[test]
-    fn selected_array_domain_is_checked_after_argument_widening() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow_schema::Field::new("item", ty, true)));
-        for name in ["contains", "array_position", "array_remove"] {
-            let arguments = [
-                value_argument(list(DataType::Int64), true, None),
-                value_argument(DataType::Decimal256(60, 2), true, None),
-            ];
-            assert!(
-                catalog
-                    .resolve_bound_user(
-                        name,
-                        FunctionKind::Scalar,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: 2
-                        },
-                        crate::binding_test_control()
-                    )
-                    .is_err(),
-                "{name}"
-            );
-        }
-    }
-    #[test]
-    fn selected_array_ordering_retains_null_only_and_empty_profiles() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow_schema::Field::new("item", ty, true)));
-        for name in ["array_sort", "array_min", "array_max"] {
-            let arguments = vec![value_argument(list(DataType::Null), true, None)];
-            let bound = resolve_exact_scalar(&catalog, name, &arguments);
-            catalog
-                .validate_bound(
-                    &bound,
-                    FunctionBindingRequest {
-                        expected_result_type: None,
-                        arguments: &arguments,
-                        logical_argument_count: arguments.len(),
-                    },
-                    crate::binding_test_control(),
-                )
-                .unwrap();
-            assert_eq!(
-                bound.semantics.intrinsic_row_error,
-                novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -5014,39 +3854,6 @@ fn nullable_arguments(
         }
     }
     Ok(all)
-}
-
-fn dynamic_values_with_creation<'a, H>(
-    request: FunctionBindingRequest<'a>,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<Vec<&'a FunctionValueType>, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| {
-        cx.array::<&FunctionValueType>(request.arguments.len())
-    })?;
-    let mut result = Vec::with_capacity(request.arguments.len());
-    for argument in request.arguments {
-        work.step()?;
-        match argument {
-            FunctionArgument::Value { value_type, .. } => result.push(value_type),
-            _ => return Err(FunctionBindingError::NoMatchingOverload.into()),
-        }
-    }
-    Ok(result)
-}
-
-fn observed_all<T>(
-    values: impl Iterator<Item = T>,
-    mut test: impl FnMut(T) -> bool,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, FunctionBindingError> {
-    for value in values {
-        work.step()?;
-        if !test(value) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -5387,10 +4194,6 @@ mod explicit_domain_owner_regression_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "scalar_type_recipe_tests.rs"]
-mod scalar_type_recipe_tests;
-
 /// Test-only loan of actual installed COUNT metadata and its resolver author.
 /// This adds no alternate binding rules or production registration path.
 #[cfg(test)]
@@ -5440,3 +4243,7 @@ pub(super) fn ndv_compile_owner_parts_for_test(
         .unwrap();
     (binding, Arc::new(BuiltinAggregateResolver { declaration }))
 }
+
+#[cfg(test)]
+#[path = "scalar_type_recipe_tests.rs"]
+mod scalar_type_recipe_tests;

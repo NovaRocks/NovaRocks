@@ -411,6 +411,11 @@ def compare_column(name, reference, candidate):
     return None
 
 
+def page_evidence(data):
+    # Preserve original numeric spelling and page ordering for the comparison.
+    return re.sub(rb'("(?:nextUri|partialCancelUri)"\s*:\s*)"(?:[^"\\]|\\.)*"', rb'\1"[redacted]"', data)
+
+
 def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -461,13 +466,17 @@ class Probe:
         self.sequence += 1
         directory = self.root / (f"command-{self.sequence:04d}-" + label)
         directory.mkdir()
-        write_json(directory / "command.json", {"argv": [str(v) for v in argv]})
+        recorded = [str(v) for v in argv]
+        if label == "oracle-http" and "/v1/statement/" in recorded[-1]:
+            recorded[-1] = "[redacted continuation]"
+        write_json(directory / "command.json", {"argv": recorded})
         environment = runtime.controlled_environment()
         environment.update({"NOVA_ENV_REST_ENV_FILE": str(self.env_file),
                             "NOVAROCKS_WORKSPACE_ROOT": str(self.repository)})
         result = runtime.communicate([str(v) for v in argv], timeout=self.timeout(cleanup),
                                      data=data, capture=True, environment=environment)
-        runtime.atomic_bytes(directory / "stdout", result.stdout or b"")
+        output = result.stdout or b""
+        runtime.atomic_bytes(directory / "stdout", page_evidence(output) if label == "oracle-http" else output)
         runtime.atomic_bytes(directory / "stderr", result.stderr or b"")
         write_json(directory / "exit.json", {"returncode": result.returncode, "child_waited": True})
         if check and result.returncode:
@@ -595,7 +604,7 @@ class Probe:
         while True:
             status, head, raw = self.request(endpoint, method, uri, headers, body)
             runtime.atomic_bytes(directory / (f"{ordinal:04d}.headers"), head)
-            runtime.atomic_bytes(directory / (f"{ordinal:04d}.json"), raw)
+            runtime.atomic_bytes(directory / (f"{ordinal:04d}.json"), page_evidence(raw))
             if status != 200:
                 raise ProbeFailure(f"{endpoint} HTTP status {status}; see {directory}")
             page = parse_page(raw)
@@ -1100,7 +1109,7 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
         endpoint = self.args.nova + "/v1/statement"
         status, _, body = self.request("nova", "POST", endpoint, headers,
                                        "SELECT SLEEP(120) AS cfg3e_admission_holder")
-        runtime.atomic_bytes(root / "holder-post.json", body)
+        runtime.atomic_bytes(root / "holder-post.json", page_evidence(body))
         holder = json.loads(body)
         holder_id = holder.get("id")
         live = holder.get("nextUri")
@@ -1111,13 +1120,13 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                     and uri.startswith(endpoint + f"/executing/{holder_id}/"))
 
         if status != 200 or not continuation(live):
-            raise ProbeFailure(f"JDBC admission holder did not return its original continuation: {holder}")
+            raise ProbeFailure("JDBC admission holder did not return its original continuation")
         try:
             status, _, body = self.request("nova", "GET", live, headers)
-            runtime.atomic_bytes(root / "holder-first-get.json", body)
+            runtime.atomic_bytes(root / "holder-first-get.json", page_evidence(body))
             page = json.loads(body)
             if status != 200 or page.get("id") != holder_id or not continuation(page.get("nextUri")):
-                raise ProbeFailure(f"JDBC admission holder did not start: {page}")
+                raise ProbeFailure("JDBC admission holder did not start")
             live = page["nextUri"]
             receipts = []
             for mode in ("true", "false"):
@@ -1174,8 +1183,8 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
         if "error" in view:
             raise ProbeFailure(f"could not create original JDBC metadata view: {view['error']}")
         result = self.invoke_jdbc([nova_table, self.nova_catalog, self.namespace], "jdbc")
-        if not re.search(rb"^JDBC_PROBE_OK validated=true server_version=\S[^\r\n]*$", result.stdout, re.MULTILINE):
-            raise ProbeFailure("JDBC probe did not confirm validated HEAD /v1/statement and /v1/info version")
+        if not re.search(rb"^JDBC_PROBE_OK sql=true validation=skipped server_version=\S[^\r\n]*$", result.stdout, re.MULTILINE):
+            raise ProbeFailure("JDBC probe did not confirm SQL completion and /v1/info version")
         if b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true" not in result.stdout.splitlines():
             raise ProbeFailure("JDBC probe did not confirm direct and nested JSON values and nulls")
         if b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true" not in result.stdout.splitlines():

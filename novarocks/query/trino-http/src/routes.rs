@@ -18,7 +18,7 @@
 use crate::{
     body, query_detail,
     registry::TrinoQueryRegistry,
-    request::{ParsedStatementRequest, QueryTextLimit, StatementBody, statement_principal},
+    request::{ParsedStatementRequest, QueryTextLimit, StatementBody},
 };
 use axum::{
     Extension, Router,
@@ -29,7 +29,9 @@ use axum::{
     routing::{get, post, put},
 };
 use futures::StreamExt;
-use novarocks_http_access::{AccessLevel, HttpAccess, LocalBaseUri};
+use novarocks_http_access::{
+    AccessLevel, HttpAccess, ImpersonationDenied, PublicOrigin, RequestIdentity,
+};
 use novarocks_query::query_control::{
     ClientQueryTime, KillClientQueryError, ManagementCancellationRequest,
 };
@@ -56,7 +58,7 @@ pub(crate) fn routes(
         .route(
             Router::new(),
             STATEMENT,
-            AccessLevel::AuthenticatedUser,
+            AccessLevel::Statement,
             post(submit).head(|| async { StatusCode::OK }),
         )
         .layer(DefaultBodyLimit::disable())
@@ -68,58 +70,26 @@ pub(crate) fn routes(
         .route(
             Router::new(),
             EXECUTING,
-            AccessLevel::AuthenticatedUser,
+            AccessLevel::Continuation,
             get(next).delete(cancel).head(heartbeat),
         )
         .with_state(Arc::clone(&registry));
     let detail = access.route(
         Router::new(),
         QUERY_DETAIL,
-        AccessLevel::AuthenticatedUser,
+        AccessLevel::Statement,
         get(query).delete(manage_query),
     );
     let detail = access
         .route(
             detail,
             KILL_QUERY,
-            AccessLevel::AuthenticatedUser,
+            AccessLevel::Statement,
             put(manage_query),
         )
         .layer(DefaultBodyLimit::disable())
         .with_state(registry);
     submission.merge(continuation).merge(detail)
-}
-
-/// Classifies known SQL methods for refusal on the primary listener. That
-/// listener never receives the local client query registry.
-pub fn primary_statement_refusals(access: HttpAccess) -> Router {
-    async fn forbidden() -> StatusCode {
-        StatusCode::FORBIDDEN
-    }
-    let router = access.route(
-        Router::new(),
-        STATEMENT,
-        AccessLevel::AuthenticatedUser,
-        post(forbidden).head(forbidden),
-    );
-    let router = access.route(
-        router,
-        EXECUTING,
-        AccessLevel::AuthenticatedUser,
-        get(forbidden).delete(forbidden).head(forbidden),
-    );
-    let router = access.route(
-        router,
-        QUERY_DETAIL,
-        AccessLevel::AuthenticatedUser,
-        get(forbidden).delete(forbidden),
-    );
-    access.route(
-        router,
-        KILL_QUERY,
-        AccessLevel::AuthenticatedUser,
-        put(forbidden),
-    )
 }
 
 #[derive(Debug)]
@@ -164,29 +134,49 @@ async fn read_statement_body(
 
 async fn submit(
     State(state): State<StatementState>,
-    Extension(base): Extension<LocalBaseUri>,
+    Extension(base): Extension<PublicOrigin>,
+    denied: Option<Extension<ImpersonationDenied>>,
+    admitted: Option<Extension<RequestIdentity>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    use novarocks_http_access::Method;
+    use novarocks_query::identity::{AuthenticationMethod, StatementIdentity};
     let registry = state.registry;
-    let principal = match statement_principal(&headers, &registry.user) {
-        Ok(principal) => principal,
-        Err(error) => return (error.status, error.message).into_response(),
+    if denied.is_some() {
+        return body::response(registry.denied(&base.base), Arc::new(Notify::new()));
+    }
+    let Some(Extension(user)) = admitted else {
+        return StatusCode::UNAUTHORIZED.into_response();
     };
+    let method = match user.method {
+        Method::Insecure => AuthenticationMethod::Insecure,
+        Method::Password => AuthenticationMethod::Password,
+        Method::FixedManagement => return StatusCode::FORBIDDEN.into_response(),
+    };
+    let Ok(effective) = novarocks_connector_types::ConnectorIdentity::new(user.user, user.groups)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    registry.observation.observe_identity(&effective);
+    let identity = Arc::new(StatementIdentity {
+        principal: user.principal.into(),
+        mapped_user: user.mapped_user.into(),
+        original_user: user.original_user.into(),
+        secure: user.secure,
+        method,
+        effective,
+    });
     let body = match read_statement_body(body, state.limit).await {
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let request = match ParsedStatementRequest::parse_with_principal(
-        &headers,
-        body,
-        principal,
-        state.limit,
-    ) {
-        Ok(request) => request,
-        Err(error) => return (error.status, error.message).into_response(),
-    };
-    let page = registry.register(request, base.into_string());
+    let request =
+        match ParsedStatementRequest::parse_with_identity(&headers, body, identity, state.limit) {
+            Ok(request) => request,
+            Err(error) => return (error.status, error.message).into_response(),
+        };
+    let page = registry.register(request, base.base);
     body::response(page, Arc::new(Notify::new()))
 }
 async fn next(
@@ -196,7 +186,7 @@ async fn next(
     let Ok(token) = token.parse::<u64>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(entry) = registry.lookup(&id, &slug) else {
+    let Some(entry) = registry.lookup(&id, &slug, token) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match registry.get(&entry, token).await {
@@ -209,29 +199,23 @@ async fn query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
-    headers: HeaderMap,
+    Extension(identity): Extension<RequestIdentity>,
 ) -> Response {
-    let principal = match statement_principal(&headers, &registry.user) {
-        Ok(principal) => principal,
-        Err(error) => return (error.status, error.message).into_response(),
-    };
     let pruned = match query.as_deref() {
         None | Some("" | "pruned=false") => false,
         Some("pruned=true") => true,
         Some(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    query_detail::response(registry.control(), &principal, &id, pruned)
+    query_detail::response(registry.control(), &identity.user, &id, pruned)
 }
 
 async fn manage_query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
+    Extension(identity): Extension<RequestIdentity>,
     request: axum::extract::Request,
 ) -> Response {
-    let user = match statement_principal(request.headers(), &registry.user) {
-        Ok(user) => user,
-        Err(error) => return (error.status, error.message).into_response(),
-    };
+    let user = Arc::<str>::from(identity.user);
     let delete = request.method() == axum::http::Method::DELETE;
     let action = if delete {
         ManagementCancellationRequest::Cancel { user }
@@ -268,10 +252,10 @@ async fn cancel(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path((id, slug, token)): Path<(String, String, String)>,
 ) -> StatusCode {
-    if token.parse::<u64>().is_err() {
+    let Ok(token) = token.parse::<u64>() else {
         return StatusCode::NOT_FOUND;
-    }
-    let Some(entry) = registry.lookup(&id, &slug) else {
+    };
+    let Some(entry) = registry.lookup(&id, &slug, token) else {
         return StatusCode::NOT_FOUND;
     };
     if registry.cancel(&entry).await {
@@ -287,7 +271,7 @@ async fn heartbeat(
     let Ok(token) = token.parse::<u64>() else {
         return StatusCode::NOT_FOUND;
     };
-    if let Some(entry) = registry.lookup(&id, &slug)
+    if let Some(entry) = registry.lookup(&id, &slug, token)
         && registry.heartbeat(&entry, token).await
     {
         StatusCode::OK
@@ -297,4 +281,4 @@ async fn heartbeat(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

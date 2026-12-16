@@ -484,6 +484,7 @@ fn second_raw(
             }),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     (raw, getters, drops)
 }

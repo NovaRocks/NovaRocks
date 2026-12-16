@@ -20,14 +20,33 @@
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
 };
-use novarocks_mv::persistence::codec::PendingVerificationRequirement;
+/// Planning evidence only. Execution uses the selected strategy and the session limits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ContentEstimate {
+    pub(crate) estimate_bytes: u64,
+    pub(crate) budget: u64,
+}
+
+impl ContentEstimate {
+    pub(crate) fn admit(estimate: u128, budget: u64) -> Result<Self, String> {
+        if estimate > u128::from(budget) {
+            return Err(format!(
+                "MV content location estimate {estimate} bytes exceeds its deployment budget {budget} bytes"
+            ));
+        }
+        Ok(Self {
+            estimate_bytes: estimate as u64,
+            budget,
+        })
+    }
+}
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RefreshStrategy {
     MetadataOnly,
     AppendOnly,
-    ContentLocate(PendingVerificationRequirement),
+    ContentLocate(ContentEstimate),
     PartitionReplace,
     FullReplace,
 }
@@ -42,7 +61,6 @@ pub(crate) struct RefreshStrategyDecision {
 pub(crate) struct RefreshStrategyFacts<'a> {
     pub(crate) windows: &'a [&'a ConnectorChangeWindowFacts],
     pub(crate) force_full: bool,
-    pub(crate) pending_verification: bool,
     pub(crate) can_incrementally_refresh: bool,
     pub(crate) append_admitted: bool,
     pub(crate) partition_admitted: bool,
@@ -54,7 +72,6 @@ impl RefreshStrategyFacts<'_> {
         use ConnectorChangeWindowFacts as Window;
 
         !self.force_full
-            && !self.pending_verification
             && self.can_incrementally_refresh
             && self
                 .windows
@@ -73,19 +90,11 @@ impl RefreshStrategyFacts<'_> {
 
     pub(crate) fn decide(
         &self,
-        admit_content: impl FnOnce() -> Result<PendingVerificationRequirement, String>,
+        admit_content: impl FnOnce() -> Result<ContentEstimate, String>,
     ) -> Result<RefreshStrategyDecision, String> {
         use ConnectorChangeWindowFacts as Window;
         use ConnectorChangeWindowNegativeWeight::Absent;
 
-        if self.pending_verification {
-            return Err(if self.force_full {
-                "MV has unresolved content verification and requires an explicit rebuild"
-            } else {
-                "MV has unresolved content verification and requires strict recovery"
-            }
-            .into());
-        }
         let mut content_rejection = None;
         if !self.force_full && self.can_incrementally_refresh && !self.windows.is_empty() {
             if self
@@ -239,7 +248,6 @@ mod tests {
         let mut facts = RefreshStrategyFacts {
             windows: &[&net_zero],
             force_full: false,
-            pending_verification: false,
             can_incrementally_refresh: true,
             append_admitted: true,
             partition_admitted: false,
@@ -257,7 +265,7 @@ mod tests {
         );
         let mixed_windows = [&append, &mixed];
         facts.windows = &mixed_windows;
-        let requirement = PendingVerificationRequirement::content_locate(12, 24).unwrap();
+        let requirement = ContentEstimate::admit(12, 24).unwrap();
         assert_eq!(
             facts.decide(|| Ok(requirement)).unwrap().strategy,
             RefreshStrategy::ContentLocate(requirement),
@@ -275,12 +283,10 @@ mod tests {
             facts.decide(|| unreachable!()).unwrap().strategy,
             RefreshStrategy::FullReplace
         );
-        facts.pending_verification = true;
-        assert!(
-            facts
-                .decide(|| unreachable!())
-                .unwrap_err()
-                .contains("explicit rebuild")
-        );
+        facts.force_full = false;
+        let excluded = facts.decide(|| ContentEstimate::admit(12, 11)).unwrap();
+        assert_eq!(excluded.strategy, RefreshStrategy::FullReplace);
+        assert!(excluded.content_rejection.unwrap().contains("12 bytes"));
+        assert!(ContentEstimate::admit(12, u64::MAX).is_ok());
     }
 }

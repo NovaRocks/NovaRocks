@@ -46,6 +46,7 @@ pub(crate) fn query_connector_request_context_on_runtime(
     runtime: &tokio::runtime::Handle,
     deadline: Instant,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
+    identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
     let stop = ConnectorStopOwner::new();
     let relay = if cancellation.is_cancelled() {
@@ -68,11 +69,13 @@ pub(crate) fn query_connector_request_context_on_runtime(
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        identity,
     )
     .map(|request| request.with_stop_lifetime(Arc::new(QueryStopRelay { relay })))
     .map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 pub fn connector_request_context(
     stop: novarocks_connector_api::connector::ConnectorStopView,
 ) -> Result<ConnectorRequestContext, String> {
@@ -81,6 +84,7 @@ pub fn connector_request_context(
         stop,
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .map_err(|error| error.to_string())
 }
@@ -95,12 +99,17 @@ pub fn connector_request_context_for_query(
 ) -> Result<ConnectorRequestContext, String> {
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_query_on_runtime(&runtime, cancellation)
+    connector_request_context_for_query_on_runtime(
+        &runtime,
+        cancellation,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
 }
 
 pub(crate) fn connector_request_context_for_query_on_runtime(
     runtime: &tokio::runtime::Handle,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
+    identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
     query_connector_request_context_on_runtime(
         runtime,
@@ -108,6 +117,7 @@ pub(crate) fn connector_request_context_for_query_on_runtime(
             .deadline()
             .unwrap_or_else(ungoverned_connector_deadline),
         cancellation,
+        identity,
     )
 }
 
@@ -140,10 +150,14 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
         }
         None => ungoverned_connector_deadline(),
     };
+    let caller = execution
+        .connector_identity()
+        .ok_or("Missing admitted statement identity")?;
     let context = query_connector_request_context_on_runtime(
         runtime,
         deadline,
         execution.cancellation().clone(),
+        novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
     )?;
     #[cfg(novarocks_dev_controls)]
     if let Some(nomination) = execution.test_statement_nomination() {
@@ -180,6 +194,18 @@ pub(crate) fn validate_request_context_typed(
 }
 
 #[cfg(test)]
+pub(crate) fn test_statement_settings() -> novarocks_sql::sql_mode::SqlSemanticSettings {
+    use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
+    let identity = novarocks_connector_types::ConnectorIdentity::new(
+        "alice",
+        vec!["writers".into(), "readers".into()],
+    )
+    .unwrap();
+    SqlSemanticSettings::default()
+        .with_statement_session(Some(StatementSessionEnvironment::new(identity, None, None)))
+}
+
+#[cfg(test)]
 pub fn test_request_context() -> ConnectorRequestContext {
     connector_request_context(ConnectorStopOwner::new().view())
         .expect("test connector request context")
@@ -208,7 +234,7 @@ mod request_context_tests {
             Some(deadline),
             cancellation.view(),
             SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
             Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -228,6 +254,18 @@ mod request_context_tests {
         let connector =
             connector_request_context_for_execution(Some(&configured), request.execution())
                 .unwrap();
+        assert_eq!(
+            connector.identity(),
+            &novarocks_connector_types::OperationIdentity::Statement(
+                request.connector_identity().unwrap().clone()
+            )
+        );
+        assert_eq!(
+            crate::query_execution::compiler::typed_connector_session(&connector)
+                .unwrap()
+                .user(),
+            "alice"
+        );
         assert_eq!(connector.deadline(), deadline);
         assert!(!connector.is_cancelled());
         let stop = connector.stop().clone();
@@ -251,7 +289,7 @@ mod request_context_tests {
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            crate::connector::test_statement_settings(),
             Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,

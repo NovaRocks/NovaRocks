@@ -105,18 +105,11 @@ pub(crate) enum AggregateDeltaKind {
     Result {
         stored: Box<novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection>,
         schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
-        prefix: Option<super::aggregate_prefix::AggregatePrefixBasis>,
     },
     State {
         layout: novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
         source: AggregateStateDeltaSource,
     },
-}
-
-#[derive(Clone)]
-pub(crate) enum AggregateResultVerification {
-    ResultTable,
-    LeadingPrefix(super::aggregate_prefix::AggregatePrefixBasis),
 }
 
 pub(crate) enum AggregateStateDeltaSource {
@@ -159,17 +152,9 @@ impl PreparedMvRefreshWrite {
         }
     }
 
-    pub(crate) fn aggregate_result_verification(&self) -> Option<AggregateResultVerification> {
-        let PreparedMvRefreshWriteArtifact::AggregateDelta(write) = &self.artifact else {
-            return None;
-        };
-        Some(match &write.kind {
-            AggregateDeltaKind::Result {
-                prefix: Some(prefix),
-                ..
-            } => AggregateResultVerification::LeadingPrefix(prefix.clone()),
-            _ => AggregateResultVerification::ResultTable,
-        })
+    pub(crate) fn requires_result_withdrawals(&self) -> bool {
+        matches!(&self.artifact, PreparedMvRefreshWriteArtifact::AggregateDelta(write)
+            if matches!(write.kind, AggregateDeltaKind::Result { .. }))
     }
 
     pub(crate) fn first_refresh(

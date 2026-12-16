@@ -85,6 +85,7 @@ pub fn reject_if_iceberg_mv_table_with_ports(
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), String> {
     if target.provider_id.as_str() != "iceberg" {
         return Ok(());
@@ -94,9 +95,6 @@ pub fn reject_if_iceberg_mv_table_with_ports(
         .map_err(|error| format!("parse Iceberg catalog identity for MV guard: {error}"))?;
     let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
         .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
-    let context = crate::connector::connector_request_context(
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-    )?;
     reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
         &exact_lease,

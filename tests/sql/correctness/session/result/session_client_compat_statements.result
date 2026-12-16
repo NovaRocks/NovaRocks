@@ -17,3 +17,9 @@ _col0
 -- types	integer
 _col0
 1
+
+-- query 21
+-- types	integer	boolean	array(varchar)
+n	has_user	caller_groups
+1	true	[]
+2	true	[]

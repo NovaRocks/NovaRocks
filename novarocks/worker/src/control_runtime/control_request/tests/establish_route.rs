@@ -87,6 +87,9 @@ fn semantics() -> EstablishSemanticFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([1; 16]),
+        identity: novarocks_execution_types::operation_identity_fingerprint(
+            &novarocks_execution_types::OperationIdentity::Background,
+        ),
         query_options: ContentFingerprint::from_bytes([1; 16]),
         credential_domain_id: CredentialDomainId::new(1),
         credential_epoch: CredentialEpoch::FIRST,
@@ -513,6 +516,7 @@ impl RouteFixture {
                 Arc::new(Credential(drops.clone())),
             ),
             LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+            novarocks_execution_types::OperationIdentity::Background,
         );
         let job = self
             .f

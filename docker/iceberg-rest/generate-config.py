@@ -102,12 +102,18 @@ def local_role_bindings(output, workspace):
         state = {"ports": choose_ports(LOCAL_RANGES, offset), "shared_secret": secrets.token_urlsafe(32)}
         text_file(output, state_path.name, json.dumps(state, sort_keys=True) + "\n")
     ports = state["ports"]
-    if set(ports) != set(LOCAL_RANGES) or len(set(ports.values())) != len(ports):
+    # Earlier worktrees reserved an additional loopback SQL port. Retire
+    # only that allocation after validating the entire existing binding.
+    previous = set(ports) == set(LOCAL_RANGES) | {"trino"}
+    if (not previous and set(ports) != set(LOCAL_RANGES)) or len(set(ports.values())) != len(ports):
         raise ValueError(f"invalid role port map in {state_path}")
     for key in ports:
         port(ports, key, 0)
     if not isinstance(state["shared_secret"], str) or not state["shared_secret"]:
         raise ValueError(f"missing role trust material in {state_path}")
+    if previous:
+        del ports["trino"]
+        text_file(output, state_path.name, json.dumps(state, sort_keys=True) + "\n")
     return state
 
 
@@ -363,12 +369,13 @@ def generate(workspace, output, *, include_exclusive, object_store_config, datas
         "NOVAROCKS_STATE_STORE_PATH": state_store_path,
         "NOVAROCKS_SQL_TEST_CONFIG": output / "sql-test.toml",
         "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": role["shared_secret"],
+        "NOVA_ENV_TRINO_PORT": ports["fe_http"],
         **{f"NOVA_ENV_{name.upper()}_PORT": value for name, value in ports.items()},
     })
     if cloud:
         exports["NOVA_ENV_OBJECT_STORE_CONFIG"] = object_store_config
     sections = []
-    append_section(sections, "cluster", {"host": "127.0.0.1", "trino_port": str(ports["trino"]), "user": "root"})
+    append_section(sections, "cluster", {"host": "127.0.0.1", "trino_port": str(ports["fe_http"]), "user": "root"})
     append_section(sections, "env", shared)
     if include_exclusive:
         exclusive, exclusive_exports, _ = fixture_inputs(output, fixture_dir, env_id, exclusive=True)

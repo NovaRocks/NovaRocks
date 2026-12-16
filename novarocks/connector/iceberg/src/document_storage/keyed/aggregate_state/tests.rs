@@ -58,7 +58,6 @@ fn documents(layout: &ConnectorDocumentVersion, payload: &'static [u8]) -> Keyed
         }],
         versions: vec![layout.clone()],
         roots: BTreeMap::from([(AGGREGATE_STATE_DOCUMENT_OWNER.into(), layout.identity())]),
-        ..Default::default()
     }
 }
 
@@ -177,6 +176,7 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
             ConnectorStopOwner::default().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
     }

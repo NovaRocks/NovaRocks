@@ -1,0 +1,194 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Authored conversion scalar functions.
+
+use novarocks_functions::{
+    EngineFunctionCatalogBuilder, FunctionArgumentType, FunctionBindingRequest,
+    FunctionBundleContributor, FunctionCatalogError, FunctionFailureBehavior,
+    FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility, KernelDiagnostic,
+    KernelFailure, PureImplementationId, ScalarCallContract,
+    authoring::{
+        ArgumentControl, DataType, ExactPattern, FunctionEffectDeclaration, FunctionInstanceState,
+        FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
+        ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
+        row::{
+            RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
+        },
+    },
+    value_conversion::{Conversion, VALUE_CONVERSION_NAME},
+};
+
+// Every concrete body has one strict input. Keep the checked source reader,
+// destination writer and immutable state typed throughout the row loop.
+macro_rules! unary {
+    ($name:ident, $input:ty => $output:ty, $state:ty, |$contract:ident| $prepare:expr,
+        |$value:ident, $bound:ident, $writer:ident, $work:ident| $body:expr) => {
+        struct $name;
+
+        impl RowFunction for $name {
+            type Inputs = $input;
+            type Output = $output;
+            type State = $state;
+
+            fn prepare(
+                &self,
+                $contract: &ScalarCallContract,
+                _: FunctionBindingRequest<'_>,
+                _: &dyn PureCompileControl,
+            ) -> Result<Self::State, KernelFailure> {
+                $prepare
+            }
+
+            fn evaluate<'batch, 'row, 'control: 'row>(
+                &self,
+                $bound: &Self::State,
+                input: <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+                $writer: &mut <Self::Output as RowOutput>::Writer<'row, 'control>,
+                $work: &'row RowWork<'control>,
+            ) -> Result<RowResult<<Self::Output as RowOutput>::Value>, RowFailure> {
+                let Some($value) = input else {
+                    return Ok(RowResult::Null);
+                };
+                $body
+            }
+        }
+    };
+}
+
+mod array_common;
+mod decimal_float;
+mod largeint;
+mod temporal;
+mod temporal_assignment;
+
+fn invalid() -> KernelFailure {
+    KernelFailure::InvalidProgram(KernelDiagnostic::new(
+        "conversion does not match its selected ports",
+    ))
+}
+
+pub struct ConversionFunctions;
+
+impl FunctionBundleContributor for ConversionFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        use Conversion::*;
+        use FunctionIntrinsicRowError::{MayRaise, NoRowError};
+        use ScalarImplementation::{Batch, Row};
+        let mut overloads = Vec::new();
+        let mut add =
+            |op: Conversion, errors, implementation| -> Result<(), FunctionCatalogError> {
+                let signature = ExactPattern::Conversion(op);
+                let decimal = matches!(
+                    op,
+                    Decimal128LargeInt | Decimal256LargeInt | LargeIntDecimal
+                );
+                let safe = op.temporal_mode().is_some_and(|(_, safe)| safe);
+                overloads.push(ScalarOverload {
+                    signature,
+                    effects: FunctionEffectDeclaration {
+                        value_stability: FunctionVolatility::Immutable,
+                        own_row_error: errors,
+                        failure_behavior: if safe {
+                            FunctionFailureBehavior::ReturnsNull
+                        } else {
+                            FunctionFailureBehavior::Propagate
+                        },
+                        null_behavior: FunctionNullBehavior::Strict,
+                        argument_control: ArgumentControl::OrderedNull,
+                        instance_state: FunctionInstanceState::None,
+                        observable_effects: ObservableEffects::NONE,
+                        environment_dependencies: signature.dependencies().into(),
+                    },
+                    implementation_id: PureImplementationId::try_new(
+                        "builtin.scalar/__value_domain_conversion/selected-v2",
+                    )?,
+                    support_version: "value-conversion-profile-v2",
+                    result_type: None,
+                    static_row_error: if decimal {
+                        Some(largeint::decimal_error)
+                    } else {
+                        None
+                    },
+                    refine_effects: if decimal {
+                        Some(largeint::refine_decimal)
+                    } else {
+                        None
+                    },
+                    implementation,
+                });
+                Ok(())
+            };
+
+        // Preserve the original automatic resolution order.
+        add(OpaqueBinary, NoRowError, Batch(Box::new(OpaqueBinary)))?;
+        add(SignedLargeInt, NoRowError, Row(largeint::signed()))?;
+        add(BooleanLargeInt, NoRowError, Row(largeint::boolean()))?;
+        add(Decimal128LargeInt, MayRaise, Row(largeint::decimal128()))?;
+        add(Decimal256LargeInt, MayRaise, Row(largeint::decimal256()))?;
+        add(Float32LargeInt, NoRowError, Row(largeint::real()))?;
+        add(Float64LargeInt, NoRowError, Row(largeint::double()))?;
+        add(LargeIntSigned, NoRowError, Row(largeint::narrow()))?;
+        add(LargeIntDecimal, MayRaise, Row(largeint::decimal()))?;
+        add(LargeIntFloat, NoRowError, Row(largeint::float()))?;
+        add(LargeIntText, NoRowError, Row(largeint::render()))?;
+        add(TextLargeInt, NoRowError, Row(largeint::parse()))?;
+        add(NullLift, NoRowError, Batch(Box::new(NullLift)))?;
+        add(Temporal, MayRaise, Row(temporal::factory(false)))?;
+        add(TemporalWiden, NoRowError, Row(temporal::widen()))?;
+        add(TemporalZone, MayRaise, Row(temporal::factory(false)))?;
+        add(TemporalClock, MayRaise, Row(temporal::factory(false)))?;
+
+        // These purposes require an explicit selection by their caller.
+        for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {
+            add(op, NoRowError, Row(temporal::factory(true)))?;
+        }
+        add(
+            ArrayCommon,
+            MayRaise,
+            Row(RowKernelFactory::recursive_conversion(
+                array_common::ArrayCommon,
+            )),
+        )?;
+        add(
+            TemporalWriteAssignment,
+            MayRaise,
+            Row(RowKernelFactory::recursive_conversion(
+                temporal_assignment::TemporalWriteAssignment,
+            )),
+        )?;
+        add(
+            OperatorDecimalFloat,
+            NoRowError,
+            Row(decimal_float::factory()),
+        )?;
+        builder.register_partial_scalar(
+            "conversion-functions",
+            ScalarPartialDefinition {
+                facts: ScalarFunctionFacts {
+                    name: VALUE_CONVERSION_NAME,
+                    visibility: FunctionVisibility::Hidden,
+                    description: "",
+                },
+                overloads,
+            },
+        )
+    }
+}

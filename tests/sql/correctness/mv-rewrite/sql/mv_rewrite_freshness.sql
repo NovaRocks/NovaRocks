@@ -153,21 +153,58 @@ UNION ALL
 SELECT 'detail' AS kind, amount AS value FROM orders WHERE id = 100002;
 
 -- query 23
+-- @skip_result_check=true
+SET SESSION ice_rest.incremental_refresh_enabled = false;
+
+-- query 24
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Aggregate state write: Complete
+-- @result_contains=Aggregate result publication: Replace
+EXPLAIN REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 25
+-- @skip_result_check=true
+-- @expect_update_count=7
+REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 26
+-- @skip_result_check=true
+-- @result_rows_where=region=east
+-- @result_rows_count=1
+-- @result_rows_expect=s=1812
+SELECT region, SUM(amount) AS s FROM orders GROUP BY region;
+
+-- query 27
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 28
+-- @skip_result_check=true
+-- @expect_update_count=0
+REFRESH MATERIALIZED VIEW agg_mv;
+
+-- query 29
+-- @skip_result_check=true
+RESET SESSION ice_rest.incremental_refresh_enabled;
+
+-- query 30
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 24
+-- query 31
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 25
+-- query 32
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 26
+-- query 33
 -- @cleanup=true
 -- @skip_result_check=true

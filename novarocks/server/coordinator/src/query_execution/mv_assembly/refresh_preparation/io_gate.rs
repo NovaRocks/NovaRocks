@@ -25,7 +25,7 @@ use novarocks_connector_api::connector::ConnectorOperationControl;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::task::{Context, Poll};
@@ -43,7 +43,6 @@ use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
 use super::captured_sources::CapturedRefreshSources;
 /// Concrete inputs only. There is no callback or caller-supplied future.
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
-use crate::mv::domain::refresh::pending_fence::PendingFence;
 use crate::mv::domain::staged_create::{
     AdmittedMvPublication, CurrentProjectionCapture, MvPublicationAdmissionReceiving,
 };
@@ -54,12 +53,9 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
 };
-use novarocks_mv::management::{
-    ManagementAdmissionError, ManagementDependencySet, ManagementEntrance, PublicMvMutationKey,
-    PublicMvMutationObligation,
-};
+use novarocks_mv::activity::MvActivityRegistration;
 use novarocks_mv::persistence::keyed_documents::{
-    MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
+    MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
 
 #[expect(
@@ -67,24 +63,17 @@ use novarocks_mv::persistence::keyed_documents::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
-    AcquirePublicMvMutation {
-        entrance: Arc<ManagementEntrance>,
-        key: PublicMvMutationKey,
-    },
-    InstallNamedCurrent {
+    ResolveIdentity {
         source: IcebergMvCorePorts,
-        observed: Box<crate::mv::domain::lake_rebuild::NamedCurrent>,
-        mutation_planning: Option<ConnectorControlPlanningPin>,
+        planning: ConnectorControlPlanningPin,
+        target: novarocks_mv::management::ManagedMvTarget,
+        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
         context: ConnectorRequestContext,
     },
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
         public: Arc<novarocks_connector_types::ConnectorCurrentView>,
-    },
-    ObserveFull {
-        documents: ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
     },
     PreparePartitionRemoval {
         documents: ConnectorDocumentStorage,
@@ -100,17 +89,7 @@ enum Request {
     },
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier,
-    WriteBindingMarker {
-        source: IcebergMvCorePorts,
-        planning: ConnectorControlPlanningPin,
-        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
-        observed: MvKeyedObservedCurrentDocuments,
-        expected: Arc<MvKeyedDocumentProjection>,
-        marker: novarocks_mv::persistence::codec::Marker,
-        context: ConnectorRequestContext,
-    },
     ResetStorage {
-        source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
         observed: Box<MvKeyedObservedCurrentDocuments>,
         operation_id: novarocks_connector_types::ConnectorMutationOperationId,
@@ -129,10 +108,8 @@ enum Request {
         context: ConnectorRequestContext,
     },
     Admit {
-        source: IcebergMvCorePorts,
         planning_pin: ConnectorControlPlanningPin,
         projection: StoredKeyedMvProjection,
-        management_dependencies: ManagementDependencySet,
         id: novarocks_connector_types::LakePublicationId,
         context: ConnectorRequestContext,
     },
@@ -178,18 +155,9 @@ enum Request {
     },
 }
 enum Response {
-    AcquirePublicMvMutation(Result<PublicMvMutationObligation, MvApplicationError>),
-    InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
+    ResolveIdentity(Result<i64, MvApplicationError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
-    ObserveFull(
-        Box<
-            Result<
-                novarocks_connector_api::connector::FullKeyedDocumentView,
-                novarocks_connector_api::connector::KeyedDocumentReadError,
-            >,
-        >,
-    ),
     ObserveAggregateState(
         Box<
             Result<
@@ -200,7 +168,6 @@ enum Response {
     ),
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier(Result<(), MvApplicationError>),
-    WriteBindingMarker(Result<(), MvApplicationError>),
     ResetStorage(Result<(), MvApplicationError>),
     CreateResetState(
         Box<Result<super::super::create_publication::CreatedAggregateState, MvApplicationError>>,
@@ -319,12 +286,7 @@ struct SourceWindowControl {
 }
 
 pub(crate) struct MvRefreshPreparationIo {
-    public_mutation: Option<Mutex<Vec<(PublicMvMutationKey, PublicMvMutationObligation)>>>,
-    pending_fence: OnceLock<(
-        Arc<PendingFence>,
-        ConnectorControlPlanningPin,
-        Arc<MvKeyedDocumentProjection>,
-    )>,
+activity:Option<MvActivityRegistration>,
     state: Mutex<Option<State>>,
     poisoned: AtomicBool,
     retired_originals: Mutex<Option<Vec<Retained>>>,
@@ -332,7 +294,6 @@ pub(crate) struct MvRefreshPreparationIo {
     original: ConnectorOriginalResultScope,
     admission: Arc<MvPublicationAdmissionReceiving>,
     registration: Arc<CurrentProjectionCapture>,
-    marker_registration: OnceLock<Arc<CurrentProjectionCapture>>,
     reset_effects: Arc<super::reset_io::ResetEffects>,
     reset_state_receiving: Arc<crate::mv::domain::staged_create::create_original::private_aggregate_create::PrivateAggregateCreateReceiving>,
     reset_state: Arc<tokio::sync::Mutex<Option<(
@@ -343,7 +304,6 @@ pub(crate) struct MvRefreshPreparationIo {
     view_result:
         Mutex<Option<Result<novarocks_connector_api::connector::ConnectorViewPreparation, ConnectorError>>>,
     source_result: Mutex<Option<SourceReceiving>>,
-    current_metadata_cpu: Arc<crate::mv::domain::staged_create::CurrentProjectionMetadataCpu>,
     sources: Arc<CapturedRefreshSources>,
     #[cfg(novarocks_dev_controls)]
     source_window_control: Option<SourceWindowControl>,
@@ -368,19 +328,8 @@ impl MvRefreshPreparationIo {
         services: MvRefreshPreparationServices,
         original: ConnectorOriginalResultScope,
     ) -> Self {
-        let current_metadata_cpu = Arc::new(
-            crate::mv::domain::staged_create::CurrentProjectionMetadataCpu::business(
-                services.cpu.clone(),
-                services.scope.clone(),
-                services.window.clone(),
-                services.cancellation.clone(),
-                services.runtime.clone(),
-                Arc::clone(&services.wake),
-            ),
-        );
         Self {
-            public_mutation: None,
-            pending_fence: OnceLock::new(),
+            activity: None,
             state: Mutex::new(Some(State::Idle)),
             poisoned: AtomicBool::new(false),
             retired_originals: Mutex::new(Some(Vec::new())),
@@ -388,65 +337,33 @@ impl MvRefreshPreparationIo {
             original,
             admission: Arc::new(MvPublicationAdmissionReceiving::new()),
             registration: Arc::new(CurrentProjectionCapture::new()),
-            marker_registration: OnceLock::new(),
             reset_effects: Default::default(),
             reset_state_receiving: Default::default(),
             reset_state: Default::default(),
             metadata_result: Mutex::new(None),
             view_result: Mutex::new(None),
             source_result: Mutex::new(None),
-            current_metadata_cpu,
             sources: Arc::new(CapturedRefreshSources::default()),
             #[cfg(novarocks_dev_controls)]
             source_window_control: None,
         }
     }
 
-    pub(crate) fn with_public_mv_mutation(mut self) -> Self {
-        self.public_mutation = Some(Mutex::new(Vec::new()));
+    pub(crate) fn with_activity(mut self, activity: MvActivityRegistration) -> Self {
+        self.activity = Some(activity);
         self
     }
-
-    pub(super) async fn acquire_public_mv_mutation(
-        &self,
-        source: &IcebergMvCorePorts,
-        key: PublicMvMutationKey,
-    ) -> Result<(), MvApplicationError> {
-        let Some(retained) = &self.public_mutation else {
-            return Ok(());
-        };
-        if retained
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .any(|(held, _)| held == &key)
-        {
-            return Ok(());
-        }
-        let obligation = self.acquire_public_mv_key(source, key.clone()).await?;
-        retained
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push((key, obligation));
-        Ok(())
+    pub(crate) fn activity(&self) -> Option<&MvActivityRegistration> {
+        self.activity.as_ref()
     }
-
-    pub(crate) async fn acquire_public_mv_key(
+    pub(crate) fn protect(
         &self,
-        source: &IcebergMvCorePorts,
-        key: PublicMvMutationKey,
-    ) -> Result<PublicMvMutationObligation, MvApplicationError> {
-        let entrance = source
-            .management_entrance()
-            .map_err(contract_error)?
-            .clone();
-        let Response::AcquirePublicMvMutation(result) = self
-            .exchange(Request::AcquirePublicMvMutation { entrance, key })
-            .await
-        else {
-            panic!("MV gate returned another response to public mutation admission");
-        };
-        result
+        table: &novarocks_connector_types::ConnectorTableIdentity,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
+    ) {
+        if let Some(activity) = self.activity() {
+            activity.protect(table, object);
+        }
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -480,57 +397,8 @@ impl MvRefreshPreparationIo {
         result
     }
 
-    pub(crate) fn retain_pending_fence(
-        &self,
-        fence: Arc<PendingFence>,
-        planning: ConnectorControlPlanningPin,
-        projection: Arc<MvKeyedDocumentProjection>,
-    ) -> Result<(), &'static str> {
-        self.pending_fence
-            .set((fence, planning, projection))
-            .map_err(|_| "MV preparation already owns a Pending fence")
-    }
-
-    pub(crate) fn pending_fence(
-        &self,
-    ) -> Option<&(
-        Arc<PendingFence>,
-        ConnectorControlPlanningPin,
-        Arc<MvKeyedDocumentProjection>,
-    )> {
-        self.pending_fence.get()
-    }
-
-    pub(crate) async fn write_binding_marker(
-        &self,
-        source: &IcebergMvCorePorts,
-        planning: &ConnectorControlPlanningPin,
-        public: &Arc<novarocks_connector_types::ConnectorCurrentView>,
-        observed: MvKeyedObservedCurrentDocuments,
-        expected: &MvKeyedDocumentProjection,
-        marker: novarocks_mv::persistence::codec::Marker,
-        context: ConnectorRequestContext,
-    ) -> Result<(), MvApplicationError> {
-        let Response::WriteBindingMarker(result) = self
-            .exchange(Request::WriteBindingMarker {
-                source: source.clone(),
-                planning: planning.clone(),
-                public: public.clone(),
-                observed,
-                expected: Arc::new(expected.clone()),
-                marker,
-                context,
-            })
-            .await
-        else {
-            panic!("original MV gate returned another response to binding marker write");
-        };
-        result
-    }
-
     pub(crate) async fn reset_storage(
         &self,
-        source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
         observed: &MvKeyedObservedCurrentDocuments,
         operation_id: novarocks_connector_types::ConnectorMutationOperationId,
@@ -540,7 +408,6 @@ impl MvRefreshPreparationIo {
     ) -> Result<(), MvApplicationError> {
         let Response::ResetStorage(result) = self
             .exchange(Request::ResetStorage {
-                source: source.clone(),
                 planning: planning.clone(),
                 observed: Box::new(observed.clone()),
                 operation_id,
@@ -643,25 +510,8 @@ impl MvRefreshPreparationIo {
             let original = self.original.clone();
             let admission = Arc::clone(&self.admission);
             let original_gate = Arc::downgrade(self);
-            let current_metadata_cpu = Arc::clone(&self.current_metadata_cpu);
             let operation: Operation = Box::pin(async move {
                 match request {
-                    Request::AcquirePublicMvMutation { entrance, key } => {
-                        let mut cancellation = std::pin::pin!(services.cancellation.cancelled());
-                        let wait = std::future::poll_fn(|cx| {
-                            let _runtime = services.runtime.enter();
-                            cancellation.as_mut().poll(cx).map(drop)
-                        });
-                        let result = entrance.acquire_public_mv_mutation([key], wait).await
-                            .map_err(|error| match error {
-                                ManagementAdmissionError::Cancelled => MvApplicationError::new(
-                                    MvApplicationErrorKind::ShutdownCancelled,
-                                    "MV statement was cancelled while waiting for the public name or view",
-                                ),
-                                error => contract_error(error.to_string()),
-                            });
-                        Response::AcquirePublicMvMutation(result)
-                    }
                     Request::ContentStatistics {
                         planning_pin,
                         request,
@@ -686,51 +536,27 @@ impl MvRefreshPreparationIo {
                         };
                         Response::ContentStatistics(result)
                     }
-                    Request::InstallNamedCurrent {
+                    Request::ResolveIdentity {
                         source,
-                        observed,
-                        mutation_planning,
+                        planning,
+                        target,
+                        public,
                         context,
                     } => {
-                        let result = async {
-                            let current = &observed.0;
-                            let mutation = if let Some(planning) = mutation_planning {
-                                let entrance =
-                                    source.management_entrance().map_err(contract_error)?;
-                                let documents = planning
-                                    .derive_document_storage_lease()
-                                    .map_err(provider_error)?;
-                                let request = crate::mv::domain::staged_create::keyed_request(
-                                    &documents,
-                                    current.view.table.clone(),
-                                    current.view.object_id.clone(),
-                                    context.clone(),
-                                );
-                                entrance
-                                    .reconcile_named_publications(current, &documents, request)
-                                    .await
-                                    .map_err(provider_error)?;
-                                Some((entrance, planning.control_runtime_id()))
-                            } else {
-                                None
-                            };
-                            let ready = source
-                                .readiness()
-                                .in_requests(Arc::clone(&services.requests));
-                            let projection = ready
-                                .observe_named_current_and_install(
-                                    crate::mv::domain::lake_rebuild::NamedCurrent(current.clone()),
-                                    context,
-                                )
+                        let ready = source
+                            .readiness()
+                            .in_requests(Arc::clone(&services.requests));
+                        let identity = crate::mv::domain::lake_rebuild::IdentityObservation {
+                            planning,
+                            public,
+                            target,
+                        };
+                        Response::ResolveIdentity(
+                            ready
+                                .resolve_id(&identity, context)
                                 .await
-                                .map_err(projection_error)?;
-                            if let Some((entrance, runtime_id)) = mutation {
-                                entrance.bind_named_current(current, runtime_id);
-                            }
-                            Ok(projection)
-                        }
-                        .await;
-                        Response::InstallNamedCurrent(Box::new(result))
+                                .map_err(projection_error),
+                        )
                     }
                     Request::ObserveCurrent {
                         documents,
@@ -744,9 +570,6 @@ impl MvRefreshPreparationIo {
                         .map_err(document_error);
                         Response::ObserveCurrent(Box::new(result))
                     }
-                    Request::ObserveFull { documents, request } => Response::ObserveFull(Box::new(
-                        documents.observe_full_keyed_documents_async(request).await,
-                    )),
                     Request::PreparePartitionRemoval {
                         documents,
                         table,
@@ -798,85 +621,7 @@ impl MvRefreshPreparationIo {
                             });
                         Response::AggregateStateObservedBarrier(result)
                     }
-                    Request::WriteBindingMarker {
-                        source,
-                        planning,
-                        public,
-                        observed,
-                        expected,
-                        marker,
-                        context,
-                    } => {
-                        let catalog = observed.management_target.catalog().clone();
-                        let result = super::binding_marker::write_binding_marker(
-                            &source,
-                            &planning,
-                            observed,
-                            marker,
-                            context.clone(),
-                            async {
-                                let _ = services.cancellation.cancelled().await;
-                            },
-                        )
-                        .await;
-                        let result = match result {
-                            Ok(Some(marker)) => {
-                                let completion_error = marker.completion_error.clone();
-                                // A metadata-only renewal may already have consumed the
-                                // initial Current. Marker settlement owns a new observation.
-                                let gate = original_gate
-                                    .upgrade()
-                                    .expect("original MV gate outlives marker settlement");
-                                let marker_registration = Arc::clone(
-                                    gate.marker_registration
-                                        .get_or_init(|| Arc::new(CurrentProjectionCapture::new())),
-                                );
-                                drop(gate);
-                                let readiness = source
-                                    .readiness()
-                                    .in_requests(Arc::clone(&services.requests));
-                                match source.management_entrance() {
-                                    Ok(entrance) => {
-                                        crate::mv::domain::staged_create::install_marked_current_projection_async_in(
-                                            crate::mv::domain::staged_create::CurrentProjectionServices {
-                                                entrance,
-                                                readiness: &readiness,
-                                                connector_control: source.connector_control(),
-                                                metadata_cpu: &current_metadata_cpu,
-                                                registration: &marker_registration,
-                                            },
-                                            catalog,
-                                            expected,
-                                            marker,
-                                            context,
-                                            &public,
-                                        )
-                                        .await
-                                        .map_err(|error| {
-                                            let error = projection_error(error);
-                                            let mut failure = MvApplicationError::new(
-                                                MvApplicationErrorKind::KnownCommittedFinalizeFailed,
-                                                error.to_string(),
-                                            );
-                                            if let Some(cause) = error.original_failure() {
-                                                failure = failure.with_original_failure(cause.clone());
-                                            }
-                                            failure
-                                        })
-                                        .and_then(|()| completion_error.map_or(Ok(()), Err))
-                                    }
-                                    Err(error) => Err(MvApplicationError::new(
-                                        MvApplicationErrorKind::KnownCommittedFinalizeFailed, error,
-                                    )),
-                                }
-                            }
-                            Ok(None) => Ok(()),
-                            Err(error) => Err(error),
-                        };
-                        Response::WriteBindingMarker(result)
-                    }
                     Request::ResetStorage {
-                        source,
                         planning,
                         observed,
                         operation_id,
@@ -891,7 +636,6 @@ impl MvRefreshPreparationIo {
                         drop(gate);
                         Response::ResetStorage(
                             super::reset_io::reset_storage(
-                                &source,
                                 &planning,
                                 &observed,
                                 operation_id,
@@ -899,9 +643,6 @@ impl MvRefreshPreparationIo {
                                 context,
                                 &effects,
                                 *cleanup,
-                                async {
-                                    let _ = services.cancellation.cancelled().await;
-                                },
                             )
                             .await,
                         )
@@ -924,6 +665,7 @@ impl MvRefreshPreparationIo {
                             .expect("original MV gate outlives private state creation");
                         let original = gate.reset_state.clone();
                         let receiving = gate.reset_state_receiving.clone();
+                        let activity = gate.activity().cloned();
                         drop(gate);
                         let result = async {
                             let staged = planning
@@ -943,6 +685,9 @@ impl MvRefreshPreparationIo {
                             creator
                                 .create(
                                     &PrivateAggregateCreateInput {
+                                        activity: activity.as_ref().ok_or_else(|| {
+                                            contract_error("MV reset has no registered activity")
+                                        })?,
                                         host: source.typed_connector_control(),
                                         planning: &planning,
                                         origin,
@@ -966,31 +711,18 @@ impl MvRefreshPreparationIo {
                         Response::CreateResetState(Box::new(result))
                     }
                     Request::Admit {
-                        source,
                         planning_pin,
                         projection,
-                        management_dependencies,
                         id,
                         context,
                     } => {
-                        let result = match source.management_entrance() {
-                            Ok(entrance) => {
-                                crate::mv::domain::staged_create::admit_mv_publication_async_in(
-                                    entrance,
-                                    &planning_pin,
-                                    &projection,
-                                    management_dependencies,
-                                    id,
-                                    &context,
-                                    async {
-                                        let _ = services.cancellation.cancelled().await;
-                                    },
-                                    &admission,
-                                )
-                                .await
-                            }
-                            Err(error) => Err(contract_error(error)),
-                        };
+                        let result = crate::mv::domain::staged_create::admit_mv_publication_in(
+                            &planning_pin,
+                            &projection,
+                            id,
+                            &context,
+                            &admission,
+                        );
                         Response::Admit(result)
                     }
                     Request::CompleteTableObservation {
@@ -1206,7 +938,7 @@ impl MvRefreshPreparationIo {
                             Err(error) => return Response::SourceRead(Err(error)),
                         };
                         let metadata = read.metadata();
-                        let session = match crate::query_execution::compiler::typed_connector_session() {
+                        let session = match crate::query_execution::compiler::typed_connector_session(planning.request()) {
                             Ok(session) => session,
                             Err(error) => return Response::SourceRead(Err(ConnectorError::new(
                                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest, error))),
@@ -1270,25 +1002,30 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) async fn install_named_current(
+    pub(crate) async fn statement_projection(
         &self,
         source: &IcebergMvCorePorts,
-        observed: MvKeyedObservedCurrentDocuments,
-        mutation_planning: Option<&ConnectorControlPlanningPin>,
+        observed: &MvKeyedObservedCurrentDocuments,
+        binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
         context: ConnectorRequestContext,
     ) -> Result<StoredKeyedMvProjection, MvApplicationError> {
-        match self
-            .exchange(Request::InstallNamedCurrent {
+        let facts=novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(observed.clone()).map_err(contract_error)?;
+        let Response::ResolveIdentity(id) = self
+            .exchange(Request::ResolveIdentity {
                 source: source.clone(),
-                observed: Box::new(crate::mv::domain::lake_rebuild::NamedCurrent(observed)),
-                mutation_planning: mutation_planning.cloned(),
+                planning: binding.planning_pin().clone(),
+                target: observed.management_target.clone(),
+                public: binding
+                    .require_public_view()
+                    .map_err(provider_error)?
+                    .clone(),
                 context,
             })
             .await
-        {
-            Response::InstallNamedCurrent(result) => *result,
-            _ => panic!("named MV Current installation response changed kind"),
-        }
+        else {
+            panic!("MV identity response changed kind")
+        };
+        Ok(StoredKeyedMvProjection { mv_id: id?, facts })
     }
 
     pub(crate) async fn observe_current(
@@ -1308,24 +1045,6 @@ impl MvRefreshPreparationIo {
             panic!("MV Current response changed kind")
         };
         *result
-    }
-    pub(crate) async fn observe_full(
-        &self,
-        documents: &ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-    ) -> Result<novarocks_connector_api::connector::FullKeyedDocumentView, MvApplicationError> {
-        let Response::ObserveFull(result) = self
-            .exchange(Request::ObserveFull {
-                documents: documents.clone(),
-                request,
-            })
-            .await
-        else {
-            panic!("MV full observation response changed kind")
-        };
-        (*result)
-            .map_err(novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage)
-            .map_err(document_error)
     }
     pub(crate) async fn prepare_partition_removal(
         &self,
@@ -1373,23 +1092,15 @@ impl MvRefreshPreparationIo {
     }
     pub(crate) async fn admit(
         &self,
-        source: &IcebergMvCorePorts,
         planning_pin: &ConnectorControlPlanningPin,
         projection: &StoredKeyedMvProjection,
-        recovery_management_dependencies: Option<ManagementDependencySet>,
         id: novarocks_connector_types::LakePublicationId,
         context: &ConnectorRequestContext,
     ) -> Result<AdmittedMvPublication, MvApplicationError> {
         let Response::Admit(result) = self
             .exchange(Request::Admit {
-                source: source.clone(),
                 planning_pin: planning_pin.clone(),
                 projection: projection.clone(),
-                management_dependencies: recovery_management_dependencies.unwrap_or_else(|| {
-                    projection
-                        .facts
-                        .management_dependencies(planning_pin.control_runtime_id())
-                }),
                 id,
                 context: context.clone(),
             })
@@ -1970,7 +1681,6 @@ impl MvRefreshPreparationIo {
 
     fn current_registrations(&self) -> impl Iterator<Item = &CurrentProjectionCapture> {
         std::iter::once(self.registration.as_ref())
-            .chain(self.marker_registration.get().map(Arc::as_ref))
     }
 }
 

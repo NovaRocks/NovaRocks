@@ -978,7 +978,13 @@ mod tests {
         let tracker = ClientQueryTextTracker::default();
         text.observe_original_backing(&tracker);
         let registration = control
-            .register_client_query(id, "root".into(), None, Some(&text), ClientQueryTime::now())
+            .register_client_query(
+                id,
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+                None,
+                Some(&text),
+                ClientQueryTime::now(),
+            )
             .unwrap();
         let finished = std::time::Instant::now();
         control

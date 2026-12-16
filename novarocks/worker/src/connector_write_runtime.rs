@@ -482,6 +482,13 @@ mod tests {
             ConnectorStopOwner::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::OperationIdentity::Statement(
+                novarocks_connector_types::ConnectorIdentity::new(
+                    "alice",
+                    vec!["sales".into(), "staff".into()],
+                )
+                .unwrap(),
+            ),
         )
         .expect("request context")
     }

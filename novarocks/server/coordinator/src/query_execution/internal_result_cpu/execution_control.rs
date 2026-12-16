@@ -99,7 +99,14 @@ mod tests {
     fn existing_metadata_control_keeps_the_original_absolute_deadline() {
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let deadline = Instant::now() - std::time::Duration::from_millis(1);
-        let context = ConnectorRequestContext::try_new(deadline, stop.view(), 1024, 4096).unwrap();
+        let context = ConnectorRequestContext::try_new(
+            deadline,
+            stop.view(),
+            1024,
+            4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
         let control = CpuWorkControl::existing_metadata_obligation(&context);
         let expected = context.check_active().unwrap_err().failure_fact();
         assert_eq!(control.failure().unwrap().fact(), expected);

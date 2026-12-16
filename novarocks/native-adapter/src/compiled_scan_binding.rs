@@ -86,6 +86,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
         Option<novarocks_worker::typed_connector_runtime::ReaderCloseHold>,
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
+    pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
     pub(crate) stop: ConnectorStopView,
     pub(crate) physical_input_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
     /// The runtime-filter bindings the task's package numbers.
@@ -452,7 +453,7 @@ pub(crate) fn bind_compiled_scan(
     // This scan uses the Task's original scheduling scope, stop and memory.
     let request = task
         .query_options
-        .connector_request_context(task.stop.clone())
+        .connector_request_context(task.stop.clone(), task.identity.clone())
         .map(|request| {
             request
                 .with_storage_resolver(task.runtime.storage_resolver())

@@ -55,7 +55,7 @@ fn start(
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     let semantics = SqlSemanticSettings::default().with_statement_session(Some(
         StatementSessionEnvironment::new(
-            "reader".into(),
+            novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
             Some("ice".into()),
             Some("fixture".into()),
         ),

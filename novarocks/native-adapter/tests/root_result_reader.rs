@@ -703,6 +703,7 @@ impl Fixture {
                     Arc::new(Secret),
                 ),
                 lease(),
+                novarocks_execution_types::OperationIdentity::Background,
             ),
             deadline(&control),
         ))

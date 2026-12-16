@@ -1385,6 +1385,7 @@ mod tests {
                 ConnectorStopOwner::new().view(),
                 4096,
                 4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let facts = ConnectorTablePlanningFacts::try_new(
@@ -1633,6 +1634,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             4_096,
             4_096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector context");
         let planning_facts = ConnectorTablePlanningFacts::try_new(

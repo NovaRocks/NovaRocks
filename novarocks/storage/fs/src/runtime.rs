@@ -347,6 +347,7 @@ mod tests {
             upstream.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let cancellation = FileCancellation::from_connector_request(&request);
@@ -363,6 +364,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("expired request");
         assert_eq!(
@@ -382,6 +384,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let file = FileCancellation::from_connector_request(&request);
@@ -409,6 +412,7 @@ mod tests {
             owner.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let cancellation = FileCancellation::from_connector_request(&request);
@@ -431,6 +435,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let cancellation = FileCancellation::from_connector_request(&request);
@@ -448,6 +453,7 @@ mod tests {
             owner.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
         let cancellation = FileCancellation::from_connector_request(&request);

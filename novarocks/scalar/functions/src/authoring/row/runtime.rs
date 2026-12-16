@@ -35,16 +35,16 @@ use crate::{
     FunctionBindingRequest, FunctionValueType, KernelEvaluationControl, KernelFailure,
     PreparedScalarKernel, RowDataError, ScalarCallContract, ScalarCallInput,
     ScalarInvocationResourceProfile, ScalarKernelInstance, SelectedValues,
-    builtin::temporal_output::TemporalOutputBuilder,
     kernel_control::{compile_failure, internal, invalid},
     kernel_input::logical_is_null,
     scalar_resources::{PrimitiveBuilderOutput, RowInput},
     temporal_cast::Type as TemporalCastType,
+    temporal_output::TemporalOutputBuilder,
 };
 
 use super::{
-    Boolean, Primitive, RowFailure, RowInputs, RowOutput, RowResult, RowWork, Temporal,
-    TextPreflight, body::Body,
+    ArrayPreflight, Boolean, Primitive, RowFailure, RowInputs, RowOutput, RowResult, RowWork,
+    TemporalEndpoint, TextPreflight, body::Body,
 };
 
 /// Arguments and immutable declarations are borrowed for this call only.
@@ -78,6 +78,7 @@ pub enum InputStorage {
 pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
     const COMPARISON: bool = false;
+    const JSON: bool = false;
     const BYTE_INPUT: bool = false;
     const PATTERN: bool = false;
     fn width_errors<'batch>(
@@ -246,10 +247,16 @@ pub(super) fn validate_layout<F: Body>(
             "row byte preflight requires a text or binary writer",
         ));
     }
+    if F::ARRAY_PREFLIGHT != ArrayPreflight::None
+        && !matches!(result.data_type(), DataType::List(_))
+    {
+        return Err(invalid("array preflight requires a List result"));
+    }
     Ok(storage)
 }
 
 pub(super) fn prepare<F: Body>(
+    operations: &[(super::super::TypePath, super::super::NestedOperation)],
     body: Arc<F>,
     contract: Arc<ScalarCallContract>,
     request: FunctionBindingRequest<'_>,
@@ -267,6 +274,11 @@ pub(super) fn prepare<F: Body>(
             "row adapter differs from the selected control or instance contract",
         ));
     }
+    if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments
+        && contract.effects().null_behavior != FunctionNullBehavior::CalledOnNull
+    {
+        return Err(invalid("fixed array geometry requires every argument slot"));
+    }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
     let input_storage = validate_layout::<F>(
@@ -275,11 +287,13 @@ pub(super) fn prepare<F: Body>(
         &mut work,
     )?;
     work.flush().map_err(compile_failure)?;
+    let operations = super::nested::PreparedOperations::prepare(operations, &contract, control)?;
     let state = body.prepare(&contract, request, control)?;
     if F::Inputs::COMPARISON != body.comparison(&state).is_some() {
         return Err(invalid("paired operands require their selected comparison"));
     }
     Ok(Arc::new(Prepared {
+        operations,
         input_storage,
         contract,
         body,
@@ -288,6 +302,7 @@ pub(super) fn prepare<F: Body>(
 }
 
 struct Prepared<F: Body> {
+    operations: Option<Arc<super::nested::PreparedOperations>>,
     input_storage: InputStorage,
     contract: Arc<ScalarCallContract>,
     body: Arc<F>,
@@ -302,24 +317,40 @@ impl<F: Body> fmt::Debug for Prepared<F> {
     }
 }
 
+impl<F: Body> Prepared<F> {
+    fn independent(&self) -> bool {
+        let effects = self.contract.effects();
+        effects.instance_state == novarocks_scalar_types::FunctionInstanceState::None
+            && effects.value_stability != crate::FunctionVolatility::Volatile
+            && effects.observable_effects.is_empty()
+            && self
+                .operations
+                .as_ref()
+                .is_none_or(|operations| !operations.has_json_keys())
+    }
+}
+
 impl<F: Body> PreparedScalarKernel for Prepared<F> {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
     }
 
     fn permits_selected_row_reuse(&self) -> bool {
-        self.body.permits_reuse(&self.state)
+        self.independent() && self.body.permits_reuse(&self.state)
     }
 
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal < self.contract.value_argument_types().len()
+            && self.independent()
             && self.body.supports_broadcast(&self.state, ordinal)
     }
 
     fn invocation_resource_profile(&self) -> Option<ScalarInvocationResourceProfile> {
         let output = F::Output::profile(self.contract.result_type())?;
         let errors = self.contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError;
-        if self.input_storage == InputStorage::Scratch
+        if self.operations.is_some()
+            || F::Inputs::JSON
+            || self.input_storage == InputStorage::Scratch
             || F::Inputs::BYTE_INPUT
             || (errors && !F::Inputs::PATTERN && !F::Inputs::READER.fixed_diagnostics())
         {
@@ -358,6 +389,13 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         }
     }
 
+    fn requires_opaque_allocation_host(&self) -> bool {
+        self.operations.is_some()
+            || F::Inputs::JSON
+            || F::Output::REQUIRES_HOST
+            || self.instance_inline_allocation_bytes() != 0
+    }
+
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         self.create_instance_with_allocator(None)
     }
@@ -366,13 +404,13 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         &self,
         host: Option<Arc<dyn AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if F::Output::REQUIRES_HOST
+        if self.requires_opaque_allocation_host()
             && host
                 .as_ref()
                 .and_then(|host| host.opaque_allocation_host())
                 .is_none()
         {
-            return Err(invalid("row output requires an opaque allocation host"));
+            return Err(invalid("row operation requires an opaque allocation host"));
         }
         let comparison_allocator = if self.instance_inline_allocation_bytes() != 0 {
             Some(crate::ComparisonAllocator::try_new(
@@ -390,6 +428,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
             None
         };
         Ok(Box::new(Instance {
+            operations: self.operations.clone(),
             pattern,
             fund_output: self.invocation_resource_profile().is_none(),
             comparison_allocator,
@@ -402,6 +441,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 }
 
 struct Instance<F: Body> {
+    operations: Option<Arc<super::nested::PreparedOperations>>,
     pattern: Option<RefCell<crate::like::LikePatternStorage>>,
     fund_output: bool,
     comparison_allocator: Option<crate::ComparisonAllocator>,
@@ -423,6 +463,7 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
             .map_or(control, |observer| observer as &dyn KernelEvaluationControl);
         let host = self.host.as_ref().map(Arc::clone);
         let work = RowWork {
+            operations: self.operations.as_deref(),
             pattern: self.pattern.as_ref(),
             host: host.as_ref(),
             checkpoints: RefCell::new(EvaluationCheckpoints::new(control)),
@@ -557,8 +598,27 @@ fn record_error(
     error: RowDataError,
     fixed: bool,
     rows: usize,
+    journal: &mut Option<crate::opaque_memory::OpaqueRetainedCharge>,
+    work: &RowWork<'_>,
 ) -> Result<(), KernelFailure> {
-    if fixed {
+    if let Some(charge) = journal {
+        if errors.len() == errors.capacity() {
+            let next = errors
+                .capacity()
+                .checked_mul(2)
+                .ok_or(KernelFailure::ResourceExhausted)?
+                .max(1);
+            let bytes = Layout::array::<RowDataError>(next)
+                .map_err(|_| KernelFailure::ResourceExhausted)?
+                .size();
+            work.checkpoints.borrow_mut().flush()?;
+            let mut grant = charge.reserve_operation(bytes)?;
+            errors
+                .try_reserve_exact(next - errors.len())
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            charge.reconcile_under_reservation(bytes, &mut grant)?;
+        }
+    } else if fixed {
         if errors.is_empty() {
             errors
                 .try_reserve_exact(rows)
@@ -586,6 +646,9 @@ impl<F: Body> Instance<F> {
         let contract = input.contract();
         let selection = input.selection();
         let result_type = contract.result_type();
+        if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments {
+            crate::selected_copy::checked_list_geometry(selection.len(), input.arguments().len())?;
+        }
         let mut args = Arguments {
             values: input.arguments(),
             types: &contract.selected().argument_types,
@@ -602,8 +665,52 @@ impl<F: Body> Instance<F> {
         if args.slot != args.values.len() {
             return Err(invalid("row readers left unconsumed arguments"));
         }
+        // JSON diagnostics are funded by RowWork::diagnostic or static.
+        // Keep the old journal charged until its replacement is allocated.
+        let mut journal = if F::Inputs::JSON
+            || work
+                .operations
+                .as_ref()
+                .is_some_and(|ops| ops.has_text_cast())
+        {
+            Some(work.json_charge()?)
+        } else {
+            None
+        };
         let strict = StrictInputs::bind(input, work)?;
         let mut errors = Vec::new();
+        let array_lengths = if F::ARRAY_PREFLIGHT == ArrayPreflight::Measure {
+            let charge = crate::selected_copy::ByteViewOutputCharge::new(work.host)?;
+            let mut lengths = super::values::scratch(selection.len(), &charge, work)?;
+            let mut total = 0;
+            for (ordinal, row) in selection.iter().enumerate() {
+                work.charge(1)?;
+                if strict.is_null(ordinal, row, work)? {
+                    lengths.push(None);
+                    continue;
+                }
+                let values = F::Inputs::read(&bound, ordinal, row, work)?;
+                let (extent, failure) =
+                    fixed_result(body.measure(state, values, work), ordinal, work)?;
+                if let Some(error) = failure {
+                    record_error(
+                        &mut errors,
+                        error,
+                        false,
+                        selection.len(),
+                        &mut journal,
+                        work,
+                    )?;
+                }
+                if let Some(count) = extent {
+                    total = crate::aggregate_scalar::checked_list_output_offset(total, count)?;
+                }
+                lengths.push(extent);
+            }
+            Some((lengths, charge))
+        } else {
+            None
+        };
         let plan = if matches!(F::PREFLIGHT, TextPreflight::Batch | TextPreflight::Total)
             && let Some(layout) =
                 novarocks_value_arrays::ByteLayout::from_data_type(result_type.data_type())
@@ -621,7 +728,14 @@ impl<F: Body> Instance<F> {
                 let (extent, failure) =
                     fixed_result(body.measure(state, values, work), ordinal, work)?;
                 if let Some(error) = failure {
-                    record_error(&mut errors, error, false, selection.len())?;
+                    record_error(
+                        &mut errors,
+                        error,
+                        false,
+                        selection.len(),
+                        &mut journal,
+                        work,
+                    )?;
                 }
                 plan.push(ordinal, extent, false)?;
             }
@@ -659,7 +773,13 @@ impl<F: Body> Instance<F> {
             .peekable();
         for (ordinal, row) in selection.iter().enumerate() {
             work.charge(1)?;
-            let measured = if let Some(rows) = plan.as_ref().and_then(|plan| plan.rows.as_ref()) {
+            let measured = if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments {
+                Some(input.arguments().len())
+            } else if let Some(rows) = array_lengths
+                .as_ref()
+                .map(|(lengths, _)| lengths)
+                .or_else(|| plan.as_ref().and_then(|plan| plan.rows.as_ref()))
+            {
                 let Some(bytes) = rows[ordinal] else {
                     F::Output::null(&mut output, work)?;
                     continue;
@@ -682,7 +802,14 @@ impl<F: Body> Instance<F> {
                 row,
             };
             if let Some(error) = F::Output::write_row(&mut output, ordinal, work, call)? {
-                record_error(&mut errors, error, bounded, selection.len())?;
+                record_error(
+                    &mut errors,
+                    error,
+                    bounded,
+                    selection.len(),
+                    &mut journal,
+                    work,
+                )?;
             }
         }
         if expected_errors.is_some_and(|count| count != errors.len()) {
@@ -739,6 +866,7 @@ impl Inputs for () {
 }
 
 impl<A: Inputs, B: Inputs> Inputs for (A, B) {
+    const JSON: bool = A::JSON || B::JSON;
     const READER: RowInput = RowInput::Pair(&A::READER, &B::READER);
     const PATTERN: bool = A::PATTERN || B::PATTERN;
     type Bound<'batch> = (A::Bound<'batch>, B::Bound<'batch>);
@@ -1029,7 +1157,15 @@ pub(super) fn temporal_type(
     (temporal.carrier() == *ty.data_type()).then_some(temporal)
 }
 
-impl Inputs for Temporal {
+fn endpoint<const LEGACY: bool>(ty: &FunctionValueType) -> Option<TemporalCastType> {
+    if LEGACY {
+        TemporalCastType::project(ty).filter(|ty| *ty == TemporalCastType::LegacyTimestamp)
+    } else {
+        temporal_type(ty.typed_binding().borrowed()).map(TemporalCastType::Temporal)
+    }
+}
+
+impl<const LEGACY: bool> Inputs for TemporalEndpoint<LEGACY> {
     const READER: RowInput = RowInput::Declared;
     type Bound<'batch> = Located<'batch, PreparedTemporalArray<'batch>>;
 
@@ -1037,9 +1173,7 @@ impl Inputs for Temporal {
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<InputStorage, KernelFailure> {
-        validate_input(types, work, |ty| {
-            temporal_type(ty.typed_binding().borrowed()).is_some()
-        })
+        validate_input(types, work, |ty| endpoint::<LEGACY>(ty).is_some())
     }
 
     fn bind<'batch>(
@@ -1048,7 +1182,8 @@ impl Inputs for Temporal {
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
         work.charge(1)?;
         let (arg, ty) = next_argument(args)?;
-        let temporal = temporal_type(ty.typed_binding().borrowed())
+        let temporal = endpoint::<LEGACY>(ty)
+            .and_then(TemporalCastType::temporal)
             .ok_or_else(|| invalid("row reader requires a temporal declaration"))?;
         let reader = PreparedTemporalArray::bind(temporal, arg.array().as_ref(), ty.nullable())
             .map_err(|_| invalid("row reader received a foreign temporal carrier"))?;
@@ -1073,7 +1208,7 @@ pub struct TemporalBuffer {
     values: TemporalOutputBuilder,
 }
 
-impl Output for Temporal {
+impl<const LEGACY: bool> Output for TemporalEndpoint<LEGACY> {
     fn profile(ty: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
         Some(match ty.data_type() {
             DataType::Int32 => PrimitiveBuilderOutput::Int32,
@@ -1089,7 +1224,7 @@ impl Output for Temporal {
     type Buffer = TemporalBuffer;
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-        if temporal_type(ty.typed_binding().borrowed()).is_some() {
+        if endpoint::<LEGACY>(ty).is_some() {
             Ok(())
         } else {
             Err(invalid(
@@ -1110,9 +1245,12 @@ impl Output for Temporal {
         }
         .ok_or_else(|| invalid("temporal output has a foreign result carrier"))?;
         fixed_extent(rows, width)?;
-        let ty = temporal_type(ty.typed_binding().borrowed())
+        let target = endpoint::<LEGACY>(ty)
             .ok_or_else(|| invalid("row writer requires a temporal declaration"))?;
-        let values = TemporalOutputBuilder::new(TemporalCastType::Temporal(ty), rows)?;
+        let ty = target
+            .temporal()
+            .ok_or_else(|| invalid("invalid temporal endpoint"))?;
+        let values = TemporalOutputBuilder::new(target, rows)?;
         Ok(TemporalBuffer { ty, values })
     }
 

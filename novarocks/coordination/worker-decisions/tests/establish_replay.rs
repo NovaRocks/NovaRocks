@@ -79,6 +79,9 @@ fn original() -> ParticipationEstablishment {
             requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([40; 16]),
             shared_filter: ContentFingerprint::from_bytes([41; 16]),
+            identity: novarocks_execution_types::operation_identity_fingerprint(
+                &novarocks_execution_types::OperationIdentity::Background,
+            ),
             query_options: ContentFingerprint::from_bytes([42; 16]),
             credential_domain_id: CredentialDomainId::new(43),
             credential_epoch: CredentialEpoch::FIRST,
@@ -295,7 +298,7 @@ fn materialization_installs_the_initial_domains_only_after_real_success() {
 fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
     let mut core = active(700);
     let current = expected(700, CredentialEpoch::FIRST);
-    for changed in 0..9 {
+    for changed in 0..10 {
         let mut candidate = request();
         match changed {
             0 => candidate.request.operation = operation(11),
@@ -310,6 +313,7 @@ fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
                     LeaseValidFor::new(Duration::from_secs(29)).unwrap();
             }
             8 => candidate.semantics.requires_task_catalogs = true,
+            9 => candidate.semantics.identity = ContentFingerprint::from_bytes([99; 16]),
             _ => unreachable!(),
         }
         assert!(
@@ -479,6 +483,11 @@ fn closed_state_priority_does_not_reinterpret_payload_conflicts_or_lease_expiry(
     );
     step(&mut core, 1, ParticipationInput::HostReleased);
     assert_eq!(core.state(), ParticipationState::TerminalRetained);
+    let mut different_subject = request();
+    different_subject.semantics.identity = ContentFingerprint::from_bytes([99; 16]);
+    assert!(
+        matches!(probe(&mut core, 1, different_subject, None), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+    );
     materialize(&mut core, 999, 1);
     assert!(
         matches!(probe(&mut core, 1, mismatched, None), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)

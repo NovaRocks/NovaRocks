@@ -45,6 +45,13 @@ default_desc	numeric_step	numeric_null
 value
 ["2025-10-01"]
 
+-- query 15
+-- types	integer	array(timestamp(0))	array(timestamp(0))	bigint
+id	f	r	guarded
+1	NULL	NULL	-1
+2	["2025-10-02 00:00:00"]	["2025-10-02 01:00:00"]	1
+3	NULL	NULL	NULL
+
 -- query 16
 -- types	array(timestamp(7))	array(timestamp(7))	array(timestamp(7))
 forward	reverse	same_endpoint
@@ -70,3 +77,98 @@ sequence_limit	sequence_over_limit	repeat_limit	repeat_over_limit
 hit	nested_hit	intersection
 true	true	["1969-12-31 23:59:59.9999990"]
 false	false	[]
+
+-- query 26
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(6))	true
+
+-- query 27
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(7))	true
+
+-- query 28
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(9))	true
+
+-- query 29
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(12))	true
+
+-- query 30
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(6))	true
+
+-- query 31
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(0))	array(timestamp(0))
+
+-- query 32
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(1))	array(timestamp(1))
+
+-- query 33
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(2))	array(timestamp(2))
+
+-- query 34
+-- types	varchar	varchar
+dt	ym
+array(timestamp(6))	array(timestamp(3))
+
+-- query 37
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(6))	true
+
+-- query 38
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(7))	true
+
+-- query 39
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(9))	true
+
+-- query 40
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(12))	true
+
+-- query 41
+-- types	varchar	boolean
+typ	is_null
+array(timestamp(6))	true
+
+-- query 42
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(0))	array(timestamp(0))
+
+-- query 43
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(1))	array(timestamp(1))
+
+-- query 44
+-- types	varchar	varchar
+lhs	rhs
+array(timestamp(2))	array(timestamp(2))
+
+-- query 45
+-- types	varchar	varchar
+dt	ym
+array(timestamp(6))	array(timestamp(3))
+
+-- query 46
+-- types	varchar	boolean
+typ	is_null
+array(date)	true

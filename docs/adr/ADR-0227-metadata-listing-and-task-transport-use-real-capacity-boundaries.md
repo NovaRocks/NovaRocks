@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0332
+  - id: ADR-0335
     scope: "Retire snapshot budgets and joint reply pricing. Preserve complete listing and true method limits."
-    link: "ADR-0332-admit-statements-once-and-release-on-consumption.md"
+    link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
   - id: ADR-0328
     scope: "Rule 6 advance reply pricing for FE control sends only. Keep ordinary reply layout checks and rule 4."
     link: "ADR-0328-isolate-frontend-control-sends-and-observation-connections.md"

@@ -37,7 +37,7 @@ use registry::{
 /// Runtime settings never author an explicit property override.
 #[derive(Clone, Default)]
 pub struct SessionSqlState {
-    principal: Option<Arc<str>>,
+    identity: Option<novarocks_connector_types::ConnectorIdentity>,
     current_catalog: Option<String>,
     current_schema: Option<String>,
     execution_settings: SessionExecutionSettings,
@@ -47,6 +47,7 @@ pub struct SessionSqlState {
     presentation: Option<ClientPresentationFamily>,
     time_zone: Option<SessionTimeZone>,
     time_zone_override: Option<SessionTimeZone>,
+    forced_time_zone: Option<SessionTimeZone>,
     property_baseline: Option<Arc<SessionPropertyBaseline>>,
 }
 impl SessionSqlState {
@@ -67,16 +68,23 @@ impl SessionSqlState {
         &self.sql_semantics
     }
 
-    /// Retain the principal already checked by the coordinator session boundary.
-    pub fn with_client_principal(mut self, principal: Arc<str>) -> Self {
-        self.principal = Some(principal);
+    /// Retain the effective identity already checked by the coordinator session boundary.
+    pub fn with_client_identity(
+        mut self,
+        identity: novarocks_connector_types::ConnectorIdentity,
+    ) -> Self {
+        self.identity = Some(identity);
         self
     }
 
+    pub fn connector_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
+        self.identity.as_ref()
+    }
+
     fn statement_session(&self) -> Option<StatementSessionEnvironment> {
-        self.principal.as_ref().map(|principal| {
+        self.identity.as_ref().map(|identity| {
             StatementSessionEnvironment::new(
-                Arc::clone(principal),
+                identity.clone(),
                 self.current_catalog.clone(),
                 self.current_schema.clone(),
             )
@@ -103,7 +111,8 @@ impl SessionSqlState {
         self.time_zone.as_ref()
     }
     pub fn effective_time_zone(&self, default: SessionTimeZone) -> SessionTimeZone {
-        self.time_zone_override
+        self.forced_time_zone
+            .or(self.time_zone_override)
             .or(self.time_zone)
             .unwrap_or(default)
     }

@@ -244,8 +244,9 @@ fn execute_request_with_context(
         namespace: Arc::from(req.namespace.as_str()),
         view: Arc::from(req.mv.as_str()),
     };
-    let documents = observe_current_documents(readiness, &exact_lease, identity, connector_context)
-        .map_err(rebuild_result_error)?;
+    let documents =
+        observe_current_documents(readiness, &exact_lease, identity, connector_context.clone())
+            .map_err(rebuild_result_error)?;
     let definition = documents.versions.definition_revision();
     let interpretation = documents.versions.interpretation_revision();
     let publication = documents.publication_revision;
@@ -269,7 +270,12 @@ fn execute_request_with_context(
             "accelerator-wiped",
         )?;
         readiness
-            .wipe_accelerator_for_test(product, uuid::Uuid::now_v7(), &mut claim)
+            .block_on_test_observation(readiness.wipe_accelerator_for_test(
+                product,
+                uuid::Uuid::now_v7(),
+                &mut claim,
+                &connector_context,
+            ))
             .map_err(rebuild_result_error)?;
         return Ok(StatementResult::Local(result, None));
     }

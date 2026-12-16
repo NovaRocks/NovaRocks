@@ -23,6 +23,8 @@
 -- 1. Build key/value arrays from MAP.
 -- 2. Expand rows via CROSS JOIN LATERAL UNNEST.
 -- 3. Assert ordered key/value rows.
+
+-- query 1
 SELECT k, v
 FROM (
     SELECT
@@ -31,3 +33,20 @@ FROM (
 ) t
 CROSS JOIN  UNNEST(t.ks, t.vs) AS u(k, v)
 ORDER BY k;
+
+-- query 2
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.map_inputs (id INTEGER, v VARCHAR);
+INSERT INTO ${case_db}.map_inputs VALUES (1, 'b');
+
+-- query 3
+SELECT id, map_keys(m) AS ks, map_values(m) AS vs, map_entries(m) AS pairs
+FROM (
+    SELECT id, map(ARRAY[id + 1, id], ARRAY[v, NULL]) AS m
+    FROM ${case_db}.map_inputs
+) t
+ORDER BY id;
+
+-- query 4
+-- @skip_result_check=true
+DROP TABLE ${case_db}.map_inputs;

@@ -986,6 +986,7 @@ impl RpcTaskExecutionHost {
         };
         let typed_runtime = self.typed_scan_runtime(
             execution,
+            established_query_options.identity(),
             descriptor_task_key,
             Arc::clone(&read_context),
             Arc::clone(&splits),
@@ -1033,6 +1034,7 @@ impl RpcTaskExecutionHost {
                         )
                     })?,
                 query_options: &instance_input.query_options,
+                identity: established_query_options.identity(),
                 stop: task_stop.view(),
                 runtime_filters,
                 #[cfg(novarocks_dev_controls)]
@@ -1059,6 +1061,7 @@ impl RpcTaskExecutionHost {
                 runtime: &typed_runtime,
                 task_key: descriptor_task_key,
                 query_options: &instance_input.query_options,
+                identity: established_query_options.identity(),
                 stop: task_stop.view(),
             },
             descriptor.topology(),
@@ -1493,6 +1496,7 @@ impl RpcTaskExecutionHost {
     fn typed_scan_runtime(
         &self,
         execution: QueryExecutionId,
+        identity: &novarocks_connector_types::OperationIdentity,
         task_key: UniqueId,
         read_context: Arc<TaskReadBindingRegistry>,
         splits: Arc<SplitQueues<ReceivedReadSplit>>,
@@ -1507,7 +1511,12 @@ impl RpcTaskExecutionHost {
                 execution.query_id().low(),
                 execution.attempt_id().get()
             ),
-            "novarocks",
+            match identity {
+                novarocks_connector_types::OperationIdentity::Statement(subject) => {
+                    subject.user().as_ref()
+                }
+                novarocks_connector_types::OperationIdentity::Background => "",
+            },
             "UTC",
             "en_US",
             std::time::SystemTime::now(),
@@ -3927,6 +3936,7 @@ pub(crate) mod tests {
                     .query_options_fingerprint
                     .lock()
                     .expect("stub query options fingerprint"),
+                crate::typed_connector_test_support::test_support::operation_identity(),
             ))
         }
 
@@ -11102,6 +11112,11 @@ pub(crate) mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
+            assert_eq!(
+                probe.identity.lock().unwrap().as_ref(),
+                Some(&crate::typed_connector_test_support::test_support::operation_identity())
+            );
+            assert_eq!(probe.user.lock().unwrap().as_deref(), Some("alice"));
             assert!(
                 !read.current().unwrap().is_terminal(),
                 "the pending reader still owns its Task"

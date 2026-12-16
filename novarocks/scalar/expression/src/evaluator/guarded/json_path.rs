@@ -44,6 +44,23 @@ struct RowWork<'a, 'b, 'scope, R> {
     host: &'a Arc<dyn AggregateStateAllocator>,
 }
 
+impl<R> novarocks_functions::json_value::JsonScalarWork for RowWork<'_, '_, '_, R> {
+    fn advance(&mut self, mut bytes: usize) -> Result<(), KernelFailure> {
+        let limit = novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK;
+        while bytes >= (limit - self.core.pending) as usize {
+            bytes -= (limit - self.core.pending) as usize;
+            self.core.pending = limit;
+            self.core.flush()?;
+        }
+        self.core.pending += bytes as u32;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), KernelFailure> {
+        self.core.flush()
+    }
+}
+
 impl<R> JsonWork for RowWork<'_, '_, '_, R> {
     type Reservation = OpaqueReservation;
 

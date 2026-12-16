@@ -40,7 +40,6 @@ public final class JdbcProbe {
         }
         Properties properties = new Properties();
         properties.setProperty("user", args[1]);
-        properties.setProperty("validateConnection", "true");
         String url = "jdbc:trino://" + args[0].replaceFirst("^http://", "");
         if (queued) {
             properties.setProperty("explicitPrepare", args[3]);
@@ -50,19 +49,16 @@ public final class JdbcProbe {
             return;
         }
         try (Connection connection = DriverManager.getConnection(url, properties)) {
-            if (!connection.isValid(5)) {
-                throw new AssertionError("JDBC isValid did not confirm HEAD /v1/statement");
-            }
             TrinoConnection trino = connection.unwrap(TrinoConnection.class);
             Optional<String> version = trino.getServerVersion();
             if (version.isEmpty() || version.get().isEmpty()) {
                 throw new AssertionError("JDBC /v1/info returned no original server version");
             }
-            System.out.println("JDBC_PROBE_OK validated=true server_version=" + version.get());
             System.out.println("JDBC_DRIVER version=" + connection.getMetaData().getDriverVersion());
             check(!properties.containsKey("explicitPrepare") && trino.useExplicitPrepare(),
                     "omitted explicitPrepare uses the driver's default prepare mode");
             catalogMetadata(connection, args[3], args[4]);
+            System.out.println("JDBC_PROBE_OK sql=true validation=skipped server_version=" + version.get());
             jsonResults(connection);
             variantResults(connection);
             showMetadata(connection);

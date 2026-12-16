@@ -131,7 +131,18 @@ fn prepared(
         arguments: &arguments,
         expected_result_type: None,
     };
-    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    // Exercise the original lambda owner in isolation. The collection bundle tests
+    // cover mixed registration with natural ordering and the missing callback.
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    register_one(&mut builder, signature.name(), Some(prepare_kernel)).unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        builder.register(definition.clone()).unwrap();
+    }
+    let catalog = builder
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
     let resolved = catalog
         .metadata()
         .resolve_bound_user(name, FunctionKind::Scalar, request, &Control)
@@ -727,44 +738,6 @@ fn effectful_keys_stop_at_null_and_unknown_keys_have_no_demand() {
     assert!(actual.keys().as_any().is::<NullArray>());
     assert_eq!(unknown.errors[0].message(), "map key cannot be null");
     unknown.check_release();
-}
-
-#[test]
-fn collection_lambda_array_sort_keeps_the_comparator_due_without_a_callback() {
-    let name = "array_sort";
-    let signatures = super::super::registry::scalar_signatures(name)
-        .unwrap()
-        .iter()
-        .map(|signature| signature.canonical().to_owned())
-        .collect::<Vec<_>>();
-    let (declaration, resolver) =
-        super::super::catalogue::scalar_definition_parts(name, &signatures, FunctionKind::Scalar)
-            .unwrap();
-    let function = declaration.function_id().clone();
-    let comparator = signature(name).unwrap().overload();
-    let definition =
-        super::super::array_order_owner::definition(name, declaration, resolver, None).unwrap();
-    assert!(!definition.is_declared_only_pure_overload(&comparator));
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition.clone()).unwrap();
-    let metadata = builder.seal_bound().unwrap();
-    let actual: Vec<_> = metadata.checked_pure_installations().collect();
-    assert_eq!(actual.len(), 1);
-    assert_eq!(
-        actual[0].identity().implementation.abi,
-        PureKernelAbi::ScalarV1
-    );
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition).unwrap();
-    assert!(matches!(
-        builder.seal_checked_pure(actual),
-        Err(crate::PureCatalogError::CheckedInstallationMismatch {
-            function: missing_function,
-            kind: FunctionKind::Scalar,
-            overload,
-            reason: "missing checked installation",
-        }) if missing_function == function && overload == comparator
-    ));
 }
 
 #[test]

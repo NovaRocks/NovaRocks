@@ -6,7 +6,7 @@
 /// Product disposition of a materialized-view refresh failure.
 ///
 /// Keep the original failure and publication evidence. A temporary shortage
-/// ends this refresh step. A later submission must verify any pending work.
+/// ends this refresh step. A later submission observes the current lake state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvRefreshFailureClass {
     InconsistentContent,
@@ -14,7 +14,6 @@ pub enum MvRefreshFailureClass {
     PublicationNotApplied,
     AdmissionRefused,
     NotStarted,
-    MarkerOutcomeUnknown,
     TemporaryShortage,
     BindingChanged,
     RecoveryUnavailable,

@@ -42,14 +42,17 @@ use crate::{
     KernelFailure, PreparedScalarKernel, RowDataError, ScalarCallContract,
 };
 
+pub use crate::aggregate_scalar::ExtremaDirection;
 pub use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, kernel_reason,
 };
+pub use novarocks_scalar_types::KeyComparison;
 
 /// Work in the current invocation's original evaluation scope.
 pub struct RowWork<'control> {
     pub(super) checkpoints: RefCell<EvaluationCheckpoints<'control>>,
     host: Option<&'control Arc<dyn AggregateStateAllocator>>,
+    operations: Option<&'control nested::PreparedOperations>,
     pattern: Option<&'control RefCell<crate::like::LikePatternStorage>>,
 }
 
@@ -140,13 +143,24 @@ mod private {
 
 mod body;
 mod comparison;
+mod index;
 pub use comparison::ComparisonPair;
+pub use index::{RowBuffer, RowIndex};
 mod bytes;
 mod fixed;
+mod json;
+pub use json::{
+    Json, JsonArray, JsonBinary, JsonPairs, JsonRowWork, JsonScalar, JsonScalarValue, JsonText,
+    JsonValues,
+};
 mod specialized;
 pub use specialized::{ByteWord, LikePattern};
 mod nested;
-pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
+pub use nested::{
+    ArgumentValues, Array, ArrayView, ConversionNode, ConversionStep, KeyColumn, Map, MapView,
+    Nested, NestedArguments, NestedValue, NestedWriter, RecursiveConversion, Row, RowKeys, RowView,
+    SeriesValue, TemporaryColumn,
+};
 mod runtime;
 mod values;
 
@@ -156,7 +170,8 @@ pub use values::{
 };
 
 pub use bytes::{
-    ByteRegion, ByteValue, ByteWriter, TextRegion, TextValue, TextWriter, Variant, VariantWriter,
+    ByteRegion, ByteValue, ByteWriter, JsonWriter, TextRegion, TextValue, TextWriter, Variant,
+    VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.
@@ -173,6 +188,17 @@ pub enum TextPreflight {
     Total,
 }
 
+/// Array authors may declare the complete geometry before any children
+/// are built. Measure returns a length per successful row using the same
+/// readers and control as evaluate. Arguments counts every argument slot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ArrayPreflight {
+    #[default]
+    None,
+    Arguments,
+    Measure,
+}
+
 /// A row body reads its typed arguments and immutable state. A variable
 /// result writes through the supplied writer. A primitive returns its value.
 pub trait RowFunction: Send + Sync + 'static {
@@ -180,10 +206,12 @@ pub trait RowFunction: Send + Sync + 'static {
     type Output: RowOutput + runtime::Output;
     type State: Send + Sync + 'static;
 
+    const ARRAY_PREFLIGHT: ArrayPreflight = ArrayPreflight::None;
+
     /// Use a preflight only for results whose original layout needs it.
     const TEXT_PREFLIGHT: TextPreflight = TextPreflight::None;
 
-    /// Measure a successful value before constructing an offset output. A row
+    /// Measure a successful byte value or array length before constructing output. A row
     /// error or NULL here is final and the row body will not run for it.
     fn measure<'batch, 'row, 'control: 'row>(
         &self,
@@ -246,6 +274,7 @@ pub trait StatefulRowFunction: Send + Sync + 'static {
 }
 
 type PrepareRowKernel = dyn Fn(
+        &[(super::TypePath, super::NestedOperation)],
         Arc<ScalarCallContract>,
         FunctionBindingRequest<'_>,
         &dyn PureCompileControl,
@@ -255,18 +284,47 @@ type PrepareRowKernel = dyn Fn(
 
 /// Type-erased at registration and preparation. The selected body keeps its
 /// concrete input, output and state types during execution.
-type ValidateRowLayout = fn(
-    &[crate::FunctionArgumentType],
-    &crate::FunctionValueType,
-    &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure>;
+type ValidateRowLayout = dyn Fn(
+        &[crate::FunctionArgumentType],
+        &crate::FunctionValueType,
+        &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<(), KernelFailure>
+    + Send
+    + Sync;
 
 pub struct RowKernelFactory {
     prepare: Box<PrepareRowKernel>,
-    pub(super) validate_layout: ValidateRowLayout,
+    pub(super) validate_layout: Box<ValidateRowLayout>,
 }
 
 impl RowKernelFactory {
+    /// Specialize a single declaration to a concrete row body using only
+    /// already selected value types. Admission and preparation use the same
+    /// selector. The prepared kernel never dispatches on the overload per row.
+    pub fn by_type(
+        select: impl Fn(
+            &[crate::FunctionArgumentType],
+            &crate::FunctionValueType,
+        ) -> Result<Self, KernelFailure>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let select = Arc::new(select);
+        let validate = Arc::clone(&select);
+        Self {
+            validate_layout: Box::new(move |inputs, result, work| {
+                (validate(inputs, result)?.validate_layout)(inputs, result, work)
+            }),
+            prepare: Box::new(move |operations, contract, request, control| {
+                let inputs =
+                    &contract.selected().argument_types[..contract.value_argument_types().len()];
+                select(inputs, contract.result_type())?
+                    .prepare_with_operations(operations, contract, request, control)
+            }),
+        }
+    }
+
     pub fn new<F: RowFunction>(body: F) -> Self {
         fn ordinary<T>(_: &T) -> Option<&crate::PreparedOperatorComparison> {
             None
@@ -290,7 +348,17 @@ impl RowKernelFactory {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        (self.prepare)(contract, request, control)
+        self.prepare_with_operations(&[], contract, request, control)
+    }
+
+    pub(super) fn prepare_with_operations(
+        &self,
+        operations: &[(super::TypePath, super::NestedOperation)],
+        contract: Arc<ScalarCallContract>,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+        (self.prepare)(operations, contract, request, control)
     }
 }
 
@@ -339,13 +407,17 @@ impl RowOutput for Boolean {
     type Writer<'row, 'control: 'row> = ();
 }
 
-pub struct Temporal;
-impl private::Inputs for Temporal {}
-impl RowInputs for Temporal {
+/// Logical temporal values and the exact physical microsecond conversion
+/// endpoint have different admission rules but share the same value codec.
+pub struct TemporalEndpoint<const LEGACY: bool>;
+pub type Temporal = TemporalEndpoint<false>;
+pub type LegacyTimestamp = TemporalEndpoint<true>;
+impl<const LEGACY: bool> private::Inputs for TemporalEndpoint<LEGACY> {}
+impl<const LEGACY: bool> RowInputs for TemporalEndpoint<LEGACY> {
     type Values<'batch, 'work, 'control: 'work> = Option<TemporalValue>;
 }
-impl private::Output for Temporal {}
-impl RowOutput for Temporal {
+impl<const LEGACY: bool> private::Output for TemporalEndpoint<LEGACY> {}
+impl<const LEGACY: bool> RowOutput for TemporalEndpoint<LEGACY> {
     type Value = TemporalValue;
     type Writer<'row, 'control: 'row> = ();
 }
