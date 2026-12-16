@@ -1700,3 +1700,50 @@ fn explain_detail_keeps_the_session_default_and_rejects_other_values() {
         Err(SessionPropertyError::InvalidValue { .. })
     ));
 }
+
+#[test]
+fn file_cache_permissions_can_be_disabled_and_reset_independently() {
+    use crate::session_effects::SessionEffects;
+    let registry = registry();
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let mut state = registry.new_session_sql_state();
+    for key in [
+        "novarocks_enable_scan_datacache",
+        "novarocks_enable_populate_datacache",
+    ] {
+        let row = registry
+            .visible_metadata(state.property_inputs(), &[])
+            .unwrap()
+            .into_iter()
+            .find(|row| row.name == key)
+            .unwrap();
+        assert_eq!(row.default.as_deref(), Some("true"));
+        assert_eq!(row.value.as_deref(), Some("true"));
+        state
+            .apply_session_property_text(&registry, key, "false")
+            .unwrap();
+        let settings = state.execution_settings();
+        assert_eq!(
+            settings.enable_scan_datacache(),
+            key != "novarocks_enable_scan_datacache"
+        );
+        assert_eq!(
+            settings.enable_populate_datacache(),
+            key != "novarocks_enable_populate_datacache"
+        );
+        let parsed = novarocks_sql_parser::parser::parse_query(&format!(
+            "WITH SESSION {key} = false SELECT 1"
+        ))
+        .unwrap();
+        let property = registry
+            .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+            .unwrap();
+        state
+            .apply_effects(&SessionEffects::reset_property(property))
+            .unwrap();
+        assert!(state.execution_settings().enable_scan_datacache());
+        assert!(state.execution_settings().enable_populate_datacache());
+    }
+}

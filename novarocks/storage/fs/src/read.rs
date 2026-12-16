@@ -251,8 +251,8 @@ pub struct FileReadRequest {
 /// How a file reader interprets optional Arrow schema metadata in a Parquet footer.
 ///
 /// Table formats select this policy explicitly; it never changes raw physical
-/// facts, including field IDs or ordered key/value metadata. The version is part
-/// of the interpretation cache identity.
+/// facts, including field IDs or ordered key/value metadata. Scan-local reuse requires
+/// the same interpretation policy.
 // Design: ADR-0213 (docs/adr/ADR-0213-iceberg-read-interpretation-and-current-write-authority.md)
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ParquetInterpretationPolicy {
@@ -265,19 +265,6 @@ pub enum ParquetInterpretationPolicy {
 }
 
 impl ParquetInterpretationPolicy {
-    pub(crate) fn cache_identity(self) -> &'static [u8] {
-        match self {
-            Self::UseArrowHint => b"arrow-hint/use/v1",
-            Self::SkipArrowHint => b"arrow-hint/skip/v1",
-            Self::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            } => b"derived-byte-representation/view/v1",
-            Self::DerivedByteRepresentation {
-                preserve_top_level_dictionary: true,
-            } => b"derived-byte-representation/view-and-dictionary/v1",
-        }
-    }
-
     pub(crate) fn arrow_options(self) -> parquet::arrow::arrow_reader::ArrowReaderOptions {
         parquet::arrow::arrow_reader::ArrowReaderOptions::new()
             .with_skip_arrow_metadata(self != Self::UseArrowHint)

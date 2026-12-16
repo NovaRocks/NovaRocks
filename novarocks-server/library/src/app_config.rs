@@ -1942,10 +1942,11 @@ impl RuntimeConfig {
         if let Some(layout) = self.memory.worker_layout {
             return Ok(layout);
         }
-        Ok(WorkerMemoryLayout::new(
+        Ok(WorkerMemoryLayout::with_cache_budget(
             self.effective_process_mem_limit_bytes()?,
             self.memory.headroom_bytes,
             None,
+            self.cache.page_cache_capacity,
         )?)
     }
 
@@ -2008,26 +2009,11 @@ impl RuntimeConfig {
 
 #[derive(Clone, Deserialize)]
 pub struct CacheConfig {
-    #[serde(default = "default_page_cache_enable")]
-    pub page_cache_enable: bool,
-    #[serde(default = "default_page_cache_capacity")]
-    pub page_cache_capacity: usize,
-    #[serde(default = "default_page_cache_evict_probability")]
-    pub page_cache_evict_probability: u32,
-    #[serde(default = "default_parquet_meta_cache_enable")]
-    pub parquet_meta_cache_enable: bool,
-    #[serde(default = "default_parquet_meta_cache_capacity")]
-    pub parquet_meta_cache_capacity: usize,
-    #[serde(default = "default_parquet_meta_cache_ttl_seconds")]
-    pub parquet_meta_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_enable")]
-    pub parquet_page_cache_enable: bool,
-    #[serde(default = "default_parquet_page_cache_capacity")]
-    pub parquet_page_cache_capacity: usize,
-    #[serde(default = "default_parquet_page_cache_ttl_seconds")]
-    pub parquet_page_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_decompress_threshold")]
-    pub parquet_page_cache_decompress_threshold: f64,
+    /// Bytes reserved outside the query pool for exact file ranges.
+    #[serde(default)]
+    pub page_cache_capacity: u64,
+    #[serde(skip)]
+    pub(crate) private_cache_budget: bool,
     #[serde(default = "default_datacache_enable")]
     pub datacache_enable: bool,
     #[serde(default = "default_datacache_disk_path")]
@@ -2042,46 +2028,6 @@ pub struct CacheConfig {
     pub datacache_direct_io_enable: bool,
     #[serde(default = "default_datacache_io_align_unit_size")]
     pub datacache_io_align_unit_size: u64,
-}
-
-fn default_parquet_meta_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_capacity() -> usize {
-    11_000
-}
-
-fn default_page_cache_evict_probability() -> u32 {
-    100
-}
-
-fn default_parquet_meta_cache_capacity() -> usize {
-    1000 // Cache up to 1000 file metadata entries
-}
-
-fn default_parquet_meta_cache_ttl_seconds() -> u64 {
-    3600 // 1 hour TTL
-}
-
-fn default_parquet_page_cache_enable() -> bool {
-    true
-}
-
-fn default_parquet_page_cache_capacity() -> usize {
-    10000 // Cache up to 10000 page entries (each entry can be several KB to MB)
-}
-
-fn default_parquet_page_cache_ttl_seconds() -> u64 {
-    1800 // 30 minutes TTL (shorter than metadata cache)
-}
-
-fn default_parquet_page_cache_decompress_threshold() -> f64 {
-    2.0 // Cache decompressed data if uncompressed_size <= 2.0 * compressed_size
 }
 
 fn default_datacache_enable() -> bool {
@@ -2115,17 +2061,8 @@ fn default_datacache_io_align_unit_size() -> u64 {
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            page_cache_enable: default_page_cache_enable(),
-            page_cache_capacity: default_page_cache_capacity(),
-            page_cache_evict_probability: default_page_cache_evict_probability(),
-            parquet_meta_cache_enable: default_parquet_meta_cache_enable(),
-            parquet_meta_cache_capacity: default_parquet_meta_cache_capacity(),
-            parquet_meta_cache_ttl_seconds: default_parquet_meta_cache_ttl_seconds(),
-            parquet_page_cache_enable: default_parquet_page_cache_enable(),
-            parquet_page_cache_capacity: default_parquet_page_cache_capacity(),
-            parquet_page_cache_ttl_seconds: default_parquet_page_cache_ttl_seconds(),
-            parquet_page_cache_decompress_threshold:
-                default_parquet_page_cache_decompress_threshold(),
+            page_cache_capacity: 0,
+            private_cache_budget: false,
             datacache_enable: default_datacache_enable(),
             datacache_disk_path: default_datacache_disk_path(),
             datacache_disk_size: default_datacache_disk_size(),

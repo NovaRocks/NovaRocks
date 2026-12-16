@@ -570,15 +570,12 @@ impl Scenario for MvExternallyTriggeredRefresh {
 }
 
 fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    for key in [
-        "novarocks.runtime.cache.page-cache-enable",
-        "novarocks.runtime.cache.parquet-meta-cache-enable",
-        "novarocks.runtime.cache.parquet-page-cache-enable",
-    ] {
-        launch
-            .config_overlay
-            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
-    }
+    launch.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.cache.page-cache-capacity",
+        "0",
+    );
 }
 
 fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {

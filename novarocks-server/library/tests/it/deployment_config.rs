@@ -666,3 +666,38 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
         fixture.refuses(role, DiagnosticKind::InvalidValue, Some("file.group-file"));
     }
 }
+
+#[test]
+fn worker_range_cache_requires_integer_bytes_and_rejects_retired_controls() {
+    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
+    let fixture = Directory::role("be");
+    for invalid in ["-1", "1.5", "64MB", "18446744073709551616"] {
+        fixture.write("novarocks.properties", format!("{PORT}{KEY}={invalid}\n"));
+        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(KEY));
+    }
+    for (name, value, action) in [
+        ("page-cache-enable", "false", "page-cache-capacity"),
+        ("parquet-page-cache-enable", "false", "page-cache-capacity"),
+        ("page-cache-evict-probability", "100", "LRU"),
+        ("parquet-meta-cache-enable", "false", "metadata"),
+        ("parquet-meta-cache-ttl-seconds", "60", "TTL"),
+    ] {
+        let retired = format!("novarocks.runtime.cache.{name}");
+        for setting in ["", "novarocks.runtime.cache.page-cache-capacity=67108864\n"] {
+            fixture.write(
+                "novarocks.properties",
+                format!("{PORT}{setting}{retired}={value}\n"),
+            );
+            let error = fixture.refuses(
+                "be",
+                DiagnosticKind::Unsupported(Impact::ResourceProtection),
+                Some(&retired),
+            );
+            assert!(error.to_string().contains(action), "{error}");
+        }
+    }
+    let fe = Directory::role("fe");
+    fe.write("novarocks.properties", format!("{KEY}=1\n"));
+    fe.refuses("fe", DiagnosticKind::WrongBinding, Some(KEY));
+}

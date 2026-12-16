@@ -635,7 +635,7 @@ discovery.uri=https://coordinator-gateway.example/analytics
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
-P 的 70%。两项支持固定字节数，headroom 与查询上限之和须在 P 以内。
+P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
 coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。
 
 在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
@@ -660,7 +660,33 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 
 协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。后续可选的节点兜底诊断放不下时可整组省略。
 
-持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0336](../../adr/ADR-0336-arbitrate-cluster-memory-on-the-original-query.md)。
+持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0337](../../adr/ADR-0337-arbitrate-cluster-memory-on-the-original-query.md)。
+
+### Worker 文件缓存迁移
+
+在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
+
+```properties
+novarocks.runtime.cache.page-cache-capacity=67108864
+```
+
+未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
+
+升级前从每台 Worker 及配置模板删除下面五个旧键。表内均省略 `novarocks.runtime.cache.`。旧键即使填 `false` 或与容量并存也会被拒绝。
+
+| 旧键 | 迁移动作 |
+| --- | --- |
+| `page-cache-enable`、`parquet-page-cache-enable` | 如果以前已有正容量但依靠任一开关关闭，请同时移除容量或设为 `0`。保留正容量会启用缓存。 |
+| `page-cache-evict-probability` | 删除。按条目的实际字节权重进行 LRU 逐出。 |
+| `parquet-meta-cache-enable`、`parquet-meta-cache-ttl-seconds` | 删除。Parquet 检查结果仅在扫描内复用。 |
+
+仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
+
+```sql
+SET SESSION novarocks_enable_populate_datacache = false;
+```
+
+同时设置 `novarocks_enable_scan_datacache = false` 可绕过已有条目。用 `RESET SESSION` 分别恢复默认权限。回退时同步恢复匹配版本的配置。参见 [ADR-0336](../../adr/ADR-0336-worker-file-cache-budget-and-ownership.md) 和[文件缓存指标](metrics-migration.md#worker-文件缓存指标)。
 
 ### Root 保留与大快照
 

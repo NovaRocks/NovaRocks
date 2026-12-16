@@ -128,6 +128,7 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.runtime_file_pruning]
 catalogs = ["ice_rest"]
+sequential_reason = { kind = "cluster", detail = "The whole-file pruning assertion requires build-side feedback before the one-second initial split wait expires. Concurrent queries can exhaust that window before the build runs." }
 
 [case_conditions.temporal_predicate_pruning]
 catalogs = ["ice_rest"]

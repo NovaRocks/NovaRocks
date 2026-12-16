@@ -100,7 +100,7 @@ impl FsAccessResources {
     ///
     /// Reads may use a dedicated I/O runtime while writes use the role runtime.
     /// Both views retain the same provider pool, authority registry and refresh
-    /// executor, so changing I/O runtimes does not create another authority.
+    /// executor and resolver, including the worker's optional file cache.
     pub fn with_file_io(
         &self,
         file_runtime: Arc<dyn FileIoRuntime>,

@@ -15,6 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
+-- @sequential=true
 -- @order_sensitive=true
 -- RFD-6 activates native runtime-filter deployment. Validate that the Iceberg
 -- join preserves results and reports active filter application instead of the

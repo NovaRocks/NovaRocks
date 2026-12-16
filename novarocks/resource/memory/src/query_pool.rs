@@ -21,6 +21,7 @@ use std::{collections::BTreeMap, io, os::unix::net::UnixDatagram};
 
 use crate::{
     ExternalRef,
+    protection::WorkerMemoryLayout,
     sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
 };
 
@@ -56,8 +57,7 @@ pub struct WorkerMemorySnapshot {
 
 #[derive(Debug)]
 struct WorkerMemory {
-    headroom_bytes: u64,
-    administrator_limit_bytes: u64,
+    layout: WorkerMemoryLayout,
     pool: Arc<MemoryPool>,
     registry: Arc<QueryRegistry>,
 }
@@ -103,18 +103,24 @@ impl LocalMemoryManager {
         headroom_bytes: u64,
         administrator_limit_bytes: u64,
     ) -> Result<Self, QueryMemoryError> {
-        let capacity = process_bound_bytes
-            .checked_sub(headroom_bytes)
-            .filter(|capacity| administrator_limit_bytes <= *capacity)
-            .filter(|_| administrator_limit_bytes > 0)
-            .ok_or(QueryMemoryError::InvalidLayout)?;
-        Ok(Self {
+        let layout = WorkerMemoryLayout::new(
             process_bound_bytes,
+            Some(headroom_bytes),
+            Some(administrator_limit_bytes),
+        )
+        .map_err(|_| QueryMemoryError::InvalidLayout)?;
+        Self::from_worker_layout(layout)
+    }
+
+    pub fn from_worker_layout(layout: WorkerMemoryLayout) -> Result<Self, QueryMemoryError> {
+        let pool = MemoryPool::new(layout.pool_capacity_bytes())
+            .map_err(QueryMemoryError::Notification)?;
+        Ok(Self {
+            process_bound_bytes: layout.process_bound_bytes(),
             service_metadata_bytes: Arc::new(AtomicU64::new(0)),
             worker: Some(WorkerMemory {
-                headroom_bytes,
-                administrator_limit_bytes,
-                pool: Arc::new(MemoryPool::new(capacity).map_err(QueryMemoryError::Notification)?),
+                layout,
+                pool: Arc::new(pool),
                 registry: Arc::new(QueryRegistry::default()),
             }),
         })
@@ -134,7 +140,9 @@ impl LocalMemoryManager {
     }
 
     pub fn headroom_bytes(&self) -> Option<u64> {
-        self.worker.as_ref().map(|worker| worker.headroom_bytes)
+        self.worker
+            .as_ref()
+            .map(|worker| worker.layout.headroom_bytes())
     }
 
     pub fn pool(&self) -> Option<&MemoryPool> {
@@ -205,7 +213,7 @@ impl LocalMemoryManager {
 
 impl WorkerMemory {
     fn effective_query_limit(&self, requested_bytes: Option<u64>) -> u64 {
-        let admin = self.administrator_limit_bytes;
+        let admin = self.layout.node_query_limit_bytes().get();
         requested_bytes.map_or(admin, |requested| requested.min(admin))
     }
 }

@@ -341,14 +341,6 @@ pub(crate) fn apply_runtime_and_state(
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
         "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
     });
-    settings!("novarocks.runtime.cache.", runtime.cache, Worker, {
-        "page-cache-enable" => page_cache_enable: "Boolean",
-        "page-cache-capacity" => page_cache_capacity: "Count",
-        "page-cache-evict-probability" => page_cache_evict_probability: "Percentage",
-        "parquet-meta-cache-enable" => parquet_meta_cache_enable: "Boolean",
-        "parquet-meta-cache-ttl-seconds" => parquet_meta_cache_ttl_seconds: "Seconds",
-        "parquet-page-cache-enable" => parquet_page_cache_enable: "Boolean",
-    });
     settings!("novarocks.runtime.execution-services.", runtime.execution_services, Worker, {
         "sink-io-worker-threads" => sink_io_worker_threads: "Count",
         "sink-io-max-blocking-threads" => sink_io_max_blocking_threads: "Count",
@@ -643,11 +635,34 @@ fn project_memory(
     private_process_bound: bool,
 ) -> Result<()> {
     let backend = input.role() == ClusterRole::Worker;
+    const CACHE_CAPACITY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    let cache = input.take_sidecar(declared(FilePurpose::Sidecar, CACHE_CAPACITY))?;
     let headroom = public_declaration("memory.heap-headroom-per-node");
     let raw_headroom = input.take_public(headroom)?;
     let node_limit = public_declaration("query.max-memory-per-node");
     let mut offers = Vec::new();
     if backend {
+        if let Some(value) = &cache {
+            runtime.cache.page_cache_capacity =
+                scalar(input, value, "Expected a non-negative integer byte count")?;
+            public_record(
+                input,
+                CACHE_CAPACITY,
+                value,
+                runtime.cache.page_cache_capacity,
+                "Bytes",
+            );
+        } else {
+            input.record_default(
+                FilePurpose::Sidecar,
+                CACHE_CAPACITY,
+                RuntimeState::Effective(runtime.cache.page_cache_capacity.to_string()),
+                DefaultSource::FixedByOwner,
+                "Bytes",
+            );
+        }
+        let private_cache = cache.as_ref().is_some_and(RoleValue::is_sensitive);
+        runtime.cache.private_cache_budget = private_cache;
         let raw_node = input.take_public(node_limit)?;
         let amount = |raw: Option<&RoleValue>, reason| {
             raw.map(|value| parse_memory_amount(input, value, process_bound, reason))
@@ -674,12 +689,12 @@ fn project_memory(
             || (private_process_bound && (raw_headroom.is_none() || headroom_percentage.is_some()));
         let private_node = sensitive(raw_node.as_ref())
             || (private_process_bound && (raw_node.is_none() || node_percentage.is_some()));
-        let layout = WorkerMemoryLayout::new(process_bound, requested_headroom, requested_node_bytes)
+        let layout = WorkerMemoryLayout::with_cache_budget(process_bound, requested_headroom, requested_node_bytes, runtime.cache.page_cache_capacity)
             .map_err(|error| {
-                if private_process_bound || private_headroom || private_node {
-                    anyhow::anyhow!("The configured process memory bound, heap headroom and node query limit are incompatible")
+                if private_process_bound || private_headroom || private_node || private_cache {
+                    anyhow::anyhow!("The configured process memory bound, heap headroom, page-cache-capacity and node query limit are incompatible")
                 } else {
-                    error.into()
+                    anyhow::anyhow!("{error}. Check novarocks.runtime.mem-limit, memory.heap-headroom-per-node, query.max-memory-per-node and {CACHE_CAPACITY}")
                 }
             })?;
         runtime.memory.worker_layout = Some(layout);
@@ -720,7 +735,7 @@ fn project_memory(
             "novarocks.effective.memory.pool-capacity-bytes",
             memory_state(
                 layout.pool_capacity_bytes(),
-                private_process_bound || private_headroom,
+                private_process_bound || private_headroom || private_cache,
             ),
             DefaultSource::DerivedByOwner,
             "Worker memory pool capacity after headroom and cache budget",

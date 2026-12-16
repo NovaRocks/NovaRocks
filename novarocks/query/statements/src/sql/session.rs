@@ -309,7 +309,7 @@ impl Default for ClusterMemoryLimits {
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
 /// adapters project this state into their own validated wire contracts.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
@@ -321,6 +321,21 @@ pub struct SessionExecutionSettings {
     enable_populate_datacache: bool,
     runtime_filter_scan_wait_time_ms: Option<i64>,
     runtime_filter_wait_timeout_ms: Option<i32>,
+}
+
+impl Default for SessionExecutionSettings {
+    fn default() -> Self {
+        Self {
+            explain_detail: ExplainDetail::default(),
+            query_max_run_time: None,
+            query_mem_limit_bytes: None,
+            pipeline_dop: None,
+            enable_scan_datacache: true,
+            enable_populate_datacache: true,
+            runtime_filter_scan_wait_time_ms: None,
+            runtime_filter_wait_timeout_ms: None,
+        }
+    }
 }
 
 impl SessionExecutionSettings {
@@ -466,7 +481,15 @@ mod tests {
     #[test]
     fn preserves_boolean_switches() {
         let mut settings = SessionExecutionSettings::default();
+        assert!(settings.enable_scan_datacache());
+        assert!(settings.enable_populate_datacache());
+        settings.set_enable_scan_datacache(false);
+        assert!(!settings.enable_scan_datacache());
+        assert!(settings.enable_populate_datacache());
+        settings.set_enable_populate_datacache(false);
+        assert!(!settings.enable_populate_datacache());
         settings.set_enable_scan_datacache(true);
+        assert!(!settings.enable_populate_datacache());
         settings.set_enable_populate_datacache(true);
 
         assert!(settings.enable_scan_datacache());

@@ -1,5 +1,5 @@
 ---
-id: ADR-0336
+id: ADR-0337
 title: "Arbitrate cluster memory on the original query"
 domain: [memory-governance, runtime-role, configuration]
 status: active
