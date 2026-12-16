@@ -24,8 +24,8 @@ struct LaneShared {
     record: RecordOwner,
     service_metadata_bytes: Arc<AtomicU64>,
 }
-const SERVICE_LANE_METADATA_BYTES: u64 =
-    (std::mem::size_of::<LaneShared>() + 2 * std::mem::size_of::<usize>()) as u64;
+// One shared observation payload, independent of the Arc implementation.
+const SERVICE_LANE_METADATA_BYTES: u64 = std::mem::size_of::<LaneShared>() as u64;
 #[derive(Clone, Debug)]
 pub struct Lane(Arc<LaneShared>);
 impl Lane {

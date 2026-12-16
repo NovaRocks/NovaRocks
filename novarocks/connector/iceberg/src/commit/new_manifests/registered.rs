@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_scalar_types::owned_resources::{hashmap::fresh_table_layout, layout::arc_layout};
+use novarocks_scalar_types::owned_resources::{hashmap::entry_layout, layout::arc_layout};
 
 use crate::iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, Datum, PrimitiveLiteral, TableMetadata,
@@ -266,9 +266,9 @@ fn reserve(
         .map_err(|error| Error::new(ErrorKind::Unexpected, label).with_source(error))
 }
 
-/// Allocation request for a Provider copy of a registered file just decoded
-/// from an operation-owned manifest. The SDK creates its maps with capacity and
-/// only inserts entries. There are no tombstones or aliased mutable sources.
+/// Payload copied from a registered file decoded from an operation-owned
+/// manifest. Count the same pairs as rewrite_file_backing. Spare slots belong
+/// to the source maps and do not represent additional metrics or bounds.
 pub(in crate::commit) fn decoded_file_clone_bytes(file: &DataFile) -> Result<usize> {
     let mut total = 0usize;
     let mut add = |bytes| -> Result<()> {
@@ -284,16 +284,14 @@ pub(in crate::commit) fn decoded_file_clone_bytes(file: &DataFile) -> Result<usi
         file.null_value_counts(),
         file.nan_value_counts(),
     ] {
-        add(fresh_table_layout::<i32, u64>(metrics.capacity())
+        add(entry_layout::<i32, u64>(metrics.len())
             .map_err(|error| size_error(error.to_string()))?
-            .layout
-            .map_or(0, |layout| layout.size()))?;
+            .size())?;
     }
     for bounds in [file.lower_bounds(), file.upper_bounds()] {
-        add(fresh_table_layout::<i32, Datum>(bounds.capacity())
+        add(entry_layout::<i32, Datum>(bounds.len())
             .map_err(|error| size_error(error.to_string()))?
-            .layout
-            .map_or(0, |layout| layout.size()))?;
+            .size())?;
         for value in bounds.values() {
             match value.literal() {
                 PrimitiveLiteral::String(text) => add(text.len())?,

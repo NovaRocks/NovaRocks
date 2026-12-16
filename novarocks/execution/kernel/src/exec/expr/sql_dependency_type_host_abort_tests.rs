@@ -382,18 +382,27 @@ fn sql_dependency_type_host_abort_all_original_control_checkpoints_preserve_firs
 #[test]
 fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and_keeps_work_cause()
 {
+    const DATA_BYTES: u64 = 192;
     let actual = WorkloadControl::try_new(
         WorkloadConfig::default(),
         ResourceConfig {
-            total_bytes: 256,
+            total_bytes: DATA_BYTES + 64,
             control_bytes: 64,
-            per_scope_bytes: 192,
+            per_scope_bytes: DATA_BYTES,
         },
     )
     .unwrap();
     actual.mark_ready().unwrap();
     let task = actual
         .try_begin_root(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let resources = actual
+        .resources()
+        .expect("test workload resource authority");
+    let scope = task.owner.scope();
+    // Exhaust the real data budget independently of the projected type's size.
+    let held = resources
+        .reserve(&scope, DATA_BYTES, ResourceClass::Data)
         .unwrap();
     let v = FunctionValueType::try_with_logical_type(
         DataType::Int64,
@@ -413,14 +422,10 @@ fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and
         source,
         limits(),
         &mut |facts| -> Result<(), AdmissionRefusal<WorkError>> {
-            let cause = actual
-                .resources()
-                .expect("test workload resource authority")
-                .reserve(
-                    &task.owner.scope(),
-                    facts.allocation_request_bytes_upper_bound as u64,
-                    ResourceClass::Data,
-                )
+            let bytes = u64::try_from(facts.allocation_request_bytes_upper_bound).unwrap();
+            assert!(bytes > 0);
+            let cause = resources
+                .reserve(&scope, bytes, ResourceClass::Data)
                 .err()
                 .unwrap();
             match &cause {
@@ -444,12 +449,7 @@ fn sql_dependency_type_host_abort_only_real_capacity_uses_control_projection_and
         ))
     ));
     assert!(matches!(provenance, Some(WorkError::Capacity(_))));
-    assert_eq!(
-        actual
-            .resources()
-            .expect("test workload resource authority")
-            .snapshot()
-            .held_bytes(),
-        0
-    );
+    assert_eq!(resources.snapshot().held_bytes(), DATA_BYTES);
+    drop(held);
+    assert_eq!(resources.snapshot().held_bytes(), 0);
 }

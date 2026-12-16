@@ -94,6 +94,22 @@ fn removed(plan: &RetentionPlan) -> Vec<i64> {
 }
 
 #[test]
+fn retention_counts_copied_summary_pairs_without_source_spare_slots() {
+    let base = graph(HashMap::new(), vec![("main", 3, branch())]);
+    let before = RetentionPlan::owned_decision_bytes(&base).unwrap();
+    let mut raw = serde_json::to_value(base).unwrap();
+    let key = "custom";
+    let value = "one";
+    raw["snapshots"][0]["summary"][key] = value.into();
+    let metadata = serde_json::from_value(raw).unwrap();
+    let after = RetentionPlan::owned_decision_bytes(&metadata).unwrap();
+    let pair = (key.to_owned(), value.to_owned());
+    let bytes = std::mem::size_of_val(&pair) + key.len() + value.len();
+    // The original decision, journal and pending updates are projected together.
+    assert_eq!(after - before, 3 * bytes as u64);
+}
+
+#[test]
 fn explicit_cutoff_retains_the_full_main_chain_when_count_covers_it() {
     let metadata = graph(HashMap::new(), vec![("main", 3, branch())]);
     let plan = RetentionPlan::compute(&metadata, 10000, Some(i64::MAX), Some(20)).unwrap();

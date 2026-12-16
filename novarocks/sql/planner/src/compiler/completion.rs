@@ -5222,15 +5222,15 @@ mod tests {
                 false
             )))
             .unwrap(),
-            (2 * std::mem::size_of::<usize>() + std::mem::size_of::<Field>() + 1) as u64
+            (std::mem::size_of::<Field>() + "x".len()) as u64
         );
     }
 
     #[test]
-    fn exchange_union_pair_padding_and_empty_arc_are_counted() {
-        use arrow::datatypes::{DataType, Field, UnionFields, UnionMode};
+    fn exchange_union_counts_padded_pairs_and_field_payloads() {
+        use arrow::datatypes::{DataType, Field, FieldRef, UnionFields, UnionMode};
         let empty = DataType::Union(UnionFields::empty(), UnionMode::Sparse);
-        assert_eq!(data_type_dynamic_bytes(&empty).unwrap(), 16);
+        assert_eq!(data_type_dynamic_bytes(&empty).unwrap(), 0);
         let fields: UnionFields = [(
             3,
             std::sync::Arc::new(Field::new("x", DataType::Int32, false)),
@@ -5239,7 +5239,8 @@ mod tests {
         .collect();
         assert_eq!(
             data_type_dynamic_bytes(&DataType::Union(fields, UnionMode::Sparse)).unwrap(),
-            (32 + 2 * std::mem::size_of::<usize>() + std::mem::size_of::<Field>() + 1) as u64
+            (std::mem::size_of::<(i8, FieldRef)>() + std::mem::size_of::<Field>() + "x".len())
+                as u64
         );
     }
 
