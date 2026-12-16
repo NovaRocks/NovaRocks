@@ -497,12 +497,6 @@ impl OperatorLifecycle for StatisticsMaterializer {
         NAME
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .hydrate
-            .install_tracker(tracker);
-    }
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.cancel();
         Ok(())

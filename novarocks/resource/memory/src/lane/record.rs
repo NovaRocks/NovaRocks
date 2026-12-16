@@ -20,7 +20,7 @@
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 
-use super::accounting::RecordAccounting;
+use crate::query_pool::RecordRoute;
 
 pub(crate) const COUNT_BITS: u32 = 40;
 pub(crate) const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
@@ -33,7 +33,7 @@ pub(crate) const CLASS_SHIFT: u32 = 2;
 pub(crate) const CLASS_MASK: u32 = 3 << CLASS_SHIFT;
 pub(crate) const DRAINING: u32 = 1 << 4;
 pub(crate) const IMMORTAL: u32 = 1 << 5;
-const ACCOUNTING_ORIGIN: u32 = 1 << 6;
+
 const LIVE_ROUTE: u32 = 1 << 7;
 pub(crate) const ACTIVE_SCOPE: u32 = 1 << 8;
 const ACTIVE_SCOPE_MASK: u32 = !(ACTIVE_SCOPE - 1);
@@ -85,10 +85,10 @@ pub struct LaneRecord {
     pub(crate) generation: AtomicU32,
     pub(crate) flags: AtomicU32,
     pub(crate) next: AtomicU32,
-    accounting: UnsafeCell<Option<Arc<RecordAccounting>>>,
+    accounting: UnsafeCell<Option<Arc<RecordRoute>>>,
 }
 
-// SAFETY: the Work reference is installed before the owner exposes the
+// SAFETY: the query route is installed before the owner exposes the
 // identity. Only a reclamation claim with no owner, backing or slot pins may
 // clear it. Accounting readers hold an owner or backing pin throughout.
 unsafe impl Sync for LaneRecord {}
@@ -125,26 +125,19 @@ macro_rules! record_initializer {
 }
 impl LaneRecord {
     /// The caller exclusively owns this generation and has not exposed it.
-    pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordAccounting>) {
-        let flags = if matches!(&*accounting, RecordAccounting::Live(_)) {
-            ACCOUNTING_ORIGIN | LIVE_ROUTE
-        } else {
-            ACCOUNTING_ORIGIN
-        };
+    pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordRoute>) {
         unsafe { self.accounting.get().write(Some(accounting)) };
-        self.flags.fetch_or(flags, Ordering::Release);
+        self.flags.fetch_or(LIVE_ROUTE, Ordering::Release);
     }
 
-    /// The caller protects the generation with its original owner or backing.
-    pub(crate) unsafe fn funded_origin(&self) -> Option<&crate::domain::pooled::PoolFundingOrigin> {
-        match unsafe { self.accounting() }? {
-            RecordAccounting::Live(_) => None,
-            RecordAccounting::Prepaid(origin) => Some(origin),
-        }
-    }
-
-    unsafe fn accounting(&self) -> Option<&RecordAccounting> {
+    unsafe fn accounting(&self) -> Option<&RecordRoute> {
         unsafe { self.accounting_with_flags(self.flags.load(Ordering::Acquire)) }
+    }
+
+    /// Caller retains the source generation through the comparison.
+    #[cfg(not(loom))]
+    pub(crate) unsafe fn task_root(&self) -> Option<super::RecordRef> {
+        unsafe { self.accounting() }.map(|route| route.task_root)
     }
 
     pub(crate) fn has_live_route(&self) -> bool {
@@ -153,13 +146,13 @@ impl LaneRecord {
 
     /// Caller protects the original generation until the report completes.
     pub(crate) unsafe fn report_live(&self, delta: i64) {
-        if let Some(RecordAccounting::Live(route)) = unsafe { self.accounting() } {
+        if let Some(route) = unsafe { self.accounting() } {
             route.report(delta);
         }
     }
 
-    unsafe fn accounting_with_flags(&self, flags: u32) -> Option<&RecordAccounting> {
-        if flags & ACCOUNTING_ORIGIN == 0 {
+    unsafe fn accounting_with_flags(&self, flags: u32) -> Option<&RecordRoute> {
+        if flags & LIVE_ROUTE == 0 {
             return None;
         }
         unsafe { (&*self.accounting.get()).as_deref() }

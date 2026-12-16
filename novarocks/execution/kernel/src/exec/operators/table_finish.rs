@@ -96,7 +96,6 @@ use crate::exec::pipeline::shape::{ControlStep, HydrateInput, Transform, Transfo
 use crate::exec::pipeline::shape::{Source, SourceKernel, child::ChildStep};
 use crate::exec::pipeline::step::{AdmissionNext, WaitFact, WaitReason};
 use crate::exec::pipeline::step::{NextStep, StepResult};
-use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
@@ -172,7 +171,7 @@ pub(crate) trait FinishStatisticsFactory: Send + Sync {
         final_chunk: Chunk,
         writer_schema: &crate::exec::chunk::ChunkSchema,
         root_schema: crate::exec::chunk::ChunkSchemaRef,
-        tracker: Option<Arc<MemTracker>>,
+
         factory: Arc<dyn InputConstructionFactory>,
     ) -> ExecutionResult<Box<dyn GroupedUnpivotSource>>;
 }
@@ -401,9 +400,7 @@ impl TableFinishOperatorFactory {
             grouped_unpivot: None,
             prefix_output: None,
             phase: FinishPhase::Consuming,
-            mem_tracker: None,
-            fragment_tracker: None,
-            output_tracker: None,
+
             profiles: None,
             runtime_error: None,
             grouped_control: None,
@@ -439,7 +436,6 @@ const ROOT_FRAGMENT_BATCH_TARGET_BYTES: usize = 32 * 1024 * 1024;
 struct BufferedFragment {
     target: WriteTargetOrdinal,
     bytes: Vec<u8>,
-    _accounting: Option<TrackedBytes>,
 }
 
 /// Streams the non-statistics Root prefix without materializing a second copy
@@ -450,7 +446,6 @@ struct PrefixOutputCursor {
     delete_verification: Option<novarocks_result_types::DeleteVerificationCounts>,
     fragments: VecDeque<BufferedFragment>,
     root_schema: crate::exec::chunk::ChunkSchemaRef,
-    tracker: Option<Arc<MemTracker>>,
 }
 
 impl PrefixOutputCursor {
@@ -459,7 +454,6 @@ impl PrefixOutputCursor {
         delete_verification: Option<novarocks_result_types::DeleteVerificationCounts>,
         fragments: Vec<BufferedFragment>,
         root_schema: crate::exec::chunk::ChunkSchemaRef,
-        tracker: Option<Arc<MemTracker>>,
     ) -> ExecutionResult<Self> {
         let row_count_rows = row_count_to_wire(rows).map_err(finish_connector)?;
         validate_root_write_result_row(
@@ -475,7 +469,6 @@ impl PrefixOutputCursor {
             delete_verification,
             fragments: fragments.into(),
             root_schema,
-            tracker,
         })
     }
 
@@ -624,12 +617,8 @@ impl PrefixOutputCursor {
     }
 
     fn track_batch(&self, batch: RecordBatch) -> ExecutionResult<Chunk> {
-        let mut output = Chunk::try_new_with_chunk_schema(batch, Arc::clone(&self.root_schema))?;
-        if let Some(tracker) = self.tracker.as_ref() {
-            output
-                .try_transfer_to(tracker)
-                .map_err(ExecutionFailure::from_domain)?;
-        }
+        let output = Chunk::try_new_with_chunk_schema(batch, Arc::clone(&self.root_schema))?;
+
         Ok(output)
     }
 }
@@ -660,9 +649,7 @@ struct TableFinishOperator {
     grouped_unpivot: Option<GroupedOutput>,
     prefix_output: Option<PrefixOutputCursor>,
     phase: FinishPhase,
-    mem_tracker: Option<Arc<MemTracker>>,
-    fragment_tracker: Option<Arc<MemTracker>>,
-    output_tracker: Option<Arc<MemTracker>>,
+
     profiles: Option<OperatorProfiles>,
     runtime_error: Option<Arc<RuntimeErrorState>>,
     grouped_control: Option<RuntimeKernelControl>,
@@ -857,19 +844,8 @@ impl TableFinishOperator {
                     .validate(target, encoded)
                     .map_err(finish_connector)?;
                 let bytes = encoded.to_vec();
-                let accounting = self
-                    .fragment_tracker
-                    .as_ref()
-                    .map(|tracker| {
-                        TrackedBytes::try_new(bytes.capacity(), Arc::clone(tracker))
-                            .map_err(ExecutionFailure::from_domain)
-                    })
-                    .transpose()?;
-                self.fragments.push(BufferedFragment {
-                    target,
-                    bytes,
-                    _accounting: accounting,
-                });
+
+                self.fragments.push(BufferedFragment { target, bytes });
                 Ok(())
             }
             WriterRowKind::AggregatePartial => {
@@ -968,7 +944,6 @@ impl TableFinishOperator {
             self.delete_verification,
             std::mem::take(&mut self.fragments),
             Arc::clone(self.prepared_root_schema()?.chunk_schema()),
-            self.output_tracker.as_ref().map(Arc::clone),
         )?);
         let Some(aggregate) = self.aggregate.as_mut() else {
             self.phase = FinishPhase::Producing;
@@ -992,7 +967,6 @@ impl TableFinishOperator {
                     final_chunk,
                     self.writer_schema.schema()?.chunk_schema(),
                     Arc::clone(self.prepared_root_schema()?.chunk_schema()),
-                    self.output_tracker.as_ref().map(Arc::clone),
                     Arc::clone(self.construction.as_ref().ok_or(
                         crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
                     )?),
@@ -1094,7 +1068,6 @@ enum RootArtifactStep {
 pub(crate) fn root_artifact_chunk(
     artifact: Chunk,
     root_schema: &crate::exec::chunk::ChunkSchemaRef,
-    tracker: Option<&Arc<MemTracker>>,
 ) -> ExecutionResult<Option<Chunk>> {
     // The explicit legacy adapter shares the exact validation/column body.
     root_artifact_chunk_core(
@@ -1110,12 +1083,8 @@ pub(crate) fn root_artifact_chunk(
         |_, columns, rows| {
             let batch = RecordBatch::try_new(root_schema.arrow_schema_ref(), columns)
                 .map_err(|error| finish_arrow(FinishArrowOperation::Artifact, error))?;
-            let mut output = Chunk::try_new_with_chunk_schema(batch, Arc::clone(root_schema))?;
-            if let Some(tracker) = tracker {
-                output
-                    .try_transfer_to(tracker)
-                    .map_err(ExecutionFailure::from_domain)?;
-            }
+            let output = Chunk::try_new_with_chunk_schema(batch, Arc::clone(root_schema))?;
+
             assert_eq!(output.len(), rows);
             Ok(Some(output))
         },
@@ -1125,7 +1094,7 @@ pub(crate) fn root_artifact_chunk(
 pub(crate) fn root_artifact_chunk_with_construction(
     artifact: Chunk,
     root_schema: &crate::exec::chunk::ChunkSchemaRef,
-    tracker: Option<&Arc<MemTracker>>,
+
     factory: &dyn InputConstructionFactory,
     control: &dyn novarocks_functions::KernelEvaluationControl,
 ) -> ExecutionResult<Option<Chunk>> {
@@ -1236,19 +1205,14 @@ pub(crate) fn root_artifact_chunk_with_construction(
                 owner.storage_lifetime(),
                 |layout| owner.request(layout),
             )?;
-            let mut output =
-                Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-                    Arc::clone(root_schema),
-                    columns,
-                    rows,
-                    storage,
-                    |step| owner.observe(0, &[], step),
-                )?;
-            if let Some(tracker) = tracker {
-                output
-                    .try_transfer_to(tracker)
-                    .map_err(ConstructionFailure::Memory)?;
-            }
+            let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+                Arc::clone(root_schema),
+                columns,
+                rows,
+                storage,
+                |step| owner.observe(0, &[], step),
+            )?;
+
             Ok(Some(output))
         },
     )
@@ -1528,12 +1492,6 @@ impl OperatorLifecycle for TableFinishOperator {
         Ok(())
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.mem_tracker = Some(Arc::clone(&tracker));
-        self.fragment_tracker = Some(MemTracker::new_child("TableFinishFragments", &tracker));
-        self.output_tracker = Some(MemTracker::new_child("TableFinishOutput", &tracker));
-    }
-
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
         self.profiles = Some(profiles);
         self.sync_metrics();
@@ -1546,9 +1504,7 @@ impl OperatorLifecycle for TableFinishOperator {
         if let Some(factory) = self.construction.as_ref() {
             control.bind_construction_factory(factory.clone());
         }
-        if let Some(tracker) = self.mem_tracker.as_ref() {
-            control.bind_mem_tracker(tracker.clone());
-        }
+
         self.grouped_control = Some(control);
         if self.coverage.calls.is_empty() {
             return Ok(());
@@ -1567,9 +1523,7 @@ impl OperatorLifecycle for TableFinishOperator {
                 );
             }
         };
-        if let Some(tracker) = self.mem_tracker.as_ref() {
-            aggregate.set_mem_tracker(MemTracker::new_child("TableFinishFinalAggregate", tracker));
-        }
+
         if let Some(profiles) = self.profiles.as_ref() {
             aggregate.set_profiles(OperatorProfiles::new(
                 profiles.operator.child("TableFinishFinalAggregate"),

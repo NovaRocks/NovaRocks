@@ -26,7 +26,7 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain, memory_reason,
 };
-use novarocks_memory::{CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal};
+use novarocks_memory::{CapacityError, ExceededMemoryLimit};
 use std::num::NonZeroU16;
 
 /// A borrowed projection, not a new failure occurrence or a capacity grant.
@@ -89,26 +89,42 @@ impl FailureProjection for ExceededMemoryLimitFailure {
 }
 
 #[derive(Debug)]
-pub struct PooledFundingFailure(pub novarocks_memory::PooledFundingError);
+pub struct GrowthFailure(pub novarocks_memory::GrowthError);
 
-impl std::fmt::Display for PooledFundingFailure {
+impl std::fmt::Display for GrowthFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        use novarocks_memory::GrowthError;
+        match self.0 {
+            GrowthError::Exceeded(cause) => ExceededMemoryLimitFailure(cause).fmt(f),
+            GrowthError::QueryLimit {
+                requested,
+                required_growth,
+                allocated,
+                limit,
+            } => write!(
+                f,
+                "per-node query memory limit {limit} bytes refused target {requested} from {allocated} allocated bytes (delta {required_growth})"
+            ),
+            GrowthError::Unrepresentable => {
+                f.write_str("memory growth exceeds signed accounting range")
+            }
+        }
     }
 }
+impl std::error::Error for GrowthFailure {}
+impl novarocks_failure_types::OuterFailureProjection for GrowthFailure {}
 
-impl std::error::Error for PooledFundingFailure {}
-impl novarocks_failure_types::OuterFailureProjection for PooledFundingFailure {}
-
-impl FailureProjection for PooledFundingFailure {
+impl FailureProjection for GrowthFailure {
     fn failure_fact(&self) -> FailureFact {
-        use novarocks_memory::{PooledFundingError, PrepaidMemoryError, lane::CoverageError};
+        use novarocks_memory::GrowthError;
         match self.0 {
-            PooledFundingError::Credit(PrepaidMemoryError::QueryLimit {
+            GrowthError::Exceeded(cause) => ExceededMemoryLimitFailure(cause).failure_fact(),
+            GrowthError::QueryLimit {
                 requested,
-                limit,
+                required_growth,
                 allocated,
-            }) => FailureFact::new(
+                limit,
+            } => FailureFact::new(
                 FailureClass::Resource,
                 memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
             )
@@ -117,22 +133,34 @@ impl FailureProjection for PooledFundingFailure {
                 constraint_scope: Some(ResourceScope::Query),
                 dimension: ResourceDimension::Bytes,
                 requested: Some(requested),
-                required_growth: Some(requested),
+                required_growth: Some(required_growth),
                 limit: Some(limit),
                 live: None,
                 committed: u64::try_from(allocated).ok(),
             }),
-            PooledFundingError::Credit(PrepaidMemoryError::PoolFull) => {
-                FailureFact::new(FailureClass::Resource, memory_reason::PREPAID_POOL_FULL)
-            }
-            PooledFundingError::Coverage(
-                CoverageError::RecordStoreExhausted { .. }
-                | CoverageError::RecordStorageUnavailable,
-            ) => fact(FailureClass::Resource, 5),
-            PooledFundingError::Closed => fact(FailureClass::Control, 4),
-            PooledFundingError::Coverage(_)
-            | PooledFundingError::WriterActive
-            | PooledFundingError::UnfundedBacking { .. } => fact(FailureClass::Invariant, 6),
+            GrowthError::Unrepresentable => fact(FailureClass::Invariant, 6),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CoverageFailure(pub novarocks_memory::lane::CoverageError);
+
+impl std::fmt::Display for CoverageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "memory source binding failed: {:?}", self.0)
+    }
+}
+impl std::error::Error for CoverageFailure {}
+impl novarocks_failure_types::OuterFailureProjection for CoverageFailure {}
+
+impl FailureProjection for CoverageFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use novarocks_memory::lane::CoverageError;
+        match self.0 {
+            CoverageError::RecordStoreExhausted { .. }
+            | CoverageError::RecordStorageUnavailable => fact(FailureClass::Resource, 5),
+            _ => fact(FailureClass::Invariant, 6),
         }
     }
 }
@@ -146,52 +174,9 @@ fn fact(class: FailureClass, code: u16) -> FailureFact {
         ),
     )
 }
-fn refusal_facts(refusal: &Refusal) -> ResourceFacts {
-    ResourceFacts {
-        request_scope: None,
-        constraint_scope: (refusal.constraint_kind == ConstraintKind::ProcessCapacity)
-            .then_some(ResourceScope::Process),
-        dimension: ResourceDimension::Bytes,
-        requested: Some(refusal.requested),
-        required_growth: Some(refusal.required_growth),
-        limit: Some(refusal.limit),
-        live: None,
-        committed: Some(refusal.committed),
-    }
-}
 impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
-            CapacityError::QueryLimit(refusal) => {
-                let mut resources = refusal_facts(refusal);
-                if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
-                    resources.request_scope = Some(ResourceScope::Query);
-                    resources.constraint_scope = Some(ResourceScope::Query);
-                    if refusal.requested == 0 {
-                        resources.requested = None;
-                        resources.required_growth = None;
-                    }
-                }
-                fact(FailureClass::Resource, 1).with_resource(resources)
-            }
-            CapacityError::ImpossibleRequest(refusal) => {
-                fact(FailureClass::Resource, 2).with_resource(refusal_facts(refusal))
-            }
-            CapacityError::ShortageCandidate(refusal) => {
-                fact(FailureClass::Resource, 3).with_resource(refusal_facts(refusal))
-            }
-            CapacityError::Closed { .. } => fact(FailureClass::Control, 4),
-            CapacityError::MetadataExhausted { limit, .. } => fact(FailureClass::Resource, 5)
-                .with_resource(ResourceFacts {
-                    request_scope: None,
-                    constraint_scope: Some(ResourceScope::Process),
-                    dimension: ResourceDimension::Items,
-                    requested: None,
-                    required_growth: None,
-                    limit: Some(*limit),
-                    live: None,
-                    committed: None,
-                }),
             CapacityError::Invalid { .. } => fact(FailureClass::Invariant, 6),
         }
     }
@@ -219,13 +204,14 @@ mod tests {
             .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let allocator = AttributingAllocator::new(System);
-        let prepayment = scope.try_prepaid(512).unwrap();
+        let mut growth = scope.growth();
+        growth.set_bytes(512).unwrap();
         let layout = Layout::new::<[u8; 768]>();
         let allocation = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!allocation.is_null());
         let cause = scope.check_limit().unwrap_err();
         unsafe { allocator.dealloc(allocation, layout) };
-        drop(prepayment);
+        drop(growth);
         assert_eq!(scope.check_limit(), Err(cause));
         let projected = ExceededMemoryLimitFailure(cause).failure_fact();
         assert_eq!(projected.class(), FailureClass::Resource);
@@ -242,19 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_limit_preserves_known_limit_without_inventing_live_usage() {
-        let cause = CapacityError::MetadataExhausted {
-            registry: novarocks_memory::MetadataRegistryLabel::Accounts,
-            limit: 7,
-        };
-        let projected = CapacityFailureProjection::new(&cause).failure_fact();
-        let resource = projected.resource().unwrap();
-        assert_eq!(resource.limit, Some(7));
-        assert_eq!(resource.requested, None);
-        assert_eq!(resource.committed, None);
-        assert_eq!(resource.live, None);
-    }
-    #[test]
     fn invalid_source_diagnostic_does_not_become_a_capacity_refusal() {
         let cause = CapacityError::Invalid {
             detail: "process ran out of memory",
@@ -264,36 +237,31 @@ mod tests {
         assert_eq!(projected.reason().code(), 6);
     }
     #[test]
-    fn refusal_measurements_survive_projection_without_guessing_account_scope() {
-        use novarocks_memory::{
-            AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
-        };
-        const MIB: u64 = 1024 * 1024;
-        let authority =
-            MemoryAuthority::new(AuthorityConfig::new(128 * MIB, 96 * MIB, 32 * MIB)).unwrap();
-        let group = authority
-            .create_account(AccountKind::ResourceGroup, ExternalRef::NONE)
+    fn growth_keeps_the_original_request_and_only_reports_the_positive_delta() {
+        let manager = novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 0, 1024).unwrap();
+        let query = manager
+            .open_query(novarocks_memory::ExternalRef::new(9, 1), None)
             .unwrap();
-        group.install_policy(20 * MIB, LimitDimension::ResourceGroup);
-        let work = group
-            .create_child(AccountKind::Work, ExternalRef::NONE)
+        let task = query
+            .open_memory_scope(
+                &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+                novarocks_memory::MemoryConsumer::Stage(1),
+            )
             .unwrap();
-        let held = work.create_domain(11 * MIB).unwrap();
-        let cause = work.create_domain(17 * MIB).unwrap_err();
-        let CapacityError::ShortageCandidate(ref refusal) = cause else {
-            panic!("expected the original resource-group refusal, got {cause:?}");
-        };
-        assert_eq!(refusal.constraint_account, group.id());
-        let fact = CapacityFailureProjection::new(&cause).failure_fact();
+        let mut held = task.growth();
+        held.set_bytes(512).unwrap();
+        let fact = GrowthFailure(held.set_bytes(1536).unwrap_err()).failure_fact();
         let resource = fact.resource().unwrap();
         assert_eq!(fact.class(), FailureClass::Resource);
-        assert_eq!(resource.request_scope, None);
-        assert_eq!(resource.constraint_scope, None);
-        assert_eq!(resource.requested, Some(17 * MIB));
-        assert_eq!(resource.required_growth, Some(refusal.required_growth));
-        assert_eq!(resource.limit, Some(20 * MIB));
-        assert_eq!(resource.committed, Some(refusal.committed));
-        held.stop_producing().unwrap();
+        assert_eq!(resource.request_scope, Some(ResourceScope::Request));
+        assert_eq!(resource.constraint_scope, Some(ResourceScope::Query));
+        assert_eq!(resource.requested, Some(1536));
+        assert_eq!(resource.required_growth, Some(1024));
+        assert_eq!(resource.limit, Some(1024));
+        assert_eq!(resource.committed, Some(512));
         assert_eq!(resource.live, None);
+        assert_eq!(query.outstanding_growth_bytes(), 512);
+        drop(held);
+        assert_eq!(query.accounted_bytes(), 0);
     }
 }

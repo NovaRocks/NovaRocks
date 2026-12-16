@@ -23,7 +23,6 @@ use crate::worker_task_execution::node_test_support::{factory_from_host, inspect
 use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_execution::runtime::{
-    mem_tracker::MemTracker,
     participation_resources::ParticipationResources,
     query_memory::QueryMemoryBinding,
     query_options::QueryOptions,
@@ -206,14 +205,8 @@ pub fn observe_original_native_preparation(
 ) -> NativePreparationMemoryObservation {
     let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(memory.clone());
     let pool_service = memory.create_service_observation();
-    let context = Arc::new(
-        ParticipationResources::try_new(
-            binding.execution(),
-            MemTracker::new_root("native preparation fixture"),
-            binding.clone(),
-        )
-        .unwrap(),
-    );
+    let context =
+        Arc::new(ParticipationResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
     let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
@@ -293,7 +286,7 @@ pub fn observe_original_native_preparation(
     let observed_outcome = Arc::new(Mutex::new(None));
     let write = observed_outcome.clone();
     let inspecting = host.clone();
-    let query = binding.memory_scope().unwrap().query().clone();
+    let query = binding.memory_scope().query().clone();
     inspect_install(
         host,
         factory_from_host(facts),

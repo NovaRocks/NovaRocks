@@ -28,7 +28,6 @@ pub enum ResultAbort {
 pub struct ResultWriteCredit {
     bytes: usize,
     release: Option<Box<dyn Fn(usize) + Send + Sync + 'static>>,
-    memory_backing: Option<novarocks_memory::WorkBackingCredit>,
 }
 
 impl ResultWriteCredit {
@@ -36,21 +35,7 @@ impl ResultWriteCredit {
         Self {
             bytes,
             release: Some(Box::new(release)),
-            memory_backing: None,
         }
-    }
-
-    /// Adds the original memory scope credit for the same physical backing.
-    /// The result owner must obtain both constraints before exposing this credit.
-    pub fn with_memory_backing(
-        mut self,
-        backing: Option<novarocks_memory::WorkBackingCredit>,
-    ) -> Self {
-        if let Some(backing) = &backing {
-            assert_eq!(self.bytes as u64, backing.bytes());
-        }
-        self.memory_backing = backing;
-        self
     }
 
     pub const fn bytes(&self) -> usize {
@@ -70,9 +55,6 @@ impl ResultWriteCredit {
             // Commit the smaller ownership before invoking host code so an
             // unwinding release callback cannot make Drop return the original
             // reservation a second time.
-            if let Some(backing) = self.memory_backing.as_mut() {
-                backing.shrink_to(retained_bytes as u64);
-            }
             self.bytes = retained_bytes;
             if let Some(release) = self.release.as_ref() {
                 release(released);
@@ -93,9 +75,6 @@ impl std::fmt::Debug for ResultWriteCredit {
 
 impl Drop for ResultWriteCredit {
     fn drop(&mut self) {
-        // The backing itself is already gone. Publish the memory refund before
-        // the retained-budget wake makes the original credit reusable.
-        drop(self.memory_backing.take());
         if let Some(release) = self.release.take() {
             release(self.bytes);
         }
@@ -285,9 +264,7 @@ impl ResultWriteSpec {
         mut self,
         binding: &crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Self {
-        self.memory = binding
-            .memory_scope()
-            .map(|scope| (binding.execution(), scope.clone()));
+        self.memory = Some((binding.execution(), binding.memory_scope().clone()));
         self
     }
 
@@ -1420,9 +1397,8 @@ impl RootResultInput {
 /// finite producer advances the one admitted input/cursor under its quantum.
 pub trait RootResultSession: Send + Sync + 'static {
     fn spec(&self) -> &RootResultWriteSpec;
-    /// The original fixed Root metadata backing already admitted this
-    /// session's bounded factory and driver constructors.
-    fn precredited_observation(&self) -> Option<&novarocks_memory::LaneShards> {
+    /// Attribute new factory and sink storage to this original Root.
+    fn root_memory(&self) -> Option<&novarocks_memory::MemoryScope> {
         None
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError>;

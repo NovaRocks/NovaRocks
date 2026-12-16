@@ -662,9 +662,8 @@ impl ExchangeStreamSender {
         };
         if let Some(binding) = task_memory.as_ref() {
             let sender = binding.scope.run(build).map_err(|cause| {
-                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::pooled_memory_refusal(
-                    &binding.scope,
-                    cause.into(),
+                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::from_domain(
+                    novarocks_memory_failure::CoverageFailure(cause),
                 ))
             })??;
             sender.check_memory_publication()?;
@@ -1805,7 +1804,8 @@ impl ExchangeStreamSender {
         // The shared scheduler can drive another query on the current stack.
         if let Some(binding) = &self.task_memory {
             if let Err(cause) = binding.scope.run(|| self.send_observed(permit)) {
-                let failure = ExecutionFailure::pooled_memory_refusal(&binding.scope, cause.into());
+                let failure =
+                    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause));
                 let fact = failure.failure_fact();
                 binding.control.set_error(failure);
                 self.fail(fact);

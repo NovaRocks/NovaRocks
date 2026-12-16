@@ -63,7 +63,6 @@ use crate::exec::pipeline::{
     shape::{HydrateInput, Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
@@ -125,7 +124,7 @@ impl CompiledGroupedTopNProcessorFactory {
             plan: self.plan.clone(),
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.plan.node),
-            tracker: None,
+
             construction: None,
             output: None,
             instances: None,
@@ -316,7 +315,7 @@ struct CompiledGroupedTopNProcessor {
     name: String,
     plan: Plan,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     output: Option<ChunkSchemaRef>,
     instances: Option<Vec<CompiledExpressionInstance>>,
@@ -347,10 +346,7 @@ impl CompiledGroupedTopNProcessor {
         if self.candidates.is_some() {
             return Ok(());
         }
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or_else(|| internal("GroupedTopN tracker must be bound before execution"))?;
+
         let host = self.control.allocator().ok_or_else(|| {
             internal("GroupedTopN allocation host must be bound before execution")
         })?;
@@ -370,7 +366,7 @@ impl CompiledGroupedTopNProcessor {
         let parser = converter.parser();
         retain_observation(&mut stock, converter.size())?;
         self.control.checkpoint(0)?;
-        let allocator = AggregateAllocator::new(Arc::clone(tracker));
+        let allocator = AggregateAllocator(self.control.state_host());
         self.candidates = Some(Candidates {
             entries: AggregateVec::new_in(allocator.clone()),
             encoder: Encoder {
@@ -400,10 +396,8 @@ impl CompiledGroupedTopNProcessor {
         } else {
             self.plan.sites.len()
         };
-        let tracker = self.tracker.as_ref().ok_or_else(|| {
-            internal("GroupedTopN tracker must be bound before evaluating its input")
-        })?;
-        let mut values = AggregateVec::new_in(AggregateAllocator::new(Arc::clone(tracker)));
+
+        let mut values = AggregateVec::new_in(AggregateAllocator(self.control.state_host()));
         reserve(&mut values, needed)?;
         for (instance, site) in instances.iter_mut().zip(&self.plan.sites).take(needed) {
             values.push(evaluate_chunk_all(instance, *site, input, &self.control)?);
@@ -638,10 +632,7 @@ impl OperatorLifecycle for CompiledGroupedTopNProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.release_owned();
         Ok(())

@@ -32,6 +32,8 @@ use crate::exec::operators::{ResultSinkBuffer, partition_chunk_by_hash_arrays};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::builder::build_compiled_pipeline_graph;
 use crate::exec::pipeline::dependency::DependencyManager;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use novarocks_cluster_types::UniqueId;
 use novarocks_physical_plan::{Distribution, EdgeId, Fragment, PhysicalPlan, ValueId};
@@ -568,7 +570,7 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     if let Some(program) = &outer {
         geometry(program, outer_bindings.as_ref().unwrap().clone(), None);
     }
-    let tracker = MemTracker::new_root("grouped-exchange-component");
+    let tracker = LayoutProbe::new("grouped-exchange-component");
     let source_sink = stream_sink(
         &fixture,
         &source,
@@ -624,6 +626,7 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     drop(inner);
     drop(port);
     drop(transmitter);
+    assert!(tracker.peak() > 0);
     assert_eq!(
         tracker.current(),
         0,

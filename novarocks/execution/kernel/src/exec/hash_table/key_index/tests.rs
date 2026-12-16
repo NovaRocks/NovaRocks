@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 #[path = "content_tests.rs"]
 mod content_tests;
 
@@ -40,10 +42,7 @@ use crate::{
         hash_table::allocation::AggregateAllocator,
         pipeline::operator::{ConstructionFailure, InputConstructionOwner},
     },
-    runtime::{
-        mem_tracker::MemTracker,
-        task::{ExecutionFailure, ExecutionResult},
-    },
+    runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::{
     array::*,
@@ -82,8 +81,8 @@ fn assert_value_failure(
     };
     assert_eq!(*actual, expected);
 }
-fn owner_with_tracker() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("local key test construction");
+fn owner_with_tracker() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("local key test construction");
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -128,7 +127,7 @@ fn hash(
     let prepared = PreparedKeyBatch::new(
         spec,
         input,
-        AggregateAllocator::new(MemTracker::new_root("local key test")),
+        AggregateAllocator::new(LayoutProbe::new("local key test")),
         owner,
         &|| Ok(()),
     )
@@ -330,7 +329,7 @@ fn full_decimal_domain_is_not_reconstructed_from_equal_carrier_width() {
         PreparedKeyBatch::new(
             &spec,
             &page,
-            AggregateAllocator::new(MemTracker::new_root("domain refusal")),
+            AggregateAllocator::new(LayoutProbe::new("domain refusal")),
             owner.as_ref(),
             &|| Ok(())
         )
@@ -380,7 +379,7 @@ fn long_value_control_failure_is_preserved_without_publishing_a_hash_batch() {
     let prepared = PreparedKeyBatch::new(
         &spec,
         &page,
-        AggregateAllocator::new(MemTracker::new_root("long bytes")),
+        AggregateAllocator::new(LayoutProbe::new("long bytes")),
         owner.as_ref(),
         &|| Ok(()),
     )
@@ -458,7 +457,7 @@ fn pairs(
     owner: &dyn InputConstructionOwner,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<Vec<u8>> {
-    let allocator = AggregateAllocator::new(MemTracker::new_root("local key comparison"));
+    let allocator = AggregateAllocator::new(LayoutProbe::new("local key comparison"));
     let left = PreparedKeyBatch::new(spec, left, allocator.clone(), owner, &|| Ok(()))?;
     let right = PreparedKeyBatch::new(spec, right, allocator, owner, &|| Ok(()))?;
     let mut output = vec![0; left_rows.len()];
@@ -1076,7 +1075,7 @@ fn nominal_json_and_physical_bytes_with_the_same_arrow_carrier_are_distinct_doma
         PreparedKeyBatch::new(
             &spec,
             &page,
-            AggregateAllocator::new(MemTracker::new_root("nominal key domain")),
+            AggregateAllocator::new(LayoutProbe::new("nominal key domain")),
             owner.as_ref(),
             &|| Ok(())
         )
@@ -1097,7 +1096,7 @@ impl novarocks_functions::KernelEvaluationControl for CopyControl {
 fn index_hash(
     keys: &KeyInput,
     index: &KeyIndex,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     owner: &dyn InputConstructionOwner,
 ) -> LocalHashBatch {
     let prepared = PreparedKeyBatch::new(

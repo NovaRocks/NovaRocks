@@ -21,23 +21,15 @@ use arrow::array::{Array, ArrayData, RecordBatch};
 use arrow::buffer::Buffer;
 use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
 
-use crate::runtime::mem_tracker::MemTracker;
-
-use crate::runtime::mem_tracker::MemoryAccountingFailure;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 
 #[derive(Debug)]
 enum ChunkChargeFailure {
-    Split { requested: i64, charged: i64 },
     ConnectorSplit { requested: u64, reserved: u64 },
 }
 impl std::fmt::Display for ChunkChargeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Split { requested, charged } => write!(
-                f,
-                "chunk accounting split of {requested} bytes exceeds source charge of {charged} bytes"
-            ),
             Self::ConnectorSplit {
                 requested,
                 reserved,
@@ -52,7 +44,6 @@ impl std::error::Error for ChunkChargeFailure {}
 impl novarocks_failure_types::FailureProjection for ChunkChargeFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         let reason = match self {
-            Self::Split { .. } => ExecutionReason::ChunkSplitExceedsCharge,
             Self::ConnectorSplit { .. } => ExecutionReason::ChunkSplitExceedsReservation,
         };
         novarocks_failure_types::FailureFact::new(
@@ -62,12 +53,8 @@ impl novarocks_failure_types::FailureProjection for ChunkChargeFailure {
     }
 }
 
-/// Estimate RecordBatch size by summing unique buffers inside the batch.
-///
-/// NOTE: Scheme S (per-batch accounting).
-/// We de-duplicate buffers only within a single RecordBatch.
-/// Shared buffers across batches (e.g., slices/dictionaries) will be double-counted.
-/// TODO: Upgrade to Scheme R with global buffer refcount to avoid cross-batch double counting.
+/// Retained queue size counts each distinct buffer within the batch once.
+/// Independent batches may share storage. This is not a physical memory charge.
 pub fn record_batch_bytes(batch: &RecordBatch) -> usize {
     let mut seen = HashSet::new();
     let mut total = 0usize;
@@ -158,7 +145,6 @@ pub(crate) struct ChunkMemoryCharge {
 
 #[derive(Clone, Debug)]
 enum ChunkMemoryChargeOwner {
-    Accounted(Arc<ChunkAccounting>),
     Connector(Arc<Mutex<ConnectorOutputMemoryToken>>),
     SharedConnector {
         source: Arc<Vec<SharedSourceHold>>,
@@ -167,12 +153,6 @@ enum ChunkMemoryChargeOwner {
 }
 
 impl ChunkMemoryCharge {
-    pub(super) fn accounted(accounting: Arc<ChunkAccounting>) -> Self {
-        Self {
-            owner: ChunkMemoryChargeOwner::Accounted(accounting),
-        }
-    }
-
     pub(super) fn connector(output_memory: Arc<Mutex<ConnectorOutputMemoryToken>>) -> Self {
         Self {
             owner: ChunkMemoryChargeOwner::Connector(output_memory),
@@ -188,52 +168,16 @@ impl ChunkMemoryCharge {
         }
     }
 
-    /// Splits an exact byte charge out of an exclusively owned source chunk.
-    /// The returned guard becomes the queue's accounting owner; dropping this
-    /// lease releases only the unprojected remainder.
-    pub(crate) fn try_split_to(
+    /// A projection can retain shared storage or shrink an exclusive output
+    /// token once its original batch has been released.
+    pub(crate) fn for_projection(
         &self,
-        tracker: Option<&Arc<MemTracker>>,
-        bytes: usize,
         connector_retained_bytes: usize,
     ) -> ExecutionResult<Option<TransferredChunkBytes>> {
         match &self.owner {
-            ChunkMemoryChargeOwner::Accounted(accounting) => {
-                let Some(tracker) = tracker else {
-                    return Ok(None);
-                };
-                if Arc::strong_count(accounting) != 1 {
-                    return Ok(None);
-                }
-                let bytes = i64::try_from(bytes)
-                    .map_err(|_| MemoryAccountingFailure::BytesOutOfRange { requested: bytes })?;
-                if bytes == 0 {
-                    return Ok(Some(TransferredChunkBytes::empty(Arc::clone(tracker))));
-                }
-                let mut state = accounting
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if state.retained_at_original_owner {
-                    return Ok(None);
-                }
-                if bytes > state.bytes {
-                    return Err(ExecutionFailure::from_domain(ChunkChargeFailure::Split {
-                        requested: bytes,
-                        charged: state.bytes,
-                    }));
-                }
-                MemTracker::try_transfer_charge_typed(&state.tracker, tracker, bytes)
-                    .map_err(MemoryAccountingFailure::Limit)?;
-                state.bytes -= bytes;
-                Ok(Some(TransferredChunkBytes::accounted(
-                    bytes,
-                    Arc::clone(tracker),
-                )))
-            }
             ChunkMemoryChargeOwner::SharedConnector { source, output } => {
                 // Aliasing a projection preserves both original reservations.
-                // The writer only charges storage created by the projection.
+                // Preserve the provider storage independently of queue occupancy.
                 Ok(
                     (connector_retained_bytes != 0).then(|| TransferredChunkBytes {
                         owner: TransferredChunkBytesOwner::SharedConnector {
@@ -246,7 +190,7 @@ impl ChunkMemoryCharge {
             ChunkMemoryChargeOwner::Connector(output_memory) => {
                 // A connector reservation may move only when this chunk is its
                 // sole owner. Shared clones keep the reservation where it is
-                // and let the writer use the existing per-batch fallback.
+                // and cannot be shrunk by the writer.
                 if Arc::strong_count(output_memory) != 1 {
                     return Ok(None);
                 }
@@ -277,14 +221,6 @@ impl ChunkMemoryCharge {
             }
         }
     }
-
-    pub(crate) fn tracker(&self) -> Option<Arc<MemTracker>> {
-        match &self.owner {
-            ChunkMemoryChargeOwner::Accounted(accounting) => Some(accounting.tracker()),
-            ChunkMemoryChargeOwner::Connector(_)
-            | ChunkMemoryChargeOwner::SharedConnector { .. } => None,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -294,10 +230,6 @@ pub(crate) struct TransferredChunkBytes {
 
 #[derive(Debug)]
 enum TransferredChunkBytesOwner {
-    Accounted {
-        bytes: i64,
-        tracker: Arc<MemTracker>,
-    },
     Connector {
         _output_memory: Arc<Mutex<ConnectorOutputMemoryToken>>,
         retained_bytes: u64,
@@ -309,12 +241,6 @@ enum TransferredChunkBytesOwner {
 }
 
 impl TransferredChunkBytes {
-    fn accounted(bytes: i64, tracker: Arc<MemTracker>) -> Self {
-        Self {
-            owner: TransferredChunkBytesOwner::Accounted { bytes, tracker },
-        }
-    }
-
     fn connector(
         output_memory: Arc<Mutex<ConnectorOutputMemoryToken>>,
         retained_bytes: u64,
@@ -325,10 +251,6 @@ impl TransferredChunkBytes {
                 retained_bytes,
             },
         }
-    }
-
-    fn empty(tracker: Arc<MemTracker>) -> Self {
-        Self::accounted(0, tracker)
     }
 
     /// Finalize a connector projection after the source `Chunk` has been
@@ -348,97 +270,6 @@ impl TransferredChunkBytes {
             .map_err(|cause| crate::runtime::task::connector_failure::ConnectorCallFailure::new(
                 crate::runtime::task::connector_failure::ConnectorOperation::ShrinkOutputReservation, cause).into())
     }
-}
-
-impl Drop for TransferredChunkBytes {
-    fn drop(&mut self) {
-        if let TransferredChunkBytesOwner::Accounted { bytes, tracker } = &self.owner {
-            tracker.release(*bytes);
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct ChunkAccounting {
-    state: Mutex<ChunkAccountingState>,
-}
-
-#[derive(Debug)]
-struct ChunkAccountingState {
-    bytes: i64,
-    tracker: Arc<MemTracker>,
-    retained_at_original_owner: bool,
-}
-
-impl ChunkAccounting {
-    pub(super) fn new(bytes: i64, tracker: &Arc<MemTracker>) -> Self {
-        tracker.consume(bytes);
-        Self::from_charged(bytes, tracker)
-    }
-
-    pub(super) fn from_charged(bytes: i64, tracker: &Arc<MemTracker>) -> Self {
-        Self {
-            state: Mutex::new(ChunkAccountingState {
-                bytes,
-                tracker: Arc::clone(tracker),
-                retained_at_original_owner: false,
-            }),
-        }
-    }
-
-    /// A fork keeps the original backing invoice until its final alias exits.
-    pub(super) fn retain_at_original_owner(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .retained_at_original_owner = true;
-    }
-
-    pub(super) fn retained_at_original_owner(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .retained_at_original_owner
-    }
-
-    pub(super) fn transfer_to(&self, tracker: &Arc<MemTracker>) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.retained_at_original_owner || Arc::ptr_eq(&state.tracker, tracker) {
-            return;
-        }
-        state.tracker.release(state.bytes);
-        tracker.consume(state.bytes);
-        state.tracker = Arc::clone(tracker);
-    }
-
-    pub(super) fn try_transfer_to_typed(
-        &self,
-        tracker: &Arc<MemTracker>,
-    ) -> Result<(), crate::runtime::mem_tracker::MemTrackerLimitExceeded> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.retained_at_original_owner || Arc::ptr_eq(&state.tracker, tracker) {
-            return Ok(());
-        }
-        MemTracker::try_transfer_charge_typed(&state.tracker, tracker, state.bytes)?;
-        state.tracker = Arc::clone(tracker);
-        Ok(())
-    }
-
-    pub(super) fn tracker(&self) -> Arc<MemTracker> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(&state.tracker)
-    }
-}
-
-impl Drop for ChunkAccounting {
-    fn drop(&mut self) {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.tracker.release(state.bytes);
-    }
-}
-
-pub(super) fn chunk_bytes_i64(batch: &RecordBatch) -> i64 {
-    i64::try_from(record_batch_bytes(batch)).unwrap_or(i64::MAX)
 }
 
 fn infallible<T>(result: Result<T, std::convert::Infallible>) -> T {

@@ -105,7 +105,7 @@ fn narrow_shift_frames_keep_values_and_required_validity_until_the_last_alias() 
                     // SAFETY: input came from the shared fixture's standard Vec
                     // producer outside any query grant, under the same GLOBAL.
                     let input_tag = unsafe { original_shift_tag(&source) };
-                    assert_ne!(input_tag, binding.memory_scope().unwrap().record_ref());
+                    assert_ne!(input_tag, binding.memory_scope().record_ref());
                 }
                 drop(frame);
                 drop(program);

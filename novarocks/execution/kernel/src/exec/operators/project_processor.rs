@@ -18,6 +18,8 @@
 //! Complete bindings, encoding provenance and construction storage stay explicit.
 
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionResult;
 use arrow::array::{Array, ArrayRef, NullArray};
 use arrow::datatypes::DataType;
@@ -718,14 +720,14 @@ mod tests {
             operators::compiled_expression::RuntimeKernelControl,
             pipeline::operator::input_construction::try_runtime_input_construction_factory,
         };
-        use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+        use crate::runtime::runtime_state::RuntimeErrorState;
         use novarocks_functions::{SourceBackingOwner, retain_source_backing};
 
         for final_result in [false, true] {
-            let tracker = MemTracker::new_root("project bufferless UNKNOWN custody");
+            let tracker = LayoutProbe::new("project bufferless UNKNOWN custody");
             let errors = Arc::new(RuntimeErrorState::default());
             let mut control = RuntimeKernelControl::new(Arc::clone(&errors));
-            control.bind_mem_tracker(Arc::clone(&tracker));
+            control.observe_allocations(Arc::clone(&tracker));
             let drop_witness = Arc::new(());
             let source = SourceBackingOwner::try_from_owned(
                 Arc::clone(&drop_witness),
@@ -799,7 +801,7 @@ mod tests {
     fn materialize_declared(output: &ChunkSchemaRef, input: Chunk) -> ExecutionResult<Chunk> {
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("project materialization"),
+            crate::runtime::layout_probe::LayoutProbe::new("project materialization"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()))?;
         let owner = factory.begin_typed_construction(output)?;
         let storage = input
@@ -1535,7 +1537,7 @@ mod tests {
             .unwrap();
             let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                crate::runtime::mem_tracker::MemTracker::new_root("project JSON port"),
+                crate::runtime::layout_probe::LayoutProbe::new("project JSON port"),
                 Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
             let owner = factory.begin_typed_construction(&output_schema).unwrap();
             let storage = input

@@ -62,8 +62,8 @@ pub struct AttributionSnapshot {
     /// Requested backing of published record segments; excludes inline
     /// records/control storage and is not resident size.
     pub record_segment_requested_bytes: u64,
-    /// The reporting authority's observation-control storage estimate. None
-    /// means no authority supplied it. S1 never adds this diagnostic to C.
+    /// The manager's observation-control storage estimate. None
+    /// means no manager supplied it. This diagnostic is outside the pool.
     pub observation_metadata_bytes: Option<u64>,
     pub faults: FaultSnapshot,
     pub attribution_threshold_bytes: usize,
@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(sample.unattributed_by_role[0], 100);
         assert_eq!(sample.unattributed_by_role.iter().sum::<i128>(), 100);
         assert_eq!(sample.thread_roles[0], Some("unknown"));
-        assert_eq!(sample.regions[RecordRegion::Funding.index()].capacity, 4);
+        assert_eq!(sample.regions[RecordRegion::Query.index()].capacity, 4);
         assert_eq!(
             sample.regions[RecordRegion::Observation.index()].capacity,
             4
@@ -315,9 +315,17 @@ mod tests {
     fn region_composition_includes_small_only_facts_and_zero_byte_strong_owners() {
         use crate::lane::{RecordRegion, SlotCore};
 
+        assert_eq!(
+            crate::lane::REGION_LABELS[RecordRegion::Query.index()],
+            "funding"
+        );
+        assert_eq!(
+            crate::lane::REGION_LABELS[RecordRegion::Observation.index()],
+            "observation"
+        );
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 16);
-        let active_funding = store
-            .acquire(1, ResponsibilityClass::Query, RecordRegion::Funding)
+        let active_query = store
+            .acquire(1, ResponsibilityClass::Query, RecordRegion::Query)
             .unwrap();
         let active_observation = store
             .acquire(2, ResponsibilityClass::Service, RecordRegion::Observation)
@@ -326,13 +334,13 @@ mod tests {
             .acquire(3, ResponsibilityClass::Query, RecordRegion::Observation)
             .unwrap();
         let retained_tagged = store
-            .acquire(4, ResponsibilityClass::Residual, RecordRegion::Funding)
+            .acquire(4, ResponsibilityClass::Residual, RecordRegion::Query)
             .unwrap();
         let retained_handle = store
             .acquire(5, ResponsibilityClass::Service, RecordRegion::Observation)
             .unwrap();
         let pending = store
-            .acquire(6, ResponsibilityClass::Query, RecordRegion::Funding)
+            .acquire(6, ResponsibilityClass::Query, RecordRegion::Query)
             .unwrap();
         let small_reference = retained_small.reference();
         let tagged_reference = retained_tagged.reference();
@@ -363,7 +371,7 @@ mod tests {
 
         let sample = AttributionSnapshot::sample(store.store(), BandSnapshot::default());
         assert_eq!(
-            sample.regions[RecordRegion::Funding.index()],
+            sample.regions[RecordRegion::Query.index()],
             RegionSnapshot {
                 capacity: 8,
                 active: 1,
@@ -424,7 +432,7 @@ mod tests {
             assert_eq!(region.residual_tagged_bytes, 0);
             assert_eq!(region.residual_r1_small_bytes, 0);
         }
-        drop((active_funding, active_observation));
+        drop((active_query, active_observation));
         assert_eq!(store.store().reclaim(usize::MAX), 2);
     }
     #[test]

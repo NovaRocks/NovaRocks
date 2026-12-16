@@ -103,7 +103,7 @@ impl StepOperator for Probe {
             };
         }
         self.accepts.fetch_add(1, Ordering::AcqRel);
-        let input = input.accept(None);
+        let input = input.accept();
         match self.role {
             Role::Receiver if !self.ready.load(Ordering::Acquire) => {
                 self.input = Some(input);

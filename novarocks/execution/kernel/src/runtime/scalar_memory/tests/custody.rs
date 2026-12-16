@@ -40,7 +40,7 @@ use novarocks_functions::{
     ScalarInvocationActivation as Activation,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NodeId, ResultField, ResultPort, ValueDef, ValueId, ValueOrigin,
 };
@@ -445,20 +445,10 @@ fn batch(
     .unwrap()
 }
 fn bound() -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(131072, 65536, 65536);
-    cfg.max_accounts = 32;
-    cfg.max_active_owners = 4;
-    cfg.metadata_budget_bytes = 16 * 1024;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    QueryMemoryBinding::try_new(
+    crate::runtime::query_memory::test_query_memory_binding(
         QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
+        crate::runtime::execution_runtime::test_memory_manager(),
     )
-    .unwrap()
 }
 fn runtime_control(binding: Option<&QueryMemoryBinding>) -> RuntimeKernelControl {
     let state = RuntimeState::default().with_query_memory(binding.cloned());
@@ -487,8 +477,8 @@ fn runtime_scalar_memory_array_slice_compacts_actual_selected_lists() {
     .unwrap();
     let binding = bound();
     let mut control = runtime_control(Some(&binding));
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("array-slice-selected-lists");
-    control.bind_mem_tracker(Arc::clone(&tracker));
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("array-slice-selected-lists");
+    control.observe_allocations(Arc::clone(&tracker));
     let root = root(&program);
     let mut instance = CompiledExpressionInstance::try_new_with_allocator(
         program.unit(root.unit).unwrap().clone(),

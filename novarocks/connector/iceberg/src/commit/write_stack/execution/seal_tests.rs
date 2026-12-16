@@ -652,3 +652,27 @@ async fn writer_append_preserves_width_data_failures_and_internal_contract_failu
         }
     }
 }
+
+#[test]
+fn delete_index_can_skip_caching_but_materialization_preserves_the_second_refusal() {
+    use crate::commit::write_stack::old_delete::{ScopedOldPositions, reserve_writer_state};
+    let ledger = BufferLedger {
+        live: Arc::new(AtomicU64::new(0)),
+        limit: Arc::new(AtomicU64::new(10)),
+    };
+    let resources = ConnectorExecutionResources::from_admitted_ledger(Arc::new(ledger.clone()));
+    let mut cache = ScopedOldPositions::new(resources.clone());
+    assert!(cache.reserve_cached_index(11).unwrap().is_none());
+    let mut evicted = 0;
+    let error = reserve_writer_state(resources.clone(), 11, || evicted += 1)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+    assert_eq!(error.message(), "writer memory denied");
+    assert_eq!(evicted, 1);
+    let receipt =
+        reserve_writer_state(resources, 11, || ledger.limit.store(11, Ordering::Relaxed)).unwrap();
+    assert_eq!(ledger.live.load(Ordering::Relaxed), 11);
+    drop(receipt);
+    assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
+}

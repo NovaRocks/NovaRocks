@@ -25,9 +25,14 @@ use novarocks_memory::lane::{
 };
 
 #[test]
-fn a_real_observation_record_refusal_keeps_the_task_resource_category() {
+fn both_record_regions_keep_the_task_resource_category() {
+    for region in RecordRegion::ALL {
+        assert_record_refusal(region);
+    }
+}
+fn assert_record_refusal(region: RecordRegion) {
     let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
-    let region = RecordRegion::Observation;
+
     let (start, end) = store.store().region_bounds(region);
     let owners = (start..end)
         .map(|id| {
@@ -121,9 +126,9 @@ fn actual_schema_tracker_refusal_is_projected_as_resource_without_text_inference
     use novarocks_execution::exec::pipeline::operator::input_construction::{
         ConstructionFailure, InputConstructionRequestHost, runtime::TrackedInputConstructionHost,
     };
-    use novarocks_execution::runtime::{mem_tracker::MemTracker, task::ExecutionFailure};
-    let tracker = MemTracker::new_root("typed schema limit");
-    tracker.install_limit_once(1).unwrap();
+    use novarocks_execution::runtime::{layout_probe::LayoutProbe, task::ExecutionFailure};
+    let tracker = LayoutProbe::new("typed schema limit");
+    tracker.reject_above(1);
     let host = TrackedInputConstructionHost::new(tracker.clone());
     let cause = host
         .request(std::alloc::Layout::array::<u64>(2).unwrap())

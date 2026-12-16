@@ -26,7 +26,7 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    mem_tracker::MemTracker, query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
+    layout_probe::LayoutProbe, query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
 };
 use arrow::{
     array::{Array, ArrayRef, DictionaryArray, StringArray, StringViewArray},
@@ -213,9 +213,9 @@ fn adjacent_projects() -> Arc<LocalProgram> {
 }
 
 fn install(program: &Arc<LocalProgram>, node: usize, state: &RuntimeState) -> Box<dyn Operator> {
-    let error = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default());
-    let tracker = MemTracker::new_root("adjacent dictionary projects");
-    tracker.install_limit_once(32 << 20).unwrap();
+    let error = state.error_state();
+    let tracker = LayoutProbe::new("adjacent dictionary projects");
+    tracker.reject_above(32 << 20);
     let factory = CompiledProjectProcessorFactory::try_new(
         program.clone(),
         ProgramNodeId::new(node),
@@ -223,7 +223,7 @@ fn install(program: &Arc<LocalProgram>, node: usize, state: &RuntimeState) -> Bo
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(tracker.clone());
+
     operator.set_construction_factory(
         try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
@@ -263,9 +263,24 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         )
         .unwrap();
     let binding = QueryMemoryBinding::for_worker_scope(identity, &manager, memory).unwrap();
+    let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
+    let first_owner = binding
+        .clone()
+        .for_operator(measurements.driver_operator(2, "upper", "upper"));
+    let second_owner = binding
+        .clone()
+        .for_operator(measurements.driver_operator(3, "identity", "identity"));
     let state = RuntimeState::default().with_query_memory(Some(binding));
-    let mut first = install(&program, 1, &state);
-    let mut second = install(&program, 2, &state);
+    let mut first = install(
+        &program,
+        1,
+        &state.clone().with_query_memory(Some(first_owner)),
+    );
+    let mut second = install(
+        &program,
+        2,
+        &state.clone().with_query_memory(Some(second_owner)),
+    );
 
     struct File(std::path::PathBuf);
     impl Drop for File {
@@ -390,6 +405,18 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
     assert!(runtime.block_on(reader.next()).is_none());
     runtime.block_on(reader.close()).unwrap();
 
+    let (samples, truncated) = measurements.operator_snapshot();
+    assert!(!truncated);
+    let peak = |node| {
+        samples
+            .iter()
+            .find(|sample| sample.plan_node_id() == node)
+            .unwrap()
+            .peak_memory_bytes()
+    };
+    assert!(peak(2).is_some_and(|bytes| bytes > 0));
+    assert_eq!(peak(3), Some(0));
+
     let values = previous_bottom.unwrap();
     let dictionary: ArrayRef = Arc::new(
         DictionaryArray::<Int32Type>::try_new(arrow::array::Int32Array::from(vec![0]), values)
@@ -431,4 +458,232 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
             novarocks_functions::KernelFailure::InvalidProgram(_)
         )
     ));
+}
+
+#[test]
+fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
+    use super::super::{CompiledProjectProcessor, RuntimeKernelControl};
+    use crate::exec::pipeline::{
+        driver::{DriverState, PipelineDriver},
+        driver_step::DriverStep,
+        input::PreparedInput,
+        operator::{InputEncodingPolicy, OperatorLifecycle},
+        shape::{SinkKernel, SinkStep, Source, SourceKernel, Transform},
+        step::{NextStep, StepResult},
+    };
+    use crate::runtime::task::ExecutionResult;
+    use crate::runtime::tracked_state_allocator::observe_retention_requests;
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    struct Batches(std::collections::VecDeque<Chunk>, Arc<AtomicUsize>);
+    impl OperatorLifecycle for Batches {
+        fn name(&self) -> &str {
+            "DictionarySource"
+        }
+    }
+    impl SourceKernel for Batches {
+        fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            let chunk = self.0.pop_front().unwrap();
+            let next = if self.0.is_empty() {
+                NextStep::Finished
+            } else {
+                NextStep::Runnable
+            };
+            Ok(StepResult::new(Some(chunk), next, 2))
+        }
+    }
+    struct Output(Arc<Mutex<Vec<Chunk>>>);
+    impl OperatorLifecycle for Output {
+        fn name(&self) -> &str {
+            "DictionarySink"
+        }
+    }
+    impl InputEncodingPolicy for Output {}
+    impl SinkKernel for Output {
+        fn consume(
+            &mut self,
+            _: &mut DriverStep<'_>,
+            input: PreparedInput,
+        ) -> ExecutionResult<SinkStep> {
+            self.0.lock().unwrap().push(input.into_uncovered_chunk()?);
+            Ok(SinkStep::new(NextStep::NeedInput, 2))
+        }
+    }
+
+    const SIZE: usize = 8 * 1024;
+    let program = adjacent_projects();
+    let text = "a".repeat(SIZE);
+    let bottom: ArrayRef = Arc::new(StringArray::from(vec![text.as_str(), "undemanded"]));
+    let batch = || {
+        let column: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                arrow::array::Int32Array::from(vec![0, 0]),
+                bottom.clone(),
+            )
+            .unwrap(),
+        );
+        let ty = FunctionValueType::new(DataType::Utf8View, true);
+        let slot = ChunkSlotSchema::try_new_typed(
+            SlotId::new(1),
+            Arc::new(Field::new("city", column.data_type().clone(), true)),
+            ty.typed_binding().clone(),
+            None,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let schema = Arc::new(
+            ChunkSchema::try_new_typed(vec![slot], ValueTypeStorageLifetime::pure()).unwrap(),
+        );
+        Chunk::try_new_with_columns(schema, vec![column]).unwrap()
+    };
+    for exceed in [false, true] {
+        let manager = LocalMemoryManager::for_worker(1 << 24, 0, 100 * 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(23, 24), None).unwrap();
+        let memory = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let execution =
+            QueryExecutionId::new(QueryId::new(23, 24), AttemptId::new(1).unwrap()).unwrap();
+        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, memory)
+            .unwrap()
+            .for_operator(None);
+        let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
+        let control = state.error_state();
+        let observable = control.stop_observable();
+        let generation = observable.generation();
+        let inputs = Arc::new(AtomicUsize::new(0));
+        let evaluations = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let outputs = Arc::new(Mutex::new(Vec::new()));
+        let factory = CompiledProjectProcessorFactory::try_new(
+            program.clone(),
+            ProgramNodeId::new(1),
+            control.clone(),
+        )
+        .unwrap();
+        let mut kernel =
+            RuntimeKernelControl::new(factory.error).at_expression_node(factory.layout_node);
+        let evals = evaluations.clone();
+        kernel.observe_input_adapter(Arc::new(move |chunk, input| {
+            super::super::assert_original_chunk_input(chunk, input);
+            evals.fetch_add(1, Ordering::Relaxed);
+        }));
+        let mut project = Transform::hydrating(CompiledProjectProcessor {
+            name: factory.name,
+            program: factory.program,
+            sites: factory.sites,
+            final_identity_slots: factory.final_identity_slots,
+            layout_node: factory.layout_node,
+            preparation_site: factory.preparation_site,
+            output: None,
+            construction: None,
+            control: kernel,
+            instances: None,
+            root_rows: None,
+        });
+        let tracker = LayoutProbe::new("actual dictionary retention");
+
+        project.set_construction_factory(
+            try_runtime_input_construction_factory(
+                representation_construction_profile().unwrap(),
+                tracker,
+                control.clone(),
+            )
+            .unwrap(),
+        );
+        project.prepare().unwrap();
+        project.bind_runtime_state(&state).unwrap();
+        let source = Source::new(Batches([batch(), batch()].into(), inputs.clone()));
+        let mut driver = PipelineDriver::new(
+            1,
+            vec![
+                Box::new(source),
+                Box::new(project),
+                Box::new(Transform::hydrating(Output(outputs.clone()))),
+            ],
+            None,
+            Vec::new(),
+            state.clone(),
+            None,
+        );
+        let request_count = requests.clone();
+        let pending = std::rc::Rc::new(std::cell::Cell::new(std::ptr::null_mut::<u8>()));
+        let pointer = pending.clone();
+        let layout = Layout::from_size_align(20 * 1024 - 8, 8).unwrap();
+        let allocator = Arc::new(AttributingAllocator::new(System));
+        let allocate = allocator.clone();
+        let mut held = None;
+        let result = observe_retention_requests(
+            Box::new(move |scope, request| {
+                // The complete computed upper-case string is copied into a
+                // byte-aligned retained block only after the second demand.
+                if request != Layout::array::<u8>(SIZE).unwrap() {
+                    return;
+                }
+                assert_eq!(request_count.fetch_add(1, Ordering::Relaxed), 0);
+                let baseline = if exceed { 90 * 1024 } else { 96 * 1024 };
+                let charge = held.insert(scope.growth());
+                charge
+                    .set_bytes(baseline - scope.query().accounted_bytes() as u64)
+                    .unwrap();
+                if exceed {
+                    // SAFETY: keep the allocation through the actual request.
+                    let block = unsafe { allocate.alloc(layout) };
+                    assert!(!block.is_null());
+                    pointer.set(block);
+                }
+            }),
+            || driver.process(Duration::from_secs(2)),
+        );
+        if exceed {
+            assert!(!pending.get().is_null());
+            // SAFETY: release the one allocation with its original layout.
+            unsafe { allocator.dealloc(pending.get(), layout) };
+        }
+        assert_eq!(inputs.load(Ordering::Relaxed), 2);
+        assert_eq!(evaluations.load(Ordering::Relaxed), 2);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        if exceed {
+            let DriverState::Failed(failure) = result else {
+                panic!("lost first failure: {result:?}")
+            };
+            let first = control.error().unwrap();
+            assert!(first.same_occurrence(&failure));
+            let facts = first.failure_fact().resource().unwrap();
+            assert_eq!(facts.committed, Some(90 * 1024));
+            assert_eq!(facts.requested, Some(20 * 1024));
+            assert_eq!(facts.required_growth, None);
+            assert_eq!(observable.generation(), generation + 1);
+        } else {
+            assert_eq!(result, DriverState::Finished);
+            assert!(control.error().is_none());
+            assert_eq!(observable.generation(), generation);
+        }
+        let mut rows = outputs.lock().unwrap();
+        assert_eq!(rows.len(), if exceed { 1 } else { 2 });
+        for row in rows.drain(..) {
+            let array = row.columns()[0]
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(array.value(0), text.to_uppercase());
+            assert_eq!(array.value(1), text.to_uppercase());
+        }
+        drop(driver);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(query.outstanding_growth_bytes(), 0);
+    }
 }

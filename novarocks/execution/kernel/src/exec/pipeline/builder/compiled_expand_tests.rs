@@ -20,6 +20,8 @@
 //! compiled pipeline. Every oracle is computed from the literal rows.
 
 use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 
 use arrow::array::{Array, Int8Array, Int32Array, Int64Array, ListArray, MapArray, StringArray};
@@ -190,13 +192,13 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let program = repeat_program();
     let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("repeat cursor steps");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("repeat cursor steps");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
@@ -278,7 +280,6 @@ fn compiled_repeat_factory_refuses_a_node_that_is_not_a_repeat() {
 fn compiled_repeat_prepare_requires_actual_creator_and_releases_schema_at_last_reference() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionFailureCause;
     let program = repeat_program();
     let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
@@ -287,8 +288,8 @@ fn compiled_repeat_prepare_requires_actual_creator_and_releases_schema_at_last_r
         missing.prepare().unwrap_err().cause(),
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
-    let tracker = MemTracker::new_root("repeat schema creator");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("repeat schema creator");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -619,11 +620,10 @@ fn compiled_unpivot_factory_refuses_a_node_that_is_not_an_unpivot() {
 #[test]
 fn compiled_unpivot_retains_original_column_metadata_through_actual_input_exit() {
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeState;
     for drain in [false, true] {
         let program = unpivot_program();
-        let tracker = MemTracker::new_root("unpivot-input-column-owner");
+        let tracker = LayoutProbe::new("unpivot-input-column-owner");
         let chunk = super::family_fixture::paid_input(&program, &tracker);
         let charged = tracker.current();
         assert!(charged > 0, "the actual input owns tracked column metadata");
@@ -636,14 +636,14 @@ fn compiled_unpivot_retains_original_column_metadata_through_actual_input_exit()
         .unwrap();
         let mut operator = factory.create(1, 0);
         // Construction has its own owner; the tracker above observes input metadata.
-        let construction_tracker = MemTracker::new_root("unpivot-typed-construction-fixture");
+        let construction_tracker = LayoutProbe::new("unpivot-typed-construction-fixture");
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             construction_tracker.clone(),
             state.error_state(),
         )
         .unwrap();
-        operator.set_mem_tracker(construction_tracker);
+
         operator.set_construction_factory(construction);
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
@@ -880,12 +880,12 @@ fn compiled_change_event_steps_keep_one_input_until_each_event_is_delivered() {
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let program = change_program();
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("change event cursor steps");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("change event cursor steps");
+    tracker.reject_above(64 * 1024 * 1024);
     let input = super::family_fixture::paid_input(&program, &tracker);
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
@@ -1091,11 +1091,11 @@ fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::Execut
         operator_factory::OperatorFactory,
         step::InputResult,
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("nested change-event target obligation");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("nested change-event target obligation");
+    tracker.reject_above(64 * 1024 * 1024);
     let input = super::family_fixture::paid_input(&program, &tracker);
     let factory = CompiledChangeEventProcessorFactory::try_new(
         program,
@@ -1417,7 +1417,6 @@ fn compiled_change_event_factory_refuses_a_node_that_is_not_an_expansion() {
 fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionFailureCause;
     let program = change_program();
     let factory = CompiledChangeEventProcessorFactory::try_new(
@@ -1431,7 +1430,7 @@ fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
         missing.prepare().unwrap_err().cause(),
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
-    let tracker = MemTracker::new_root("change actual schema first refusal");
+    let tracker = LayoutProbe::new("change actual schema first refusal");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -1439,7 +1438,7 @@ fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
     ));
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let first = operator.prepare().unwrap_err();
     assert!(matches!(
         first.cause(),

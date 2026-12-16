@@ -1089,7 +1089,7 @@ mod tests {
     fn actual_stream_test_factory()
     -> std::sync::Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>
     {
-        novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),novarocks_execution::runtime::mem_tracker::MemTracker::new_root("typed provider stream fixture creator"),std::sync::Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default())).unwrap()
+        novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),novarocks_execution::runtime::layout_probe::LayoutProbe::new("typed provider stream fixture creator"),std::sync::Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default())).unwrap()
     }
     // The test driver retains the same independent observation as production.
     // The wrapper owns no second source receiver or artificial stop signal.

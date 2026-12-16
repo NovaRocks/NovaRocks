@@ -41,8 +41,9 @@ use crate::exec::{
         step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
     },
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::{
-    mem_tracker::MemTracker,
     observable::{Observable, ObserverSubscription},
     profile::OperatorProfiles,
     runtime_state::{RuntimeErrorState, RuntimeState},
@@ -1087,15 +1088,7 @@ impl<R: FanoutRouter> OperatorLifecycle for Fanout<R> {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .0
-            .install_tracker(tracker.clone());
-        for branch in &mut self.branches {
-            branch.operator.set_mem_tracker(tracker.clone());
-        }
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.receiver
             .preparation_mut()
@@ -1415,9 +1408,6 @@ pub(crate) mod test_support {
             "FANOUT_PROBE"
         }
 
-        fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-            self.receiver.preparation_mut().0.install_tracker(tracker);
-        }
         fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
             self.receiver.preparation_mut().0.install_factory(factory);
         }
@@ -1529,17 +1519,17 @@ pub(crate) mod test_support {
             &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
         ))
     }
-    pub(crate) fn prepare<R: FanoutRouter>(fanout: &mut Fanout<R>) -> Arc<MemTracker> {
+    pub(crate) fn prepare<R: FanoutRouter>(fanout: &mut Fanout<R>) -> Arc<LayoutProbe> {
         prepare_on(fanout, &RuntimeState::default())
     }
     pub(crate) fn prepare_on<R: FanoutRouter>(
         fanout: &mut Fanout<R>,
         runtime: &RuntimeState,
-    ) -> Arc<MemTracker> {
-        let tracker = MemTracker::new_root("fanout route fixture");
+    ) -> Arc<LayoutProbe> {
+        let tracker = LayoutProbe::new("fanout route fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),runtime.error_state()).unwrap();
-        fanout.set_mem_tracker(tracker.clone());
+
         fanout.set_construction_factory(factory);
         fanout.bind_runtime_state(runtime).unwrap();
         fanout.prepare().unwrap();
@@ -1656,10 +1646,10 @@ pub(crate) mod test_support {
             .collect();
         let mut fanout = Fanout::new("fanout fixture".into(), branches, CopyRouter(2), None);
         let runtime = RuntimeState::default();
-        let tracker = MemTracker::new_root("fanout fixture");
+        let tracker = LayoutProbe::new("fanout fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),runtime.error_state()).unwrap();
-        fanout.set_mem_tracker(tracker.clone());
+
         fanout.set_construction_factory(factory);
         fanout.bind_runtime_state(&runtime).unwrap();
         fanout.prepare().unwrap();
@@ -1767,7 +1757,6 @@ pub(crate) mod test_support {
             operator::FinishWatch,
             shape::{Source, SourceKernel, SourceStart},
         };
-        use crate::runtime::mem_tracker::TrackedBytes;
         use std::{
             mem::ManuallyDrop,
             task::{Context, Poll},
@@ -1775,7 +1764,7 @@ pub(crate) mod test_support {
         };
         struct Data {
             bytes: Vec<u8>,
-            _funding: TrackedBytes,
+            _funding: crate::runtime::layout_probe::LayoutReceipt,
         }
         struct Secondary {
             data: ManuallyDrop<Arc<Data>>,
@@ -1991,7 +1980,7 @@ pub(crate) mod test_support {
                 .unwrap();
             let state = Arc::new(RuntimeState::default());
             let trackers = (0..3)
-                .map(|i| MemTracker::new_root(format!("actual branch {i} owned payload")))
+                .map(|i| LayoutProbe::new(format!("actual branch {i} owned payload")))
                 .collect::<Vec<_>>();
             let mut weak = Vec::new();
             let mut drops = Vec::new();
@@ -2012,7 +2001,11 @@ pub(crate) mod test_support {
                 let capacity = bytes.capacity();
                 let data = Arc::new(Data {
                     bytes,
-                    _funding: TrackedBytes::try_new(capacity, tracker.clone()).unwrap(),
+                    _funding: crate::runtime::layout_probe::LayoutReceipt::try_new(
+                        capacity,
+                        tracker.clone(),
+                    )
+                    .unwrap(),
                 });
                 weak.push(Arc::downgrade(&data));
                 let d = Arc::new(AtomicUsize::new(0));
@@ -2044,12 +2037,16 @@ pub(crate) mod test_support {
                     finishing: false,
                 }) as Box<dyn Operator>);
             }
-            let parent_tracker = MemTracker::new_root("original retained fanout parent");
+            let parent_tracker = LayoutProbe::new("original retained fanout parent");
             let bytes = vec![31, 37];
             let capacity = bytes.capacity();
             let parent = Arc::new(Data {
                 bytes,
-                _funding: TrackedBytes::try_new(capacity, parent_tracker.clone()).unwrap(),
+                _funding: crate::runtime::layout_probe::LayoutReceipt::try_new(
+                    capacity,
+                    parent_tracker.clone(),
+                )
+                .unwrap(),
             });
             let parent_weak = Arc::downgrade(&parent);
             let mut fanout = Fanout::new(
@@ -2235,7 +2232,7 @@ pub(crate) mod test_support {
                 Router(strict),
                 None,
             );
-            fanout.set_mem_tracker(MemTracker::new_root("closed branch fixture"));
+
             fanout.set_construction_factory(
                 crate::exec::operators::logical_change_summary::tests::creator(&state),
             );

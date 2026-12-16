@@ -26,15 +26,11 @@ use crate::exec::pipeline::operator::{
     dictionary_carrier_stats, hydrate_for_downstream_with_factory,
 };
 use crate::runtime::profile::{CounterRef, OperatorProfiles};
-use crate::runtime::{
-    mem_tracker::MemTracker,
-    task::{ExecutionFailure, ExecutionResult},
-};
+use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub struct HydrateInput {
-    tracker: Option<Arc<MemTracker>>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     profile: Option<InputProfile>,
 }
@@ -104,7 +100,7 @@ impl HydrateInput {
         Ok(())
     }
     pub(crate) fn accept_raw(&mut self, input: RawInput) -> AcceptedInput {
-        input.accept(self.tracker.as_ref())
+        input.accept()
     }
     pub(crate) fn prepare_accepted<K: InputEncodingPolicy + ?Sized>(
         &mut self,
@@ -135,9 +131,7 @@ impl HydrateInput {
     pub(crate) fn install_profiles(&mut self, profiles: OperatorProfiles) {
         self.profile = Some(InputProfile::new(profiles));
     }
-    pub(crate) fn install_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.tracker = Some(tracker);
-    }
+
     pub(crate) fn install_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.construction = Some(factory);
     }
@@ -170,9 +164,7 @@ impl<K: InputEncodingPolicy + TransformKernel> InputPreparation<K> for HydrateIn
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
         self.install_profiles(profiles);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.install_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.install_factory(factory);
     }
@@ -202,7 +194,7 @@ impl InputPreparation<RootInputTarget> for RootInputPreparation {
         Ok(None)
     }
     fn accept(&mut self, raw: RawInput) -> AcceptedInput {
-        raw.accept(None)
+        raw.accept()
     }
     fn prepare(
         &mut self,

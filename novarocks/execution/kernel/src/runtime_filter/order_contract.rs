@@ -18,6 +18,7 @@
 //! Share the original order contract without detaching its actual creator.
 
 use super::contribution::RuntimeOrderContract;
+
 use novarocks_functions::SourceBackingOwner;
 use std::{fmt, ops::Deref, sync::Arc};
 
@@ -77,7 +78,7 @@ impl Eq for RuntimeOrderContractRef {}
 mod tests {
     use super::*;
     use crate::{
-        runtime::{mem_tracker::MemTracker, task::ExecutionFailureCause},
+        runtime::{layout_probe::LayoutProbe, task::ExecutionFailureCause},
         runtime_filter::{
             contribution::{RuntimeOrderKey, RuntimeOrderNullOrder, RuntimeOrderSortDirection},
             owned::OrderedTopNAllocationHost,
@@ -183,7 +184,7 @@ mod tests {
         assert_eq!(legacy.keys().as_ptr(), legacy_copy.keys().as_ptr());
         assert_eq!(format!("{legacy:?}"), format!("{legacy_arc:?}"));
 
-        let tracker = MemTracker::new_root("ordered-contract-ref-last-alias");
+        let tracker = LayoutProbe::new("ordered-contract-ref-last-alias");
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let inner = host.order_contract(&frozen, &Control::pass()).unwrap();
         let inner_stock = tracker.current();
@@ -225,8 +226,8 @@ mod tests {
         let frozen = frozen_utf8_order();
         let prefix = source_custody_prefix_facts().requests().bytes();
         for limit in [1, prefix + std::mem::size_of::<RuntimeOrderKey>()] {
-            let tracker = MemTracker::new_root("ordered-contract-ref-prefix-refusal");
-            tracker.install_limit_once(limit as i64).unwrap();
+            let tracker = LayoutProbe::new("ordered-contract-ref-prefix-refusal");
+            tracker.reject_above(limit as i64);
             let host = OrderedTopNAllocationHost::new(tracker.clone());
             let control = Control::pass();
             let error = host.shared_order_contract(&frozen, &control).unwrap_err();
@@ -239,13 +240,11 @@ mod tests {
             }
         }
 
-        let tracker = MemTracker::new_root("ordered-contract-ref-outer-refusal");
+        let tracker = LayoutProbe::new("ordered-contract-ref-outer-refusal");
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let inner = host.order_contract(&frozen, &Control::pass()).unwrap();
         let inner_stock = tracker.current();
-        tracker
-            .install_limit_once(inner_stock + i64::try_from(prefix).unwrap())
-            .unwrap();
+        tracker.reject_above(inner_stock + i64::try_from(prefix).unwrap());
         let control = Control::pass();
         let error = host
             .retain_shared(inner, &control)
@@ -266,7 +265,7 @@ mod tests {
     #[test]
     fn ordered_contract_ref_preserves_outer_control_first_causes() {
         let frozen = frozen_utf8_order();
-        let tracker = MemTracker::new_root("ordered-contract-ref-control-refusal");
+        let tracker = LayoutProbe::new("ordered-contract-ref-control-refusal");
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let inner_control = Control::pass();
         drop(host.order_contract(&frozen, &inner_control).unwrap());

@@ -248,17 +248,17 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
     let turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     let (connector, observation) = turn.connector_binding();
     operator.bind_connector_turn(connector, observation);
-    operator.set_mem_tracker(consumer.tracker.clone());
+
     operator.set_construction_factory(consumer._creation.clone());
     operator.set_task_event_sink(consumer.effects.clone());
     operator.prepare().unwrap();
-    let tracker = consumer.tracker.clone();
+
     let runtime_error = consumer.state.error_state();
     let mut case = SourceCase {
         consumer,
         source,
         _factory: factory,
-        operator: OperatorInstance::new(0, operator, Some(tracker), runtime_error),
+        operator: OperatorInstance::new(0, operator, runtime_error),
         turn,
     };
     case.push_original();

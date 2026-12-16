@@ -17,6 +17,8 @@
 
 //! One immutable additional-buffer extent, never a whole-batch lease.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -130,8 +132,8 @@ impl fmt::Debug for AdditionalBufferLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::tracked_state_allocator::expression_allocation_host;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use arrow::array::{Int64Array, RecordBatch};
     use novarocks_functions::FunctionValueType;
     use novarocks_local_program::SlotId;
@@ -181,10 +183,10 @@ mod tests {
 
     #[test]
     fn additional_extent_zero_retains_original_authority_and_refuses_whole_leases() {
-        let tracker = MemTracker::new_root("additional-extent-query");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("additional-extent-query");
+        tracker.reject_above(64 * 1024 * 1024);
         let mut input = source();
-        input.try_transfer_to(&tracker).unwrap();
+        input.attach_test_source(&tracker);
         let identity = input.source_authority().owner_identity();
         let original = tracker.current();
         let ledger = AdditionalBufferLedger::prepare(
@@ -209,16 +211,9 @@ mod tests {
         ledger.initialize(0).unwrap();
         output.attach_additional_buffers(ledger.clone()).unwrap();
         assert_eq!(output.source_authority().owner_identity(), identity);
-        assert!(output.memory_lease().is_none());
+
         assert!(output.take_memory_lease().is_none());
         assert_eq!(output.source_authority().owner_identity(), identity);
-        let other = MemTracker::new_root("additional-extent-handoff");
-        other.install_limit_once(1).unwrap();
-        let paid = tracker.current();
-        output.transfer_to(&other);
-        output.try_transfer_to(&other).unwrap();
-        assert_eq!(other.current(), 0);
-        assert_eq!(tracker.current(), paid);
 
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), Arc::new(RuntimeErrorState::default()),
@@ -235,7 +230,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(view.source_authority().owner_identity(), identity);
-        assert!(view.memory_lease().is_none());
+
         drop((input, output, owner, factory, ledger));
         assert!(tracker.current() > 0);
         std::thread::spawn(move || drop(view)).join().unwrap();
@@ -246,7 +241,7 @@ mod tests {
 
     #[test]
     fn additional_extent_requires_original_source_and_preserves_cold_control_failure() {
-        let tracker = MemTracker::new_root("additional-extent-source-refusal");
+        let tracker = LayoutProbe::new("additional-extent-source-refusal");
         let mut input = source();
         let control = Control::running();
         assert!(matches!(
@@ -258,7 +253,7 @@ mod tests {
             Err(KernelFailure::InvalidProgram(_))
         ));
         assert_eq!(control.calls.load(Ordering::SeqCst), 0);
-        input.try_transfer_to(&tracker).unwrap();
+        input.attach_test_source(&tracker);
         let original = tracker.current();
         let cancelled = Control {
             cancel: true,
@@ -279,9 +274,9 @@ mod tests {
 
     #[test]
     fn additional_extent_payload_limit_refusal_keeps_its_unpublished_zero_stock() {
-        let tracker = MemTracker::new_root("additional-extent-stock-refusal");
+        let tracker = LayoutProbe::new("additional-extent-stock-refusal");
         let mut input = source();
-        input.try_transfer_to(&tracker).unwrap();
+        input.attach_test_source(&tracker);
         let ledger = AdditionalBufferLedger::prepare(
             &input,
             expression_allocation_host(tracker.clone()),
@@ -289,7 +284,7 @@ mod tests {
         )
         .unwrap();
         let cold = tracker.current();
-        tracker.install_limit_once(cold + 1).unwrap();
+        tracker.reject_above(cold + 1);
         let refusal = ledger
             .initialize(2)
             .expect_err("positive host limit refuses growth");

@@ -23,7 +23,7 @@ use crate::result_batch::{FetchResult, ResultBatch};
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::BoundedExchangePayload;
-use novarocks_execution::runtime::mem_tracker::{MemTracker, TrackedBytes};
+
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::{
@@ -62,17 +62,6 @@ pub enum ResultReservationError {
     WriterFinished,
     WriterAborted,
 }
-pub(crate) enum RootBackingReservationError {
-    Retained(ResultReservationError),
-    Pool(novarocks_memory::PrepaidMemoryError),
-}
-
-impl From<ResultReservationError> for RootBackingReservationError {
-    fn from(cause: ResultReservationError) -> Self {
-        Self::Retained(cause)
-    }
-}
-
 impl std::fmt::Display for ResultReservationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -279,130 +268,45 @@ impl ResultRetainedBudget {
         )))
     }
 
-    /// Charge one actual byte growth under the original stream/process lock.
-    /// Both fixed credits and a construction scope use this same ledger.
-    fn try_charge<T, E: From<ResultReservationError>>(
-        &self,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        authorize: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Option<T>, E> {
-        if bytes > stream_byte_cap {
-            return Err(ResultReservationError::StreamLimit {
-                key,
-                requested: bytes,
-                limit: stream_byte_cap,
-            }
-            .into());
-        }
-        if bytes > self.process_byte_cap {
-            return Err(ResultReservationError::ProcessLimit {
-                requested: bytes,
-                limit: self.process_byte_cap,
-            }
-            .into());
-        }
-        let mut state = self.state.lock().expect("result retained budget lock");
-        let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
-        let Some(next_stream) = stream_retained.checked_add(bytes) else {
-            return Ok(None);
-        };
-        let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
-            return Ok(None);
-        };
-        if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
-            return Ok(None);
-        }
-        // This leaf-only authorization cannot acquire a parent pool, allocate
-        // backing or notify a consumer. A refusal leaves the original budget
-        // and high-water mark exactly as they were at qualification.
-        let credit = authorize()?;
-        state.stream_retained_bytes.insert(key, next_stream);
-        state.process_retained_bytes = next_process;
-        state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
-        Ok(Some(credit))
-    }
-
+    /// Reserve retained window space. The allocator accounts for actual storage.
     pub(crate) fn try_reserve(
         self: &Arc<Self>,
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
     ) -> Result<ResultWriteAdmission, ResultReservationError> {
-        if self
-            .try_charge(key, stream_byte_cap, bytes, || {
-                Ok::<_, ResultReservationError>(())
-            })?
-            .is_none()
-        {
+        if bytes > stream_byte_cap {
+            return Err(ResultReservationError::StreamLimit {
+                key,
+                requested: bytes,
+                limit: stream_byte_cap,
+            });
+        }
+        if bytes > self.process_byte_cap {
+            return Err(ResultReservationError::ProcessLimit {
+                requested: bytes,
+                limit: self.process_byte_cap,
+            });
+        }
+        let mut state = self.state.lock().expect("result retained budget lock");
+        let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
+        let Some(next_stream) = stream_retained.checked_add(bytes) else {
+            return Ok(ResultWriteAdmission::Blocked);
+        };
+        let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
+            return Ok(ResultWriteAdmission::Blocked);
+        };
+        if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
             return Ok(ResultWriteAdmission::Blocked);
         }
+        state.stream_retained_bytes.insert(key, next_stream);
+        state.process_retained_bytes = next_process;
+        state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
+        drop(state);
         Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
             bytes,
             Self::stream_credit_release(Arc::downgrade(self), key),
         )))
-    }
-
-    pub(crate) fn try_reserve_root_backing(
-        self: &Arc<Self>,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        scope: Option<&novarocks_memory::MemoryScope>,
-    ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
-        let (credit, memory_credit) = match self.try_reserve_root_envelope(
-            key,
-            stream_byte_cap,
-            bytes,
-            scope.map(|scope| (scope, bytes)),
-        ) {
-            Ok(Some(grants)) => grants,
-            Ok(None)
-            | Err(RootBackingReservationError::Pool(
-                novarocks_memory::PrepaidMemoryError::PoolFull,
-            )) => {
-                return Ok(ResultWriteAdmission::Blocked);
-            }
-            Err(cause) => return Err(cause),
-        };
-        Ok(ResultWriteAdmission::Granted(
-            credit.with_memory_backing(memory_credit),
-        ))
-    }
-
-    /// A fixed Root envelope also contains structural space for already
-    /// existing schema and future metadata holders. Only its original owned
-    /// core backing is charged to the original Query. Both admissions are required.
-    pub(crate) fn try_reserve_root_envelope(
-        self: &Arc<Self>,
-        key: ResultBufferKey,
-        stream_byte_cap: usize,
-        bytes: usize,
-        source: Option<(&novarocks_memory::MemoryScope, usize)>,
-    ) -> Result<
-        Option<(
-            ResultWriteCredit,
-            Option<novarocks_memory::WorkBackingCredit>,
-        )>,
-        RootBackingReservationError,
-    > {
-        let Some(memory_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
-            source
-                .map(|(scope, backing)| {
-                    novarocks_memory::WorkBackingCredit::for_scope(scope, backing as u64)
-                        .map_err(RootBackingReservationError::Pool)
-                })
-                .transpose()
-        })?
-        else {
-            return Ok(None);
-        };
-        let credit = ResultWriteCredit::new(
-            bytes,
-            Self::stream_credit_release(Arc::downgrade(self), key),
-        );
-        Ok(Some((credit, memory_credit)))
     }
 
     /// Requested Box backing of the very same release closure issued below.
@@ -450,16 +354,8 @@ impl ResultBufferWriteObligation {
         typed: bool,
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
-        mem_tracker: Option<&Arc<MemTracker>>,
     ) -> Result<Self, String> {
-        Self::open_with_memory(
-            key,
-            typed,
-            retained_byte_cap,
-            retained_budget,
-            mem_tracker,
-            None,
-        )
+        Self::open_with_memory(key, typed, retained_byte_cap, retained_budget, None)
     }
 
     pub fn open_with_memory(
@@ -467,7 +363,7 @@ impl ResultBufferWriteObligation {
         typed: bool,
         retained_byte_cap: NonZeroUsize,
         retained_budget: Arc<ResultRetainedBudget>,
-        mem_tracker: Option<&Arc<MemTracker>>,
+
         memory: Option<MemoryScope>,
     ) -> Result<Self, String> {
         if !typed && memory.is_some() {
@@ -479,10 +375,7 @@ impl ResultBufferWriteObligation {
             ResultBufferMode::Legacy
         };
         try_create_sender_with_key_mode(key, mode)?;
-        if let Some(root) = mem_tracker {
-            let tracker = MemTracker::new_child(format!("ResultBuffer: key={key:?}"), root);
-            set_mem_tracker_for_key(key, tracker);
-        }
+
         Ok(Self {
             key,
             mode,
@@ -702,7 +595,7 @@ struct BufferControlBlock {
     last_acknowledged_typed_packet: Option<i64>,
     typed_eos_packet: Option<TypedFetchResult>,
     typed_change: Arc<Notify>,
-    mem_tracker: Option<Arc<MemTracker>>,
+
     #[allow(
         dead_code,
         reason = "Legacy EOS templates are retained for protocol adapters outside the backend lib test configuration."
@@ -726,7 +619,7 @@ impl BufferControlBlock {
             last_acknowledged_typed_packet: None,
             typed_eos_packet: None,
             typed_change: Arc::new(Notify::new()),
-            mem_tracker: None,
+
             eos_template: None,
         }
     }
@@ -796,34 +689,14 @@ impl BufferControlBlock {
 #[derive(Debug)]
 struct TrackedFetchResult {
     result: FetchResult,
-    accounting: Option<TrackedBytes>,
     _result_credit: Option<ResultWriteCredit>,
 }
 
 impl TrackedFetchResult {
-    fn new(
-        result: FetchResult,
-        tracker: Option<&Arc<MemTracker>>,
-        result_credit: Option<ResultWriteCredit>,
-    ) -> Self {
-        let accounting = tracker.map(|tracker| {
-            let bytes = fetch_result_bytes(&result);
-            TrackedBytes::new(bytes, Arc::clone(tracker))
-        });
+    fn new(result: FetchResult, result_credit: Option<ResultWriteCredit>) -> Self {
         Self {
             result,
-            accounting,
             _result_credit: result_credit,
-        }
-    }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let bytes = fetch_result_bytes(&self.result);
-        match self.accounting.as_mut() {
-            Some(accounting) => accounting.transfer_to(Arc::clone(&tracker)),
-            None => {
-                self.accounting = Some(TrackedBytes::new(bytes, tracker));
-            }
         }
     }
 
@@ -834,7 +707,6 @@ impl TrackedFetchResult {
     fn into_result(self, seq: i64) -> FetchResult {
         let TrackedFetchResult {
             mut result,
-            accounting: _accounting,
             _result_credit,
         } = self;
         result.packet_seq = seq;
@@ -856,40 +728,16 @@ pub struct TypedFetchResult {
 #[derive(Debug)]
 struct TrackedTypedFetchResult {
     result: TypedFetchResult,
-    accounting: Option<TrackedBytes>,
     _result_credit: Option<ResultWriteCredit>,
 }
 
 impl TrackedTypedFetchResult {
-    fn new(
-        result: TypedFetchResult,
-        tracker: Option<&Arc<MemTracker>>,
-        result_credit: Option<ResultWriteCredit>,
-    ) -> Self {
-        let accounting = tracker.map(|tracker| {
-            let bytes = typed_fetch_result_bytes(&result);
-            TrackedBytes::new(bytes, Arc::clone(tracker))
-        });
+    fn new(result: TypedFetchResult, result_credit: Option<ResultWriteCredit>) -> Self {
         Self {
             result,
-            accounting,
             _result_credit: result_credit,
         }
     }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let bytes = typed_fetch_result_bytes(&self.result);
-        match self.accounting.as_mut() {
-            Some(accounting) => accounting.transfer_to(Arc::clone(&tracker)),
-            None => {
-                self.accounting = Some(TrackedBytes::new(bytes, tracker));
-            }
-        }
-    }
-}
-
-fn typed_fetch_result_bytes(result: &TypedFetchResult) -> usize {
-    result.payload.len()
 }
 
 struct ResultBufferRegistry {
@@ -932,8 +780,7 @@ fn insert_with_credit(
             return ResultPublication::NoChange;
         }
         if block.set_mode(ResultBufferMode::Legacy).is_ok() {
-            let tracked =
-                TrackedFetchResult::new(result, block.mem_tracker.as_ref(), result_credit);
+            let tracked = TrackedFetchResult::new(result, result_credit);
             block.queue.push_back(tracked);
             publication = ResultPublication::DataReady;
         } else {
@@ -1031,8 +878,7 @@ fn insert_typed_with_memory(
             payload,
         };
         block.next_packet_seq += 1;
-        let tracked =
-            TrackedTypedFetchResult::new(result, block.mem_tracker.as_ref(), result_credit);
+        let tracked = TrackedTypedFetchResult::new(result, result_credit);
         block.typed_queue.push_back(tracked);
         Arc::clone(&block.typed_change)
     };
@@ -1289,27 +1135,6 @@ pub(crate) fn is_registered(task_key: UniqueId) -> bool {
         .lock()
         .expect("ctx lock")
         .contains_key(&ResultBufferKey::LegacyTaskKey(task_key))
-}
-
-#[allow(
-    dead_code,
-    reason = "Legacy fragment-addressed accounting remains for compatibility adapters."
-)]
-pub(crate) fn set_mem_tracker(task_key: UniqueId, tracker: Arc<MemTracker>) {
-    set_mem_tracker_for_key(ResultBufferKey::LegacyTaskKey(task_key), tracker)
-}
-
-fn set_mem_tracker_for_key(key: ResultBufferKey, tracker: Arc<MemTracker>) {
-    let c = registry();
-    let mut guard = c.mu.lock().expect("ctx lock");
-    let block = guard.entry(key).or_insert_with(BufferControlBlock::new);
-    block.mem_tracker = Some(Arc::clone(&tracker));
-    for result in block.queue.iter_mut() {
-        result.set_mem_tracker(Arc::clone(&tracker));
-    }
-    for result in block.typed_queue.iter_mut() {
-        result.set_mem_tracker(Arc::clone(&tracker));
-    }
 }
 
 #[allow(
@@ -1656,6 +1481,7 @@ async fn wait_fetch_typed(
 
 #[cfg(test)]
 mod tests {
+    mod window;
     use super::*;
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::{DataType, Field};
@@ -1705,7 +1531,6 @@ mod tests {
             true,
             NonZeroUsize::new(6).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let held = granted_result_credit(budget.try_reserve_process(4).unwrap());
@@ -1780,7 +1605,6 @@ mod tests {
             true,
             NonZeroUsize::new(8).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let mut pool = granted_result_credit(budget.try_reserve_process(6).unwrap());
@@ -1818,50 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn result_window_credit_keeps_the_query_live_and_refunds_exact_backing() {
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-        };
-
-        const MIB: u64 = 1 << 20;
-        let manager = LocalMemoryManager::for_worker(64 * MIB, 0, 32 * MIB).unwrap();
-        let pool = manager.pool().unwrap();
-        let query = manager.open_query(ExternalRef::new(725, 1), None).unwrap();
-        let scope = query
-            .open_memory_scope(
-                &Arc::new(AttemptMemoryLimit::new()),
-                MemoryConsumer::Named("RootResult"),
-            )
-            .unwrap();
-        let key = ResultBufferKey::Task(test_task_identity(725));
-        let cap = NonZeroUsize::new((24 * MIB) as usize).unwrap();
-        let budget = ResultRetainedBudget::new(cap);
-        let mut credit = granted_result_credit(
-            budget
-                .try_reserve_root_backing(key, cap.get(), (20 * MIB) as usize, Some(&scope))
-                .unwrap_or_else(|_| panic!("original result window must admit 20 MiB")),
-        );
-        assert_eq!(query.accounted_bytes(), (20 * MIB) as i64);
-        assert_eq!(pool.accounted_bytes(), (20 * MIB) as i64);
-        assert_eq!(budget.retained_bytes_for_test(), (20 * MIB) as usize);
-        drop(scope);
-        drop(query);
-
-        let held = manager.pool_snapshot().unwrap();
-        assert_eq!(held.query_contexts, 1);
-        assert_eq!(held.query_accounted_bytes, (20 * MIB) as i128);
-        assert_eq!(held.residual_bytes, 0);
-        credit.shrink_to((12 * MIB) as usize).unwrap();
-        assert_eq!(pool.accounted_bytes(), (12 * MIB) as i64);
-        assert_eq!(budget.retained_bytes_for_test(), (12 * MIB) as usize);
-        drop(credit);
-        assert_eq!(manager.live_queries(), 0);
-        assert_eq!(pool.accounted_bytes(), 0);
-        assert_eq!(pool.residual_bytes(), 0);
-        assert_eq!(budget.retained_bytes_for_test(), 0);
-    }
-
-    #[test]
     fn process_only_credit_outlives_retired_root_keys_without_a_stream_entry() {
         let budget = ResultRetainedBudget::new(NonZeroUsize::new(12).unwrap());
         let pool = granted_result_credit(budget.try_reserve_process(4).unwrap());
@@ -1872,7 +1652,6 @@ mod tests {
                 true,
                 NonZeroUsize::new(8).unwrap(),
                 Arc::clone(&budget),
-                None,
             )
             .unwrap();
             let task = granted_result_credit(handle.try_acquire(8).unwrap());
@@ -1939,7 +1718,6 @@ mod tests {
             true,
             NonZeroUsize::new(6).unwrap(),
             Arc::clone(&budget),
-            None,
         )
         .unwrap();
         let mut task = granted_result_credit(handle.try_acquire(6).unwrap());
@@ -2089,7 +1867,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         let first_rows = (0..20)
@@ -2138,7 +1915,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2173,7 +1949,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2202,7 +1977,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         assert_eq!(
@@ -2220,7 +1994,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
 
@@ -2248,7 +2021,6 @@ mod tests {
             false,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open result");
         handle
@@ -2471,7 +2243,6 @@ mod tests {
             true,
             test_result_cap(),
             test_result_budget(),
-            None,
         )
         .expect("open task result");
         handle.finish().expect("finish task result");
@@ -2519,7 +2290,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open task result");
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(8).expect("reserve") else {
@@ -2551,7 +2321,6 @@ mod tests {
             true,
             retained_cap,
             ResultRetainedBudget::new(retained_cap),
-            None,
         )
         .expect("open task result");
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(8).expect("reserve") else {
@@ -2622,7 +2391,6 @@ mod tests {
             true,
             stream_cap,
             Arc::clone(&process_budget),
-            None,
         )
         .expect("open first stream");
         let second = ResultBufferWriteObligation::open(
@@ -2630,7 +2398,6 @@ mod tests {
             true,
             stream_cap,
             Arc::clone(&process_budget),
-            None,
         )
         .expect("open second stream");
 
@@ -2676,12 +2443,11 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result buffer encoding fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("result buffer encoding fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         let encoded = encode_chunks_bounded_with_creation(
@@ -2730,7 +2496,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
             Some(scope.clone()),
         )
         .unwrap();
@@ -2777,13 +2542,12 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
             Some(scope.clone()),
         )
         .unwrap();
         let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result buffer encoding fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("result buffer encoding fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         let encoded = encode_chunks_bounded_with_creation(
@@ -2797,7 +2561,8 @@ mod tests {
         let ResultWriteAdmission::Granted(credit) = handle.try_acquire(cap.get()).unwrap() else {
             panic!("packet cap fits the original stream");
         };
-        let existing = scope.try_prepaid(limit).unwrap();
+        let mut existing = scope.growth();
+        existing.set_bytes(limit).unwrap();
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
         let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
@@ -2842,7 +2607,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let error = handle
@@ -2868,7 +2632,6 @@ mod tests {
             true,
             cap,
             ResultRetainedBudget::new(cap),
-            None,
         )
         .expect("open stream");
         let writable = handle.writable_observable();

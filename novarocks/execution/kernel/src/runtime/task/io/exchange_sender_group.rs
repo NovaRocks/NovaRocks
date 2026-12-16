@@ -776,7 +776,7 @@ mod tests {
             group
                 .publish(
                     stream,
-                    &ExchangeRetainedPayload::new(b"never sent".to_vec(), None),
+                    &ExchangeRetainedPayload::new(b"never sent".to_vec()),
                 )
                 .unwrap(),
             GroupPublication::Withdrawn

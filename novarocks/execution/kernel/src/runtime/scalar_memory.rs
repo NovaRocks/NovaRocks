@@ -25,7 +25,6 @@ use novarocks_expression::{
 };
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
-    ScalarResourceError,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -56,10 +55,12 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         Ok(self
             .control
             .query_memory()
-            .and_then(QueryMemoryBinding::memory_scope)
-            .map(|scope| {
+            .and_then(QueryMemoryBinding::operator_memory)
+            .map(|memory| {
                 Arc::new(
-                    super::tracked_state_allocator::RetainedScalarAllocator::new(scope.clone()),
+                    super::tracked_state_allocator::RetainedScalarAllocator::new(Arc::clone(
+                        memory,
+                    )),
                 ) as Arc<dyn ScalarRetentionAllocator>
             }))
     }
@@ -100,28 +101,11 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         &mut self,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     ) -> Result<ScalarCallRequestFacts, ScalarMemoryCallFailure> {
-        use novarocks_scalar_types::{CompileControlError, ControlResourceError};
-        let host = self
-            .control
+        self.control
             .invocation_host(allocator)
             .map_err(ScalarCallFailure::Source)?;
-        let facts = host.limit_failure_request_facts().map_err(|cause| {
-            ScalarCallFailure::Source(match cause {
-                ControlResourceError::SourceModel(detail) => {
-                    ScalarResourceError::SourceModel(detail)
-                }
-                ControlResourceError::Control(CompileControlError::ResourceExhausted) => {
-                    ScalarResourceError::Arithmetic
-                }
-                ControlResourceError::Control(_) => ScalarResourceError::Invariant(
-                    "whole-invocation host numerical source returned a control refusal",
-                ),
-            })
-        })?;
-        Ok(ScalarCallRequestFacts::new(
-            facts.requested_bytes,
-            facts.requests,
-        ))
+        // Capacity refusals are nominal. Reporting one needs no text buffer.
+        Ok(ScalarCallRequestFacts::new(0, 0))
     }
 }
 

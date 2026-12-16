@@ -21,6 +21,8 @@
 //! onto its creating host and uses the existing neutral producer lifecycle.
 
 use crate::exec::hash_table::key_index::{KeyId, KeyReadColumn, OwnedKeyReadBatch};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure};
 use novarocks_local_program::{AggregateTopNFilter, LocalProgram, ProgramNodeId, ProgramNodeKind};
 
@@ -267,7 +269,7 @@ mod key_index_tests {
         },
     };
     use crate::exec::pipeline::operator::InputConstructionOwner;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime_filter::contribution::{
         OrderedScalarRef, OrderedTupleRef, RuntimeOrderContract, RuntimeOrderKey,
         RuntimeOrderNullOrder, RuntimeOrderSortDirection,
@@ -302,7 +304,7 @@ mod key_index_tests {
             panic!("TopN key copy never waits")
         }
     }
-    fn owner(tracker: Arc<MemTracker>) -> Box<dyn InputConstructionOwner> {
+    fn owner(tracker: Arc<LayoutProbe>) -> Box<dyn InputConstructionOwner> {
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker,Arc::new(RuntimeErrorState::default()),
         ).unwrap();
@@ -314,7 +316,7 @@ mod key_index_tests {
         types: &[FunctionValueType],
         arrays: &[ArrayRef],
         construction: &dyn InputConstructionOwner,
-        tracker: &Arc<MemTracker>,
+        tracker: &Arc<LayoutProbe>,
     ) -> (KeyIndex, Vec<KeyId>) {
         let spec = KeySpec::new(
             types,
@@ -391,7 +393,7 @@ mod key_index_tests {
     fn production_typed_page_leaf_counts_complete_groups_across_dictionary_nulls_and_keeps_original_owned_utf8()
      {
         for nulls in [RuntimeOrderNullOrder::First, RuntimeOrderNullOrder::Last] {
-            let tracker = MemTracker::new_root("K AggregateTopN source");
+            let tracker = LayoutProbe::new("K AggregateTopN source");
             let construction = owner(tracker.clone());
             let projection = FunctionValueType::new(DataType::Utf8, true);
             let dictionary: ArrayRef = Arc::new(
@@ -420,7 +422,7 @@ mod key_index_tests {
                 vec![0, 1, 2]
             );
             let read = table.read_keys(&ids, construction.as_ref(), &Pass).unwrap();
-            let rf_tracker = MemTracker::new_root("K AggregateTopN original ordered copy");
+            let rf_tracker = LayoutProbe::new("K AggregateTopN original ordered copy");
             let host = OrderedTopNAllocationHost::new(rf_tracker.clone());
             // Ordered endpoints share the value domain while retaining
             // their own distinct root NULL declarations.
@@ -452,7 +454,7 @@ mod key_index_tests {
     }
     #[test]
     fn production_fixed_page_leaf_preserves_projected_multiplicity_of_real_complete_k_groups() {
-        let tracker = MemTracker::new_root("K TopN fixed complete groups");
+        let tracker = LayoutProbe::new("K TopN fixed complete groups");
         let construction = owner(tracker.clone());
         let projection = FunctionValueType::new(DataType::Int64, false);
         let arrays: [ArrayRef; 2] = [
@@ -473,7 +475,7 @@ mod key_index_tests {
             vec![0, 1]
         );
         let read = table.read_keys(&ids, construction.as_ref(), &Pass).unwrap();
-        let host = OrderedTopNAllocationHost::new(MemTracker::new_root("K TopN fixed RF owner"));
+        let host = OrderedTopNAllocationHost::new(LayoutProbe::new("K TopN fixed RF owner"));
         for limit in [2, 3] {
             let mut boundary = OwnedAggregateTopNBoundaryState::try_new_owned(
                 NonZeroU32::new(limit).unwrap(),
@@ -502,7 +504,7 @@ mod key_index_tests {
 
     #[test]
     fn production_typed_page_leaf_preserves_full_nominal_contract_and_original_control_failure() {
-        let tracker = MemTracker::new_root("K TopN nominal source");
+        let tracker = LayoutProbe::new("K TopN nominal source");
         let construction = owner(tracker.clone());
         // LARGEINT is ordered. UUID shares its physical carrier and still
         // needs to be rejected by the complete declaration check.
@@ -528,8 +530,7 @@ mod key_index_tests {
         )];
         let (table, ids) = index(&[uuid], &arrays, construction.as_ref(), &tracker);
         let read = table.read_keys(&ids, construction.as_ref(), &Pass).unwrap();
-        let host =
-            OrderedTopNAllocationHost::new(MemTracker::new_root("K TopN nominal ordered owner"));
+        let host = OrderedTopNAllocationHost::new(LayoutProbe::new("K TopN nominal ordered owner"));
         let contract = order(largeint, RuntimeOrderNullOrder::Last);
         let mut boundary = OwnedAggregateTopNBoundaryState::try_new_owned(
             NonZeroU32::new(1).unwrap(),

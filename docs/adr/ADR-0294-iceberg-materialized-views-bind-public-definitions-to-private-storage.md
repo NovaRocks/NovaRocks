@@ -12,9 +12,9 @@ partially-supersedes:
     scope: "Whole-table REST purge for eligible MV backing objects using the original provider authority."
     link: "ADR-0118-iceberg-provider-private-catalog-owner.md"
 partially-superseded-by:
-  - id: ADR-0337
+  - id: ADR-0338
     scope: "Rule 5, local MV projection and reconstruction. Public definition and private object ownership remain in force."
-    link: "ADR-0337-verify-mv-rewrites-against-the-lake-without-frontend-storage.md"
+    link: "ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md"
   - id: ADR-0305
     scope: "Definition digest and publication eligibility in rules 1–3."
     link: "ADR-0305-iceberg-mv-publication-and-query-freshness.md"

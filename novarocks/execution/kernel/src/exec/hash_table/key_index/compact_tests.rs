@@ -16,11 +16,13 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
 fn insert(
     index: &mut KeyIndex,
     keys: &KeyInput,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     owner: &dyn InputConstructionOwner,
 ) {
     let spec = index.spec().clone();
@@ -798,7 +800,7 @@ fn chunk_error<T>(result: ExecutionResult<T>) -> ExecutionFailure {
 fn chunk_index(
     spec: &KeySpec,
     values: &[Option<&str>],
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     owner: &dyn InputConstructionOwner,
 ) -> KeyIndex {
     let mut index =

@@ -37,7 +37,7 @@ use novarocks_execution::exec::pipeline::shape::{
     SinkKernel, SinkStep, Source, SourceKernel, SourceStart, Transform,
 };
 use novarocks_execution::exec::pipeline::step::{NextStep, StepResult};
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::profile::{OperatorProfiles, Profiler};
 use novarocks_execution::runtime::runtime_state::RuntimeState;
@@ -91,10 +91,8 @@ struct OriginalSession {
     finished: AtomicBool,
     exit_observable: Arc<Observable>,
     exit_waker: Mutex<Option<std::task::Waker>>,
-    arrays: Vec<ArrayRef>,
+    arrays: Vec<std::sync::Weak<dyn arrow::array::Array>>,
     schema: ChunkSchemaRef,
-    source_tracker: Arc<MemTracker>,
-    original_charge: i64,
 }
 
 struct OrdinaryReceiver {
@@ -164,19 +162,14 @@ impl RootResultSession for OriginalSession {
         assert_eq!(chunk.columns().len(), self.arrays.len());
         for (actual, original) in chunk.columns().iter().zip(&self.arrays) {
             assert!(
-                Arc::ptr_eq(actual, original),
+                Arc::ptr_eq(actual, &original.upgrade().unwrap()),
                 "the carrier was reconstructed"
             );
-            assert_eq!(actual.data_type(), original.data_type());
+            assert_eq!(actual.data_type(), original.upgrade().unwrap().data_type());
         }
         assert_eq!(
             chunk.columns()[0].data_type(),
             &DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8))
-        );
-        assert_eq!(
-            self.source_tracker.current(),
-            self.original_charge,
-            "the original input accounting owner must survive the final edge"
         );
         // Build the Context-owned alias and acquire its empty slot before
         // admission; a failed check/panic still leaves the offered input owned
@@ -333,13 +326,7 @@ fn run_driver(
     ];
     let sink_profile = profiles[1].clone();
     let runtime = Arc::new(RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(MemTracker::new_root("driver-accounting")),
-        None,
+        None, None, None, None, None, None,
     ));
     let mut driver = PipelineDriver::new(
         0,
@@ -368,13 +355,14 @@ fn run_driver(
 
 #[test]
 fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
-    let mut chunk = source_chunk();
-    let arrays = chunk.columns().to_vec();
+    let chunk = source_chunk();
+    let arrays = chunk
+        .columns()
+        .iter()
+        .map(Arc::downgrade)
+        .collect::<Vec<_>>();
     let schema = chunk.chunk_schema_ref();
-    let source_tracker = MemTracker::new_root("precovered-original-input");
-    chunk.transfer_to(&source_tracker);
-    let original_charge = source_tracker.current();
-    assert!(original_charge > 0);
+    let original = arrays[0].clone();
     let received = Arc::new(Mutex::new(None));
     let spec = RootResultWriteSpec {
         task: TaskIdentity::new(
@@ -401,8 +389,6 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
         exit_waker: Mutex::new(None),
         arrays,
         schema: Arc::clone(&schema),
-        source_tracker: Arc::clone(&source_tracker),
-        original_charge,
     });
     let factory = RootResultSinkFactory::try_new(session, 1).unwrap();
     factory.bind_pipeline_dop(1).unwrap();
@@ -418,9 +404,9 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
         profiles.common.counter_value("OperatorPeakMemoryUsage"),
         Some(0)
     );
-    assert_eq!(source_tracker.current(), original_charge);
+    assert!(original.upgrade().is_some());
     drop(chunk);
-    assert_eq!(source_tracker.current(), 0);
+    assert!(original.upgrade().is_none());
 }
 
 #[test]
@@ -490,7 +476,7 @@ fn ordinary_receiver_still_hydrates_dictionary_and_records_profile() {
     let schema = Arc::new(ChunkSchema::try_new_typed(slots, storage).unwrap());
     let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("ordinary receiver typed source"),
+        LayoutProbe::new("ordinary receiver typed source"),
         Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
     ).unwrap();
     let owner = factory.begin_typed_construction(&schema).unwrap();

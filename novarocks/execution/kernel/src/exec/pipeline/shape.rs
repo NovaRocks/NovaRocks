@@ -172,11 +172,7 @@ pub trait InputPreparation<K>: Send {
         false
     }
     fn set_profiles(&mut self, _profiles: crate::runtime::profile::OperatorProfiles) {}
-    fn set_mem_tracker(
-        &mut self,
-        _tracker: std::sync::Arc<crate::runtime::mem_tracker::MemTracker>,
-    ) {
-    }
+
     fn set_construction_factory(
         &mut self,
         _factory: std::sync::Arc<dyn super::operator::InputConstructionFactory>,
@@ -194,10 +190,6 @@ pub struct ReceiverSlot<P> {
     preparation: P,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Prepared input moves with its original permit without a new allocation."
-)]
 pub enum ReceiverPreparation {
     Empty,
     Ready(PreparedInput),
@@ -677,7 +669,7 @@ mod tests {
         }
         fn accept(&mut self, input: RawInput) -> AcceptedInput {
             self.counts.accepted.fetch_add(1, Ordering::SeqCst);
-            input.accept(None)
+            input.accept()
         }
         fn prepare(
             &mut self,
@@ -830,11 +822,14 @@ mod tests {
     }
     #[test]
     fn acceptance_and_preparation_keep_one_accounting_responsibility() {
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("receiver");
-        let raw = RawInput::new(chunk(), None);
-        assert_eq!(tracker.current(), 0);
-        let accepted = raw.accept(Some(&tracker));
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("receiver");
+        let mut input = chunk();
+        input.attach_test_source(&tracker);
+        let raw = RawInput::new(input, None);
+        let source = tracker.current();
+        let accepted = raw.accept();
         let held = tracker.current();
+        assert_eq!(held, source);
         assert!(held > 0);
         let prepared = match accepted.prepare(|original| Ok(original.clone())) {
             Ok(prepared) => prepared,

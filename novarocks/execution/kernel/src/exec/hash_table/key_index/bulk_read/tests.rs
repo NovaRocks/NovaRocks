@@ -26,7 +26,7 @@ use super::super::{
 use super::*;
 use crate::{
     exec::{hash_table::allocation::AggregateAllocator, pipeline::operator::ConstructionFailure},
-    runtime::{mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host},
+    runtime::{layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::{
@@ -49,8 +49,8 @@ impl KernelEvaluationControl for Control {
         panic!("direct read never waits")
     }
 }
-fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("direct read original owner");
+fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("direct read original owner");
     let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
     let layout = crate::exec::chunk::typed_fixture::layout(
         Arc::new(arrow::datatypes::Schema::empty()),
@@ -60,7 +60,7 @@ fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
     (factory.begin_typed_construction(&schema).unwrap(), tracker)
 }
-fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<MemTracker>) -> DirectWork<'a> {
+fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<LayoutProbe>) -> DirectWork<'a> {
     DirectWork {
         owner,
         allocator: AggregateAllocator::new(tracker.clone()),
@@ -174,7 +174,7 @@ fn keys(
 fn prepared<'a>(
     view: &IndexView,
     input: &'a KeyInput,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> PreparedKeyBatch<'a> {
     PreparedKeyBatch::from_captured(
         view.spec(),
@@ -191,7 +191,7 @@ fn hash_view(
     nulls: &[NullPolicy],
     purpose: IndexPurpose,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> (IndexView, KeyInput, LocalHashBatch) {
     let spec = KeySpec::new(types, nulls, owner, &|| Ok(())).unwrap();
     let policy = LocalHashPolicy::with_seed(&spec, 0x4372617465, owner).unwrap();

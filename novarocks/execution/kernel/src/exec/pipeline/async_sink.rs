@@ -21,6 +21,8 @@ use super::owned_queue as mpsc;
 #[cfg(test)]
 use crate::exec::pipeline::operator::ExitProgress;
 use crate::exec::pipeline::operator::OperatorLifecycle;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::Chunk,
@@ -39,7 +41,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         runtime_state::{RuntimeErrorState, RuntimeState},
         task::{ExecutionFailure, ExecutionResult},
     },
@@ -291,9 +292,7 @@ impl<O: Send> InputPreparation<AsyncTarget<'_, O>> for AsyncPreparation {
     ) -> Result<PreparationStep, InputPreparationFailure> {
         self.hydrate.prepare_accepted(ctx, input, target)
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.hydrate.install_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.hydrate.install_factory(factory);
     }
@@ -956,18 +955,18 @@ impl<'a> ActorProducerDelivery<'a> {
             scope
                 .check_limit()
                 .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))?;
-            return scope
-                .run(produce)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+            return scope.run(produce).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            });
         }
         Ok(produce())
     }
 
     pub(super) fn cleanup<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
         if let Some(scope) = self.memory {
-            return scope
-                .run(run)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()));
+            return scope.run(run).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            });
         }
         Ok(run())
     }
@@ -1300,12 +1299,6 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         &self.name
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .hydrate
-            .install_tracker(tracker);
-    }
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.receiver
             .preparation_mut()
@@ -1339,7 +1332,7 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         })?;
         let memory = state
             .query_memory()
-            .and_then(|binding| binding.memory_scope())
+            .map(|binding| binding.memory_scope())
             .cloned();
         self.sender
             .as_ref()
@@ -1974,8 +1967,7 @@ mod tests {
         let gate = backend.gate.clone();
         let started = backend.started.clone();
         let mut op = AsyncSinkOperator::try_new("credit_sink", backend, 1).unwrap();
-        let receiver = MemTracker::new_root("async receiver");
-        op.set_mem_tracker(receiver.clone());
+
         op.bind_runtime_state(&state).unwrap();
         op.activate(&state).unwrap();
         op.consume_for_test(&state, make_chunk(1)).unwrap();
@@ -1983,12 +1975,12 @@ mod tests {
             || started.load(Ordering::Acquire) == 1,
             Duration::from_secs(5)
         ));
-        let edge = MemTracker::new_root("deferred async raw");
+        let edge = LayoutProbe::new("deferred async raw");
         let mut chunk = make_chunk(2);
-        chunk.transfer_to(&edge);
+        chunk.attach_test_source(&edge);
         let original = chunk.columns()[0].clone();
         let edge_bytes = edge.current();
-        let receiver_bytes = receiver.current();
+
         let control = state.error_state();
         let mut work =
             crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
@@ -2017,7 +2009,6 @@ mod tests {
                 _ => panic!("full must leave the same input unaccepted"),
             };
             assert_eq!(edge.current(), edge_bytes);
-            assert_eq!(receiver.current(), receiver_bytes);
         }
         gate.add_permits(1);
         assert!(poll_until(
@@ -2028,8 +2019,7 @@ mod tests {
             op.try_push(&mut ctx, raw),
             InputResult::Accepted(Ok(_))
         ));
-        assert_eq!(edge.current(), 0);
-        assert!(receiver.current() > 0);
+        assert_eq!(edge.current(), edge_bytes);
         let step = op.drive(&mut ctx).unwrap();
         assert_eq!(step.committed_rows, 2);
         assert!(step.output.is_none());
@@ -2043,7 +2033,7 @@ mod tests {
         assert_eq!(chunks.load(Ordering::Acquire), 2);
         assert_eq!(op.take_output(), Some(3));
         drop(original);
-        assert_eq!(receiver.current(), 0);
+        assert_eq!(edge.current(), 0);
         assert!(state.error().is_none());
     }
 
@@ -2250,11 +2240,11 @@ mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test execution runtime"),
         );
-        RuntimeState::new(None, None, None, None, None, None, Some(runtime), control)
+        RuntimeState::new(None, None, None, None, None, Some(runtime), control)
     }
 
     #[test]
@@ -2412,9 +2402,9 @@ mod tests {
         let mut op = AsyncSinkOperator::try_new("cancel_sink", backend, 4).expect("bounded sink");
         op.bind_runtime_state(&state).unwrap();
         op.activate(&state).unwrap();
-        let tracker = MemTracker::new_root("active async sink write");
+        let tracker = LayoutProbe::new("active async sink write");
         let mut chunk = make_chunk(1);
-        chunk.transfer_to(&tracker);
+        chunk.attach_test_source(&tracker);
         let weak = Arc::downgrade(&chunk.columns()[0]);
         op.consume_for_test(&state, chunk).unwrap();
         assert!(poll_until(

@@ -17,12 +17,11 @@
 
 //! Linear input custody. An edge never owns receiver materialization state.
 
-use crate::runtime::mem_tracker::MemTracker;
 use crate::{
     exec::chunk::Chunk,
     runtime::task::{ExecutionFailure, ExecutionResult, io::RootInputPermit},
 };
-use std::{fmt, sync::Arc};
+use std::fmt;
 
 /// Field order is intentional: input storage exits before its original permit.
 pub struct RawInput {
@@ -62,16 +61,8 @@ impl RawInput {
         (self.chunk, self.permit)
     }
     /// Only the receiver's acceptance path can transfer this responsibility.
-    pub(super) fn accept(mut self, tracker: Option<&Arc<MemTracker>>) -> AcceptedInput {
-        if self.permit.is_none()
-            && let Some(tracker) = tracker
-        {
-            self.chunk.transfer_to(tracker);
-        }
-        AcceptedInput {
-            raw: self,
-            tracker: tracker.cloned(),
-        }
+    pub(super) fn accept(self) -> AcceptedInput {
+        AcceptedInput { raw: self }
     }
 }
 impl fmt::Debug for RawInput {
@@ -85,7 +76,6 @@ impl fmt::Debug for RawInput {
 
 pub struct AcceptedInput {
     raw: RawInput,
-    tracker: Option<Arc<MemTracker>>,
 }
 impl AcceptedInput {
     /// Preparation runs under the receiver's binding. On failure, the accepted
@@ -95,10 +85,7 @@ impl AcceptedInput {
         prepare: impl FnOnce(&Chunk) -> ExecutionResult<Chunk>,
     ) -> Result<PreparedInput, InputPreparationFailure> {
         match prepare(&self.raw.chunk) {
-            Ok(mut chunk) => {
-                if let Some(tracker) = self.tracker.as_ref() {
-                    chunk.transfer_to(tracker);
-                }
+            Ok(chunk) => {
                 let RawInput {
                     chunk: original,
                     permit,

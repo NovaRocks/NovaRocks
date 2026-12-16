@@ -16,6 +16,8 @@
 // under the License.
 
 use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -59,9 +61,9 @@ fn compiled_root_owner_fixture() -> (
 fn install_compiled_root_creator(
     operator: &mut TableFinishStep,
     state: &RuntimeState,
-) -> Arc<MemTracker> {
-    let tracker = MemTracker::new_root("compiled-outer-root-creator");
-    operator.set_mem_tracker(Arc::clone(&tracker));
+) -> Arc<LayoutProbe> {
+    let tracker = LayoutProbe::new("compiled-outer-root-creator");
+
     assert!(operator.creates_typed_storage());
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -129,7 +131,7 @@ fn compiled_outer_root_prepare_preserves_first_tracker_refusal_without_publishin
     let tracker = install_compiled_root_creator(&mut operator, &state);
     let installed = tracker.current();
     assert!(installed > 0);
-    tracker.install_limit_once(installed).unwrap();
+    tracker.reject_above(installed);
     let failure = operator
         .prepare()
         .expect_err("first actual Root allocation is refused");
@@ -219,7 +221,7 @@ fn root_artifact_rebinds_reused_nested_arrays_to_root_layout_fields() {
         ChunkSchema::try_ref_from_schema_and_slot_ids(&upstream, root_schema.slot_ids()).unwrap();
     let batch = RecordBatch::try_new(upstream_schema.arrow_schema_ref(), columns).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, upstream_schema).unwrap();
-    let output = root_artifact_chunk(chunk, &root_schema, None)
+    let output = root_artifact_chunk(chunk, &root_schema)
         .unwrap()
         .expect("one artifact row");
     let root_arrow = root_schema.arrow_schema_ref();
@@ -544,7 +546,7 @@ fn factory(targets: usize) -> TableFinishOperatorFactory {
 }
 
 fn install_protocol_creator(operator: &mut dyn Operator) {
-    let tracker = MemTracker::new_root("finish protocol schema creator");
+    let tracker = LayoutProbe::new("finish protocol schema creator");
     let failures = Arc::new(RuntimeErrorState::default());
     let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -588,7 +590,7 @@ fn writer_rows(rows: Vec<RawRow>) -> Chunk {
     );
     let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("finish protocol input declaration"),
+            LayoutProbe::new("finish protocol input declaration"),
             Arc::new(RuntimeErrorState::default()),
         ).unwrap();
     let chunk_schema = creator.create_compiled_chunk_schema(&layout).unwrap();
@@ -649,7 +651,7 @@ fn composite_rows(schema: &WriterMultiplexRelationSchema, rows: Vec<CompositeRow
 
 fn composite_runtime_state(
     function_set: Arc<crate::runtime::function_set::SealedExecutionFunctionSet>,
-    tracker: Option<Arc<MemTracker>>,
+    _tracker: Option<Arc<LayoutProbe>>,
 ) -> RuntimeState {
     let runtime = Arc::new(
         ExecutionRuntime::new(
@@ -668,17 +670,17 @@ fn composite_runtime_state(
                 sink_io_max_blocking_threads: 1,
             },
             function_set,
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("composite test runtime"),
     );
-    RuntimeState::for_local_execution(None, None, None, None, None, tracker, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
 }
 
 fn install_composite_construction(
     operator: &mut dyn Operator,
     state: &RuntimeState,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 ) {
     operator.set_construction_factory(
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -753,7 +755,7 @@ fn composite_fixture(
     // program's actual typed transport, not from guessed carrier types.
     let schema_creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("composite input schema creator"), state.error_state(),
+            LayoutProbe::new("composite input schema creator"), state.error_state(),
         ).unwrap();
     let template = WriterMultiplexRelationTemplate::try_new(writer_multiplex_layout).unwrap();
     let writer_schema = template.prepare(schema_creator.as_ref()).unwrap();
@@ -1197,8 +1199,8 @@ fn table_finish_rejects_a_negative_target_ordinal_as_corrupt_data() {
 fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
     let factory = factory(1);
     let mut operator = factory.create(1, 0);
-    let tracker = MemTracker::new_root("table-finish-large-prefix");
-    operator.set_mem_tracker(Arc::clone(&tracker));
+    let mut emitted_bytes = 0usize;
+
     install_protocol_creator(operator.as_mut());
     operator.prepare().expect("prepare");
     let state = RuntimeState::default();
@@ -1231,6 +1233,12 @@ fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
             continue;
         }
         fragment_batches += 1;
+        emitted_bytes += output.columns()[3]
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value_data()
+            .len();
         let payloads = output.columns()[3]
             .as_any()
             .downcast_ref::<BinaryArray>()
@@ -1255,8 +1263,10 @@ fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
         "wide row then the longest fitting prefixes"
     );
     drop(outputs);
-    assert_eq!(tracker.current(), 0, "all prefix/output leases released");
-    assert!(tracker.peak() >= (wide + usize::from(fragments - 1) * fragment_size) as i64);
+    assert_eq!(
+        emitted_bytes,
+        wide + usize::from(fragments - 1) * fragment_size
+    );
 }
 
 #[test]
@@ -1305,10 +1315,10 @@ fn table_finish_emits_nothing_before_eos_and_releases_its_buffer_on_abort() {
 #[test]
 fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
     use crate::exec::pipeline::{driver_step::DriverTurn, shape::StepOperator, step::InputResult};
-    let tracker = MemTracker::new_root("native finish quantum custody");
+    let tracker = LayoutProbe::new("native finish quantum custody");
     let factory = factory(1);
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(tracker.clone());
+
     install_protocol_creator(&mut operator);
     operator.prepare().unwrap();
     let state = RuntimeState::default();
@@ -1504,7 +1514,7 @@ fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_st
     install_composite_construction(
         operator.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -1702,7 +1712,7 @@ fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -1808,7 +1818,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
@@ -1973,7 +1983,7 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2041,7 +2051,7 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2098,7 +2108,7 @@ fn composite_finish_surfaces_error_only_finalization_without_waiting_for_output(
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2134,9 +2144,9 @@ fn composite_finish_surfaces_error_only_finalization_without_waiting_for_output(
 #[test]
 fn composite_finish_fails_closed_when_final_aggregate_rejects_finalize() {
     let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
-    let tracker = MemTracker::new_root("table-finish-finalize-error");
+    let tracker = LayoutProbe::new("table-finish-finalize-error");
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(&mut operator, &state, tracker.clone());
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2196,7 +2206,7 @@ fn final_aggregate_guard_rejects_merge_without_root_output() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2253,7 +2263,7 @@ fn final_aggregate_guard_rejects_finalize_without_root_output() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2293,9 +2303,9 @@ fn final_aggregate_guard_rejects_finalize_without_root_output() {
 fn composite_finish_streams_more_than_one_thousand_channels_and_releases_memory() {
     let channels = 1_001usize;
     let (factory, state, writer_schema) = composite_fixture(1, channels, 64);
-    let tracker = MemTracker::new_root("table-finish-wide-unpivot");
+    let tracker = LayoutProbe::new("table-finish-wide-unpivot");
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(&mut operator, &state, tracker.clone());
     let creator_bytes = tracker.current();
     assert!(
@@ -2376,7 +2386,7 @@ fn composite_finish_fails_closed_on_missing_channel_coverage_at_eos() {
     install_composite_construction(
         operator.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -2416,7 +2426,7 @@ fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress
     install_composite_construction(
         all_null.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     all_null.prepare().expect("prepare");
     all_null.bind_runtime_state(&state).expect("bind aggregate");
@@ -2447,7 +2457,7 @@ fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress
     install_composite_construction(
         drifted.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     drifted.prepare().expect("prepare");
     drifted.bind_runtime_state(&state).expect("bind aggregate");
@@ -2467,7 +2477,7 @@ fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress
 #[test]
 fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
     let (factory, base_state, writer_schema) = composite_fixture(1, 1, 1);
-    let tracker = MemTracker::new_root("table-finish-test");
+    let tracker = LayoutProbe::new("table-finish-test");
     let state = composite_runtime_state(
         Arc::clone(
             base_state
@@ -2478,7 +2488,7 @@ fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
         Some(Arc::clone(&tracker)),
     );
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(operator.as_mut(), &state, tracker.clone());
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -2634,7 +2644,7 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("actual table finish exit construction"),
+        LayoutProbe::new("actual table finish exit construction"),
     );
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
@@ -3909,12 +3919,7 @@ mod compiled_fixture {
     }
 }
 fn prepare_logical_finish(operator: &mut dyn Operator, state: &RuntimeState) {
-    operator.set_mem_tracker(MemTracker::new_root("logical finish driver"));
-    install_composite_construction(
-        operator,
-        state,
-        MemTracker::new_root("logical finish creator"),
-    );
+    install_composite_construction(operator, state, LayoutProbe::new("logical finish creator"));
     operator.bind_runtime_state(state).unwrap();
     operator.prepare().unwrap();
 }
@@ -3928,7 +3933,7 @@ fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_ki
         let state = IngressFixture::task_state(&RuntimeState::default());
         let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
         writers
-            .push_chunk(None, writer_rows(vec![row_count_row(0, 0)]))
+            .push_chunk(writer_rows(vec![row_count_row(0, 0)]))
             .unwrap();
         writers.producer_finished();
         let counts = IngressFixture::new(1, &state);
@@ -3996,7 +4001,7 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
         let state = IngressFixture::task_state(&RuntimeState::default());
         let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
         writers
-            .push_chunk(None, writer_rows(vec![row_count_row(0, 5)]))
+            .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
             .unwrap();
         writers.producer_finished();
         let counts = with_counts.then(|| IngressFixture::new(1, &state));
@@ -4153,10 +4158,7 @@ fn logical_change_summary_finish_drains_writers_before_summary_end() {
         let state = IngressFixture::task_state(&state);
         let ingress = IngressFixture::new(1, &state);
         shared
-            .push_chunk(
-                None,
-                writer_rows(vec![row_count_row(0, 5), row_count_row(1, 7)]),
-            )
+            .push_chunk(writer_rows(vec![row_count_row(0, 5), row_count_row(1, 7)]))
             .unwrap();
         assert!(!shared.need_input());
         let factory = factory(2).with_logical_input(
@@ -4249,19 +4251,16 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
     // Each legal partial is larger than the whole local waterline. The
     // producer cannot reach its logical summary until finish dequeues it.
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![(
-                    WriterRowKind::AggregatePartial.to_wire(),
-                    0,
-                    None,
-                    None,
-                    vec![Some(b"early-zero".to_vec())],
-                )],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![(
+                WriterRowKind::AggregatePartial.to_wire(),
+                0,
+                None,
+                None,
+                vec![Some(b"early-zero".to_vec())],
+            )],
+        ))
         .unwrap();
     let more = vec![
         composite_rows(
@@ -4321,7 +4320,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
                     );
                     std::thread::yield_now();
                 }
-                shared.push_chunk(None, chunk).unwrap();
+                shared.push_chunk(chunk).unwrap();
             }
             shared.producer_finished();
             ingress.send(
@@ -4449,42 +4448,39 @@ fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpiv
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        0,
-                        None,
-                        None,
-                        vec![Some(b"group-zero".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        1,
-                        None,
-                        None,
-                        vec![Some(b"group-one".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        0,
-                        Some(5),
-                        None,
-                        vec![None],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        1,
-                        Some(7),
-                        None,
-                        vec![None],
-                    ),
-                ],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    0,
+                    None,
+                    None,
+                    vec![Some(b"group-zero".to_vec())],
+                ),
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    1,
+                    None,
+                    None,
+                    vec![Some(b"group-one".to_vec())],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    0,
+                    Some(5),
+                    None,
+                    vec![None],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    1,
+                    Some(7),
+                    None,
+                    vec![None],
+                ),
+            ],
+        ))
         .unwrap();
     shared.producer_finished();
     ingress.send(
@@ -4549,42 +4545,39 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        0,
-                        None,
-                        None,
-                        vec![Some(b"group-zero".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        1,
-                        None,
-                        None,
-                        vec![Some(b"group-one".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        0,
-                        Some(5),
-                        None,
-                        vec![None],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        1,
-                        Some(7),
-                        None,
-                        vec![None],
-                    ),
-                ],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    0,
+                    None,
+                    None,
+                    vec![Some(b"group-zero".to_vec())],
+                ),
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    1,
+                    None,
+                    None,
+                    vec![Some(b"group-one".to_vec())],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    0,
+                    Some(5),
+                    None,
+                    vec![None],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    1,
+                    Some(7),
+                    None,
+                    vec![None],
+                ),
+            ],
+        ))
         .unwrap();
     shared.producer_finished();
     ingress.send(

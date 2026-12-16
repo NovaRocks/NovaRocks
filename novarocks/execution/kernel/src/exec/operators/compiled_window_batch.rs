@@ -15,6 +15,8 @@
 // limitations under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
 use crate::exec::pipeline::operator::InputConstructionFactory;
 use novarocks_functions::control_values::{
@@ -514,7 +516,6 @@ pub(super) fn invalid_batch(message: &str) -> KernelFailure {
 mod tests {
     use super::*;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use crate::runtime::mem_tracker::MemTracker;
     use arrow::array::{ListArray, NullArray};
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field};
@@ -535,9 +536,9 @@ mod tests {
             )])
             .unwrap(),
         );
-        let tracker = MemTracker::new_root("window offset prefix fixture");
+        let tracker = LayoutProbe::new("window offset prefix fixture");
         let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-        control.bind_mem_tracker(Arc::clone(&tracker));
+        control.observe_allocations(Arc::clone(&tracker));
         let host = control.allocator().unwrap();
         let mut groups =
             WindowInvocationScratch::try_with_capacity(2, Arc::clone(&host), &control).unwrap();

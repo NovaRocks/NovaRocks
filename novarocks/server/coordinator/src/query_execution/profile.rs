@@ -16,8 +16,8 @@
 // under the License.
 
 use novarocks_execution::runtime::profile::{
-    ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS, RUNTIME_FILTER_OUTPUT_ROWS,
-    RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
+    OPERATOR_PEAK_MEMORY_USAGE, ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS,
+    RUNTIME_FILTER_OUTPUT_ROWS, RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
 };
 use std::collections::HashMap;
 
@@ -77,6 +77,9 @@ const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 pub struct FragmentProfileTree {
     fragment_id: Option<FragmentId>,
     tree: RuntimeProfileTree,
+    // FinalTaskInfo carries unsigned peaks. Preserve their full range and
+    // original node identity outside the signed diagnostic counter tree.
+    operator_peaks: Vec<(i32, u64)>,
 }
 
 impl FragmentProfileTree {
@@ -85,6 +88,7 @@ impl FragmentProfileTree {
         Self {
             fragment_id: Some(fragment_id),
             tree,
+            operator_peaks: Vec::new(),
         }
     }
 
@@ -93,6 +97,7 @@ impl FragmentProfileTree {
         Self {
             fragment_id: None,
             tree,
+            operator_peaks: Vec::new(),
         }
     }
 
@@ -170,16 +175,8 @@ impl ProfileTerminalBuilder {
 
     /// Applies one task's operator statistics from its final info.
     ///
-    /// This is the task protocol's whole profile source, and it is narrower
-    /// than what the old per-fragment telemetry carried. A backend projects
-    /// its runtime profile tree down to `(plan node, operator)` rows and a
-    /// wall time before it publishes; nothing else survives that projection,
-    /// so the tree rebuilt here carries exactly those three facts and no
-    /// invented structure around them. Dictionary metrics, runtime-filter
-    /// apply counters and the pipeline/driver nesting the old telemetry
-    /// carried are absent rather than zero -- a renderer that keys on them
-    /// finds nothing, which is the honest answer.
-    ///
+    /// The profile only contains observations the original Task supplied.
+    /// Missing counters and instance peaks must stay distinguishable from zero.
     /// The caller resolves `fragment_id` from the Task's frozen provenance.
     pub(crate) fn apply_task_operator_statistics(
         &mut self,
@@ -204,7 +201,11 @@ impl ProfileTerminalBuilder {
                 1,
             );
         }
+        let mut operator_peaks = Vec::new();
         for statistics in info.operator_statistics() {
+            if let Some(peak) = statistics.peak_memory_bytes() {
+                operator_peaks.push((statistics.plan_node_id(), peak));
+            }
             // The plan node id travels in the name because that is where every
             // reader of these trees already looks for it: `ProfileNode.node_id`
             // is set only on a fragment root, so a real plan node zero and an
@@ -254,10 +255,9 @@ impl ProfileTerminalBuilder {
                 }
             }
         }
-        self.profiles.push(FragmentProfileTree::for_fragment(
-            fragment_id,
-            task.to_tree(),
-        ));
+        let mut profile = FragmentProfileTree::for_fragment(fragment_id, task.to_tree());
+        profile.operator_peaks = operator_peaks;
+        self.profiles.push(profile);
         Ok(())
     }
 
@@ -599,7 +599,7 @@ pub(crate) struct ActualMetrics {
     pub(crate) output_rows: i64,
     scan_source_rows: Option<i64>,
     pub(crate) total_time_ns: i64,
-    pub(crate) peak_mem_bytes: i64,
+    pub(crate) peak_mem_bytes: Option<u64>,
     pub(crate) total_time_max_ns: i64,
     pub(crate) total_time_min_ns: i64,
     pub(crate) build_ht_ns: i64,
@@ -688,7 +688,13 @@ pub(crate) fn collect_per_fragment_actuals(
         if let Some(fragment_id) = profile.fragment_id()
             && profile.has_runtime_statistics()
         {
-            collect_tree_rec(&profile.tree.root, actuals.entry(fragment_id).or_default());
+            let nodes = actuals.entry(fragment_id).or_default();
+            collect_tree_rec(&profile.tree.root, nodes);
+            for &(node, peak) in &profile.operator_peaks {
+                if let Some(metrics) = nodes.get_mut(&node) {
+                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak));
+                }
+            }
         }
     }
     actuals
@@ -926,7 +932,15 @@ fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics
                     output_rows: profile_counter(common, "PullRowNum"),
                     scan_source_rows,
                     total_time_ns,
-                    peak_mem_bytes: profile_counter(common, "OperatorPeakMemoryUsage"),
+                    peak_mem_bytes: common
+                        .counters
+                        .iter()
+                        .filter(|counter| {
+                            counter.name == OPERATOR_PEAK_MEMORY_USAGE
+                                && counter.unit == ProfileUnit::Bytes
+                        })
+                        .filter_map(|counter| u64::try_from(counter.value).ok())
+                        .max(),
                     total_time_max_ns,
                     total_time_min_ns,
                     build_ht_ns: profile_counter(common, "BuildHashTableTime"),
@@ -1043,7 +1057,7 @@ fn merge_actual_metrics(
     if let Some(rows) = metrics.scan_source_rows {
         entry.scan_source_rows = Some(entry.scan_source_rows.unwrap_or(0).saturating_add(rows));
     }
-    entry.peak_mem_bytes = entry.peak_mem_bytes.saturating_add(metrics.peak_mem_bytes);
+    entry.peak_mem_bytes = entry.peak_mem_bytes.max(metrics.peak_mem_bytes);
     entry.dict_input_rows = entry
         .dict_input_rows
         .saturating_add(metrics.dict_input_rows);
@@ -1600,7 +1614,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 10,
                 total_time_ns: 5,
-                peak_mem_bytes: 64,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 5,
                 total_time_min_ns: 5,
                 ..ActualMetrics::default()
@@ -1624,7 +1638,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 30,
                 total_time_ns: 5,
-                peak_mem_bytes: 96,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 5,
                 total_time_min_ns: 5,
                 ..ActualMetrics::default()
@@ -1663,7 +1677,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 30,
                 total_time_ns: 20,
-                peak_mem_bytes: 96,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 30,
                 total_time_min_ns: 10,
                 build_ht_ns: 4,
@@ -1690,7 +1704,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 1,
                 total_time_ns: 12_000,
-                peak_mem_bytes: 128,
+                peak_mem_bytes: Some(128),
                 total_time_max_ns: 12_000,
                 total_time_min_ns: 12_000,
                 ..ActualMetrics::default()
@@ -1719,7 +1733,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 100,
                 total_time_ns: 20,
-                peak_mem_bytes: 256,
+                peak_mem_bytes: Some(256),
                 total_time_max_ns: 20,
                 total_time_min_ns: 20,
                 ..ActualMetrics::default()
@@ -1730,7 +1744,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 1,
                 total_time_ns: 30,
-                peak_mem_bytes: 512,
+                peak_mem_bytes: Some(512),
                 total_time_max_ns: 30,
                 total_time_min_ns: 30,
                 ..ActualMetrics::default()
@@ -1755,7 +1769,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 8,
                 total_time_ns: 900_000,
-                peak_mem_bytes: 4096,
+                peak_mem_bytes: Some(4096),
                 total_time_max_ns: 900_000,
                 total_time_min_ns: 900_000,
                 ..ActualMetrics::default()
@@ -1780,7 +1794,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 8,
                 total_time_ns: 900_000,
-                peak_mem_bytes: 4096,
+                peak_mem_bytes: Some(4096),
                 total_time_max_ns: 900_000,
                 total_time_min_ns: 900_000,
                 ..ActualMetrics::default()
@@ -2245,6 +2259,58 @@ mod tests {
     }
 
     #[test]
+    fn peak_memory_keeps_only_reported_instance_maxima_in_the_original_fragment() {
+        let mut builder = ProfileTerminalBuilder::new();
+        let scan = || OperatorStatistics::new(3, SafeDetail::truncating("scan"));
+        let left = FragmentId::new(7);
+        let right = FragmentId::new(8);
+        for (fragment, info) in [
+            (
+                left,
+                finished_task_info(
+                    2,
+                    4,
+                    vec![
+                        scan().with_output_rows(8).with_peak_memory_bytes(64),
+                        OperatorStatistics::new(3, SafeDetail::truncating("filter"))
+                            .with_peak_memory_bytes(32),
+                        OperatorStatistics::new(4, SafeDetail::truncating("project"))
+                            .with_peak_memory_bytes(0),
+                        OperatorStatistics::new(5, SafeDetail::truncating("sink"))
+                            .with_output_rows(5),
+                    ],
+                ),
+            ),
+            (
+                left,
+                finished_task_info(
+                    2,
+                    5,
+                    vec![scan().with_output_rows(1).with_peak_memory_bytes(48)],
+                ),
+            ),
+            (
+                left,
+                finished_task_info(2, 6, vec![scan().with_output_rows(2)]),
+            ),
+            (
+                right,
+                finished_task_info(3, 1, vec![scan().with_peak_memory_bytes(u64::MAX)]),
+            ),
+        ] {
+            builder
+                .apply_task_operator_statistics(&info, fragment)
+                .unwrap();
+        }
+        let actuals = collect_per_fragment_actuals(&builder.finish().into_profiles());
+        assert_eq!(actuals[&left][&3].output_rows, 11);
+        assert_eq!(actuals[&left][&3].peak_mem_bytes, Some(64));
+        assert_eq!(actuals[&left][&4].peak_mem_bytes, Some(0));
+        assert_eq!(actuals[&left][&5].peak_mem_bytes, None);
+        assert_eq!(actuals[&right][&3].peak_mem_bytes, Some(u64::MAX));
+    }
+
+    #[test]
     fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
         let mut builder = ProfileTerminalBuilder::new();
         builder
@@ -2331,7 +2397,7 @@ mod tests {
             ActualMetrics {
                 output_rows: 100,
                 total_time_ns: 100,
-                peak_mem_bytes: 64,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 100,
                 total_time_min_ns: 80,
                 build_ht_ns: 20,
@@ -2347,7 +2413,7 @@ mod tests {
             ActualMetrics {
                 output_rows: 3,
                 total_time_ns: 10,
-                peak_mem_bytes: 8,
+                peak_mem_bytes: Some(8),
                 total_time_max_ns: 120,
                 total_time_min_ns: 1,
                 build_ht_ns: 25,
@@ -2363,7 +2429,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 103,
                 total_time_ns: 100,
-                peak_mem_bytes: 72,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 120,
                 total_time_min_ns: 80,
                 build_ht_ns: 25,

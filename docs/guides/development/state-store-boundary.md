@@ -16,7 +16,7 @@ The FE and Server no longer host a StateStore. They do not open SQLite,
 schedule abandoned-attempt sweeps, or load storage policy. A transitive
 dependency such as the catalog attachment library does not activate storage.
 The provider crates and their conformance suites remain independently usable.
-See [ADR-0337](../../adr/ADR-0337-verify-mv-rewrites-against-the-lake-without-frontend-storage.md).
+See [ADR-0338](../../adr/ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md).
 
 ## Where does my change go?
 

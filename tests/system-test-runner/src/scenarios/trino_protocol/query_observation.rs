@@ -574,6 +574,36 @@ fn memory_statistics(context: &mut ScenarioContext, actor: &TrinoClient) -> Resu
             actor,
             &format!("INSERT INTO {TABLE} VALUES (1), (2), (3), (4)"),
         )?;
+        let pages = success(
+            actor,
+            &format!("EXPLAIN ANALYZE SELECT n, count(*) FROM {TABLE} GROUP BY n"),
+        )?;
+        let mut group_indent = None;
+        let mut positive = false;
+        for page in pages {
+            let body = page.json()?;
+            for row in body["data"].as_array().into_iter().flatten() {
+                for line in row[0].as_str().context("expected EXPLAIN text")?.lines() {
+                    let content = line.trim_start();
+                    let indent = line.len() - content.len();
+                    if content.contains(" [fragment=") && content.contains(", node=") {
+                        group_indent = content.starts_with("HASH AGGREGATE (").then_some(indent);
+                    } else if content.starts_with("act={")
+                        && group_indent.take().is_some_and(|group| group + 2 == indent)
+                    {
+                        positive |= content
+                            .split_once("peak-mem=")
+                            .and_then(|(_, value)| value.split_once("B,"))
+                            .and_then(|(bytes, _)| bytes.parse::<u64>().ok())
+                            .is_some_and(|peak| peak > 0);
+                    }
+                }
+            }
+        }
+        ensure!(
+            positive,
+            "no grouped HASH AGGREGATE reported a positive instance peak"
+        );
         let sql = format!(
             "SELECT sum(length(rpad('x', n * 8192, 'x'))) FROM {TABLE} \
              WHERE CASE WHEN n = 1 THEN sleep(4) ELSE true END",

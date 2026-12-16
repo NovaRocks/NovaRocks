@@ -122,7 +122,7 @@ impl FanoutRouter for MulticastRouter {
         _: &mut DriverStep<'_>,
     ) -> ExecutionResult<Self::Cursor> {
         let chunk = input.into_uncovered_chunk()?;
-        chunk.retain_shared_accounting();
+
         Ok(MulticastCursor {
             chunk,
             next_branch: 0,

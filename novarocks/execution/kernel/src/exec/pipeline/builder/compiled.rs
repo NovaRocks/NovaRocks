@@ -113,15 +113,8 @@ impl CompiledOrderedFilterContext {
         if !needed {
             return Ok(None);
         }
-        let tracker = state.mem_tracker().ok_or_else(|| {
-            novarocks_functions::KernelFailure::InvalidProgram(
-                novarocks_functions::KernelDiagnostic::new(
-                    "compiled ordered runtime filters require the original Task memory tracker",
-                ),
-            )
-        })?;
         Ok(Some(Self {
-            host: OrderedTopNAllocationHost::new(tracker),
+            host: OrderedTopNAllocationHost::from_host(control.state_host()),
             control,
         }))
     }
@@ -534,7 +527,6 @@ pub(crate) fn build_compiled_pipeline_graph(
         function_set,
         error,
         None,
-        None,
         1,
         0,
         WorkPages::ENGINE,
@@ -558,7 +550,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     _function_set: Arc<SealedExecutionFunctionSet>,
     error: Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
-    task_tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
+
     local_exchange_bytes_per_driver: usize,
     local_exchange_max_rows: i64,
     work_pages: WorkPages,
@@ -592,7 +584,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
             crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation::new(
                 graph.summaries(),
             )?,
-        task_tracker,
+
         next_pipeline_id: 0,
         pipeline_dop: pipeline_dop.max(1),
         operator_buffer_chunks: 1,

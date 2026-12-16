@@ -16,7 +16,8 @@
 // under the License.
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -495,7 +496,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
         sink.set_construction_factory(
             try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                MemTracker::new_root("driver conversion operation"),
+                LayoutProbe::new("driver conversion operation"),
                 runtime.error_state(),
             )
             .unwrap(),
@@ -624,7 +625,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     let runtime = Arc::new(RuntimeState::default());
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("real reader conversion"),
+        crate::runtime::layout_probe::LayoutProbe::new("real reader conversion"),
         runtime.error_state(),
     )
     .unwrap();
@@ -886,3 +887,63 @@ fn a_gate_open_after_finishing_check_cannot_park_output_owed_by_the_driver() {
 }
 
 mod frontier;
+
+#[test]
+fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wait() {
+    use crate::runtime::query_memory::{OperatorMemory, test_task_memory_scope};
+    let task = test_task_memory_scope(1024);
+    let peer = task
+        .open_peer(novarocks_memory::MemoryConsumer::Stage(2))
+        .unwrap();
+    let memory = OperatorMemory::new(task.clone(), None);
+    let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
+    let sink = ScriptedSink::new(wait.clone());
+    let observable = sink.observable.clone();
+    let mut driver = PipelineDriver::new(
+        1,
+        vec![
+            Box::new(Source::new(FinishedSource)),
+            Box::new(Transform::hydrating(sink)),
+        ],
+        None,
+        Vec::new(),
+        Arc::new(RuntimeState::default()),
+        None,
+    );
+    driver.operators[1].memory = Some(memory.clone());
+    let mut held = memory.scope().unwrap().growth();
+    task.run_with_boundaries(|active| {
+        held.set_bytes(64).unwrap();
+        let mut other = peer.growth();
+        other.set_bytes(128).unwrap();
+        assert_eq!(active.take_step_growth(), 64);
+        assert_eq!(active.take_step_growth(), 0);
+        held.set_bytes(32).unwrap();
+        let mut scope = Some(active);
+        driver
+            .check_step_boundary(&mut scope, 1, Duration::ZERO)
+            .unwrap();
+        driver
+            .check_step_boundary(&mut scope, 1, Duration::ZERO)
+            .unwrap();
+        assert_eq!(driver.released_ordinary_bytes, 32);
+    })
+    .unwrap();
+    assert!(matches!(
+        driver.process(Duration::from_secs(1)),
+        DriverState::Blocked(BlockedReason::OutputFull)
+    ));
+    assert_eq!(task.accounted_bytes(), 32);
+    assert_eq!(peer.accounted_bytes(), 0);
+    *wait.lock().unwrap() = FinalizationState::OwedOutput;
+    observable.notify_observers();
+    driver.set_ready();
+    assert_eq!(
+        driver.process(Duration::from_secs(1)),
+        DriverState::Finished
+    );
+    drop(driver);
+    assert_eq!(memory.peak_bytes(), Some(64));
+    drop((memory, held));
+    assert_eq!(task.accounted_bytes(), 0);
+}
