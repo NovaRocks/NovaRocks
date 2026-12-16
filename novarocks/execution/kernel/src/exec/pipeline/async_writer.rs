@@ -3884,7 +3884,7 @@ pub(crate) mod tests {
         reservation
             .send(fixture_append_batch(projection))
             .expect("retire dead source bytes before enqueue");
-        assert_eq!(tracker.current(), i64::try_from(0).unwrap());
+        assert_eq!(tracker.current(), 0);
         assert_eq!(owner.queued_usage(), (3, retained_bytes));
 
         let later_resources =

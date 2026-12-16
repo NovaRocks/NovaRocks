@@ -149,7 +149,7 @@ pub(crate) fn next_bounded_output_with_construction(
         max_output_bytes,
         hint,
         build,
-        |chunk| Ok(chunk),
+        Ok,
         |chunk| {
             size_probe::output_size_with_construction(chunk, factory, control)
                 .map_err(size_probe::UnpivotProbeFailure::into_execution)
