@@ -921,6 +921,16 @@ impl ParticipationHostJobs {
             .evidence
             .clone()
     }
+    /// A returned Release has already authored its original acknowledgement.
+    /// Later holder faults still retain the job but cannot revoke that result.
+    pub(crate) fn release_delivered(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .expect("Participation release delivery")
+            .r
+            .delivered
+    }
     pub(crate) fn fault(&self) -> Option<ParticipationHostReturned> {
         self.0
             .state
@@ -1020,7 +1030,7 @@ impl ParticipationHostJobs {
                 }
                 ParticipationHostReturned::Disposed => None,
                 fault => {
-                    state.fault = Some(fault);
+                    state.fault.get_or_insert(fault);
                     continue;
                 }
             };
@@ -1079,9 +1089,12 @@ impl ParticipationHostJobs {
             };
             if matches!(
                 outcome,
-                ParticipationHostReturned::Panicked | ParticipationHostReturned::StartRefused(_)
+                ParticipationHostReturned::Panicked
+                    | ParticipationHostReturned::StartRefused(_)
+                    | ParticipationHostReturned::WorkRefused(_)
             ) {
-                state.fault = Some(outcome.clone());
+                let fault = outcome.clone();
+                state.fault.get_or_insert(fault);
                 progress.waiting = true;
                 continue;
             }

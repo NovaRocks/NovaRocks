@@ -1850,6 +1850,9 @@ impl TaskIoPending {
     }
 }
 impl crate::task_port::TaskPendingNotice for TaskIoPending {
+    fn participation_failed(&self) {
+        self.notice.work_failed();
+    }
     fn pending(&self) {
         let active = self.active.lock().expect("original Task pending route");
         if *active {

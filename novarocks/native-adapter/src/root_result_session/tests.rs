@@ -1,0 +1,2372 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! These tests control private producer callbacks to distinguish Task failure from physical exit.
+
+use super::*;
+use std::num::NonZeroUsize;
+use std::sync::Condvar;
+use std::time::{Duration, Instant};
+
+use arrow::array::Int64Array;
+use arrow::datatypes::DataType;
+use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+use novarocks_execution_types::TaskIdentity;
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_local_program::SlotId;
+use novarocks_local_program::arrow_metadata_owner::{
+    ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
+};
+use novarocks_result_types::{RootOutputContract, RootProfileId};
+use novarocks_worker::WorkerResultRetainedLimits;
+use novarocks_worker::result_buffer::ResultRetainedBudget;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+use crate::worker_task_execution::tests::node_fixture::{
+    RpcNodeFixture, await_original, factory_from_host,
+};
+use novarocks_execution::runtime::task_control::TaskExecutionControl;
+use novarocks_execution_types::{
+    CreateTask, CreationContent, ExchangeTopology, FrozenBytes, OperationOutcome, ParticipationRef,
+    TaskCreationInput, TaskDescriptor, TaskOperationId,
+};
+use novarocks_worker::{
+    HostRejection, ParticipationHost, PreparedTaskInstallation, ReleasedParticipationEvidence,
+    RunnableTask, SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement,
+    TaskPreparationContext, TaskStatusReporter, WorkerCreateReply, WorkerParticipationReplyBody,
+};
+
+struct RootParticipationHost;
+impl ParticipationHost for RootParticipationHost {
+    fn materialize(&self, _: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
+        Ok(())
+    }
+    fn release(&self, _: ParticipationRef) -> ReleasedParticipationEvidence {
+        ReleasedParticipationEvidence::none()
+    }
+    fn advance_shared_domain(
+        &self,
+        _: ParticipationRef,
+        _: &novarocks_execution_types::ParticipationDomainUpdate,
+    ) -> Result<(), HostRejection> {
+        unreachable!("Root fixture has no shared-domain updates")
+    }
+}
+#[derive(Debug)]
+struct RootPreparationReturned;
+impl std::fmt::Display for RootPreparationReturned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the original Root fixture preparation returned")
+    }
+}
+impl std::error::Error for RootPreparationReturned {}
+impl novarocks_execution_types::failure::FailureProjection for RootPreparationReturned {
+    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
+        use novarocks_execution_types::failure::*;
+        FailureFact::new(
+            FailureClass::Control,
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60046).unwrap()),
+        )
+    }
+}
+#[derive(Debug)]
+struct RootAssignment;
+impl CreationContent for RootAssignment {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+    fn encoded_len(&self) -> usize {
+        0
+    }
+    fn into_stored(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
+    }
+}
+type RootPreparationCallback = Box<dyn for<'a> FnOnce(TaskPreparationContext<'a>) + Send>;
+struct RootCallbackHost(Mutex<Option<RootPreparationCallback>>);
+impl TaskExecutionHost for RootCallbackHost {
+    fn close_participation_admission(&self, _: ParticipationRef) {}
+
+    fn forget_participation_admission(&self, _: ParticipationRef) {}
+    fn install_receiver(
+        &self,
+        _: &TaskDescriptor,
+        _: TaskCreationInput,
+        preparation: TaskPreparationContext<'_>,
+    ) -> Result<PreparedTaskInstallation, HostRejection> {
+        let callback = self
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one original preparation callback");
+        callback(preparation);
+        Err(HostRejection::from_domain(
+            novarocks_execution_types::TaskFailureCategory::Execution,
+            RootPreparationReturned,
+        ))
+    }
+    fn remove_receiver(&self, _: &TaskDescriptor) {}
+    fn retire_receiver_checked(
+        &self,
+        _: &TaskDescriptor,
+        _: TaskIngressRetirement,
+    ) -> Result<(), HostRejection> {
+        Ok(())
+    }
+    fn install_inbound_capability(&self, _: &TaskDescriptor) -> Result<(), HostRejection> {
+        unreachable!("the Root fixture pauses before installation")
+    }
+    fn remove_inbound_capability(&self, _: &TaskDescriptor) {}
+    fn submit_runnable(
+        &self,
+        _: &TaskDescriptor,
+        _: TaskStatusReporter,
+    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
+        unreachable!("the Root fixture returns its explicit preparation refusal")
+    }
+    fn apply_task_domain(
+        &self,
+        _: &TaskDescriptor,
+        _: &novarocks_execution_types::TaskDomainUpdate,
+        _: TaskOperationId,
+    ) -> Result<Option<u64>, HostRejection> {
+        unreachable!("no task domains")
+    }
+}
+pub(crate) struct OriginalRootNode {
+    node: Mutex<Option<RpcNodeFixture>>,
+    participation: ParticipationRef,
+    task: TaskIdentity,
+    release: Arc<(Mutex<bool>, Condvar)>,
+    // The test host owns its actual born outputs until the same close
+    // obligation as a production preparation refusal has run. This is
+    // custody of existing channels, never another output or Task role.
+    original_roots: Mutex<Vec<Arc<RootResultChannel>>>,
+}
+impl OriginalRootNode {
+    pub(crate) fn retain_root_for_teardown(&self, original: Arc<RootResultChannel>) {
+        assert_eq!(
+            original.spec().task,
+            self.task,
+            "retain only this original Task's Root"
+        );
+        let mut roots = self.original_roots.lock().unwrap();
+        if !roots.iter().any(|owned| Arc::ptr_eq(owned, &original)) {
+            roots.push(original);
+        }
+    }
+    pub(crate) fn release_body(&self) {
+        *self.release.0.lock().unwrap() = true;
+        self.release.1.notify_all();
+    }
+}
+impl Drop for OriginalRootNode {
+    fn drop(&mut self) {
+        let original_roots = std::mem::take(
+            self.original_roots
+                .get_mut()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        );
+        // A successful producer End intentionally preserves the channel
+        // for reads. This fixture returns a preparation refusal instead
+        // of publishing Installed, so its original host must close that
+        // retained output before waiting for the real preparation exit.
+        for original in original_roots {
+            original.close(RootRetentionClose::ParticipationAborted);
+            drop(original);
+        }
+        self.release_body();
+        drop(
+            self.node
+                .get_mut()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take(),
+        );
+    }
+}
+// Only the actual Worker preparation callback can supply this loan. The
+// returned value observes its original work; it cannot mint another role.
+pub(crate) fn in_original_preparation<R: Send + 'static>(
+    task: TaskIdentity,
+    health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+    callback: impl for<'a, 'b> FnOnce(&'b TaskPreparationContext<'a>) -> R + Send + 'static,
+) -> (R, Arc<OriginalRootNode>) {
+    let result = Arc::new((Mutex::new(None), Condvar::new()));
+    let output = result.clone();
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let body_release = release.clone();
+    let execution = Arc::new(RootCallbackHost(Mutex::new(Some(Box::new(
+        move |preparation| {
+            let value = callback(&preparation);
+            *output.0.lock().unwrap() = Some(value);
+            output.1.notify_all();
+            let guard = body_release.0.lock().unwrap();
+            let (guard, _) = body_release
+                .1
+                .wait_timeout_while(guard, Duration::from_secs(10), |released| !*released)
+                .unwrap();
+            assert!(*guard, "the original Root preparation must be released");
+        },
+    )))));
+    let participation = ParticipationRef::new(
+        task.query_execution_id(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        task.worker_process_id(),
+    );
+    let node = RpcNodeFixture::start(
+        task.worker_process_id(),
+        factory_from_host(Arc::new(RootParticipationHost)),
+        execution,
+        health,
+        1,
+    );
+    node.establish(participation);
+    let descriptor = TaskDescriptor::try_new(
+        task,
+        novarocks_cluster_types::UniqueId::new(907, 908),
+        NonZeroUsize::new(1).unwrap(),
+        vec![],
+        ExchangeTopology::default(),
+    )
+    .unwrap();
+    let created = node.create(
+        CreateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+            descriptor,
+            vec![],
+        )
+        .unwrap(),
+        TaskCreationInput::new(
+            FrozenBytes::freeze(bytes::Bytes::from_static(&[1])),
+            Box::new(RootAssignment),
+        ),
+    );
+    assert!(matches!(
+        created.reply(),
+        WorkerCreateReply::Participation(WorkerParticipationReplyBody::Create {
+            outcome: OperationOutcome::Accepted,
+            ..
+        })
+    ));
+    drop(created);
+    let value = result.0.lock().unwrap();
+    let (mut value, _) = result
+        .1
+        .wait_timeout_while(value, WAIT, |value| value.is_none())
+        .unwrap();
+    let value = value
+        .take()
+        .expect("the actual Root preparation produced its observation");
+    (
+        value,
+        Arc::new(OriginalRootNode {
+            node: Mutex::new(Some(node)),
+            participation,
+            task,
+            release,
+            original_roots: Mutex::new(Vec::new()),
+        }),
+    )
+}
+pub(crate) fn open_root_in_preparation(
+    preparation: &TaskPreparationContext<'_>,
+    pool: &Arc<RootProducerPool>,
+    spec: RootResultWriteSpec,
+    budget: Arc<ResultRetainedBudget>,
+    limits: WorkerResultRetainedLimits,
+    health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+    observation: &LaneShards,
+) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
+    open_root_in_preparation_with_memory(
+        preparation,
+        pool,
+        spec,
+        budget,
+        limits,
+        health,
+        observation,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_root_in_preparation_with_memory(
+    preparation: &TaskPreparationContext<'_>,
+    pool: &Arc<RootProducerPool>,
+    spec: RootResultWriteSpec,
+    budget: Arc<ResultRetainedBudget>,
+    limits: WorkerResultRetainedLimits,
+    health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+    observation: &LaneShards,
+    binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
+) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
+    let child = crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
+        preparation,
+        health.clone(),
+    )
+    .unwrap();
+    child.begin_root_birth().unwrap();
+    use crate::worker_task_execution::prepared_owner::BackendPreparationChild;
+
+    let channel = match RootResultChannel::try_open_with_memory(
+        spec,
+        budget,
+        limits,
+        health,
+        BackendPreparationChild::root_birth_metadata_bytes(),
+        crate::root_result_reader::precredited_root_send_metadata_bytes(),
+        binding,
+    ) {
+        Ok(channel) => channel,
+        Err(error) => {
+            child.root_birth_refused();
+            return Err(io_error(error));
+        }
+    };
+    child.record_root_birth(&channel);
+    channel
+        .bind_preparation_exit_waker(preparation.readiness_waker())
+        .unwrap_or_else(|_| panic!("one original Root exit waker"));
+    let result = RpcRootResultSession::try_open_prepared(
+        channel.clone(),
+        pool,
+        preparation,
+        &child,
+        observation,
+    );
+    if result.is_err() {
+        channel.close(RootRetentionClose::ParticipationAborted);
+    }
+    result
+}
+struct OriginalRootTask {
+    probe: Arc<TaskExecutionControl>,
+    node: Arc<OriginalRootNode>,
+}
+impl OriginalRootTask {
+    fn status(&self) -> &Arc<TaskExecutionControl> {
+        &self.probe
+    }
+    fn abort(&self, cause: novarocks_execution_types::AbortCause) {
+        let (control, deadline) = {
+            let held = self.node.node.lock().unwrap();
+            let node = held.as_ref().unwrap();
+            (node.control.clone(), node.deadline())
+        };
+        drop(
+            await_original(control.abort(
+                novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    self.node.participation,
+                    cause,
+                ),
+                deadline,
+            ))
+            .unwrap(),
+        );
+        let until = Instant::now() + WAIT;
+        while !self.probe.is_stopped() {
+            assert!(
+                Instant::now() < until,
+                "the original Node must publish its accepted abort"
+            );
+            std::thread::yield_now();
+        }
+    }
+    fn cancel(&self, reason: novarocks_execution_types::CancelReason) {
+        let (control, deadline) = {
+            let held = self.node.node.lock().unwrap();
+            let node = held.as_ref().unwrap();
+            (node.control.clone(), node.deadline())
+        };
+        let receipt = await_original(control.cancel(
+            novarocks_execution_types::CancelTask::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                self.node.task,
+                reason,
+            ),
+            deadline,
+        ))
+        .unwrap();
+        drop(receipt);
+        let until = Instant::now() + WAIT;
+        while !self.probe.is_stopped() {
+            assert!(
+                Instant::now() < until,
+                "the original Node must publish its accepted stop"
+            );
+            std::thread::yield_now();
+        }
+    }
+}
+
+// Occupies the one real CPU worker. The RPC session still owns its
+// admitted input and producer guard; its turn cannot exit until release.
+struct GatedTurn {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+impl GatedTurn {
+    fn wait_entered(&self) {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, WAIT, |state| !state.0)
+            .unwrap();
+        assert!(
+            state.0,
+            "the real pool worker must enter the controlled turn"
+        );
+    }
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+impl RootProducerJob for GatedTurn {
+    fn turn(&self) -> RootProducerTurn {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.changed.notify_all();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, WAIT, |state| !state.1)
+            .unwrap();
+        assert!(
+            state.1,
+            "controlled pool turn must be released within its budget"
+        );
+        RootProducerTurn::Complete
+    }
+    fn cancel(&self) {
+        self.release();
+    }
+    fn cleanup_step(
+        &self,
+        _phase: u16,
+        _predecessors: RootCleanupPredecessors,
+    ) -> RootCleanupProgress {
+        RootCleanupProgress::Exited
+    }
+}
+
+struct Fixture {
+    session: Arc<RpcRootResultSession>,
+    pool: Arc<RootProducerPool>,
+    blocker: Option<(Arc<GatedTurn>, RootProducerRegistration)>,
+    health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+    budget: Arc<ResultRetainedBudget>,
+    original_nodes: Mutex<Vec<Arc<OriginalRootNode>>>,
+}
+impl Fixture {
+    fn new(gated: bool) -> Self {
+        let (fixture, task, _) = actual_task_fixture_with_gate(gated);
+        drop(task);
+        fixture
+    }
+    fn with_task_control(
+        gated: bool,
+        control: &TaskPreparationContext<'_>,
+        health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+    ) -> Self {
+        let limits =
+            WorkerResultRetainedLimits::try_new(256 * 1024 * 1024, 1024 * 1024 * 1024).unwrap();
+        let budget = ResultRetainedBudget::new(limits.per_process());
+        let pool = RootProducerPool::try_new(
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(2).unwrap(),
+            1024 * 1024,
+            Arc::clone(&budget),
+            Arc::clone(&health),
+        )
+        .unwrap();
+        let blocker = gated.then(|| {
+            let job = Arc::new(GatedTurn {
+                state: Mutex::new((false, false)),
+                changed: Condvar::new(),
+            });
+            let erased = Arc::clone(&job) as Arc<dyn RootProducerJob>;
+            let registration = pool
+                .reserve_for_test(RootCleanupPlan::new(&[0]))
+                .unwrap()
+                .commit(erased)
+                .unwrap_or_else(|_| panic!("the real blocker reservation must commit"));
+            registration.wake().unwrap();
+            job.wait_entered();
+            (job, registration)
+        });
+        let session = open_root_in_preparation(
+            control,
+            &pool,
+            RootResultWriteSpec {
+                task: control.runtime_control().identity(),
+                contract: Arc::new(RootOutputContract::new(
+                    RootProfileId::V1,
+                    FrozenRootOutput::CountOnly,
+                )),
+            },
+            budget.clone(),
+            limits,
+            health.clone(),
+            crate::root_producer_pool::test_job_observation(),
+        )
+        .unwrap();
+        Self {
+            session,
+            pool,
+            blocker,
+            health,
+            budget,
+            original_nodes: Mutex::new(Vec::new()),
+        }
+    }
+    fn observations(&self) -> Vec<&'static str> {
+        self.session
+            .shared
+            .terminal_observations
+            .lock()
+            .unwrap()
+            .clone()
+    }
+    fn wait_terminal(&self, expected: &'static str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let observed = self.observations();
+            if observed == [expected] {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Root did not reach its real exit; observed={observed:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    fn submit(&self) {
+        let owner = ArrowMetadataOwner::try_new(
+            Vec::new(),
+            MetadataOwnerLimits {
+                entries: 0,
+                construction_bytes: 0,
+            },
+        )
+        .unwrap()
+        .into_field("value".into(), DataType::Int64, false);
+        let slot = ChunkSlotSchema::try_new_with_metadata_origins(
+            SlotId::new(1),
+            Arc::clone(owner.field()),
+            FieldMetadataOrigins::try_new(vec![owner], 1).unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        let schema = Arc::new(ChunkSchema::try_new(vec![slot]).unwrap());
+        assert!(schema.field_metadata_origins().is_some());
+        assert!(schema.schema_metadata_origin().is_some());
+        let chunk =
+            Chunk::try_new_with_columns(schema, vec![Arc::new(Int64Array::from(vec![1, 2]))])
+                .unwrap();
+        let RootInputAdmission::Granted(permit) = self.session.try_acquire_input().unwrap() else {
+            panic!("the actual Root must admit its original input");
+        };
+        {
+            let mut submitted =
+                Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
+            self.session.submit_input(&mut submitted).unwrap();
+            assert!(
+                submitted.is_none(),
+                "accepted input transfers its exact caller slot"
+            );
+        };
+    }
+    fn release(&self) {
+        if let Some((job, _registration)) = &self.blocker {
+            job.release();
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        eprintln!(
+            "original Root fixture before teardown: ownership={:?} producer={:?} producer_exit={:?}",
+            self.session.channel().try_ownership_snapshot(),
+            self.session.producer_state(),
+            self.session.producer_exit_progress(),
+        );
+        self.release();
+        let _ = self.pool.shutdown();
+        for node in self
+            .original_nodes
+            .get_mut()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+        {
+            node.release_body();
+        }
+    }
+}
+
+fn root_task() -> TaskIdentity {
+    TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(907, 908), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    )
+}
+fn root_control_lifetime(
+    session: &RpcRootResultSession,
+) -> Weak<novarocks_execution::runtime::task_control::TaskExecutionControl> {
+    Arc::downgrade(
+        session
+            .shared
+            .failure_reporter
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap(),
+    )
+}
+fn actual_task_fixture_with_gate(
+    gated: bool,
+) -> (Fixture, OriginalRootTask, Weak<TaskExecutionControl>) {
+    let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
+    let body_health = health.clone();
+    let ((mut fixture, probe), node) =
+        in_original_preparation(root_task(), health, move |preparation| {
+            let probe = preparation.runtime_control();
+            let fixture = Fixture::with_task_control(gated, preparation, body_health);
+            (fixture, probe)
+        });
+    let weak_control = root_control_lifetime(&fixture.session);
+    node.retain_root_for_teardown(fixture.session.channel().clone());
+    fixture.original_nodes.get_mut().unwrap().push(node.clone());
+    (fixture, OriginalRootTask { probe, node }, weak_control)
+}
+fn actual_task_fixture() -> (Fixture, OriginalRootTask, Weak<TaskExecutionControl>) {
+    actual_task_fixture_with_gate(false)
+}
+
+#[test]
+fn cold_root_cancellation_and_rollback_do_not_claim_exit_while_real_cleanup_is_queued() {
+    use novarocks_execution_types::{CancelReason, TaskFailurePhase};
+    let mut observed = Vec::new();
+    for reason in [
+        ResultAbort::PrepareRollback,
+        ResultAbort::Cancelled("cold root deadline".into()),
+    ] {
+        let (fixture, task, _) = actual_task_fixture_with_gate(true);
+        let controller_lifetime = root_control_lifetime(&fixture.session);
+        let rollback = matches!(&reason, ResultAbort::PrepareRollback);
+        if rollback {
+            task.status()
+                .in_phase(TaskFailurePhase::Preparation)
+                .report_failure(novarocks_execution::runtime::task::ExecutionFailure::from(
+                    novarocks_functions::KernelFailure::ResourceExhausted,
+                ));
+        } else {
+            task.cancel(CancelReason::UpstreamNoLongerNeeded);
+        }
+        assert!(fixture.session.state().producer.is_none());
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending,
+            "open committed real cold work before activation"
+        );
+        fixture.session.abort(reason);
+        // The one real CPU worker is inside the fixture's existing gate.
+        // The cold cleanup owns a real queued job and its Task controller,
+        // but has had no opportunity to execute or release either.
+        observed.push((
+            rollback,
+            fixture.session.producer_exit_progress(),
+            controller_lifetime.upgrade().is_some(),
+        ));
+        fixture.release();
+        fixture.pool.shutdown().unwrap();
+        assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+        assert!(controller_lifetime.upgrade().is_none());
+    }
+    for (rollback, exited, controller_pinned) in observed {
+        assert!(
+            controller_pinned,
+            "the queued real Root work still owns its reporting scope"
+        );
+        assert!(
+            exited == RootWorkExitProgress::Pending,
+            "a stop request is not actual cold Root cleanup exit (rollback={rollback})"
+        );
+    }
+}
+
+#[test]
+fn sealing_an_installed_root_retires_its_dormant_producer() {
+    let (fixture, task, _) = actual_task_fixture_with_gate(true);
+    assert!(task.status().accepted().is_none());
+    assert!(fixture.session.state().producer.is_none());
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Pending
+    );
+    fixture
+        .session
+        .channel()
+        .close(RootRetentionClose::ParticipationAborted);
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Pending
+    );
+
+    fixture.release();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let progress = fixture.session.producer_exit_progress();
+        if progress != RootWorkExitProgress::Pending || Instant::now() >= deadline {
+            assert_eq!(progress, RootWorkExitProgress::Exited);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(task.status().accepted().is_none());
+    assert_eq!(fixture.observations(), ["aborted"]);
+}
+
+// Runtime-origin reentry is covered by the actual adopted write commit
+// codec case in execution_host::tests. A paused preparation has not yet
+// produced the real runtime/finisher cut that adjudicates that origin.
+
+#[test]
+fn root_success_releases_actual_task_authority_before_independent_metadata_late_drop() {
+    let (fixture, task, control) = actual_task_fixture();
+    let weak_task = Arc::downgrade(task.status());
+    fixture.submit();
+    fixture.session.finish_input().unwrap();
+    fixture.wait_terminal("finished");
+    fixture.pool.shutdown().unwrap();
+    assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+    assert!(control.upgrade().is_none());
+    assert!(
+        task.status().accepted().is_none(),
+        "producer exit alone cannot conclude a whole Task"
+    );
+    drop(task);
+    assert!(
+        weak_task.upgrade().is_none(),
+        "live independent session/metadata has no Task capability"
+    );
+}
+
+#[test]
+fn root_preparation_rollback_releases_work_authority_without_inventing_a_task_failure() {
+    for reason in [ResultAbort::PrepareRollback, ResultAbort::NeverStarted] {
+        let (fixture, task, control) = actual_task_fixture();
+        fixture.session.abort(reason);
+        fixture.pool.shutdown().unwrap();
+        assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+        assert!(control.upgrade().is_none());
+        assert!(
+            task.status().accepted().is_none(),
+            "rollback stand-down is not an originating runtime failure"
+        );
+        assert!(fixture.observations().is_empty());
+    }
+}
+
+#[test]
+fn root_refuses_foreign_actual_task_control_before_creating_a_session() {
+    use novarocks_execution_types::failure::FailureProjection;
+    let fixture = Fixture::new(false);
+    let channel = fixture.session.channel().clone();
+    let health = fixture.health.clone();
+    let pool = fixture.pool.clone();
+    let (fact, original) = in_original_preparation(root_task(), health, move |preparation| {
+        assert_ne!(
+            preparation.runtime_control().identity(),
+            channel.spec().task
+        );
+        let child =
+            crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
+                preparation,
+                pool.execution_health(),
+            )
+            .unwrap();
+        let error = RpcRootResultSession::try_open_prepared(
+            channel,
+            &pool,
+            preparation,
+            &child,
+            crate::root_producer_pool::test_job_observation(),
+        )
+        .err()
+        .expect("foreign original Task control must be refused");
+        assert!(preparation.runtime_control().accepted().is_none());
+        error.failure_fact()
+    });
+    assert_eq!(
+        fact,
+        novarocks_execution::runtime::task_control::TaskControlIdentityMismatch.failure_fact()
+    );
+    drop(original);
+}
+
+#[test]
+fn root_closed_sources_are_observations_while_real_producer_faults_originate() {
+    use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
+    for (source, reason) in [
+        (RootSessionFailure::InputClosed, 512),
+        (RootSessionFailure::ProducerClosed, 515),
+        (RootSessionFailure::ObservedStop, 516),
+    ] {
+        let fact = source.failure_fact();
+        assert_eq!(fact.evidence(), FailureEvidence::StopObservation);
+        assert_eq!(fact.reason().code(), reason);
+    }
+    assert_eq!(
+        RootSessionFailure::StatePoisoned.failure_fact().evidence(),
+        FailureEvidence::Originating
+    );
+}
+
+#[test]
+fn root_refusal_observes_stop_until_original_failure_reaches_task_owner() {
+    use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
+    let (fixture, task, _) = actual_task_fixture_with_gate(true);
+    fixture.submit();
+    fixture.session.shared.channel.note_rows(u64::MAX).unwrap();
+    let original = fixture
+        .session
+        .shared
+        .channel
+        .note_rows(1)
+        .unwrap_err()
+        .into_execution();
+    let expected = original.failure_fact();
+    assert_eq!(expected.evidence(), FailureEvidence::Originating);
+    assert_eq!(expected.reason().code(), 10);
+    fixture.session.fail(original.clone());
+    let admission = fixture
+        .session
+        .try_acquire_input()
+        .err()
+        .expect("original refusal before new input");
+    let finish = fixture
+        .session
+        .finish_input()
+        .expect_err("original refusal at finishing");
+    for error in [admission, finish] {
+        assert_eq!(
+            error.failure_fact().evidence(),
+            FailureEvidence::StopObservation
+        );
+        assert!(matches!(
+            crate::worker_test_support::find_source::<RootSessionFailure>(&error),
+            Some(RootSessionFailure::ProducerClosed)
+        ));
+    }
+    assert!(task.status().accepted().is_none());
+    assert_eq!(
+        fixture.session.producer_state(),
+        RootProducerState::AwaitTerminalControl
+    );
+    {
+        let state = fixture.session.state();
+        let failure = state.failed.as_ref().expect("same original failure record");
+        assert_eq!(failure.phase, FailureSourcePhase::Pending);
+        assert!(failure.observation.is_none());
+        let retained = failure
+            .live_source
+            .as_deref()
+            .expect("original source awaits its producer");
+        assert!(std::ptr::eq(retained.cause(), original.cause()));
+    }
+    // Release the original producer; its physical action transfers E to
+    // the same Task owner. Admission never manufactures that handoff.
+    fixture.release();
+    let until = Instant::now() + WAIT;
+    let accepted = loop {
+        if let Some(accepted) = task.status().accepted() {
+            break accepted;
+        }
+        assert!(
+            Instant::now() < until,
+            "original Root failure was not accepted by its Task"
+        );
+        std::thread::yield_now();
+    };
+    let retained = accepted
+        .originating_failure()
+        .expect("same original accepted source");
+    assert_eq!(retained.failure_fact(), expected);
+    assert!(std::ptr::eq(retained.cause(), original.cause()));
+    fixture.wait_terminal("aborted");
+    assert!(matches!(
+        fixture.session.producer_state(),
+        RootProducerState::Failed(observation) if observation.fact() == expected
+    ));
+    let state = fixture.session.state();
+    let failure = state.failed.as_ref().expect("same neutral failure record");
+    assert_eq!(failure.phase, FailureSourcePhase::Transferred);
+    assert!(failure.live_source.is_none());
+    assert_eq!(failure.observation.as_ref().unwrap().fact(), expected);
+}
+
+#[test]
+fn rpc_root_finish_wakes_before_a_queued_worker_can_retire_registration() {
+    let fixture = Fixture::new(true);
+    fixture.submit();
+    let entry = Arc::new(GatedTurn {
+        state: Mutex::new((false, false)),
+        changed: Condvar::new(),
+    });
+    let worker_entry = Arc::clone(&entry);
+    *fixture.session.shared.before_pool_turn.lock().unwrap() = Some(Arc::new(move || {
+        // This is the real CPU worker, before it acquires the session lock.
+        RootProducerJob::turn(worker_entry.as_ref());
+    }));
+    let worker_entry = Arc::clone(&entry);
+    let blocker = Arc::clone(&fixture.blocker.as_ref().unwrap().0);
+    let session = Arc::downgrade(&fixture.session);
+    *fixture.session.shared.before_finish_wake.lock().unwrap() = Some(Arc::new(move || {
+        blocker.release();
+        struct ReleaseGate(Arc<GatedTurn>);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let release_gate = ReleaseGate(Arc::clone(&worker_entry));
+        worker_entry.wait_entered();
+        let session = session.upgrade().unwrap();
+        let holds_state = matches!(
+            session.shared.state.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        let progress = session.producer_exit_progress();
+        let no_end = session.channel().snapshot().end_sequence.is_none();
+        // Release before asserting so a failing old-source control still
+        // lets its real worker exit through the fixture's existing owner.
+        drop(release_gate);
+        assert!(
+            holds_state,
+            "finish must activate before releasing the session state"
+        );
+        assert_eq!(
+            progress,
+            RootWorkExitProgress::Pending,
+            "the queued producer must not claim actual exit"
+        );
+        assert!(no_end, "the queued producer must not publish End yet");
+    }));
+    fixture.session.finish_input().unwrap();
+    fixture.wait_terminal("finished");
+    fixture.pool.shutdown().unwrap();
+    let snapshot = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.ends_published, 1);
+    assert_eq!(snapshot.producers_running, 0);
+    assert_eq!(snapshot.producers_exited, 1);
+    assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+    let state = fixture.session.state();
+    assert!(state.input.is_none());
+    assert!(state.builder.is_none());
+    assert!(state.producer.is_none());
+    drop(state);
+    assert_eq!(fixture.observations(), ["finished"]);
+}
+
+#[test]
+fn rpc_root_finish_preserves_a_real_pool_shutdown_error() {
+    let fixture = Fixture::new(true);
+    fixture.submit();
+    let pool = Arc::downgrade(&fixture.pool);
+    let shutdown = Arc::new(Mutex::new(None));
+    let shutdown_owner = Arc::clone(&shutdown);
+    *fixture.session.shared.before_finish_wake.lock().unwrap() = Some(Arc::new(move || {
+        let pool = pool.upgrade().unwrap();
+        let stopping_pool = Arc::clone(&pool);
+        *shutdown_owner.lock().unwrap() =
+            Some(std::thread::spawn(move || stopping_pool.shutdown()));
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match pool.reserve_for_test(RootCleanupPlan::new(&[0])) {
+                Err(RootProducerReserveFailure::Control(
+                    crate::root_producer_pool::RootProducerControlFailure::Stopping,
+                )) => break,
+                Ok(reservation) => drop(reservation),
+                Err(error) => assert!(matches!(
+                    error,
+                    RootProducerReserveFailure::Control(
+                        crate::root_producer_pool::RootProducerControlFailure::Positions { .. }
+                    )
+                )),
+            }
+            assert!(Instant::now() < deadline, "the pool must begin shutdown");
+            std::thread::yield_now();
+        }
+    }));
+    let error = fixture.session.finish_input().unwrap_err();
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+    assert_eq!(error.failure_fact().class(), FailureClass::Control);
+    assert_eq!(
+        error.failure_fact().reason().domain(),
+        novarocks_execution_types::failure::domain::RPC.get()
+    );
+    assert_eq!(error.failure_fact().reason().code(), 601);
+    let mut source = std::error::Error::source(&error);
+    let mut actual_pool = None;
+    while let Some(cause) = source {
+        if let Some(cause) =
+            cause.downcast_ref::<crate::root_producer_pool::RootProducerControlFailure>()
+        {
+            actual_pool = Some(*cause);
+            break;
+        }
+        source = cause.source();
+    }
+    assert_eq!(
+        actual_pool,
+        Some(crate::root_producer_pool::RootProducerControlFailure::Stopping)
+    );
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Pending,
+        "the admitted work cannot exit behind the blocked real worker"
+    );
+    // Shutdown only requests cancellation. The one worker is still in
+    // this fixture's turn and cannot execute that request until released.
+    // Keep every original error assertion before releasing its gate.
+    fixture.release();
+    shutdown
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+    assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+}
+
+#[test]
+fn rpc_root_normal_end_observes_once_after_exit_and_late_abort_cannot_replace_it() {
+    let fixture = Fixture::new(false);
+    fixture.submit();
+    fixture.session.finish_input().unwrap();
+    fixture.wait_terminal("finished");
+    fixture.pool.shutdown().unwrap();
+    let snapshot = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.ends_published, 1);
+    assert_eq!(snapshot.producers_running, 0);
+    assert_eq!(snapshot.producers_exited, 1);
+    assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("late cancellation".into()));
+    fixture
+        .session
+        .abort(ResultAbort::Failed("late failure".into()));
+    assert!(
+        fixture
+            .session
+            .state()
+            .take_terminal_observation()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .session
+            .state()
+            .take_terminal_observation()
+            .is_none()
+    );
+    assert_eq!(fixture.observations(), ["finished"]);
+}
+
+#[test]
+fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_custody() {
+    if !crate::root_unknown_test::enter() {
+        return;
+    }
+
+    let fixture = Fixture::new(false);
+    // This local encoding fixture explicitly supplies the Participation owner
+    // required for the same successful handoff as production installation.
+    fixture
+        .session
+        .channel()
+        .mark_participation_owned()
+        .unwrap();
+    let metadata_before_fault = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap()
+        .metadata_holders;
+    let panicked = Arc::new(AtomicBool::new(false));
+    let notified = Arc::clone(&panicked);
+    let channel = Arc::downgrade(fixture.session.channel());
+    let subscription = fixture
+        .session
+        .channel()
+        .writable_observable()
+        .try_subscribe(Arc::new(move || {
+            if channel
+                .upgrade()
+                .is_some_and(|channel| channel.snapshot().end_sequence.is_some())
+                && !notified.swap(true, Ordering::AcqRel)
+            {
+                std::panic::panic_any("published End wakeup panic");
+            }
+        }))
+        .unwrap();
+    fixture.submit();
+    fixture.session.finish_input().unwrap();
+    fixture.wait_terminal("finished");
+    let shutdown = fixture.pool.shutdown();
+    shutdown.expect("the actual CPU job exits after the independent channel catch");
+    assert_eq!(
+        fixture.session.exit.status(),
+        RootProducerExitStatus::Exited
+    );
+    assert_eq!(
+        fixture.session.shared.authority.input_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
+    let original = fixture
+        .health
+        .failure()
+        .expect("the channel retains its actual health incident");
+    assert_eq!(
+        original.origin(),
+        novarocks_execution::runtime::execution_health::ExecutionExitOrigin::Task {
+            identity: fixture.session.spec().task,
+            phase: novarocks_execution_types::TaskFailurePhase::Execution,
+        }
+    );
+    assert_eq!(original.fact().class(), FailureClass::Unexpected);
+    assert_eq!(
+        original.fact().reason(),
+        FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(163).unwrap())
+    );
+    assert!(panicked.load(Ordering::Acquire));
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    let snapshot = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.ends_published, 1);
+    assert_eq!(snapshot.producers_running, 0);
+    assert_eq!(snapshot.producers_exited, 1);
+    assert!(snapshot.metadata_holders > 0);
+    assert!(
+        snapshot.metadata_holders > metadata_before_fault,
+        "the failed channel notification retains an additional actual metadata owner"
+    );
+    assert!(
+        !fixture.session.channel().physical_idle(),
+        "channel metadata responsibility did not exit with the CPU job"
+    );
+    assert!(!fixture.session.channel().is_closed());
+    let state = fixture.session.state();
+    assert!(state.completed);
+    assert!(
+        state.failed.is_none(),
+        "committed normal End keeps its successful root conclusion"
+    );
+    assert!(
+        state.cleanup_failure.is_none(),
+        "channel metadata health is not a fabricated Cleanup failure"
+    );
+    assert!(state.input.is_none());
+    assert!(state.builder.is_none());
+    assert!(state.producer.is_none());
+    drop(state);
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("late cancellation".into()));
+    assert!(
+        fixture
+            .session
+            .state()
+            .take_terminal_observation()
+            .is_none()
+    );
+    assert_eq!(fixture.observations(), ["finished"]);
+    assert_eq!(
+        fixture.session.producer_state(),
+        RootProducerState::ParticipationHeld
+    );
+    assert_eq!(fixture.session.channel().snapshot().end_sequence, Some(1));
+    assert_eq!(fixture.session.channel().snapshot().consumed_through, 0);
+    assert_eq!(fixture.health.failure(), Some(original));
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    drop(subscription);
+    assert!(!fixture.session.channel().physical_idle());
+    crate::root_unknown_test::complete_and_abort();
+}
+
+#[test]
+fn rpc_root_cold_installed_runtime_cancel_observes_exactly_one_abort() {
+    let fixture = Fixture::new(false);
+    assert!(fixture.session.state().producer.is_none());
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Pending
+    );
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("cold root deadline".into()));
+    fixture.wait_terminal("aborted");
+    fixture.pool.shutdown().unwrap();
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("repeated cancellation".into()));
+    assert!(
+        fixture
+            .session
+            .state()
+            .take_terminal_observation()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .session
+            .state()
+            .take_terminal_observation()
+            .is_none()
+    );
+    assert_eq!(fixture.observations(), ["aborted"]);
+    assert_eq!(
+        fixture
+            .session
+            .channel()
+            .try_ownership_snapshot()
+            .unwrap()
+            .unwrap()
+            .ends_published,
+        0
+    );
+}
+
+#[test]
+fn rpc_root_live_cancel_or_failure_observes_only_after_real_pool_exit() {
+    for reason in [
+        ResultAbort::Cancelled("live root deadline".into()),
+        ResultAbort::Failed("live root failure".into()),
+    ] {
+        let fixture = Fixture::new(true);
+        fixture.submit();
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+        fixture.session.abort(reason.clone());
+        fixture.session.abort(reason);
+        // The only pool worker is already inside the gate. This assertion
+        // cannot pass merely because the canceled worker has not scheduled.
+        assert!(fixture.session.state().input.is_some());
+        assert!(fixture.observations().is_empty());
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+        assert_eq!(
+            fixture
+                .session
+                .channel()
+                .try_ownership_snapshot()
+                .unwrap()
+                .unwrap()
+                .producers_running,
+            1
+        );
+        fixture.release();
+        fixture.wait_terminal("aborted");
+        fixture.pool.shutdown().unwrap();
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Exited
+        );
+        let state = fixture.session.state();
+        assert!(state.input.is_none());
+        assert!(state.builder.is_none());
+        assert!(state.producer.is_none());
+        drop(state);
+        let snapshot = fixture
+            .session
+            .channel()
+            .try_ownership_snapshot()
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.producers_running, 0);
+        assert_eq!(snapshot.producers_exited, 1);
+        assert_eq!(snapshot.ends_published, 0);
+        assert!(
+            fixture
+                .session
+                .state()
+                .take_terminal_observation()
+                .is_none()
+        );
+        assert_eq!(fixture.observations(), ["aborted"]);
+    }
+}
+
+#[test]
+fn rpc_root_prepare_rollback_and_never_started_do_not_publish_runtime_terminal() {
+    for reason in [ResultAbort::PrepareRollback, ResultAbort::NeverStarted] {
+        let fixture = Fixture::new(false);
+        fixture.session.abort(reason);
+        // Shutdown joins the real worker, including its dormant/cold job.
+        fixture.pool.shutdown().unwrap();
+        assert!(fixture.session.producer_exit_progress() == RootWorkExitProgress::Exited);
+        assert!(
+            fixture
+                .session
+                .state()
+                .take_terminal_observation()
+                .is_none()
+        );
+        assert!(fixture.observations().is_empty());
+        assert_eq!(
+            fixture
+                .session
+                .channel()
+                .try_ownership_snapshot()
+                .unwrap()
+                .unwrap()
+                .ends_published,
+            0
+        );
+    }
+}
+
+fn assert_unresolved_health(
+    fixture: &Fixture,
+    kind: crate::root_producer_pool::RootProducerPoolFailure,
+) {
+    use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
+    use novarocks_execution_types::failure::FailureProjection;
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Unresolved
+    );
+    let original = fixture
+        .health
+        .failure()
+        .expect("actual phase failure reaches runtime health");
+    assert_eq!(
+        original.origin(),
+        ExecutionExitOrigin::Task {
+            identity: fixture.session.spec().task,
+            phase: novarocks_execution_types::TaskFailurePhase::Execution,
+        }
+    );
+    assert_eq!(original.fact(), kind.failure_fact());
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("late unresolved observation".into()));
+    assert_eq!(
+        fixture.health.failure(),
+        Some(original),
+        "late cancellation cannot replace first health fault"
+    );
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Unresolved
+    );
+}
+
+#[test]
+fn rpc_root_real_hook_capture_drop_failure_is_unresolved_after_independent_cleanup() {
+    if !crate::root_unknown_test::enter() {
+        return;
+    }
+    let mut original_unknown_owners = Vec::new();
+
+    struct PanicCapture(Arc<AtomicUsize>);
+    impl Drop for PanicCapture {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("injected Root cleanup hook capture destruction");
+        }
+    }
+    for phase in [12, 13] {
+        let fixture = Fixture::new(false);
+        let drops = Arc::new(AtomicUsize::new(0));
+        let capture = PanicCapture(Arc::clone(&drops));
+        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            std::hint::black_box(&capture);
+        });
+        let hook = match phase {
+            12 => &fixture.session.shared.before_finish_wake,
+            13 => &fixture.session.shared.before_pool_turn,
+            _ => unreachable!(),
+        };
+        *hook.lock().unwrap() = Some(callback);
+        fixture.submit();
+        fixture.session.finish_input().unwrap();
+        fixture.wait_terminal("finished");
+        fixture.pool.shutdown().unwrap();
+        assert_unresolved_health(
+            &fixture,
+            crate::root_producer_pool::RootProducerPoolFailure::Cleanup,
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the actual capture is destroyed once"
+        );
+        let state = fixture.session.state();
+        assert!(state.completed);
+        assert!(state.failed.is_none());
+        assert!(state.input.is_none());
+        assert!(state.builder.is_none());
+        assert!(state.producer.is_none());
+        drop(state);
+        assert_eq!(fixture.observations(), ["finished"]);
+        let ownership = fixture
+            .session
+            .channel()
+            .try_ownership_snapshot()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ownership.ends_published, 1);
+        assert_eq!(ownership.producers_exited, 1);
+        assert_eq!(ownership.producers_running, 0);
+        original_unknown_owners.push(fixture);
+    }
+    crate::root_unknown_test::complete_and_abort();
+}
+// GatedTurn and real RpcRootResultSession/RootProducerPool are reused.
+
+struct InputBacking {
+    values: Box<[i64]>,
+    dropped: Arc<AtomicUsize>,
+}
+impl Drop for InputBacking {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+struct InputOpaqueSecondary {
+    data: std::mem::ManuallyDrop<Arc<InputBacking>>,
+    dropped: Arc<AtomicUsize>,
+}
+impl Drop for InputOpaqueSecondary {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        // This runs only if the supervision owner wrongly destroys an unknown
+        // payload. The assertion also observes the original data's real Drop.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.data) };
+    }
+}
+struct InputOpaquePrimary {
+    data: std::mem::ManuallyDrop<Arc<InputBacking>>,
+    dropped: Arc<AtomicUsize>,
+    secondary_dropped: Arc<AtomicUsize>,
+}
+impl Drop for InputOpaquePrimary {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: this payload's Drop executes once. Moving its original data
+        // into the next payload keeps that exact allocation alive on unwind;
+        // implicit field Drop must not release the data behind the pool's back.
+        let data = unsafe { std::mem::ManuallyDrop::take(&mut self.data) };
+        std::panic::panic_any(InputOpaqueSecondary {
+            data: std::mem::ManuallyDrop::new(data),
+            dropped: Arc::clone(&self.secondary_dropped),
+        });
+    }
+}
+struct InputForeignAllocation {
+    data: Option<std::mem::ManuallyDrop<Arc<InputBacking>>>,
+    armed: Arc<AtomicBool>,
+    dropped: Arc<AtomicUsize>,
+    primary_dropped: Arc<AtomicUsize>,
+    secondary_dropped: Arc<AtomicUsize>,
+}
+impl Drop for InputForeignAllocation {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        let data = self.data.take().expect("one real custom allocation owner");
+        if std::thread::panicking() {
+            // A setup/assertion failure must not abort the whole test binary
+            // through a second unwind. ManuallyDrop retains the actual data.
+            return;
+        }
+        if !self.armed.load(Ordering::SeqCst) {
+            drop(std::mem::ManuallyDrop::into_inner(data));
+            return;
+        }
+        std::panic::panic_any(InputOpaquePrimary {
+            data,
+            dropped: Arc::clone(&self.primary_dropped),
+            secondary_dropped: Arc::clone(&self.secondary_dropped),
+        });
+    }
+}
+struct InputAllocationProbe {
+    data: Weak<InputBacking>,
+    armed: Arc<AtomicBool>,
+    owner_dropped: Arc<AtomicUsize>,
+    data_dropped: Arc<AtomicUsize>,
+    primary_dropped: Arc<AtomicUsize>,
+    secondary_dropped: Arc<AtomicUsize>,
+}
+fn actual_foreign_input() -> (Chunk, InputAllocationProbe) {
+    use arrow::buffer::{Buffer, ScalarBuffer};
+    use arrow::datatypes::Field;
+    use novarocks_scalar_types::{
+        TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let armed = Arc::new(AtomicBool::new(false));
+    let owner_dropped = Arc::new(AtomicUsize::new(0));
+    let data_dropped = Arc::new(AtomicUsize::new(0));
+    let primary_dropped = Arc::new(AtomicUsize::new(0));
+    let secondary_dropped = Arc::new(AtomicUsize::new(0));
+    let data = Arc::new(InputBacking {
+        values: vec![42_i64].into_boxed_slice(),
+        dropped: Arc::clone(&data_dropped),
+    });
+    let weak = Arc::downgrade(&data);
+    let pointer = std::ptr::NonNull::new(data.values.as_ptr().cast_mut().cast::<u8>()).unwrap();
+    let owner = Arc::new(InputForeignAllocation {
+        data: Some(std::mem::ManuallyDrop::new(data)),
+        armed: Arc::clone(&armed),
+        dropped: Arc::clone(&owner_dropped),
+        primary_dropped: Arc::clone(&primary_dropped),
+        secondary_dropped: Arc::clone(&secondary_dropped),
+    });
+    // SAFETY: the original aligned initialized i64 is retained by this real
+    // Allocation owner through all Arrow aliases. Its exceptional exit moves
+    // that same Arc into opaque payload custody, never frees it on unwind.
+    let buffer =
+        unsafe { Buffer::from_custom_allocation(pointer, std::mem::size_of::<i64>(), owner) };
+    let array = Arc::new(Int64Array::new(ScalarBuffer::new(buffer, 0, 1), None));
+    let pure = ValueTypeStorageLifetime::pure();
+    let binding = TypedValueBinding::try_new(
+        ValueTypeRef::try_new(ValueKind::Scalar(DataType::Int64), false, pure.clone()).unwrap(),
+        ValueLayout::try_new(&DataType::Int64, pure.clone()).unwrap(),
+    )
+    .unwrap();
+    let slot = ChunkSlotSchema::try_new_typed(
+        SlotId::new(1),
+        Arc::new(Field::new("value", DataType::Int64, false)),
+        binding,
+        None,
+        pure.clone(),
+    )
+    .unwrap();
+    let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
+    let chunk = Chunk::try_new_with_columns(schema, vec![array]).unwrap();
+    (
+        chunk,
+        InputAllocationProbe {
+            data: weak,
+            armed,
+            owner_dropped,
+            data_dropped,
+            primary_dropped,
+            secondary_dropped,
+        },
+    )
+}
+
+fn input_resource_fixture(
+    output: FrozenRootOutput,
+) -> (
+    Fixture,
+    Arc<ResultRetainedBudget>,
+    WorkerResultRetainedLimits,
+) {
+    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 1024 << 20).unwrap();
+    let budget = ResultRetainedBudget::new(limits.per_process());
+    let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
+    let pool = RootProducerPool::try_new(
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(3).unwrap(),
+        1 << 20,
+        Arc::clone(&budget),
+        Arc::clone(&health),
+    )
+    .unwrap();
+    let blocker = Arc::new(GatedTurn {
+        state: Mutex::new((false, false)),
+        changed: Condvar::new(),
+    });
+    let registration = pool
+        .reserve_for_test(RootCleanupPlan::new(&[0]))
+        .unwrap()
+        .commit(Arc::clone(&blocker) as Arc<dyn RootProducerJob>)
+        .unwrap_or_else(|_| panic!("actual blocker must commit"));
+    registration.wake().unwrap();
+    blocker.wait_entered();
+    let callback_pool = pool.clone();
+    let callback_budget = budget.clone();
+    let callback_health = health.clone();
+    let task = root_task();
+    let (session, node) = in_original_preparation(task, health.clone(), move |preparation| {
+        let session = open_root_in_preparation(
+            preparation,
+            &callback_pool,
+            RootResultWriteSpec {
+                task,
+                contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
+            },
+            callback_budget,
+            limits,
+            callback_health,
+            crate::root_producer_pool::test_job_observation(),
+        )
+        .unwrap();
+        session.channel().mark_participation_owned().unwrap();
+        session
+    });
+    node.retain_root_for_teardown(session.channel().clone());
+    (
+        Fixture {
+            session,
+            pool,
+            blocker: Some((blocker, registration)),
+            health,
+            budget: budget.clone(),
+            original_nodes: Mutex::new(vec![node]),
+        },
+        budget,
+        limits,
+    )
+}
+fn accepted_safe_sibling(
+    fixture: &Fixture,
+    budget: &Arc<ResultRetainedBudget>,
+    limits: WorkerResultRetainedLimits,
+) -> Arc<RpcRootResultSession> {
+    let task = root_task();
+    let pool = fixture.pool.clone();
+    let budget = budget.clone();
+    let health = fixture.health.clone();
+    let body_health = health.clone();
+    let (session, node) = in_original_preparation(task, health, move |preparation| {
+        let session = open_root_in_preparation(
+            preparation,
+            &pool,
+            RootResultWriteSpec {
+                task,
+                contract: Arc::new(RootOutputContract::new(
+                    RootProfileId::V1,
+                    FrozenRootOutput::CountOnly,
+                )),
+            },
+            budget,
+            limits,
+            body_health,
+            crate::root_producer_pool::test_job_observation(),
+        )
+        .unwrap();
+        session.channel().mark_participation_owned().unwrap();
+        session
+    });
+    node.retain_root_for_teardown(session.channel().clone());
+    fixture.original_nodes.lock().unwrap().push(node);
+    session
+}
+// Every observation below is an actual funded grant and real release against
+// the original ResultRetainedBudget, not a private counter or new ledger. The
+// worker is gated before the baseline and actually joined before the after
+// sample, so the only intervening retained credit is the bad input's protection.
+fn reserve_all_actual_spare(budget: &Arc<ResultRetainedBudget>, cap: usize) -> ResultWriteCredit {
+    let (mut lower, mut upper) = (0, cap);
+    while lower < upper {
+        let requested = lower + (upper - lower).div_ceil(2);
+        match budget.try_reserve_process(requested).unwrap() {
+            ResultWriteAdmission::Granted(credit) => {
+                drop(credit);
+                lower = requested;
+            }
+            ResultWriteAdmission::Blocked => upper = requested - 1,
+        }
+    }
+    let ResultWriteAdmission::Granted(credit) = budget.try_reserve_process(lower).unwrap() else {
+        panic!("exact observed spare must still fund");
+    };
+    assert!(
+        matches!(
+            budget.try_reserve_process(1).unwrap(),
+            ResultWriteAdmission::Blocked
+        ),
+        "the original budget is actually full while this grant lives"
+    );
+    credit
+}
+fn wait_input_resource_fact(mut observed: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !observed() {
+        assert!(
+            Instant::now() < deadline,
+            "actual Input resource fact did not arrive"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[tokio::test]
+async fn rpc_client_root_preserves_the_explicit_frozen_trino_presentation() {
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultRead};
+    use novarocks_result_types::{
+        ClientPresentationFamily, ClientRenderSchema, RenderColumn, RenderField,
+        RenderPresentation, RenderType,
+    };
+    for (family, presentation, expected) in [(
+        ClientPresentationFamily::TrinoJson(Default::default()),
+        RenderPresentation::TrinoValue,
+        b"\x04\0\0\0[42]".as_slice(),
+    )] {
+        let output = FrozenRootOutput::ClientRows(
+            ClientRenderSchema::try_new(
+                family,
+                vec![RenderColumn {
+                    source_ordinal: 0,
+                    source_slot: Some(1),
+                    name: "value".into(),
+                    field: RenderField {
+                        render_type: RenderType::SignedInteger(64),
+                        presentation,
+                        nullable: false,
+                    },
+                }],
+                1,
+            )
+            .unwrap(),
+        );
+        let (fixture, _, _) = input_resource_fixture(output);
+        let (chunk, allocation) = actual_foreign_input();
+        let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap()
+        else {
+            panic!("the ClientRows root must admit its original input");
+        };
+        let mut submitted =
+            Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(submitted.is_none());
+        fixture.session.finish_input().unwrap();
+        fixture.release();
+        fixture.wait_terminal("finished");
+        fixture.pool.shutdown().unwrap();
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Exited
+        );
+        let channel = fixture.session.channel();
+        let request = RootResultRead::try_new(
+            channel.spec().task,
+            channel.spec().contract.profile(),
+            channel.spec().contract.kind(),
+            Some(std::num::NonZeroU64::new(1).unwrap()),
+            0,
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        let delivery = channel.read(&request).await.unwrap();
+        let RootReadOutcome::Data(data) = &delivery.reply().outcome else {
+            panic!("the finished ClientRows root must retain its encoded segment");
+        };
+        assert_eq!(data.body().as_ref(), expected);
+        assert_eq!(data.end_after_data().unwrap().output_rows, 1);
+        assert!(
+            allocation.data.upgrade().is_none(),
+            "actual typed input exits before retained delivery"
+        );
+    }
+}
+
+#[test]
+fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
+    if !crate::root_unknown_test::enter() {
+        return;
+    }
+
+    use novarocks_result_types::{
+        ClientRenderSchema, RenderColumn, RenderField, RenderPresentation, RenderType,
+    };
+    let mut unknown_owners = Vec::new();
+    for client in [false, true] {
+        let output = if client {
+            FrozenRootOutput::ClientRows(
+                ClientRenderSchema::try_new(
+                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                        novarocks_result_types::TrinoJsonFacts {
+                            parametric_datetime: true,
+                            parametric_interval: false,
+                            variant: true,
+                            variant_binary: true,
+                            number: false,
+                        },
+                    ),
+                    vec![RenderColumn {
+                        source_ordinal: 0,
+                        source_slot: Some(1),
+                        name: "value".into(),
+                        field: RenderField {
+                            render_type: RenderType::SignedInteger(64),
+                            presentation: RenderPresentation::TrinoValue,
+                            nullable: false,
+                        },
+                    }],
+                    1,
+                )
+                .unwrap(),
+            )
+        } else {
+            FrozenRootOutput::CountOnly
+        };
+        let (fixture, budget, limits) = input_resource_fixture(output);
+        // Strong sibling work is committed before the failure and receives its
+        // normal finish request while the one real CPU worker is still gated.
+        let safe = accepted_safe_sibling(&fixture, &budget, limits);
+        let baseline = reserve_all_actual_spare(&budget, limits.per_process().get());
+        let available_before = baseline.bytes();
+        drop(baseline);
+        let (chunk, allocation) = actual_foreign_input();
+        let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap()
+        else {
+            panic!("actual original input must fund before arming foreign Drop");
+        };
+        let input_bytes = permit.retained_bytes();
+        assert_eq!(input_bytes, if client { 192 << 20 } else { 96 << 20 });
+        let mut submitted =
+            Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(
+            submitted.is_none(),
+            "the Work accepted the original named slot"
+        );
+        allocation.armed.store(true, Ordering::SeqCst);
+        safe.finish_input().unwrap();
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+        assert_eq!(safe.producer_exit_progress(), RootWorkExitProgress::Pending);
+        fixture.release();
+        wait_input_resource_fact(|| {
+            fixture.session.producer_exit_progress() == RootWorkExitProgress::Unresolved
+                && safe.producer_exit_progress() == RootWorkExitProgress::Exited
+        });
+        fixture.pool.shutdown().unwrap();
+        assert_unresolved_health(
+            &fixture,
+            crate::root_producer_pool::RootProducerPoolFailure::Turn,
+        );
+        assert_eq!(safe.producer_exit_progress(), RootWorkExitProgress::Exited);
+        assert_eq!(safe.producer_state(), RootProducerState::ParticipationHeld);
+        assert_eq!(safe.channel().snapshot().end_sequence, Some(1));
+        let safe_ownership = safe.channel().try_ownership_snapshot().unwrap().unwrap();
+        assert_eq!(safe_ownership.producers_running, 0);
+        assert_eq!(safe_ownership.producers_exited, 1);
+        assert_eq!(safe_ownership.ends_published, 1);
+        let bad_ownership = fixture
+            .session
+            .channel()
+            .try_ownership_snapshot()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bad_ownership.producers_running, 1,
+            "unknown original input cannot release encoder responsibility"
+        );
+        assert_eq!(bad_ownership.producers_exited, 0);
+        assert_eq!(
+            fixture.session.channel().snapshot().produced_through,
+            if client { 1 } else { 0 },
+            "the ClientRows case passed the actual typed renderer before the final Chunk owner unwound"
+        );
+        assert_eq!(allocation.owner_dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            allocation.primary_dropped.load(Ordering::SeqCst),
+            1,
+            "the primary opaque payload was actually disposed"
+        );
+        assert_eq!(
+            allocation.secondary_dropped.load(Ordering::SeqCst),
+            0,
+            "the secondary unknown payload remains in original custody"
+        );
+        assert_eq!(allocation.data_dropped.load(Ordering::SeqCst), 0);
+        let data = allocation
+            .data
+            .upgrade()
+            .expect("the original physical input allocation remains held by the unknown payload");
+        assert_eq!(data.values.as_ref(), &[42]);
+        drop(data);
+        let after = reserve_all_actual_spare(&budget, limits.per_process().get());
+        let actual_protection = available_before.checked_sub(after.bytes()).unwrap();
+        assert_eq!(
+            actual_protection,
+            input_bytes + if client { 2 << 20 } else { 0 },
+            "real input and scratch grants cannot refund ahead of unknown Chunk data"
+        );
+        // With all other funded spare held, neither one byte nor the original
+        // actual permit extent can be re-reserved from that same process.
+        assert!(matches!(
+            budget.try_reserve_process(input_bytes).unwrap(),
+            ResultWriteAdmission::Blocked
+        ));
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Unresolved
+        );
+        assert_eq!(allocation.data.upgrade().unwrap().values.as_ref(), &[42]);
+        drop(after);
+        unknown_owners.push((fixture, safe));
+    }
+    crate::root_unknown_test::complete_and_abort();
+}
+
+#[test]
+fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants() {
+    use novarocks_execution_types::failure::{FailureFact, FailureProjection};
+    enum Reentry {
+        Blocked(bool),
+        Granted(bool),
+        Refused(FailureFact),
+    }
+    let fixture = Fixture::new(true);
+    let (chunk, allocation) = actual_foreign_input();
+    // This case leaves the real custom owner unarmed; it actually drops its
+    // backing. The first case above exercises the same Arrow path's unwind.
+    let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap() else {
+        panic!("actual first input position");
+    };
+    let first_generation = permit.generation();
+    let mut submitted =
+        Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    let reactions = Arc::new(Mutex::new(Vec::with_capacity(4)));
+    let granted = Arc::new(Mutex::new(None));
+    let ready = Arc::new(AtomicBool::new(false));
+    let in_callback = Arc::new(AtomicBool::new(false));
+    let session = Arc::downgrade(&fixture.session);
+    let observed = Arc::clone(&reactions);
+    let retained = Arc::clone(&granted);
+    let finished = Arc::clone(&ready);
+    let callback_active = Arc::clone(&in_callback);
+    let data = allocation.data.clone();
+    let subscription = fixture
+        .session
+        .writable_observable()
+        .subscribe(Arc::new(move || {
+            if finished.load(Ordering::Acquire) || callback_active.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let session = session
+                .upgrade()
+                .expect("external fixture still owns the session");
+            let data_exited = data.upgrade().is_none();
+            match session.try_acquire_input() {
+                Ok(RootInputAdmission::Blocked) => {
+                    observed.lock().unwrap().push(Reentry::Blocked(data_exited))
+                }
+                Ok(RootInputAdmission::Granted(permit)) => {
+                    // Keep this real permit outside the callback. Dropping it here
+                    // would recursively notify the very observer under test.
+                    *retained.lock().unwrap() = Some(permit);
+                    observed.lock().unwrap().push(Reentry::Granted(data_exited));
+                    finished.store(true, Ordering::Release);
+                }
+                Err(failure) => {
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push(Reentry::Refused(failure.failure_fact()));
+                    finished.store(true, Ordering::Release);
+                }
+            }
+            callback_active.store(false, Ordering::Release);
+        }));
+    fixture.release();
+    wait_input_resource_fact(|| ready.load(Ordering::Acquire));
+    drop(subscription);
+    let next = granted
+        .lock()
+        .unwrap()
+        .take()
+        .expect("a post-retirement wake must actually grant the next input");
+    assert!(next.generation() > first_generation);
+    let observations = reactions.lock().unwrap();
+    assert!(
+        observations.len() >= 2,
+        "a refund-time Blocked and a later Grant are independently observed"
+    );
+    for observation in &observations[..observations.len() - 1] {
+        match observation {
+            Reentry::Blocked(true) => {}
+            Reentry::Blocked(false) => {
+                panic!("credit notification preceded actual original data exit")
+            }
+            Reentry::Granted(_) => panic!("the first input was granted more than once"),
+            Reentry::Refused(fact) => {
+                panic!("normal reentrant input admission failed: {fact:?}")
+            }
+        }
+    }
+    assert!(
+        matches!(observations.last(), Some(Reentry::Granted(true))),
+        "only the wake after the actual input slot reopens can grant"
+    );
+    drop(observations);
+    assert!(allocation.data.upgrade().is_none());
+    assert_eq!(allocation.owner_dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(allocation.data_dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(allocation.primary_dropped.load(Ordering::SeqCst), 0);
+    assert_eq!(allocation.secondary_dropped.load(Ordering::SeqCst), 0);
+    drop(next);
+    fixture.session.finish_input().unwrap();
+    fixture.wait_terminal("finished");
+    fixture.pool.shutdown().unwrap();
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    assert!(fixture.health.is_healthy());
+}
+
+#[test]
+fn actual_root_budget_blocked_refund_waits_for_real_funding_wake_without_self_excitation() {
+    let (fixture, _budget, _limits) = input_resource_fixture(FrozenRootOutput::CountOnly);
+    let channel = fixture.session.channel();
+    let bytes = fixture.session.shared.authority.required_bytes();
+    // A single credit fills enough of the byte wallet to refuse one more
+    // input. Its sibling reservation position is still available.
+    let ResultWriteAdmission::Granted(credit) = channel.try_reserve(2 * bytes).unwrap() else {
+        panic!("real retained byte pressure using one position")
+    };
+    assert!(
+        matches!(
+            channel.try_reserve(bytes).unwrap(),
+            ResultWriteAdmission::Blocked
+        ),
+        "the original per-root budget actually refuses another complete input"
+    );
+    let observable = fixture.session.writable_observable();
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&notifications);
+    let subscription = observable
+        .try_subscribe(Arc::new(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }))
+        .unwrap();
+    let before = observable.generation();
+    let blocked = (0..3)
+        .map(|_| fixture.session.try_acquire_input())
+        .collect::<Vec<_>>();
+    let after_blocked = observable.generation();
+    let self_notifications = notifications.load(Ordering::SeqCst);
+    // This is the real channel credit's budget release and original
+    // budget->channel->WakeBridge path, not a fabricated notification.
+    drop(credit);
+    let after_funding = observable.generation();
+    let funding_notifications = notifications.load(Ordering::SeqCst);
+    let admitted = fixture.session.try_acquire_input();
+    let RootInputAdmission::Granted(mut permit) = admitted.unwrap() else {
+        panic!("released original funding must admit the exact input")
+    };
+    let grant_exit = permit.retire();
+    drop(permit);
+    drop(subscription);
+    fixture.session.finish_input().unwrap();
+    fixture.release();
+    let joined = fixture.pool.shutdown();
+    assert!(joined.is_ok(), "actual finite worker cleanup and join");
+    assert!(
+        blocked
+            .into_iter()
+            .all(|result| matches!(result.unwrap(), RootInputAdmission::Blocked))
+    );
+    assert_eq!(before, after_blocked);
+    assert_eq!(self_notifications, 0);
+    assert!(after_funding > after_blocked);
+    assert!(funding_notifications > 0);
+    assert_eq!(grant_exit, RootWorkExitProgress::Exited);
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    assert!(fixture.health.is_healthy());
+}
+
+struct IssuerExitWake(AtomicUsize);
+impl std::task::Wake for IssuerExitWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[test]
+fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_again() {
+    use std::sync::mpsc;
+    struct Gate(Option<mpsc::Sender<()>>);
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            if let Some(send) = self.0.take() {
+                let _ = send.send(());
+            }
+        }
+    }
+    let fixture = Fixture::new(false);
+    let RootInputAdmission::Granted(mut permit) = fixture.session.try_acquire_input().unwrap()
+    else {
+        panic!("original funded grant")
+    };
+    let data = Arc::new(vec![79_u8; 8192]);
+    let weak = Arc::downgrade(&data);
+    let observations = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&observations);
+    let (entered_send, entered) = mpsc::channel();
+    let (release_send, release) = mpsc::channel();
+    let mut gate = Gate(Some(release_send));
+    let release = Mutex::new(release);
+    let subscription = fixture
+        .session
+        .writable_observable()
+        .try_subscribe(Arc::new(move || {
+            std::hint::black_box(&data);
+            if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered_send.send(()).unwrap();
+                release.lock().unwrap().recv().unwrap();
+            }
+        }))
+        .unwrap();
+    let credit_exit = std::thread::spawn(move || permit.retire());
+    entered.recv().unwrap();
+    let wake = Arc::new(IssuerExitWake(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(Arc::clone(&wake));
+    let initially_pending = fixture.session.poll_producer_exit(&waker);
+    fixture.session.abort(ResultAbort::PrepareRollback);
+    // The blocked foreign notification runs on another real owner. The
+    // pool's own finite cleanup can actually finish and be joined first.
+    let pool_exit = fixture.pool.shutdown();
+    let pool_status = fixture.session.exit.status();
+    let pending_after_pool = fixture.session.poll_producer_exit(&waker);
+    let wakes_before_notification_exit = wake.0.load(Ordering::SeqCst);
+    if let Some(send) = gate.0.take() {
+        let _ = send.send(());
+    }
+    drop(gate);
+    let original_grant_exit = credit_exit.join();
+    let wakes_after_notification_exit = wake.0.load(Ordering::SeqCst);
+    let whole_exit = fixture.session.poll_producer_exit(&waker);
+    drop(subscription);
+    assert!(pool_exit.is_ok());
+    assert_eq!(pool_status, RootProducerExitStatus::Exited);
+    assert_eq!(initially_pending, RootWorkExitProgress::Pending);
+    assert_eq!(pending_after_pool, RootWorkExitProgress::Pending);
+    assert_eq!(original_grant_exit.unwrap(), RootWorkExitProgress::Exited);
+    assert!(
+        wakes_before_notification_exit > 0,
+        "the pool really published to the original observer"
+    );
+    assert!(
+        wakes_after_notification_exit > wakes_before_notification_exit,
+        "actual later issuer completion publishes a separate covered wake"
+    );
+    assert_eq!(whole_exit, RootWorkExitProgress::Exited);
+    assert!(
+        weak.upgrade().is_none(),
+        "actual notification capture exits after its real thread join"
+    );
+    assert!(fixture.health.is_healthy());
+}
+
+struct CreditOpaqueSecondary {
+    _original: std::mem::ManuallyDrop<Arc<Vec<u8>>>,
+}
+struct CreditOpaquePrimary {
+    original: std::mem::ManuallyDrop<Arc<Vec<u8>>>,
+    drops: Arc<AtomicUsize>,
+}
+impl Drop for CreditOpaquePrimary {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+        let original = unsafe { std::mem::ManuallyDrop::take(&mut self.original) };
+        std::panic::panic_any(CreditOpaqueSecondary {
+            _original: std::mem::ManuallyDrop::new(original),
+        });
+    }
+}
+#[test]
+fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and_preserves_peer() {
+    if !crate::root_unknown_test::enter() {
+        return;
+    }
+
+    use novarocks_execution_types::AbortCause;
+    let (fixture, task, _) = actual_task_fixture_with_gate(true);
+    let health = fixture.health.clone();
+    let baseline = reserve_all_actual_spare(&fixture.budget, 1024 << 20);
+    let available_before_input = baseline.bytes();
+    drop(baseline);
+    let metadata_before_fault = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap()
+        .metadata_holders;
+    let original = Arc::new(vec![97_u8; 8192]);
+    let weak = Arc::downgrade(&original);
+    let armed = Arc::new(AtomicBool::new(false));
+    let should_panic = Arc::clone(&armed);
+    let payload_drops = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::clone(&payload_drops);
+    // RPC already owns the other bounded channel callback. This one
+    // faults the channel notification nested in real credit retirement.
+    // Its opaque custody is independent of the original input grant.
+    let subscription = fixture
+        .session
+        .channel()
+        .writable_observable()
+        .try_subscribe(Arc::new(move || {
+            if should_panic.swap(false, Ordering::SeqCst) {
+                std::panic::panic_any(CreditOpaquePrimary {
+                    original: std::mem::ManuallyDrop::new(Arc::clone(&original)),
+                    drops: Arc::clone(&dropped),
+                });
+            }
+        }))
+        .unwrap();
+    let (chunk, actual_data) = actual_foreign_input();
+    let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap() else {
+        panic!("funded actual original")
+    };
+    assert_eq!(permit.retained_bytes(), 96 << 20);
+    let mut offered =
+        Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
+    fixture.session.submit_input(&mut offered).unwrap();
+    assert!(offered.is_none());
+    task.abort(AbortCause::PeerTaskFailed);
+    let peer = task.status().accepted().unwrap();
+    armed.store(true, Ordering::SeqCst);
+    fixture.release();
+    wait_input_resource_fact(|| {
+        actual_data.data_dropped.load(Ordering::SeqCst) == 1
+            && payload_drops.load(Ordering::SeqCst) == 1
+    });
+    let joined = fixture.pool.shutdown();
+    drop(subscription);
+    let accepted = task.status().accepted().unwrap();
+    joined.expect("the actual input and CPU job exit despite separate channel metadata unknown");
+    assert_eq!(
+        fixture.session.exit.status(),
+        RootProducerExitStatus::Exited
+    );
+    assert_eq!(
+        fixture.session.shared.authority.input_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    assert!(
+        Arc::ptr_eq(&peer, &accepted),
+        "pure channel metadata health cannot refine the legitimate Peer placeholder"
+    );
+    assert!(accepted.originating_failure().is_none());
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    let state = fixture.session.state();
+    assert!(
+        state.input.is_none(),
+        "all actual input phases, including the exact grant, exited"
+    );
+    drop(state);
+    assert!(actual_data.data.upgrade().is_none());
+    assert_eq!(actual_data.data_dropped.load(Ordering::SeqCst), 1);
+    let ResultWriteAdmission::Granted(returned) = fixture
+        .budget
+        .try_reserve_process(available_before_input)
+        .unwrap()
+    else {
+        panic!("the real 96 MiB input grant was not returned to its original budget");
+    };
+    drop(returned);
+    let snapshot = fixture
+        .session
+        .channel()
+        .try_ownership_snapshot()
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.metadata_holders > 0);
+    assert!(snapshot.metadata_holders > metadata_before_fault);
+    assert!(!fixture.session.channel().physical_idle());
+    assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(weak.upgrade().unwrap().as_slice(), &[97_u8; 8192]);
+    let first = health.failure().unwrap();
+    use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
+    assert_eq!(first.fact().class(), FailureClass::Unexpected);
+    assert_eq!(
+        first.fact().reason(),
+        FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(163).unwrap())
+    );
+    assert_eq!(
+        first.origin(),
+        novarocks_execution::runtime::execution_health::ExecutionExitOrigin::Task {
+            identity: fixture.session.spec().task,
+            phase: novarocks_execution_types::TaskFailurePhase::Execution
+        }
+    );
+    fixture
+        .session
+        .abort(ResultAbort::Cancelled("late cleanup observation".into()));
+    assert_eq!(health.failure(), Some(first));
+    assert!(Arc::ptr_eq(&peer, &task.status().accepted().unwrap()));
+    assert_eq!(
+        fixture.session.producer_exit_progress(),
+        RootWorkExitProgress::Exited
+    );
+    assert!(fixture.session.try_acquire_input().is_err());
+    assert!(!fixture.session.channel().physical_idle());
+    crate::root_unknown_test::complete_and_abort();
+}

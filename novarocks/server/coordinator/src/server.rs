@@ -237,7 +237,8 @@ async fn build_coordinator_role_products(
     );
     let query_control = novarocks_query::session_control::QueryControlService::new(
         query_application_control.clone(),
-    );
+    )
+    .with_reclaimer(host.attempt_runtime().reclaimer.clone());
     host.install_statement_control(query_control.clone())?;
     #[cfg(novarocks_dev_controls)]
     if let Some(owner) = host

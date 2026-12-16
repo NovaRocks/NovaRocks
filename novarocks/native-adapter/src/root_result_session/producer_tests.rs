@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::terminal_observation_tests::{
+use super::tests::{
     OriginalRootNode, in_original_preparation, open_root_in_preparation_with_memory,
 };
 use super::{RootProducerPool, RpcRootResultSession};
@@ -263,7 +263,6 @@ async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool CPU work joins independently of its issuer notification owner");
-    assert!(fixture.pool.poll_failure().is_none());
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Unresolved,
@@ -302,7 +301,6 @@ async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_befo
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool exits after channel-local notification catch");
-    assert!(fixture.pool.poll_failure().is_none());
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Exited,

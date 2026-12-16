@@ -169,7 +169,7 @@ impl RuntimeErrorState {
         }
     }
     /// Local callers supervise their explicitly local execution scope. Task
-    /// work reports to its application's shared ExecutionHealth instead.
+    /// work wakes its original owner through a neutral exit reporter.
     pub(crate) fn exit_health_reporter(
         &self,
     ) -> crate::runtime::task_control::ExecutionExitReporter {

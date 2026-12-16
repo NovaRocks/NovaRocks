@@ -72,6 +72,9 @@ impl NodeActorIds {
 }
 struct NodeTaskNotice(super::participation_ready::ParticipationReadyNotice);
 impl crate::task_port::TaskPendingNotice for NodeTaskNotice {
+    fn participation_failed(&self) {
+        self.0.work_failed();
+    }
     fn pending(&self) {
         self.0.notify();
     }
@@ -1993,14 +1996,14 @@ impl WorkerNodeHost {
             workers,
             move |now, turn| {
                 if let Err(original) = node.advance(now, turn, 8) {
-                    tracing::error!(failure = ?original, "Worker host driver invariant failed");
-                    // Preserve the fatal boundary in standalone integration
-                    // tests too, where no tracing subscriber may be installed.
-                    eprintln!("Worker host driver invariant failed: {original:?}");
-                    // Reaching this boundary is a fixed driver invariant failure.
-                    // Preserve the original refused captures across process exit.
+                    // Keep all refused captures alive across the fatal boundary.
+                    let detail = format!("Worker host driver invariant failed: {original:?}");
                     std::mem::forget(original);
-                    std::process::abort();
+                    novarocks_process_stop::stop(
+                        novarocks_process_stop::Category::SharedCorruption,
+                        "worker_host",
+                        &detail,
+                    );
                 }
             },
         )

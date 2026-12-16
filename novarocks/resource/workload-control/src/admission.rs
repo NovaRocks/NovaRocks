@@ -25,7 +25,7 @@ use std::{
     future::Future,
     ops::Bound::{Excluded, Unbounded},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -188,6 +188,23 @@ fn remove_queue(state: &mut State, root: WorkId, id: u64) {
     }
 }
 
+fn reject(state: &mut State, id: u64, error: WorkError) {
+    let request = &state.requests[&id];
+    let root = request.work;
+    let granted = matches!(request.state, AdmissionState::Granted);
+    let window = request.window.filter(|_| request.window_counted);
+    remove_queue(state, root, id);
+    if granted {
+        release(state, root);
+        if let Some(class) = window {
+            uncount_window(state, root, class);
+            state.requests.get_mut(&id).unwrap().window_counted = false;
+        }
+    }
+    let request = state.requests.get_mut(&id).unwrap();
+    request.state = AdmissionState::Rejected(error);
+}
+
 pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
     // Reject before granting, using the original ordered map rather than a
     // detached allocation. No callback or row insertion can run under State.
@@ -208,20 +225,7 @@ pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
         else {
             continue;
         };
-        let request = &state.requests[&id];
-        let root = request.work;
-        let granted = matches!(request.state, AdmissionState::Granted);
-        let window = request.window.filter(|_| request.window_counted);
-        remove_queue(state, root, id);
-        if granted {
-            release(state, root);
-            if let Some(class) = window {
-                uncount_window(state, root, class);
-                state.requests.get_mut(&id).unwrap().window_counted = false;
-            }
-        }
-        let request = state.requests.get_mut(&id).unwrap();
-        request.state = AdmissionState::Rejected(error);
+        reject(state, id, error);
     }
     while !state.root_admission_is_closed()
         && state.admitted_queries < config.query_concurrency_limit
@@ -319,7 +323,7 @@ impl WorkScope {
     /// Only an original statement root can queue. Child work inherits its
     /// parent's grant, including while the parent is waiting on that work.
     pub fn admit_statement(&self, group: ResourceGroup) -> Result<QueryAdmission, WorkError> {
-        self.queue_query(group, None)
+        self.queue_query(group, None, None)
     }
 
     pub fn statement_admission(&self) -> Option<StatementAdmission> {
@@ -343,7 +347,7 @@ impl WorkScope {
             return Err(WorkError::Conflict);
         }
         Ok(ResultQueryAdmission {
-            inner: self.queue_query(ResourceGroup::Global, Some(class))?,
+            inner: self.queue_query(ResourceGroup::Global, Some(class), None)?,
         })
     }
 
@@ -352,6 +356,7 @@ impl WorkScope {
         &self,
         group: ResourceGroup,
         window: Option<ResultWindowClass>,
+        place: Option<&StatementPlace>,
     ) -> Result<QueryAdmission, WorkError> {
         let cancellation = self.cancellation()?;
         let mut pending = QueryAdmission {
@@ -405,6 +410,14 @@ impl WorkScope {
                 return Err(error);
             }
             let id = state.next_id()?;
+            if let Some(place) = place {
+                let mut held = place.0.lock().unwrap();
+                match *held {
+                    Position::Vacant => *held = Position::Pending(self.clone(), id),
+                    Position::Settled => return Err(WorkError::Released),
+                    _ => return Err(WorkError::Conflict),
+                }
+            }
             state.requests.insert(
                 id,
                 PendingAdmission {
@@ -436,6 +449,84 @@ impl WorkScope {
     }
 }
 
+/// The original statement binds this position before submitting to the FIFO.
+/// Neither the future nor a returned result window has to run for settlement.
+#[derive(Default)]
+pub struct StatementPlace(Mutex<Position>);
+
+#[derive(Default)]
+enum Position {
+    #[default]
+    Vacant,
+    Pending(WorkScope, u64),
+    Granted(QueryConcurrencyPermit),
+    Settled,
+}
+
+impl StatementPlace {
+    pub fn queue(
+        self: &Arc<Self>,
+        scope: &WorkScope,
+        class: Option<ResultWindowClass>,
+    ) -> Result<StatementClaim, WorkError> {
+        if class == Some(ResultWindowClass::Closing) {
+            return Err(WorkError::Conflict);
+        }
+        let request = scope.queue_query(ResourceGroup::Global, class, Some(self))?;
+        Ok(StatementClaim {
+            request,
+            place: self.clone(),
+        })
+    }
+
+    /// Never enter the workload lock holding the position lock. Registration
+    /// and receipt take these locks in the opposite order and do not call out.
+    pub fn settle(&self) -> bool {
+        let position = std::mem::replace(&mut *self.0.lock().unwrap(), Position::Settled);
+        match position {
+            Position::Vacant | Position::Settled => false,
+            Position::Granted(permit) => {
+                permit.release();
+                true
+            }
+            Position::Pending(scope, id) => scope.inner.update(|state| {
+                let Some(request) = state.requests.get(&id) else {
+                    return false;
+                };
+                if request.retired || matches!(request.state, AdmissionState::Rejected(_)) {
+                    return false;
+                }
+                let granted = matches!(request.state, AdmissionState::Granted);
+                reject(state, id, WorkError::Released);
+                granted
+            }),
+        }
+    }
+
+    pub fn holds(&self, scope: &WorkScope) -> bool {
+        matches!(&*self.0.lock().unwrap(), Position::Granted(permit) if permit.is_for_scope(scope))
+    }
+}
+
+/// Only the result window crosses the wait. The position owns the grant even
+/// while a wake, the caller's poll, or result installation is in flight.
+#[must_use = "Poll or withdraw the original queue request"]
+pub struct StatementClaim {
+    request: QueryAdmission,
+    place: Arc<StatementPlace>,
+}
+
+impl Future for StatementClaim {
+    type Output = Result<Option<ResultWindowGrant>, WorkError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        this.request
+            .poll_admitted(cx, Some(&this.place))
+            .map(|outcome| outcome.map(|admitted| admitted.window))
+    }
+}
+
 /// A pending statement observes the original cancellation and deadline.
 /// Withdrawal returns a waiting place or an unreceived grant exactly once.
 #[must_use = "A query admission must be awaited or dropped"]
@@ -449,10 +540,10 @@ impl Future for QueryAdmission {
     type Output = Result<QueryConcurrencyPermit, WorkError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.get_mut().poll_admitted(cx).map(|result| {
+        self.get_mut().poll_admitted(cx, None).map(|result| {
             result.map(|admitted| {
                 debug_assert!(admitted.window.is_none());
-                admitted.permit
+                admitted.permit.expect("unbound query owns its grant")
             })
         })
     }
@@ -460,7 +551,7 @@ impl Future for QueryAdmission {
 
 /// A query permit and, for a result admission, its complete window.
 struct AdmittedQuery {
-    permit: QueryConcurrencyPermit,
+    permit: Option<QueryConcurrencyPermit>,
     window: Option<ResultWindowGrant>,
 }
 
@@ -475,19 +566,26 @@ impl Future for ResultQueryAdmission {
     type Output = Result<(QueryConcurrencyPermit, ResultWindowGrant), WorkError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.get_mut().inner.poll_admitted(cx).map(|result| {
+        self.get_mut().inner.poll_admitted(cx, None).map(|result| {
             result.map(|admitted| {
                 let window = admitted
                     .window
                     .expect("a result admission counts its window with its permit");
-                (admitted.permit, window)
+                (
+                    admitted.permit.expect("unbound query owns its grant"),
+                    window,
+                )
             })
         })
     }
 }
 
 impl QueryAdmission {
-    fn poll_admitted(&mut self, cx: &mut Context<'_>) -> Poll<Result<AdmittedQuery, WorkError>> {
+    fn poll_admitted(
+        &mut self,
+        cx: &mut Context<'_>,
+        place: Option<&StatementPlace>,
+    ) -> Poll<Result<AdmittedQuery, WorkError>> {
         let id = self.id.expect("Query admission polled after completion");
         if let Poll::Ready(reason) = self.cancelled.as_mut().poll(cx) {
             self.id = None;
@@ -511,13 +609,36 @@ impl QueryAdmission {
                 AdmissionState::Rejected(error) => Err(error.clone()),
             }
             .and_then(|()| state.nodes[&self.scope.id].check(&state.cancellations));
+            let mut position = place.map(|place| place.0.lock().unwrap());
+            let result = result.and(match position.as_deref() {
+                None => Ok(()),
+                Some(Position::Pending(scope, original))
+                    if *original == id
+                        && scope.id == self.scope.id
+                        && Arc::ptr_eq(&scope.inner, &self.scope.inner) =>
+                {
+                    Ok(())
+                }
+                Some(Position::Settled) => Err(WorkError::Released),
+                _ => Err(WorkError::Conflict),
+            });
             take_request(state, id, result.is_ok());
             self.id = None;
-            receipt = Some(result.map(|()| AdmittedQuery {
-                permit: QueryConcurrencyPermit {
+            receipt = Some(result.map(|()| {
+                let permit = QueryConcurrencyPermit {
                     scope: Some(self.scope.clone()),
-                },
-                window: window.map(|class| adopt_window(state, &self.scope, class)),
+                };
+                let permit = match position.as_deref_mut() {
+                    Some(slot) => {
+                        *slot = Position::Granted(permit);
+                        None
+                    }
+                    None => Some(permit),
+                };
+                AdmittedQuery {
+                    permit,
+                    window: window.map(|class| adopt_window(state, &self.scope, class)),
+                }
             }));
         });
         receipt.map_or(Poll::Pending, Poll::Ready)

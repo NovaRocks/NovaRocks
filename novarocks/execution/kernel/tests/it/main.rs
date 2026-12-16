@@ -16,4 +16,5 @@
 // under the License.
 
 mod driver_turn;
+mod execution_health;
 mod termination;

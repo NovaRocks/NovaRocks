@@ -94,21 +94,36 @@ struct SessionEntry {
 }
 
 struct ActiveStatement {
+    decision: Option<Arc<crate::cancellation::StatementDecision>>,
     generation: u64,
     action: Option<Arc<crate::session_control::StatementActionSource>>,
     cancellation: ActiveStatementCancellation,
     success_visibility_sealed: bool,
 }
 
+#[derive(Clone)]
 enum ActiveStatementCancellation {
     Legacy(QueryCancellationSource),
     Governed(GovernedStatementCancellation),
 }
 
 impl ActiveStatementCancellation {
-    fn request(&self, reason: QueryCancellationReason) -> QueryCancelOutcome {
+    /// Propagation may run arbitrary wakers. Only call after releasing the
+    /// session registry and installing the entire cancellation receipt.
+    fn notify(&self) {
         match self {
-            Self::Legacy(cancellation) => match cancellation.request(reason) {
+            Self::Legacy(source) => source.notify(),
+            Self::Governed(work) => {
+                if let Some((reason, _)) = work.view().decision() {
+                    let _ = work.requester().request(reason);
+                }
+            }
+        }
+    }
+
+    fn record(&self, reason: QueryCancellationReason) -> QueryCancelOutcome {
+        match self {
+            Self::Legacy(cancellation) => match cancellation.record(reason) {
                 crate::cancellation::QueryCancellationRequestResult::Requested => {
                     QueryCancelOutcome::Requested
                 }
@@ -120,7 +135,7 @@ impl ActiveStatementCancellation {
                 let workload_reason = workload_cancellation_reason(&reason);
                 match cancellation
                     .requester()
-                    .request_with_outcome(workload_reason)
+                    .record_root_request(workload_reason)
                 {
                     Ok(WorkCancellationRequestOutcome::Requested) => {
                         cancellation.remember_query_reason(reason);
@@ -363,15 +378,19 @@ impl QueryApplicationControl {
         statement: StatementToken,
         source: Option<&Arc<crate::session_control::StatementActionSource>>,
     ) -> GovernedStatementVisibilitySealOutcome {
-        let mut state = self.lock();
-        let state = &mut *state;
+        let mut guard = self.lock();
+        let state = &mut *guard;
         let Some(entry) = state.sessions.get_mut(&statement.session().key()) else {
             return GovernedStatementVisibilitySealOutcome::Stale;
         };
         let Some(active) = entry.active.as_mut() else {
             return GovernedStatementVisibilitySealOutcome::Stale;
         };
-        if active.generation != statement.generation() {
+        if active
+            .decision
+            .as_ref()
+            .is_none_or(|d| d.token() != statement || d.is_frozen())
+        {
             return GovernedStatementVisibilitySealOutcome::Stale;
         }
         match (&active.action, source) {
@@ -385,7 +404,7 @@ impl QueryApplicationControl {
         if active.success_visibility_sealed {
             return GovernedStatementVisibilitySealOutcome::Sealed;
         }
-        match cancellation.success_sealer().seal() {
+        match cancellation.success_sealer().record() {
             Ok(WorkSuccessSealOutcome::Sealed | WorkSuccessSealOutcome::AlreadySealed) => {
                 active.success_visibility_sealed = true;
                 let SessionOrigin::ClientStatement(query) = &entry.origin;
@@ -393,6 +412,9 @@ impl QueryApplicationControl {
                 GovernedStatementVisibilitySealOutcome::Sealed
             }
             Ok(WorkSuccessSealOutcome::Cancelled(reason)) => {
+                let requester = cancellation.requester().clone();
+                drop(guard);
+                let _ = requester.request(reason.clone());
                 GovernedStatementVisibilitySealOutcome::Cancelled(reason)
             }
             Err(_) => GovernedStatementVisibilitySealOutcome::Stale,
@@ -407,6 +429,38 @@ impl QueryApplicationControl {
 }
 
 impl QueryControlPort for QueryApplicationControl {
+    fn cut_statement(
+        &self,
+        decision: &Arc<crate::cancellation::StatementDecision>,
+        source: Option<&Arc<crate::session_control::StatementActionSource>>,
+    ) -> Option<crate::cancellation::StatementCut> {
+        let token = decision.token();
+        let mut state = self.lock();
+        let entry = state.sessions.get_mut(&token.session().key())?;
+        let active = entry.active.as_ref()?;
+        if active.generation != token.generation()
+            || !Arc::ptr_eq(active.decision.as_ref()?, decision)
+        {
+            return None;
+        }
+        match (&active.action, source) {
+            (None, None) => {}
+            (Some(original), Some(source)) if Arc::ptr_eq(original, source) => {}
+            _ => return None,
+        }
+        let cut = decision.cut_if_due()?;
+        let retired = entry.active.take();
+        if entry.unregister_pending {
+            state.remove_session(token.session().key());
+        }
+        let removed =
+            source.and_then(|source| state.statement_sources.remove(&Arc::as_ptr(source).addr()));
+        drop(state);
+        decision.publish_settlement();
+        drop((removed, retired));
+        Some(cut)
+    }
+
     fn termination_timeout(&self) -> std::time::Duration {
         self.termination_timeout
     }
@@ -473,7 +527,13 @@ impl QueryControlPort for QueryApplicationControl {
             .as_mut()
             .filter(|active| active.generation == token.generation())
             .ok_or(QueryControlError::StatementBusy)?;
-        if active.action.is_some() || active.success_visibility_sealed {
+        if active.action.is_some()
+            || active.success_visibility_sealed
+            || active
+                .decision
+                .as_ref()
+                .is_none_or(|d| !Arc::ptr_eq(original.decision(), d) || d.is_frozen())
+        {
             return Err(QueryControlError::StatementBusy);
         }
         let ActiveStatementCancellation::Governed(cancellation) = &active.cancellation else {
@@ -615,11 +675,14 @@ impl QueryControlPort for QueryApplicationControl {
             let entry = state.sessions.get_mut(&token.key()).unwrap();
             if let Some(active) = entry.active.as_ref() {
                 entry.unregister_pending = true;
-                if !active.success_visibility_sealed
-                    && let QueryCancelOutcome::Failed(error) = active
-                        .cancellation
-                        .request(QueryCancellationReason::ClientDisconnected)
-                {
+                if active.success_visibility_sealed {
+                    return;
+                }
+                let cancellation = active.cancellation.clone();
+                let outcome = cancellation.record(QueryCancellationReason::ClientDisconnected);
+                drop(state);
+                cancellation.notify();
+                if let QueryCancelOutcome::Failed(error) = outcome {
                     tracing::error!(
                         session_key = token.key().get(),
                         error = %error,
@@ -660,13 +723,14 @@ impl QueryControlPort for QueryApplicationControl {
         let token = StatementToken::new(session, generation);
         if entry.claimed_client_query {
             let SessionOrigin::ClientStatement(query) = &entry.origin;
-            state.client_queries.install_statement(query, token)?;
+            state.client_queries.install_statement(query, token, None)?;
         }
         entry.next_statement_generation = generation;
         let registration = StatementRegistration::new(token, cancellation.view());
         entry.active = Some(ActiveStatement {
             action: None,
             generation: entry.next_statement_generation,
+            decision: None,
             cancellation: ActiveStatementCancellation::Legacy(cancellation),
             success_visibility_sealed: false,
         });
@@ -693,15 +757,24 @@ impl QueryControlPort for QueryApplicationControl {
         }
         let generation = entry.next_statement_generation.wrapping_add(1).max(1);
         let token = StatementToken::new(session, generation);
+        let decision = crate::cancellation::StatementDecision::new(
+            token,
+            &cancellation,
+            self.termination_timeout,
+        );
+        let registration =
+            GovernedStatementRegistration::new(decision.clone(), entry.claimed_client_query);
         if entry.claimed_client_query {
             let SessionOrigin::ClientStatement(query) = &entry.origin;
-            state.client_queries.install_statement(query, token)?;
+            state
+                .client_queries
+                .install_statement(query, token, Some(decision.clone()))?;
         }
         entry.next_statement_generation = generation;
-        let registration = GovernedStatementRegistration::new(token, cancellation.view().clone());
         entry.active = Some(ActiveStatement {
             action: None,
             generation: entry.next_statement_generation,
+            decision: Some(decision),
             cancellation: ActiveStatementCancellation::Governed(cancellation),
             success_visibility_sealed: false,
         });
@@ -725,7 +798,7 @@ impl QueryControlPort for QueryApplicationControl {
         let reason = if active.success_visibility_sealed {
             None
         } else {
-            cancellation.view().reason()
+            cancellation.view().check_reason()
         };
         let unregister_pending = entry.unregister_pending;
         entry.active = None;
@@ -776,7 +849,7 @@ impl QueryControlPort for QueryApplicationControl {
         let reason = if active.success_visibility_sealed {
             None
         } else {
-            cancellation.view().reason()
+            cancellation.view().check_reason()
         };
         let unregister_pending = entry.unregister_pending;
         entry.active = None;
@@ -838,10 +911,11 @@ impl QueryControlPort for QueryApplicationControl {
         let ActiveStatementCancellation::Governed(cancellation) = &active.cancellation else {
             return Ok(None);
         };
-        cancellation
-            .requester()
-            .request_with_outcome(reason)
-            .map(Some)
+        let requester = cancellation.requester().clone();
+        let outcome = requester.record_root_request(reason.clone())?;
+        drop(state);
+        let _ = requester.request(reason);
+        Ok(Some(outcome))
     }
 
     fn cancel_session_statement(
@@ -859,31 +933,45 @@ impl QueryControlPort for QueryApplicationControl {
         if active.success_visibility_sealed {
             return QueryCancelOutcome::NoActiveStatement;
         }
-        let outcome = active.cancellation.request(reason.clone());
-        if matches!(outcome, QueryCancelOutcome::Requested) {
+        let cancellation = active.cancellation.clone();
+        let outcome = cancellation.record(reason.clone());
+        let registration = if matches!(outcome, QueryCancelOutcome::Requested) {
             let SessionOrigin::ClientStatement(query) = &entry.origin;
             state
                 .client_queries
-                .record_queued_protocol_cancellation(query, session, reason);
+                .record_queued_protocol_cancellation(query, session, reason)
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(registration) = registration {
+            registration.notify_cancellation();
         }
+        cancellation.notify();
         outcome
     }
 
     fn cancel_all(&self, reason: QueryCancellationReason) {
-        let state = self.lock();
-        for entry in state.sessions.values() {
-            if let Some(active) = entry.active.as_ref() {
-                if active.success_visibility_sealed {
-                    continue;
-                }
-                if let QueryCancelOutcome::Failed(error) =
-                    active.cancellation.request(reason.clone())
-                {
-                    tracing::error!(
-                        error = %error,
-                        "failed to request governed statement cancellation during cancel-all"
-                    );
-                }
+        let pending: Vec<_> = self
+            .lock()
+            .sessions
+            .values()
+            .filter_map(|entry| entry.active.as_ref())
+            .filter(|active| !active.success_visibility_sealed)
+            .map(|active| {
+                (
+                    active.cancellation.clone(),
+                    active.cancellation.record(reason.clone()),
+                )
+            })
+            .collect();
+        for (cancellation, outcome) in pending {
+            cancellation.notify();
+            if let QueryCancelOutcome::Failed(error) = outcome {
+                tracing::error!(
+                    error = %error,
+                    "failed to request governed statement cancellation during cancel-all"
+                );
             }
         }
     }
@@ -3318,6 +3406,9 @@ mod tests {
                             return Poll::Ready(Err(Self::cancelled(owner, error)));
                         }
                     };
+                    // The stable position already owns the permit, although
+                    // the original Action has not installed its window yet.
+                    assert!(owner.decision().unwrap().place.holds(&self.scope));
                     owner.accept_session_query_grant_in(&mut grant).unwrap();
                     assert!(grant.is_none());
                     self.queue.take();

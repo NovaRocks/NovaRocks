@@ -1795,9 +1795,10 @@ impl CoordinatorApplicationHost {
     #[cfg(test)]
     pub(crate) fn install_statement_control_for_test(&mut self) {
         let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
-        self.install_statement_control(novarocks_query::session_control::QueryControlService::new(
-            owner,
-        ))
+        self.install_statement_control(
+            novarocks_query::session_control::QueryControlService::new(owner)
+                .with_reclaimer(self.attempt_runtime().reclaimer.clone()),
+        )
         .expect("install the original test statement-control owner");
     }
 

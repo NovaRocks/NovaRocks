@@ -49,6 +49,7 @@ pub use query_execution::package_freeze::CompiledPackageCarrier;
 mod preparation_diagnostics;
 pub(crate) mod query;
 mod query_execution;
+mod query_reaper;
 pub(crate) mod runtime_filter;
 pub(crate) mod server;
 

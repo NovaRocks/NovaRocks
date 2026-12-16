@@ -3914,7 +3914,11 @@ impl<A: Actor> ActorRuntime<A> {
                         // or publish a normal scope-failure receipt.
                         std::mem::forget(payload);
                         std::mem::forget(step);
-                        std::process::abort();
+                        novarocks_process_stop::stop(
+                            novarocks_process_stop::Category::SharedCorruption,
+                            "control_actor",
+                            "control actor panicked",
+                        );
                     }
                     // The failed pure state stays in its cell until the host removes it.
                     let mut inbox = node.inbox.lock().expect("actor inbox lock");
@@ -7333,8 +7337,11 @@ impl<A: Actor> PollerPool<A> {
                             worker_runtime
                                 .advance_time_sampled(now, 64, &mut timer_scan)
                                 .unwrap_or_else(|error| {
-                                    eprintln!("Control poller timer advance failed: {error:?}");
-                                    std::process::abort();
+                                    novarocks_process_stop::stop(
+                                        novarocks_process_stop::Category::SharedCorruption,
+                                        "control_poller",
+                                        &format!("Control poller timer advance failed: {error:?}"),
+                                    );
                                 });
                             if let Some(scan) = timer_scan {
                                 worker_observation.timer(scan);
@@ -7344,8 +7351,11 @@ impl<A: Actor> PollerPool<A> {
                             let core_progressed = worker_runtime
                                 .poll_one_with_clock(worker_clock.as_ref())
                                 .unwrap_or_else(|error| {
-                                    eprintln!("Control poller Core turn failed: {error:?}");
-                                    std::process::abort();
+                                    novarocks_process_stop::stop(
+                                        novarocks_process_stop::Category::SharedCorruption,
+                                        "control_poller",
+                                        &format!("Control poller Core turn failed: {error:?}"),
+                                    );
                                 });
                             worker_observation.complete(worker_clock.now());
                             worker_observation.enter(PollerPhase::Host, worker_clock.now());
@@ -7382,9 +7392,13 @@ impl<A: Actor> PollerPool<A> {
                     }));
                     // Protocol-core panic is isolated inside poll_one. Reaching this boundary
                     // means the shared driver or its fixed failure projection lost an invariant.
-                    if result.is_err() {
-                        eprintln!("Control poller shared driver panicked");
-                        std::process::abort();
+                    if let Err(payload) = result {
+                        std::mem::forget(payload);
+                        novarocks_process_stop::stop(
+                            novarocks_process_stop::Category::SharedCorruption,
+                            "control_poller",
+                            "Control poller shared driver panicked",
+                        );
                     }
                 });
             match worker {

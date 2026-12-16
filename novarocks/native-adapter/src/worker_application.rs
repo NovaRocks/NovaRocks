@@ -892,29 +892,22 @@ impl WorkerApplicationHost {
                 )))
             }
         };
-        observe(
-            "execution_exit",
-            Ok(self
-                .execution_runtime
-                .execution_health()
-                .failure()
-                .map(|fault| fault.to_string())),
-        )
-        .or_else(|| observe("grpc_listener", self.grpc_server.poll_failure()))
-        .or_else(|| {
-            observe(
-                "control_grpc_listener",
-                self.control_grpc_server.poll_failure(),
-            )
-        })
-        .or_else(|| observe("metrics_http", self.metrics_http_server.poll_failure()))
-        .or_else(|| {
-            observe(
-                "task_completion_supervisor",
-                Ok(self.task_completion_supervisor.poll_failure()),
-            )
-        })
-        .unwrap_or(Ok(None))
+        if let Some(detail) = self.task_completion_supervisor.poll_failure() {
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "task_completion",
+                &detail,
+            );
+        }
+        observe("grpc_listener", self.grpc_server.poll_failure())
+            .or_else(|| {
+                observe(
+                    "control_grpc_listener",
+                    self.control_grpc_server.poll_failure(),
+                )
+            })
+            .or_else(|| observe("metrics_http", self.metrics_http_server.poll_failure()))
+            .unwrap_or(Ok(None))
     }
 
     pub fn shutdown(mut self) -> Result<(), WorkerApplicationError> {

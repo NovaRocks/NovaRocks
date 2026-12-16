@@ -1192,3 +1192,62 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert_eq!(historical.admission.unwrap().group(), group);
     assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
 }
+
+/// A protocol observer cannot see a lock that is held while its waker
+/// runs. Inspect the registry directly to detect re-entry without deadlock.
+#[tokio::test(start_paused = true)]
+async fn cancellation_wakes_only_after_the_management_receipt_is_complete() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    struct Inspect {
+        owner: Arc<QueryApplicationControl>,
+        registration: ClientQueryRegistration,
+        seen: AtomicBool,
+    }
+    impl Wake for Inspect {
+        fn wake(self: Arc<Self>) {
+            let _unlocked = self
+                .owner
+                .state
+                .try_lock()
+                .expect("registry unlocked before wake");
+            assert!(matches!(
+                self.registration.0.cancellation.get(),
+                Some(ClientQueryCancellation::Management(_))
+            ));
+            self.seen.store(true, Ordering::Release);
+        }
+    }
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let inspect = Arc::new(Inspect {
+        owner: fixture.control.clone(),
+        registration: registration.clone(),
+        seen: AtomicBool::new(false),
+    });
+    let waker = Waker::from(inspect.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut work = std::pin::pin!(statement.cancellation().cancelled());
+    let mut client = std::pin::pin!(registration.cancellation_requested());
+    assert!(work.as_mut().poll(&mut cx).is_pending());
+    assert!(client.as_mut().poll(&mut cx).is_pending());
+    assert!(
+        fixture
+            .service
+            .request_query_cancellation(
+                registration.id().as_str(),
+                ManagementCancellationRequest::Cancel {
+                    user: "root".into()
+                },
+                fixture.at(3),
+            )
+            .unwrap()
+            .is_some()
+    );
+    assert!(inspect.seen.load(Ordering::Acquire));
+    assert!(work.as_mut().poll(&mut cx).is_ready());
+    assert!(client.as_mut().poll(&mut cx).is_ready());
+}

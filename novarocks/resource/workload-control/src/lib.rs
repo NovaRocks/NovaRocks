@@ -70,7 +70,7 @@ mod scope;
 
 pub use admission::{
     QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StagePermit, StatementAdmission,
-    StatementResultBytes,
+    StatementClaim, StatementPlace, StatementResultBytes,
 };
 pub use cancellation::{CancellationReason, CancellationView};
 pub use observation::{

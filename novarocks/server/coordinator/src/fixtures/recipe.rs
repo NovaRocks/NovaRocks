@@ -1424,10 +1424,15 @@ fn manual_process_with_observation_budget(
         ledger.clone(),
         host_observation.clone(),
     ));
+    let termination = novarocks_execution::runtime::termination::Termination::coordinator(
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+    );
     CoordinatorAttemptRuntime {
-        termination: novarocks_execution::runtime::termination::Termination::coordinator(
-            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        ),
+        reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
+            data.clone(),
+            termination.clone(),
+        )),
+        termination,
         registration_open: Mutex::new(true),
         runtime,
         ledger,

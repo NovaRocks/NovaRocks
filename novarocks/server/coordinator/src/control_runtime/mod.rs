@@ -123,6 +123,7 @@ pub(crate) struct CoordinatorControlRuntime {
 /// Attempt registration and its original runtime authorities. Logical
 /// launchers borrow this process registration without owning service joins.
 pub(crate) struct CoordinatorAttemptRuntime {
+    pub(crate) reclaimer: Arc<dyn novarocks_query::reclaim::QueryReclaimer>,
     pub(crate) termination: novarocks_execution::runtime::termination::Termination,
     registration_open: Mutex<bool>,
     runtime: ActorRuntime<CoordinatorActor>,
@@ -243,6 +244,10 @@ impl CoordinatorControlRuntime {
         let member_observer =
             MembershipObserver::start(data, worker_processes.clone(), members.clone());
         let attempts = Arc::new(CoordinatorAttemptRuntime {
+            reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
+                data.clone(),
+                config.termination.clone(),
+            )),
             termination: config.termination,
             registration_open: Mutex::new(true),
             runtime,
