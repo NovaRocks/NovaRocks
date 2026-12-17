@@ -54,6 +54,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionId, FunctionKind, FunctionResultType,
     MvExtremumKernel, MvNumericKernel, PureEngineFunctionCatalog,
 };
+use novarocks_functions::{AggregateSemantics, MvReduction};
 use novarocks_scalar_types::{
     DecimalOverflowPolicy, FunctionValueType, PureCompileControl, ValueKind,
 };
@@ -256,20 +257,14 @@ fn complete_select_shape(
         || calls.iter().zip(&relation.calls).any(|(raw, bound)| {
             !can_build_call(bound)
                 || !(matches!(
-                    (raw.function, bound.ordinary.function.as_str()),
-                    (AggregateFunctionKind::Count, "builtin.aggregate/count/v1")
-                        | (AggregateFunctionKind::Sum, "builtin.aggregate/sum/v1")
-                        | (AggregateFunctionKind::Avg, "builtin.aggregate/avg/v1")
-                        | (
-                            AggregateFunctionKind::BoolAnd,
-                            "builtin.aggregate/bool_and/v1"
-                        )
-                        | (
-                            AggregateFunctionKind::BoolOr,
-                            "builtin.aggregate/bool_or/v1"
-                        )
-                        | (AggregateFunctionKind::Min, "builtin.aggregate/min/v1")
-                        | (AggregateFunctionKind::Max, "builtin.aggregate/max/v1")
+                    (raw.function, bound.contract.semantics()),
+                    (AggregateFunctionKind::Count, AggregateSemantics::Count)
+                        | (AggregateFunctionKind::Sum, AggregateSemantics::Sum)
+                        | (AggregateFunctionKind::Avg, AggregateSemantics::Average)
+                        | (AggregateFunctionKind::BoolAnd, AggregateSemantics::And)
+                        | (AggregateFunctionKind::BoolOr, AggregateSemantics::Or)
+                        | (AggregateFunctionKind::Min, AggregateSemantics::Min)
+                        | (AggregateFunctionKind::Max, AggregateSemantics::Max)
                 ) || (raw.function == AggregateFunctionKind::CountDistinct
                     && stores_original_result(bound))
                     || (raw.function == AggregateFunctionKind::ApproxCountDistinct
@@ -1210,16 +1205,14 @@ fn numeric_finish(
         numeric_input_witness(call)?,
     ];
     let arguments = kernel_args(&args);
-    let (name, kernel) = match call.ordinary.function.as_str() {
-        "builtin.aggregate/sum/v1" => ("__mv_sum_finish", MvNumericKernel::SumFinalize),
-        "builtin.aggregate/avg/v1" => (
+    let (name, kernel) = match call.contract.semantics() {
+        AggregateSemantics::Sum => ("__mv_sum_finish", MvNumericKernel::SumFinalize),
+        AggregateSemantics::Average => (
             "__mv_avg_decimal_finish",
             MvNumericKernel::AvgDecimalFinalize,
         ),
-        "builtin.aggregate/bool_and/v1" => {
-            ("__mv_bool_and_finish", MvNumericKernel::BoolAndFinalize)
-        }
-        "builtin.aggregate/bool_or/v1" => ("__mv_bool_or_finish", MvNumericKernel::BoolOrFinalize),
+        AggregateSemantics::And => ("__mv_bool_and_finish", MvNumericKernel::BoolAndFinalize),
+        AggregateSemantics::Or => ("__mv_bool_or_finish", MvNumericKernel::BoolOrFinalize),
         _ => return Err(invalid("private numeric result has no exact finalizer")),
     };
     let binding = kernel
@@ -1308,8 +1301,8 @@ fn project_result(
                         .calls
                         .get(ordinal)
                         .ok_or_else(|| invalid("private group state call is absent"))?;
-                    match call.ordinary.function.as_str() {
-                        name if name == "builtin.aggregate/count/v1"
+                    match call.contract.semantics() {
+                        name if name == AggregateSemantics::Count
                             || stores_original_result(call) =>
                         {
                             let [slot] = call.columns.as_slice() else {
@@ -1317,10 +1310,10 @@ fn project_result(
                             };
                             column(&storage[*slot])
                         }
-                        "builtin.aggregate/sum/v1"
-                        | "builtin.aggregate/avg/v1"
-                        | "builtin.aggregate/bool_and/v1"
-                        | "builtin.aggregate/bool_or/v1" => numeric_finish(
+                        AggregateSemantics::Sum
+                        | AggregateSemantics::Average
+                        | AggregateSemantics::And
+                        | AggregateSemantics::Or => numeric_finish(
                             call,
                             &storage,
                             relation.row_count_column,
@@ -1328,7 +1321,7 @@ fn project_result(
                             overflow,
                             control,
                         )?,
-                        name if name == sketch::TRINO_APPROX_DISTINCT => {
+                        AggregateSemantics::ApproximateDistinct { .. } => {
                             let [slot] = call.columns.as_slice() else {
                                 return Err(invalid("private sketch has a different state width"));
                             };
@@ -1340,7 +1333,7 @@ fn project_result(
                                 control,
                             )?
                         }
-                        "builtin.aggregate/min/v1" | "builtin.aggregate/max/v1" => {
+                        AggregateSemantics::Min | AggregateSemantics::Max => {
                             let [slot, ..] = call.columns.as_slice() else {
                                 return Err(invalid("private extremum has no value component"));
                             };
@@ -1576,8 +1569,8 @@ fn build_state_branch(
             additional.extend(proof.reductions);
             continue;
         }
-        match call.ordinary.function.as_str() {
-            name if name == "builtin.aggregate/count/v1" || stores_original_result(call) => {
+        match call.contract.semantics() {
+            name if name == AggregateSemantics::Count || stores_original_result(call) => {
                 let [slot] = call.columns.as_slice() else {
                     return Err(invalid("private stored result has the wrong width"));
                 };
@@ -1585,13 +1578,13 @@ fn build_state_branch(
                 // It can also be the original source of group cardinality.
                 output[*slot] = Some(column(decl));
             }
-            name @ ("builtin.aggregate/sum/v1"
-            | "builtin.aggregate/avg/v1"
-            | "builtin.aggregate/bool_and/v1"
-            | "builtin.aggregate/bool_or/v1"
-            | "builtin.aggregate/min/v1"
-            | "builtin.aggregate/max/v1"
-            | sketch::TRINO_APPROX_DISTINCT) => {
+            name @ (AggregateSemantics::Sum
+            | AggregateSemantics::Average
+            | AggregateSemantics::And
+            | AggregateSemantics::Or
+            | AggregateSemantics::Min
+            | AggregateSemantics::Max
+            | AggregateSemantics::ApproximateDistinct { .. }) => {
                 let mut arguments = arguments.to_vec();
                 if let Some(accuracy) = &call.sketch_accuracy {
                     arguments[1] = sketch::accuracy_expression(accuracy);
@@ -1607,31 +1600,31 @@ fn build_state_branch(
                 };
                 let catalogue = installed.metadata();
                 let (name, binding) = match name {
-                    "builtin.aggregate/sum/v1" => (
+                    AggregateSemantics::Sum => (
                         "__mv_sum_state",
                         MvNumericKernel::SumState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/avg/v1" => (
+                    AggregateSemantics::Average => (
                         "__mv_avg_decimal_state",
                         MvNumericKernel::AvgDecimalState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/bool_and/v1" => (
+                    AggregateSemantics::And => (
                         "__mv_bool_and_state",
                         MvNumericKernel::BoolAndState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/bool_or/v1" => (
+                    AggregateSemantics::Or => (
                         "__mv_bool_or_state",
                         MvNumericKernel::BoolOrState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/min/v1" => (
+                    AggregateSemantics::Min => (
                         "__mv_min_state",
                         MvExtremumKernel::MinState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/max/v1" => (
+                    AggregateSemantics::Max => (
                         "__mv_max_state",
                         MvExtremumKernel::MaxState.bind(catalogue, request, control),
                     ),
-                    sketch::TRINO_APPROX_DISTINCT => (
+                    AggregateSemantics::ApproximateDistinct { .. } => (
                         novarocks_functions::MvSketchKernel::TrinoBuild.name(),
                         sketch::bind(
                             novarocks_functions::MvSketchKernel::TrinoBuild,

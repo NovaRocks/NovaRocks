@@ -723,11 +723,7 @@ fn eliminated_count_value(
 }
 
 fn is_builtin_count_binding(binding: &crate::binding::SqlFunctionBinding) -> bool {
-    // These exact identities are authored by the builtin aggregate catalogue.
-    // A same-spelling foreign aggregate is not the COUNT proof used here.
-    binding.kind == novarocks_functions::FunctionKind::Aggregate
-        && binding.function_id.as_str() == "builtin.aggregate/count/v1"
-        && binding.selected.overload.as_str() == "builtin.aggregate/count/derived-v1"
+    binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Count)
 }
 
 fn count_arguments_value(

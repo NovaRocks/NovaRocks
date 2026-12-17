@@ -1242,8 +1242,6 @@ pub struct SqlResolvedMvRefreshInput(
     Option<novarocks_functions::FunctionOverloadId>,
 );
 
-const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
-
 impl SqlResolvedMvRefreshInput {
     pub(crate) fn from_admitted_definition(
         functions: &dyn SqlFunctionCatalog,
@@ -5637,7 +5635,7 @@ fn public_trino_sketch_overload(
         || !select.projection.iter().any(|item| {
             matches!(
                 &item.expr.kind, ExprKind::AggregateCall { resolved, .. }
-                    if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT
+                    if matches!(resolved.aggregate_semantics(), Some(novarocks_functions::AggregateSemantics::ApproximateDistinct {..}))
             )
         })
     {
@@ -6237,7 +6235,10 @@ fn count_aggregate_projection_outputs(
                     );
                 }
                 work.flush()?;
-                if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT {
+                if matches!(
+                    resolved.aggregate_semantics(),
+                    Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+                ) {
                     if sketch_overload == Some(&resolved.selected.overload) {
                         validate_aggregate_argument_exprs(args)?;
                         aggregate_count += 1;

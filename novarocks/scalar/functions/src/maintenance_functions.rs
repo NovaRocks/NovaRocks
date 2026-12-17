@@ -25,6 +25,58 @@ use novarocks_scalar_types::{
     CompilePhase, DecimalOverflowPolicy, PureCompileControl, ValueKind, ValueLogicalType,
 };
 
+/// Ordinary dependencies used by refresh proofs and repair reductions.
+#[derive(Clone, Copy, Debug)]
+pub enum MvReduction {
+    Count,
+    Sum,
+    Min,
+    BoolOr,
+    AnyValue,
+}
+
+impl MvReduction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Sum => "sum",
+            Self::Min => "min",
+            Self::BoolOr => "bool_or",
+            Self::AnyValue => "any_value",
+        }
+    }
+
+    pub fn bind(
+        self,
+        catalog: &EngineFunctionCatalog,
+        arguments: &[FunctionArgument],
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        let dependency = crate::authoring::FunctionDependency {
+            function: FunctionId::try_new(match self {
+                Self::Count => "builtin.aggregate/count/v1",
+                Self::Sum => "builtin.aggregate/sum/v1",
+                Self::Min => "builtin.aggregate/min/v1",
+                Self::BoolOr => "builtin.aggregate/bool_or/v1",
+                Self::AnyValue => "builtin.aggregate/any_value/v1",
+            })
+            .expect("static repair reduction"),
+            kind: FunctionKind::Aggregate,
+            overload: None,
+            arguments: |request| Ok(request.arguments),
+        };
+        dependency.resolve_validated(
+            FunctionBindingRequest {
+                arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            catalog,
+            control,
+        )
+    }
+}
+
 /// Immutable identities used by plans. All corresponding definitions
 /// use the standard checked installation and have hidden SQL visibility.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,19 +161,9 @@ impl MvNumericKernel {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        if self.kind() == FunctionKind::Scalar {
-            return catalog.resolve_bound_trusted_by_id(
-                &FunctionId::try_new(self.function_id()).expect("static maintenance identity"),
-                FunctionKind::Scalar,
-                request,
-                control,
-            );
-        }
-        catalog.resolve_bound_trusted_at_overload(
+        catalog.resolve_bound_trusted_by_id(
             &FunctionId::try_new(self.function_id()).expect("static MV numeric identity"),
             self.kind(),
-            &FunctionOverloadId::try_new(self.aggregate_overload_id())
-                .expect("static MV numeric overload"),
             request,
             control,
         )
@@ -165,36 +207,18 @@ impl MvNumericKernel {
         }
     }
 
-    pub fn ordinary(self) -> Option<PersistentAggregateContract> {
-        let (function, overload, state) = match self {
-            Self::CountState => (
-                "builtin.aggregate/count/v1",
-                "builtin.aggregate/count/derived-v1",
-                "novarocks/count/state-v1",
-            ),
-            Self::SumState | Self::SumFinalize | Self::SumDelta | Self::SumApply => (
-                "builtin.aggregate/sum/v1",
-                "builtin.aggregate/sum/derived-v1",
-                "novarocks/sum/state-v2",
-            ),
+    pub fn ordinary_function(self) -> Option<FunctionId> {
+        let function = match self {
+            Self::CountState => "builtin.aggregate/count/v1",
+            Self::SumState | Self::SumFinalize | Self::SumDelta | Self::SumApply => {
+                "builtin.aggregate/sum/v1"
+            }
             Self::AvgDecimalState
             | Self::AvgDecimalFinalize
             | Self::AvgDecimalDelta
-            | Self::AvgDecimalApply => (
-                "builtin.aggregate/avg/v1",
-                "builtin.aggregate/avg/derived-v1",
-                "novarocks/avg/state-v1",
-            ),
-            Self::BoolAndState | Self::BoolAndFinalize => (
-                "builtin.aggregate/bool_and/v1",
-                "builtin.aggregate/bool_and/derived-v1",
-                "novarocks/bool_and/state-v1",
-            ),
-            Self::BoolOrState | Self::BoolOrFinalize => (
-                "builtin.aggregate/bool_or/v1",
-                "builtin.aggregate/bool_or/derived-v1",
-                "novarocks/bool_or/state-v1",
-            ),
+            | Self::AvgDecimalApply => "builtin.aggregate/avg/v1",
+            Self::BoolAndState | Self::BoolAndFinalize => "builtin.aggregate/bool_and/v1",
+            Self::BoolOrState | Self::BoolOrFinalize => "builtin.aggregate/bool_or/v1",
             Self::GroupCountApply
             | Self::CountApply
             | Self::DistinctRepairReceipt
@@ -203,12 +227,7 @@ impl MvNumericKernel {
             | Self::AvgBigintProve
             | Self::AvgBigintPrevious => return None,
         };
-        Some(PersistentAggregateContract {
-            function: FunctionId::try_new(function).expect("static ordinary MV identity"),
-            overload: FunctionOverloadId::try_new(overload).expect("static ordinary MV overload"),
-            state_format: AggregateStateFormatIdentity::try_new(state)
-                .expect("static ordinary MV exchange format"),
-        })
+        Some(FunctionId::try_new(function).expect("static ordinary MV identity"))
     }
 }
 
@@ -270,21 +289,12 @@ impl MvExtremumKernel {
         }
     }
 
-    pub fn ordinary(self) -> PersistentAggregateContract {
-        let noun = match self.operation() {
-            ExtremaOperation::Min => "min",
-            ExtremaOperation::Max => "max",
-        };
-        PersistentAggregateContract {
-            function: FunctionId::try_new(format!("builtin.aggregate/{noun}/v1"))
-                .expect("static extremum function"),
-            overload: FunctionOverloadId::try_new(format!("builtin.aggregate/{noun}/derived-v1"))
-                .expect("static extremum overload"),
-            state_format: AggregateStateFormatIdentity::try_new(format!(
-                "novarocks/{noun}/state-v1"
-            ))
-            .expect("static extremum format"),
-        }
+    pub fn ordinary_function(self) -> FunctionId {
+        FunctionId::try_new(match self.operation() {
+            ExtremaOperation::Min => "builtin.aggregate/min/v1",
+            ExtremaOperation::Max => "builtin.aggregate/max/v1",
+        })
+        .expect("static extremum function")
     }
 
     pub fn supports_signed_input(value: &FunctionValueType) -> bool {
@@ -297,19 +307,9 @@ impl MvExtremumKernel {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        if self.kind() == FunctionKind::Scalar {
-            return catalog.resolve_bound_trusted_by_id(
-                &FunctionId::try_new(self.function_id()).expect("static maintenance identity"),
-                FunctionKind::Scalar,
-                request,
-                control,
-            );
-        }
-        catalog.resolve_bound_trusted_at_overload(
+        catalog.resolve_bound_trusted_by_id(
             &FunctionId::try_new(self.function_id()).expect("static MV extremum identity"),
             self.kind(),
-            &FunctionOverloadId::try_new(self.aggregate_overload_id())
-                .expect("static MV extremum overload"),
             request,
             control,
         )
@@ -355,6 +355,11 @@ pub enum MvSketchKernel {
 }
 
 impl MvSketchKernel {
+    pub fn ordinary_function() -> FunctionId {
+        FunctionId::try_new("builtin.aggregate/approx_distinct/v1")
+            .expect("static Trino sketch function")
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::TrinoBuild => "__mv_trino_hll_build",
@@ -521,6 +526,7 @@ impl MvSketchKernel {
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         let derived = ordinary_maintenance(
             catalog,
+            original,
             self.ordinary_arguments(request)?,
             overflow,
             control,
@@ -561,19 +567,9 @@ impl MvSketchKernel {
                 "MV sketch caller differs from its exact original persistent binding".into(),
             ));
         }
-        if self.kind() == FunctionKind::Scalar {
-            return catalog.resolve_bound_trusted_by_id(
-                &FunctionId::try_new(self.function_id()).expect("static maintenance identity"),
-                FunctionKind::Scalar,
-                request,
-                control,
-            );
-        }
-        catalog.resolve_bound_trusted_at_overload(
+        catalog.resolve_bound_trusted_by_id(
             &FunctionId::try_new(self.function_id()).expect("static MV sketch identity"),
             self.kind(),
-            &FunctionOverloadId::try_new(self.aggregate_overload_id())
-                .expect("static MV sketch overload"),
             request,
             control,
         )
@@ -614,28 +610,34 @@ pub(crate) fn binding_failure(error: FunctionBindingError) -> KernelFailure {
     }
 }
 
-pub(crate) fn ordinary_maintenance(
+fn ordinary_maintenance(
     catalog: &EngineFunctionCatalog,
+    original: &AggregateMaintenanceContract,
     arguments: &[FunctionArgument],
     overflow: DecimalOverflowPolicy,
     control: &dyn PureCompileControl,
 ) -> Result<AggregateMaintenanceContract, KernelFailure> {
-    let function = FunctionId::try_new("builtin.aggregate/approx_distinct/v1")
-        .expect("static ordinary Trino identity");
+    if !matches!(
+        original.semantics(),
+        AggregateSemantics::ApproximateDistinct { .. }
+    ) {
+        return Err(invalid("ordinary aggregate is not a Trino sketch"));
+    }
+    let function = &original.ordinary().function;
     let request = FunctionBindingRequest {
         arguments,
         logical_argument_count: arguments.len(),
         expected_result_type: None,
     };
     let binding = catalog
-        .resolve_bound_trusted_by_id(&function, FunctionKind::Aggregate, request, control)
+        .resolve_bound_trusted_by_id(function, FunctionKind::Aggregate, request, control)
         .map_err(binding_failure)?;
     catalog
         .validate_bound(&binding, request, control)
         .map_err(binding_failure)?;
     let installed = catalog
         .pure_overload_declaration_observed(
-            &function,
+            function,
             FunctionKind::Aggregate,
             &binding.selected.overload,
             control,

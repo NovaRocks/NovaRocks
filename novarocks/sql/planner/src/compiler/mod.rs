@@ -800,7 +800,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
 
     fn resolve_distinct_aggregate(
         &self,
-        _aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
+        _name: &str,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<

@@ -596,7 +596,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     }
     fn resolve_distinct_aggregate(
         &self,
-        aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
+        name: &str,
         request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
@@ -605,7 +605,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     > {
         let binding = self
             .original
-            .resolve_distinct_aggregate(aggregate, request, control)?;
+            .resolve_distinct_aggregate(name, request, control)?;
         self.admit(binding, request.arguments, control)
     }
     fn resolve_aggregate_binding(

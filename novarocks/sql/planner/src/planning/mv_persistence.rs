@@ -678,6 +678,7 @@ pub(super) fn project_aggregate_state_table_layout(
     for (ordinal, call) in selected_calls.into_iter().enumerate() {
         let BoundMaintenanceCall {
             binding_signature,
+            ordinary,
             contract,
             sketch_accuracy,
         } = call;
@@ -690,7 +691,7 @@ pub(super) fn project_aggregate_state_table_layout(
         }
         calls.push(SqlMvAggregateStateCall {
             binding_signature,
-            ordinary: contract.ordinary().clone(),
+            ordinary,
             columns: (first..state_columns.len()).collect(),
             contract,
             sketch_accuracy,
@@ -713,6 +714,7 @@ pub(super) fn project_aggregate_state_table_layout(
 
 #[derive(PartialEq)]
 struct BoundMaintenanceCall {
+    ordinary: PersistentAggregateContract,
     binding_signature: Vec<u8>,
     contract: AggregateMaintenanceContract,
     sketch_accuracy: Option<crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy>,
@@ -761,9 +763,10 @@ fn bound_maintenance_calls(
                 accuracy.as_ref(),
             )
             .map_err(|error| unsupported_private_state(error.to_string()))?;
-            let sketch_accuracy = if binding.function_id.as_str()
-                == "builtin.aggregate/approx_distinct/v1"
-            {
+            let sketch_accuracy = if matches!(
+                binding.aggregate_semantics(),
+                Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+            ) {
                 match accuracy {
                     Some(FunctionArgument::Value { value_type, constant: Some(value) }) => Some(
                         crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy::try_new(value_type, value)
@@ -775,6 +778,9 @@ fn bound_maintenance_calls(
                 None
             };
             calls.push(BoundMaintenanceCall {
+                ordinary: PersistentAggregateContract::from_binding(binding).ok_or_else(|| {
+                    AnalyzeError::internal("MV aggregate lacks its selected state contract")
+                })?,
                 binding_signature: aggregate_binding_signature(binding)?,
                 contract,
                 sketch_accuracy,

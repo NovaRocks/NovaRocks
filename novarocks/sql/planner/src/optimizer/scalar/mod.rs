@@ -673,6 +673,7 @@ pub(crate) fn test_function_binding(
     crate::binding::SqlFunctionBinding::from_plan(
         crate::optimizer::BINDING_AUTHORITY,
         ResolvedFunctionBinding {
+            aggregate_meaning: None,
             declared_scalar_invocation_data: false,
             admitted_execution_abi: None,
             function_id: FunctionId::try_new(format!("test.scalar/{name}/v1"))

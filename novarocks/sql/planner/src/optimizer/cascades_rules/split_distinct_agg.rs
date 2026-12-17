@@ -70,8 +70,8 @@ impl Rule for SplitDistinctAgg {
                 || (call.distinct && call.source.has_projected_inputs())
                 // A representative state is aligned with the original
                 // ordered group tuple. It is never staged in a finer group.
-                || call.source.binding().function_id.as_str()
-                    == novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID
+                || call.source.binding().aggregate_semantics()
+                    == Some(novarocks_functions::AggregateSemantics::JsonGroupRepresentative)
         }) {
             return Ok(vec![]);
         }
@@ -91,11 +91,11 @@ impl Rule for SplitDistinctAgg {
             .filter_map(|(idx, call)| (!call.distinct).then_some(idx))
             .collect();
         for &index in &non_distinct_indices {
-            if crate::agg_mergeability::approx_distinct_split_eligibility(
+            if crate::agg_mergeability::scalar_aggregate_mergeability(
                 &agg.aggregates[index],
                 &memo.scalars,
                 control,
-            )? == Some(false)
+            )? != crate::agg_mergeability::AggMergeability::TwoPhase
             {
                 return Ok(vec![]);
             }
@@ -119,8 +119,8 @@ impl Rule for SplitDistinctAgg {
                     .filter(|call| call.distinct)
                     .any(|call| {
                         call.source.filter().is_some()
-                            || call.source.binding().function_id.as_str()
-                                != "builtin.aggregate/multi_distinct_count/v1"
+                            || call.source.binding().aggregate_semantics()
+                                != Some(novarocks_functions::AggregateSemantics::DistinctCount)
                     })
             {
                 // ARRAY_AGG DISTINCT needs original candidate values. Its
@@ -135,16 +135,37 @@ impl Rule for SplitDistinctAgg {
             )?;
             let mut new_agg = agg.clone();
             for call in new_agg.aggregates.iter_mut().filter(|call| call.distinct) {
-                let binding = crate::optimizer::scalar::resolve_aggregate_binding(
-                    memo.function_catalog(),
+                let arguments = [crate::optimizer::scalar::function_argument(
                     &memo.scalars,
-                    "multi_distinct_count",
-                    &[key],
-                    &[],
-                    true,
-                    call.source.binding().decimal_overflow_policy(),
+                    key,
+                    control,
+                )?];
+                let original = call.source.binding();
+                let novarocks_functions::FunctionResultType::Scalar(result) =
+                    &original.selected.result_type
+                else {
+                    return Ok(Vec::new());
+                };
+                let exact = memo.function_catalog().resolve_distinct_aggregate(
+                    "count",
+                    novarocks_functions::FunctionBindingRequest {
+                        arguments: &arguments,
+                        logical_argument_count: 1,
+                        expected_result_type: Some(result),
+                    },
                     control,
                 )?;
+                if exact.function_id != original.function_id
+                    || exact.aggregate_semantics()
+                        != Some(novarocks_functions::AggregateSemantics::DistinctCount)
+                {
+                    return Ok(Vec::new());
+                }
+                let binding = crate::binding::SqlFunctionBinding::from_plan(
+                    crate::optimizer::BINDING_AUTHORITY,
+                    exact,
+                    original.decimal_overflow_policy(),
+                );
                 call.source = crate::binding::AggregateArgumentSource::logical_update(
                     vec![key],
                     Vec::new(),
@@ -161,6 +182,26 @@ impl Rule for SplitDistinctAgg {
         } else {
             (expr, agg, distinct_col)
         };
+        // Only the scalar layout carries DISTINCT_LOCAL states to a final
+        // merge. Grouped DISTINCT calls update directly into their result.
+        if agg.group_by.is_empty() {
+            use novarocks_functions::AggregateSemantics::*;
+            for call in agg.aggregates.iter().filter(|call| call.distinct) {
+                match call.source.binding().aggregate_semantics() {
+                    Some(
+                        DistinctCount | VariantDistinctCount | DistinctSum | DistinctAverage
+                        | Array | Min | Max,
+                    ) => {}
+                    Some(ApproximateDistinct { .. })
+                        if crate::agg_mergeability::approx_distinct_split_eligibility(
+                            call,
+                            &memo.scalars,
+                            control,
+                        )? == Some(true) => {}
+                    _ => return Ok(Vec::new()),
+                }
+            }
+        }
         Ok(if agg.group_by.is_empty() {
             apply_four_phase(
                 expr,
@@ -723,6 +764,8 @@ mod tests {
     fn test_col_id(name: &str) -> ColumnId {
         match name {
             "x" => ColumnId::new_for_test(1),
+            "y" => ColumnId::new_for_test(7),
+            "count_distinct_y" => ColumnId::new_for_test(107),
             "a" => ColumnId::new_for_test(2),
             "b" => ColumnId::new_for_test(3),
             "g" => ColumnId::new_for_test(4),
@@ -1099,15 +1142,11 @@ mod tests {
         };
         let count = memo
             .function_catalog()
-            .resolve_distinct_aggregate(
-                novarocks_functions::aggregate_types::DistinctAggregate::Count,
-                request,
-                &control,
-            )
+            .resolve_distinct_aggregate("count", request, &control)
             .unwrap();
         let sibling = memo
             .function_catalog()
-            .resolve_aggregate_binding_trusted("any_value", 1, &arguments, &control)
+            .resolve_aggregate_binding_trusted("count", 1, &arguments, &control)
             .unwrap();
         let create_call = |name: &str, distinct, resolved, output_column_id| {
             let binding = crate::binding::SqlFunctionBinding::from_plan(
@@ -1128,7 +1167,7 @@ mod tests {
             }
         };
         let count = create_call("count", true, count, fallback_output_id(0));
-        let sibling = create_call("any_value", false, sibling, fallback_output_id(1));
+        let sibling = create_call("count", false, sibling, fallback_output_id(1));
         let sibling_binding = sibling.source.binding().clone();
         let agg = single_agg(&mut memo, vec![], vec![count, sibling], vec![]);
         let original_outputs = agg.output_columns.clone();
@@ -1304,6 +1343,68 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn mixed_distinct_only_merges_the_declared_ordinary_extremum() {
+        use crate::binding::{AggregateArgumentSource, SqlFunctionBinding};
+        use crate::functions::{aggregate_result_type, test_resolved_aggregate};
+        // SELECT [g,] count(DISTINCT y), min(x[, 2]) FROM t [GROUP BY g]
+        for grouped in [true, false] {
+            for (top_n, foreign) in [(false, false), (true, false), (false, true)] {
+                let mut memo = Memo::new();
+                let child = scan_group(&mut memo);
+                let mut args = vec![col("x")];
+                if top_n {
+                    args.push(TypedExpr {
+                        kind: ExprKind::Literal(crate::analysis::LiteralValue::Int(2)),
+                        value_type: novarocks_functions::FunctionValueType::new(
+                            DataType::Int64,
+                            false,
+                        ),
+                    });
+                }
+                let mut binding =
+                    test_resolved_aggregate("min", &vec![DataType::Int64; args.len()], false);
+                if foreign {
+                    let mut selected = binding.resolved().clone();
+                    selected.function_id =
+                        novarocks_functions::FunctionId::try_new("foreign.aggregate/min/v1")
+                            .unwrap();
+                    binding =
+                        SqlFunctionBinding::from_test(selected, binding.decimal_overflow_policy());
+                }
+                let min = AggregateCall {
+                    name: "min".into(),
+                    distinct: false,
+                    result_type: aggregate_result_type(&binding).clone(),
+                    output_column_id: ColumnId::new_for_test(203),
+                    source: AggregateArgumentSource::uncertified(args, vec![], binding),
+                };
+                let expr = MExpr {
+                    id: memo.next_expr_id(),
+                    op: Operator::LogicalAggregate(single_agg(
+                        &mut memo,
+                        if grouped { vec![col("g")] } else { Vec::new() },
+                        vec![count_distinct("y"), min],
+                        Vec::new(),
+                    )),
+                    children: vec![child],
+                };
+                let candidates = SplitDistinctAgg
+                    .apply(
+                        &expr,
+                        &mut memo,
+                        &crate::compiler::SqlCompileControl::unbounded(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    candidates.len(),
+                    usize::from(!foreign && !top_n),
+                    "grouped={grouped} top_n={top_n} foreign={foreign}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1933,7 +2034,7 @@ mod tests {
     }
 
     #[test]
-    fn four_phase_preserves_actual_selected_opaque_and_largeint_states() {
+    fn four_phase_rejects_unproven_states_and_preserves_count_and_largeint_states() {
         use novarocks_functions::FunctionArgument;
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
@@ -2052,6 +2153,11 @@ mod tests {
                     &crate::compiler::SqlCompileControl::unbounded(),
                 )
                 .unwrap();
+            if name == "any_value" {
+                // An opaque state without an ordinary merge law cannot cross phases.
+                assert!(alternatives.is_empty());
+                continue;
+            }
             assert_eq!(alternatives.len(), 1);
             let Operator::PhysicalHashAggregate(global) = &alternatives[0].op else {
                 panic!("GLOBAL");

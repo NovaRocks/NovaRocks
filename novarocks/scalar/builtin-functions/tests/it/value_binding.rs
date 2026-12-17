@@ -318,7 +318,7 @@ fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
         let binding = if name == "multi_distinct_sum" {
             catalog
                 .resolve_distinct_aggregate(
-                    novarocks_functions::aggregate_types::DistinctAggregate::Sum,
+                    "sum",
                     request(&arguments),
                     novarocks_functions::binding_test_control(),
                 )

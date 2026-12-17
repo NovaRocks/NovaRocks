@@ -34,7 +34,6 @@ pub(super) fn register(
     use MvExtremumKernel::*;
     macro_rules! register {
         ($variant:ident, $delta:ident, $append:literal, $pattern:literal) => {{
-            let ordinary = $variant.ordinary();
             MaintenanceScalar {
                 name: $variant.name(),
                 implementation: "selected-v1",
@@ -44,9 +43,9 @@ pub(super) fn register(
                     check_witness: None,
                 },
                 dependency: Some(FunctionDependency {
-                    function: ordinary.function.clone(),
+                    function: $variant.ordinary_function(),
                     kind: FunctionKind::Aggregate,
-                    overload: Some(ordinary.overload.clone()),
+                    overload: None,
                     arguments: |request| {
                         request
                             .arguments
@@ -62,12 +61,10 @@ pub(super) fn register(
                         return Err(invalid("MV extremum source is not a value"));
                     };
                     let result = value_type.with_nullable(true).map_err(type_failure)?;
-                    let domain = AggregateMaintenanceContract::from_validated_binding(
-                        &deps.get(0)?.binding,
-                        &ordinary,
+                    let domain = AggregateMaintenanceContract::from_dependency(
+                        deps.get(0)?,
                         &request.arguments[..1],
                         &result,
-                        false,
                         contract.decimal_overflow_policy(),
                     )
                     .map_err(|_| {

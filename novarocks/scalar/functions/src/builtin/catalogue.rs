@@ -30,7 +30,7 @@ use crate::{
     FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionFailureBehavior,
     FunctionId, FunctionKind, FunctionOverloadDeclaration, FunctionOverloadId,
     FunctionPublicSignature, FunctionResolutionError, FunctionResultType, FunctionSemantics,
-    FunctionValueType, FunctionVisibility, ResolvedAggregateSignature, ResolvedFunctionBinding,
+    FunctionVisibility, ResolvedAggregateSignature,
 };
 use arrow_schema::DataType;
 
@@ -40,101 +40,9 @@ use crate::binding_control;
 use crate::FunctionVolatility;
 #[cfg(test)]
 use crate::signature::declared_list;
+#[cfg(test)]
+use crate::{FunctionValueType, resolve_bound_aggregate};
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
-pub fn resolved_aggregate_signature_from_binding(
-    binding: ResolvedFunctionBinding,
-) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-    let FunctionResultType::Scalar(output) = binding.selected.result_type else {
-        return Err(FunctionResolutionError::BadSignature(
-            "aggregate function selected a relation result".into(),
-        ));
-    };
-    let aggregate = binding.selected.aggregate.ok_or_else(|| {
-        FunctionResolutionError::BadSignature(
-            "aggregate function selected no intermediate state".into(),
-        )
-    })?;
-    let argument_types = binding
-        .selected
-        .argument_types
-        .into_iter()
-        .map(|argument| match argument {
-            FunctionArgumentType::Value(value) => Ok(value.data_type().clone()),
-            FunctionArgumentType::Lambda { .. } | FunctionArgumentType::CandidateGroup { .. } => {
-                Err(FunctionResolutionError::BadSignature(
-                    "aggregate update channel requires a value".into(),
-                ))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(ResolvedAggregateSignature {
-        overload: AggregateOverloadIdentity::from(&binding.selected.overload),
-        argument_types,
-        intermediate_type: aggregate.intermediate_type.data_type().clone(),
-        output_type: output.data_type().clone(),
-        state_format: aggregate.state_format,
-    })
-}
-
-pub fn resolve_bound_aggregate(
-    catalog: &EngineFunctionCatalog,
-    name: &str,
-    logical_arg_types: &[DataType],
-    update_arg_types: &[DataType],
-    trusted: bool,
-    control: &dyn PureCompileControl,
-) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-    let mut work = CompileCheckpoints::try_new(
-        control,
-        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
-    )?;
-    let result = (|| {
-        let mut arguments = Vec::with_capacity(update_arg_types.len());
-        for data_type in update_arg_types {
-            work.step()?;
-            arguments.push(FunctionArgument::Value {
-                value_type: FunctionValueType::try_with_logical_type(
-                    data_type.clone(),
-                    true,
-                    ValueLogicalType::Physical,
-                )
-                .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?,
-                constant: None,
-            });
-        }
-        let request = FunctionBindingRequest {
-            expected_result_type: None,
-            arguments: &arguments,
-            logical_argument_count: logical_arg_types.len(),
-        };
-        work.flush()?;
-        let binding = if trusted {
-            catalog.resolve_bound_trusted(name, FunctionKind::Aggregate, request, work.control())
-        } else {
-            catalog.resolve_bound_user(name, FunctionKind::Aggregate, request, work.control())
-        }
-        .map_err(|error| match error {
-            FunctionBindingError::Control(error) => FunctionResolutionError::Control(error),
-            FunctionBindingError::UnknownFunction => FunctionResolutionError::UnknownFunction,
-            FunctionBindingError::HiddenFunction => FunctionResolutionError::HiddenFunction,
-            FunctionBindingError::NoMatchingOverload => {
-                FunctionResolutionError::NoMatchingSignature { candidates: 1 }
-            }
-            other => FunctionResolutionError::BadSignature(other.to_string()),
-        })?;
-        // Projection preserves the legacy carrier result; its returned channels
-        // are visited here, while deep Arrow clones remain library operations.
-        for _ in &binding.selected.argument_types {
-            work.step()?;
-        }
-        resolved_aggregate_signature_from_binding(binding)
-    })();
-    if matches!(result, Err(FunctionResolutionError::Control(_))) {
-        return result;
-    }
-    work.finish()?;
-    result
-}
 
 type AggregatePublicSignatures = &'static [(&'static str, &'static str)];
 
@@ -1103,8 +1011,59 @@ pub(crate) fn contribute_legacy_builtin_functions(
             });
             overloads.push(variant);
         }
+        use crate::AggregateSemantics as Meaning;
+        let facts = overloads
+            .iter()
+            .enumerate()
+            .map(|(index, overload)| {
+                let semantics = match (declaration.name, index) {
+                    ("count", _) => Some(Meaning::Count),
+                    ("count_if", _) => Some(Meaning::CountIf),
+                    ("sum", _) => Some(Meaning::Sum),
+                    ("avg", _) => Some(Meaning::Average),
+                    ("min", 0) => Some(Meaning::Min),
+                    ("max", 0) => Some(Meaning::Max),
+                    ("min_n" | "min", _) => Some(Meaning::MinTopN),
+                    ("max_n" | "max", _) => Some(Meaning::MaxTopN),
+                    ("bool_and" | "booland_agg", _) => Some(Meaning::And),
+                    ("bool_or" | "boolor_agg", _) => Some(Meaning::Or),
+                    ("array_agg" | "array_agg_distinct", _) => Some(Meaning::Array),
+                    ("map_agg", _) => Some(Meaning::Map),
+                    ("ndv" | "approx_count_distinct", _) => Some(Meaning::LegacyNdv),
+                    ("multi_distinct_count", 0) => Some(Meaning::DistinctCount),
+                    ("multi_distinct_count", _) => Some(Meaning::VariantDistinctCount),
+                    ("multi_distinct_sum", _) => Some(Meaning::DistinctSum),
+                    ("multi_distinct_avg", _) => Some(Meaning::DistinctAverage),
+                    (novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME, _) => {
+                        Some(Meaning::JsonGroupRepresentative)
+                    }
+                    _ => None,
+                };
+                (
+                    overload.identity.clone(),
+                    crate::AggregateOverloadFacts {
+                        semantics,
+                        dependencies: vec![],
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let distinct = match declaration.name {
+            "count" | "sum" | "avg" => Some(crate::authoring::FunctionDependency {
+                function: FunctionId::try_new(format!(
+                    "builtin.aggregate/multi_distinct_{}/v1",
+                    declaration.name
+                ))
+                .expect("valid DISTINCT function identity"),
+                kind: FunctionKind::Aggregate,
+                overload: None,
+                arguments: |request| Ok(request.arguments),
+            }),
+            _ => None,
+        };
         let binding_declaration =
             FunctionBindingDeclaration::try_new(function_id, FunctionKind::Aggregate, overloads)
+                .and_then(|binding| binding.with_aggregate_facts(facts, distinct))
                 .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
                     subject: "builtin aggregate binding declaration",
                     value: error.to_string().into(),
@@ -1524,8 +1483,6 @@ mod tests {
 
     #[test]
     fn distinct_count_binds_only_through_its_internal_identity() {
-        use crate::aggregate_types::DistinctAggregate;
-
         let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
         let types = [DataType::Int64, DataType::Utf8, DataType::Boolean];
         let arguments = types.map(|data_type| FunctionArgument::Value {
@@ -1539,9 +1496,21 @@ mod tests {
         };
         let control = crate::binding_test_control();
         let distinct = catalog
-            .resolve_distinct_aggregate(DistinctAggregate::Count, request, control)
+            .resolve_distinct_aggregate("count", request, control)
             .expect("multi-column DISTINCT count resolves");
         assert_eq!(distinct.logical_argument_count, 3);
+        let wrong_result = FunctionValueType::new(DataType::Boolean, false);
+        assert!(matches!(
+            catalog.resolve_distinct_aggregate(
+                "count",
+                FunctionBindingRequest {
+                    expected_result_type: Some(&wrong_result),
+                    ..request
+                },
+                control
+            ),
+            Err(FunctionBindingError::InvalidBinding(_))
+        ));
         assert_eq!(
             distinct.function_id.as_str(),
             "builtin.aggregate/multi_distinct_count/v1"
@@ -1567,7 +1536,7 @@ mod tests {
             arguments: &[],
         };
         assert!(matches!(
-            catalog.resolve_distinct_aggregate(DistinctAggregate::Count, empty, control),
+            catalog.resolve_distinct_aggregate("count", empty, control),
             Err(FunctionBindingError::NoMatchingOverload)
         ));
     }

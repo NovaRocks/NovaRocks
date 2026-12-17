@@ -24,6 +24,13 @@ use crate::{
     AggregateOrderKey, AggregateStateFormatIdentity, EvaluatedArgument, FunctionArgumentType,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure, Selection,
 };
+use crate::{
+    AggregateOverloadIdentity, EngineFunctionCatalog, FunctionArgument, FunctionBindingError,
+    FunctionBindingRequest, FunctionResolutionError, ResolvedAggregateSignature,
+    ResolvedFunctionBinding,
+};
+use arrow_schema::DataType;
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionKind, FunctionValueType,
     PureCompileControl,
@@ -675,4 +682,99 @@ impl crate::EngineFunctionCatalog {
                         .is_some_and(|state| state.state_format == contract.state_format)
             })
     }
+}
+
+pub fn resolved_aggregate_signature_from_binding(
+    binding: ResolvedFunctionBinding,
+) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+    let FunctionResultType::Scalar(output) = binding.selected.result_type else {
+        return Err(FunctionResolutionError::BadSignature(
+            "aggregate function selected a relation result".into(),
+        ));
+    };
+    let aggregate = binding.selected.aggregate.ok_or_else(|| {
+        FunctionResolutionError::BadSignature(
+            "aggregate function selected no intermediate state".into(),
+        )
+    })?;
+    let argument_types = binding
+        .selected
+        .argument_types
+        .into_iter()
+        .map(|argument| match argument {
+            FunctionArgumentType::Value(value) => Ok(value.data_type().clone()),
+            FunctionArgumentType::Lambda { .. } | FunctionArgumentType::CandidateGroup { .. } => {
+                Err(FunctionResolutionError::BadSignature(
+                    "aggregate update channel requires a value".into(),
+                ))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ResolvedAggregateSignature {
+        overload: AggregateOverloadIdentity::from(&binding.selected.overload),
+        argument_types,
+        intermediate_type: aggregate.intermediate_type.data_type().clone(),
+        output_type: output.data_type().clone(),
+        state_format: aggregate.state_format,
+    })
+}
+
+pub fn resolve_bound_aggregate(
+    catalog: &EngineFunctionCatalog,
+    name: &str,
+    logical_arg_types: &[DataType],
+    update_arg_types: &[DataType],
+    trusted: bool,
+    control: &dyn PureCompileControl,
+) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+    let mut work = CompileCheckpoints::try_new(
+        control,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
+    )?;
+    let result = (|| {
+        let mut arguments = Vec::with_capacity(update_arg_types.len());
+        for data_type in update_arg_types {
+            work.step()?;
+            arguments.push(FunctionArgument::Value {
+                value_type: FunctionValueType::try_with_logical_type(
+                    data_type.clone(),
+                    true,
+                    ValueLogicalType::Physical,
+                )
+                .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?,
+                constant: None,
+            });
+        }
+        let request = FunctionBindingRequest {
+            expected_result_type: None,
+            arguments: &arguments,
+            logical_argument_count: logical_arg_types.len(),
+        };
+        work.flush()?;
+        let binding = if trusted {
+            catalog.resolve_bound_trusted(name, FunctionKind::Aggregate, request, work.control())
+        } else {
+            catalog.resolve_bound_user(name, FunctionKind::Aggregate, request, work.control())
+        }
+        .map_err(|error| match error {
+            FunctionBindingError::Control(error) => FunctionResolutionError::Control(error),
+            FunctionBindingError::UnknownFunction => FunctionResolutionError::UnknownFunction,
+            FunctionBindingError::HiddenFunction => FunctionResolutionError::HiddenFunction,
+            FunctionBindingError::NoMatchingOverload => {
+                FunctionResolutionError::NoMatchingSignature { candidates: 1 }
+            }
+            other => FunctionResolutionError::BadSignature(other.to_string()),
+        })?;
+        // Projection preserves the legacy carrier result; its returned channels
+        // are visited here, while deep Arrow clones remain library operations.
+        for _ in &binding.selected.argument_types {
+            work.step()?;
+        }
+        resolved_aggregate_signature_from_binding(binding)
+    })();
+    if matches!(result, Err(FunctionResolutionError::Control(_))) {
+        return result;
+    }
+    work.finish()?;
+    result
 }

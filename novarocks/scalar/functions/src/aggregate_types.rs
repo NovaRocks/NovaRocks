@@ -815,51 +815,6 @@ fn is_state_combinator_aggregate_function(name: &str) -> bool {
     )
 }
 
-/// Internal aggregate selected by SQL for an admitted DISTINCT modifier.
-#[derive(Clone, Copy, Debug)]
-pub enum DistinctAggregate {
-    Count,
-    Sum,
-    Avg,
-}
-
-impl crate::EngineFunctionCatalog {
-    pub fn resolve_distinct_aggregate(
-        &self,
-        aggregate: DistinctAggregate,
-        request: crate::FunctionBindingRequest<'_>,
-        control: &dyn novarocks_scalar_types::PureCompileControl,
-    ) -> Result<crate::ResolvedFunctionBinding, crate::FunctionBindingError> {
-        let (function, overload) = match aggregate {
-            DistinctAggregate::Count => {
-                return self.resolve_bound_trusted_by_id(
-                    &crate::FunctionId::try_new("builtin.aggregate/multi_distinct_count/v1")
-                        .expect("valid DISTINCT count identity"),
-                    crate::FunctionKind::Aggregate,
-                    request,
-                    control,
-                );
-            }
-            DistinctAggregate::Sum => (
-                "builtin.aggregate/multi_distinct_sum/v1",
-                "builtin.aggregate/multi_distinct_sum/derived-v1",
-            ),
-            DistinctAggregate::Avg => (
-                "builtin.aggregate/multi_distinct_avg/v1",
-                "builtin.aggregate/multi_distinct_avg/derived-v1",
-            ),
-        };
-        self.resolve_bound_trusted_at_overload(
-            &crate::FunctionId::try_new(function).expect("valid DISTINCT aggregate identity"),
-            crate::FunctionKind::Aggregate,
-            &crate::FunctionOverloadId::try_new(overload)
-                .expect("valid DISTINCT overload identity"),
-            request,
-            control,
-        )
-    }
-}
-
 fn recipe_list_child<'a>(
     actual: novarocks_scalar_types::BorrowedTypedValueBinding<'a>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,

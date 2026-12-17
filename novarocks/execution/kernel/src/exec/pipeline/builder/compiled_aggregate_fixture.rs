@@ -242,11 +242,7 @@ pub(crate) fn bind(
     };
     let metadata = catalog.metadata();
     let bound = if name == "multi_distinct_count" {
-        metadata.resolve_distinct_aggregate(
-            novarocks_functions::aggregate_types::DistinctAggregate::Count,
-            request,
-            &FixtureControl,
-        )
+        metadata.resolve_distinct_aggregate("count", request, &FixtureControl)
     } else {
         metadata.resolve_bound_trusted(name, FunctionKind::Aggregate, request, &FixtureControl)
     }

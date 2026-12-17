@@ -56,13 +56,12 @@ pub(crate) struct MvExtremumOwner {
     declaration: FunctionBindingDeclaration,
     implementations: [PureImplementationDeclaration; 1],
     exchange: AggregateStateFormatIdentity,
-    ordinary: PersistentAggregateContract,
     count_type: FunctionValueType,
 }
 
 impl MvExtremumOwner {
     fn new(family: MvExtremumKernel) -> Result<Self, FunctionCatalogError> {
-        let (name, ordinary, exchange) = family.names();
+        let (name, _, exchange) = family.names();
         let function = FunctionId::try_new(family.function_id())
             .map_err(|error| registration_error(&error))?;
         let overload = FunctionOverloadId::try_new(family.aggregate_overload_id())
@@ -91,6 +90,23 @@ impl MvExtremumOwner {
                 }),
             }],
         )
+        .and_then(|declaration| {
+            declaration.with_aggregate_facts(
+                [(
+                    overload.clone(),
+                    AggregateOverloadFacts {
+                        semantics: None,
+                        dependencies: vec![crate::authoring::FunctionDependency {
+                            function: family.ordinary_function(),
+                            kind: FunctionKind::Aggregate,
+                            overload: None,
+                            arguments: |request| Ok(request.arguments),
+                        }],
+                    },
+                )],
+                None,
+            )
+        })
         .map_err(|error| registration_error(&error))?;
         Ok(Self {
             family,
@@ -103,18 +119,6 @@ impl MvExtremumOwner {
                 abi: PureKernelAbi::AggregateV1,
             }],
             exchange,
-            ordinary: PersistentAggregateContract {
-                function: FunctionId::try_new(format!("builtin.aggregate/{ordinary}/v1"))
-                    .map_err(|error| registration_error(&error))?,
-                overload: FunctionOverloadId::try_new(format!(
-                    "builtin.aggregate/{ordinary}/derived-v1"
-                ))
-                .map_err(|error| registration_error(&error))?,
-                state_format: AggregateStateFormatIdentity::try_new(format!(
-                    "novarocks/{ordinary}/state-v1"
-                ))
-                .map_err(|error| registration_error(&error))?,
-            },
             count_type: FunctionValueType::new(DataType::Int64, false),
         })
     }
@@ -248,11 +252,7 @@ impl MvExtremumOwner {
     }
 }
 
-impl crate::BorrowedBindingResolver for MvExtremumOwner {
-    fn requires_checked_call(&self) -> bool {
-        true
-    }
-}
+impl crate::BorrowedBindingResolver for MvExtremumOwner {}
 
 impl FunctionBindingResolver for MvExtremumOwner {
     fn resolve(
@@ -431,7 +431,7 @@ impl PureAggregateImplementation for MvExtremumOwner {
         input: CallEffectInput<'_>,
         checked: &CheckedCallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
-        control: &dyn PureCompileControl,
+        _control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, CheckedOwnerFailure<KernelFailure>> {
         let prepare = || {
             let binding_error = |error| match error {
@@ -454,14 +454,11 @@ impl PureAggregateImplementation for MvExtremumOwner {
                 .map_err(binding_error)?
                 .with_nullable(true)
                 .map_err(crate::kernel_control::type_failure)?;
-            let domain = AggregateMaintenanceContract::from_frozen(
-                checked.catalog(),
-                &self.ordinary,
-                input.request,
+            let domain = AggregateMaintenanceContract::from_dependency(
+                checked.aggregate_dependencies()?.get(0)?,
+                input.request.arguments,
                 &value,
-                false,
                 input.decimal_overflow_policy,
-                control,
             )
             .map_err(|error| match error {
                 AggregateMaintenancePreparationError::Binding(source) => binding_error(source),

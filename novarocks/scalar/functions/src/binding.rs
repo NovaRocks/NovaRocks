@@ -352,6 +352,22 @@ pub struct AggregateOverloadFacts {
     pub dependencies: Vec<crate::authoring::FunctionDependency>,
 }
 
+/// Bound once at registration. A rewritten call cannot inherit meaning from a
+/// different function, overload or exchange state.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AggregateMeaning {
+    function: FunctionId,
+    overload: FunctionOverloadId,
+    state: AggregateStateFormatIdentity,
+    semantics: crate::AggregateSemantics,
+}
+
+#[derive(Clone, Debug)]
+struct AggregateDeclarationFacts {
+    meaning: Option<Arc<AggregateMeaning>>,
+    dependencies: Vec<crate::authoring::FunctionDependency>,
+}
+
 /// The original execution binding. Public signatures are a display projection.
 #[derive(Clone, Debug)]
 pub struct FunctionBindingDeclaration {
@@ -360,7 +376,7 @@ pub struct FunctionBindingDeclaration {
     overloads: Box<[FunctionOverloadDeclaration]>,
     scalar_invocation_data: Box<[FunctionOverloadId]>,
     public_signatures: Box<[Vec<FunctionPublicSignature>]>,
-    aggregate_facts: BTreeMap<FunctionOverloadId, AggregateOverloadFacts>,
+    aggregate_facts: BTreeMap<FunctionOverloadId, AggregateDeclarationFacts>,
     distinct_dependency: Option<crate::authoring::FunctionDependency>,
 }
 
@@ -493,8 +509,24 @@ impl FunctionBindingDeclaration {
             ));
         }
         for (key, fact) in facts {
-            self.overload(&key)?;
-            if self.aggregate_facts.insert(key, fact).is_some() {
+            let state = self
+                .overload(&key)?
+                .aggregate
+                .as_ref()
+                .ok_or_else(|| invalid_binding("aggregate declaration requires state"))?;
+            let meaning = fact.semantics.map(|semantics| {
+                Arc::new(AggregateMeaning {
+                    function: self.function_id.clone(),
+                    overload: key.clone(),
+                    state: state.state_format.clone(),
+                    semantics,
+                })
+            });
+            let entry = AggregateDeclarationFacts {
+                meaning,
+                dependencies: fact.dependencies,
+            };
+            if self.aggregate_facts.insert(key, entry).is_some() {
                 return Err(invalid_binding("duplicate aggregate overload facts"));
             }
         }
@@ -513,7 +545,13 @@ impl FunctionBindingDeclaration {
         &self,
         overload: &FunctionOverloadId,
     ) -> Option<crate::AggregateSemantics> {
-        self.aggregate_facts.get(overload)?.semantics
+        Some(
+            self.aggregate_facts
+                .get(overload)?
+                .meaning
+                .as_ref()?
+                .semantics,
+        )
     }
 
     fn aggregate_dependencies(
@@ -755,6 +793,7 @@ pub trait FunctionBindingResolver: Send + Sync {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ResolvedFunctionBinding {
+    pub aggregate_meaning: Option<Arc<AggregateMeaning>>,
     /// The selected owner's positive whole-call Data declaration. This is
     /// neither a row-error fact nor permission to execute a pure ABI.
     pub declared_scalar_invocation_data: bool,
@@ -770,6 +809,19 @@ pub struct ResolvedFunctionBinding {
 }
 
 impl ResolvedFunctionBinding {
+    pub fn aggregate_semantics(&self) -> Option<crate::AggregateSemantics> {
+        let meaning = self.aggregate_meaning.as_ref()?;
+        (self.kind == FunctionKind::Aggregate
+            && meaning.function == self.function_id
+            && meaning.overload == self.selected.overload
+            && self
+                .selected
+                .aggregate
+                .as_ref()
+                .is_none_or(|state| state.state_format == meaning.state))
+        .then_some(meaning.semantics)
+    }
+
     pub fn selected_comparison(&self) -> Option<novarocks_scalar_types::OperatorFunction> {
         let FunctionResultType::Scalar(result) = &self.selected.result_type else {
             return None;
@@ -789,11 +841,7 @@ impl ResolvedFunctionBinding {
 
 /// Validators that compare borrowed recipes without creating expected values.
 /// Implementations needing a schema creator use a concrete scoped adapter.
-pub trait BorrowedBindingResolver: FunctionBindingResolver {
-    fn requires_checked_call(&self) -> bool {
-        false
-    }
-}
+pub trait BorrowedBindingResolver: FunctionBindingResolver {}
 
 /// The actual immutable binding author retained by one installed definition.
 /// Pure and scoped operations use this same carrier; the original-dynamic arm
@@ -849,7 +897,7 @@ impl FunctionBindingResolverOwner {
         if let BindingResolverOwnerKind::AuthoredScalar(owner) = &self.0 {
             return owner.has_dependencies(overload);
         }
-        matches!(&self.0, BindingResolverOwnerKind::Borrowed(owner) if owner.requires_checked_call())
+        false
     }
 
     pub(crate) fn checked_binding(&self) -> Option<&Self> {
@@ -1383,6 +1431,30 @@ impl EngineFunctionCatalog {
         finish_binding_work(result, work)
     }
 
+    /// Select the public definition's DISTINCT dependency before considering
+    /// the ordinary logical arity (COUNT may have several DISTINCT inputs).
+    pub fn resolve_distinct_aggregate(
+        &self,
+        name: &str,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+        let definition = self
+            .definition(name, FunctionKind::Aggregate)
+            .ok_or(FunctionBindingError::UnknownFunction)?;
+        if definition.visibility == FunctionVisibility::Hidden {
+            return Err(FunctionBindingError::HiddenFunction);
+        }
+        match exact_definition(definition)?
+            .declaration
+            .distinct_dependency()
+        {
+            Some(target) => target.resolve_validated(request, self, control),
+            None => self.resolve_bound_user(name, FunctionKind::Aggregate, request, control),
+        }
+    }
+
     pub fn resolve_bound_user(
         &self,
         name: &str,
@@ -1766,7 +1838,13 @@ impl EngineFunctionCatalog {
                 .ok_or(FunctionBindingError::UnknownFunction)?;
             let binding = exact_definition(definition)?;
             let overload = binding.declaration.overload(&bound.selected.overload)?;
-            if bound.kind != binding.declaration.kind || bound.semantics != overload.semantics {
+            if bound.kind != binding.declaration.kind
+                || bound.semantics != overload.semantics
+                || bound.aggregate_semantics()
+                    != binding
+                        .declaration
+                        .aggregate_semantics(&bound.selected.overload)
+            {
                 return Err(invalid_binding(
                     "frozen function kind or semantics differ from the declaration",
                 ));
@@ -1896,6 +1974,16 @@ fn select_exact_definition(
             "exact selection owner returned a different overload",
         ));
     }
+    validate_expected_result(&selected, request, work)?;
+    validate_selected_definition(binding, &selected, request, work)?;
+    Ok(selected)
+}
+
+pub(crate) fn validate_expected_result(
+    selected: &FunctionBindingSelection,
+    request: FunctionBindingRequest<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError> {
     if let Some(expected) = request.expected_result_type {
         let matches = match &selected.result_type {
             FunctionResultType::Scalar(actual) => actual
@@ -1913,8 +2001,7 @@ fn select_exact_definition(
             ));
         }
     }
-    validate_selected_definition(binding, &selected, request, work)?;
-    Ok(selected)
+    Ok(())
 }
 
 fn resolve_definition(
@@ -1936,6 +2023,11 @@ fn resolved_definition_selection(
     selected: FunctionBindingSelection,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     Ok(ResolvedFunctionBinding {
+        aggregate_meaning: binding
+            .declaration
+            .aggregate_facts
+            .get(&selected.overload)
+            .and_then(|entry| entry.meaning.clone()),
         declared_scalar_invocation_data: binding
             .declaration
             .has_scalar_invocation_data(&selected.overload)?,

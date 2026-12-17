@@ -111,7 +111,6 @@ pub(crate) struct SignedExtremumOwner {
     declaration: FunctionBindingDeclaration,
     implementation: [PureImplementationDeclaration; 1],
     exchange: Option<AggregateStateFormatIdentity>,
-    ordinary: PersistentAggregateContract,
 }
 
 impl SignedExtremumOwner {
@@ -154,6 +153,28 @@ impl SignedExtremumOwner {
                     }),
             }],
         )
+        .and_then(|declaration| {
+            declaration.with_aggregate_facts(
+                [(
+                    overload.clone(),
+                    AggregateOverloadFacts {
+                        semantics: None,
+                        dependencies: vec![crate::authoring::FunctionDependency {
+                            function: family.ordinary_function(),
+                            kind: FunctionKind::Aggregate,
+                            overload: None,
+                            arguments: |request| {
+                                request
+                                    .arguments
+                                    .get(..1)
+                                    .ok_or_else(|| invalid("MV extremum needs its source"))
+                            },
+                        }],
+                    },
+                )],
+                None,
+            )
+        })
         .map_err(registration_error)?;
         Ok(Self {
             family,
@@ -166,7 +187,6 @@ impl SignedExtremumOwner {
                 abi: PureKernelAbi::AggregateV1,
             }],
             exchange,
-            ordinary: family.ordinary(),
         })
     }
 
@@ -251,18 +271,11 @@ impl SignedExtremumOwner {
         let result = source
             .with_nullable(true)
             .map_err(crate::kernel_control::type_failure)?;
-        AggregateMaintenanceContract::from_frozen(
-            checked.catalog(),
-            &self.ordinary,
-            FunctionBindingRequest {
-                arguments: &input.request.arguments[..1],
-                logical_argument_count: 1,
-                expected_result_type: None,
-            },
+        AggregateMaintenanceContract::from_dependency(
+            checked.aggregate_dependencies()?.get(0)?,
+            &input.request.arguments[..1],
             &result,
-            false,
             input.decimal_overflow_policy,
-            control,
         )
         .map_err(|error| match error {
             AggregateMaintenancePreparationError::Binding(error) => binding_failure(error),
@@ -301,11 +314,7 @@ impl SignedExtremumOwner {
     }
 }
 
-impl crate::BorrowedBindingResolver for SignedExtremumOwner {
-    fn requires_checked_call(&self) -> bool {
-        true
-    }
-}
+impl crate::BorrowedBindingResolver for SignedExtremumOwner {}
 
 impl FunctionBindingResolver for SignedExtremumOwner {
     fn resolve(

@@ -71,7 +71,10 @@ fn processor_for_key_count(
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     let catalog = if distinct {
-        aggregate_catalog(&[("multi_distinct_count", PureKernelAbi::AggregateV1)])
+        aggregate_catalog(&[
+            ("count", PureKernelAbi::AggregateWindowV1),
+            ("multi_distinct_count", PureKernelAbi::AggregateV1),
+        ])
     } else {
         extrema_catalog()
     };

@@ -485,8 +485,36 @@ fn definition<K: PreparedAggregateKernel>(
             )
         })
         .collect::<Vec<_>>();
+    let facts = declarations
+        .iter()
+        .zip(overloads)
+        .map(|(declaration, overload)| {
+            let semantics = if family == Family::Distinct {
+                let input = match overload.inputs[0] {
+                    Input::Unknown => SketchInput::Unknown,
+                    Input::Boolean => SketchInput::Boolean,
+                    Input::AnyHash => SketchInput::Hll,
+                    _ => unreachable!("unexpected approximate distinct input"),
+                };
+                Some(AggregateSemantics::ApproximateDistinct {
+                    input,
+                    explicit: overload.inputs.len() == 2,
+                })
+            } else {
+                None
+            };
+            (
+                declaration.identity.clone(),
+                AggregateOverloadFacts {
+                    semantics,
+                    dependencies: vec![],
+                },
+            )
+        })
+        .collect::<Vec<_>>();
     let declaration =
         FunctionBindingDeclaration::try_new(function_id, FunctionKind::Aggregate, declarations)
+            .and_then(|binding| binding.with_aggregate_facts(facts, None))
             .map_err(catalogue_error)?
             .with_public_signatures(public)
             .map_err(super::catalogue::public_signature_error)?;

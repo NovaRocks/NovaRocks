@@ -63,6 +63,14 @@ impl FunctionDependency {
                 catalog.resolve_bound_trusted_by_id(&self.function, self.kind, request, control)
             }
         }?;
+        if request.expected_result_type.is_some() && self.overload.is_none() {
+            use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+            let mut work =
+                CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+            let result =
+                crate::binding::validate_expected_result(&binding.selected, request, &mut work);
+            work.finish_result(result, FunctionBindingError::Control)?;
+        }
         catalog.validate_bound(&binding, request, control)?;
         Ok(binding)
     }

@@ -157,11 +157,7 @@ fn kernel(types: &[FunctionValueType], phase: AggregateKernelPhase) -> CountDist
         expected_result_type: None,
     };
     let bound = catalog
-        .resolve_distinct_aggregate(
-            crate::aggregate_types::DistinctAggregate::Count,
-            request,
-            &Compile,
-        )
+        .resolve_distinct_aggregate("count", request, &Compile)
         .unwrap();
     let selected = Arc::new(bound.selected);
     let context = novarocks_scalar_types::RelationEffectContext::call(

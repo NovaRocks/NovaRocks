@@ -52,19 +52,12 @@ pub(crate) fn entry_safety_check(
         }
         // These exact overloads have the corresponding pushdown/merge rewrite.
         let binding = spec.source.binding();
-        if !matches!(
-            binding.selected.overload.as_str(),
-            "builtin.aggregate/sum/derived-v1"
-                | "builtin.aggregate/min/derived-v1"
-                | "builtin.aggregate/max/derived-v1"
-                | "builtin.aggregate/count/derived-v1"
-        ) {
+        use novarocks_functions::AggregateSemantics::*;
+        if !matches!(binding.aggregate_semantics(), Some(Sum | Min | Max | Count)) {
             return None;
         }
         // COUNT(*) has no args.
-        if binding.function_id.as_str() == "builtin.aggregate/count/v1"
-            && spec.source.arguments().is_empty()
-        {
+        if binding.aggregate_semantics() == Some(Count) && spec.source.arguments().is_empty() {
             return None;
         }
         // Args must be bare ColumnRefs.

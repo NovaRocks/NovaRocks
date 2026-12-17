@@ -110,7 +110,6 @@ pub(crate) struct MvNumericOwner {
     exchange_format: Option<AggregateStateFormatIdentity>,
     narrow: Shape,
     wide: Option<Shape>,
-    ordinary: Option<PersistentAggregateContract>,
     ordinary_count_result: FunctionValueType,
 }
 
@@ -174,6 +173,34 @@ impl MvNumericOwner {
                 }),
             }],
         )
+        .and_then(|declaration| {
+            declaration.with_aggregate_facts(
+                [(
+                    overload.clone(),
+                    AggregateOverloadFacts {
+                        semantics: None,
+                        dependencies: vec![crate::authoring::FunctionDependency {
+                            function: family
+                                .ordinary_function()
+                                .expect("numeric aggregate has an ordinary target"),
+                            kind: FunctionKind::Aggregate,
+                            overload: None,
+                            arguments: match family {
+                                MvNumericKernel::SumDelta | MvNumericKernel::AvgDecimalDelta => {
+                                    |request| {
+                                        request.arguments.get(..1).ok_or_else(|| {
+                                            invalid("MV numeric delta lacks its value")
+                                        })
+                                    }
+                                }
+                                _ => |request| Ok(request.arguments),
+                            },
+                        }],
+                    },
+                )],
+                None,
+            )
+        })
         .map_err(|e| registration_error(&e))?;
         let implementation = PureImplementationId::try_new(format!(
             "builtin.aggregate/{}/selected-v1",
@@ -202,7 +229,6 @@ impl MvNumericOwner {
                 MvNumericKernel::SumState | MvNumericKernel::SumDelta
             )
             .then(|| Shape::new(Some(32), family == MvNumericKernel::SumDelta)),
-            ordinary: family.ordinary(),
             ordinary_count_result: FunctionValueType::new(DataType::Int64, false),
         })
     }
@@ -320,8 +346,7 @@ impl MvNumericOwner {
     fn maintenance(
         &self,
         input: CallEffectInput<'_>,
-        catalog: &EngineFunctionCatalog,
-        control: &dyn PureCompileControl,
+        checked: &CheckedCallEffectInput<'_>,
     ) -> Result<AggregateMaintenanceContract, KernelFailure> {
         let shape = self.request_shape(input.request).map_err(binding_kernel)?;
         let (arguments, result) = match shape {
@@ -372,20 +397,11 @@ impl MvNumericOwner {
                 (input.request.arguments, self.ordinary_count_result.clone())
             }
         };
-        let maintenance = AggregateMaintenanceContract::from_frozen(
-            catalog,
-            self.ordinary
-                .as_ref()
-                .ok_or_else(|| invalid("MV numeric route has no exact ordinary aggregate"))?,
-            FunctionBindingRequest {
-                arguments,
-                logical_argument_count: arguments.len(),
-                expected_result_type: None,
-            },
+        let maintenance = AggregateMaintenanceContract::from_dependency(
+            checked.aggregate_dependencies()?.get(0)?,
+            arguments,
             &result,
-            false,
             input.decimal_overflow_policy,
-            control,
         )
         .map_err(|error| match error {
             AggregateMaintenancePreparationError::Binding(source) => binding_kernel(source),
@@ -429,11 +445,7 @@ fn binding_kernel(error: FunctionBindingError) -> KernelFailure {
     }
 }
 
-impl crate::BorrowedBindingResolver for MvNumericOwner {
-    fn requires_checked_call(&self) -> bool {
-        true
-    }
-}
+impl crate::BorrowedBindingResolver for MvNumericOwner {}
 
 impl FunctionBindingResolver for MvNumericOwner {
     fn resolve(
@@ -657,7 +669,7 @@ impl PureAggregateImplementation for MvNumericOwner {
         input: CallEffectInput<'_>,
         checked: &CheckedCallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
-        control: &dyn PureCompileControl,
+        _control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, CheckedOwnerFailure<KernelFailure>> {
         let prepare = || {
             checked
@@ -671,7 +683,7 @@ impl PureAggregateImplementation for MvNumericOwner {
                     "MV numeric aggregate preparation has incompatible modifiers or exchange state",
                 ));
             }
-            let maintenance = self.maintenance(input, checked.catalog(), control)?;
+            let maintenance = self.maintenance(input, checked)?;
             Ok(Arc::new(MvNumericBuildKernel {
                 contract,
                 maintenance,

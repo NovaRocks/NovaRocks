@@ -196,7 +196,7 @@ pub use kernel_input::{
 };
 pub use lambda_rows::*;
 pub use maintenance_functions::{
-    MaintenanceSumInput, MvExtremumKernel, MvNumericKernel, MvSketchKernel,
+    MaintenanceSumInput, MvExtremumKernel, MvNumericKernel, MvReduction, MvSketchKernel,
 };
 pub use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantOwnerResourceFacts, ConstantPolicy,

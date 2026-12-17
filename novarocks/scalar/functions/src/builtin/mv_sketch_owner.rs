@@ -27,9 +27,7 @@ use novarocks_scalar_types::{
 };
 use std::sync::Arc;
 
-use crate::maintenance_functions::{
-    binding_failure, no_match, ordinary_maintenance, physical, signed_delta_type,
-};
+use crate::maintenance_functions::{binding_failure, no_match, physical, signed_delta_type};
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
@@ -121,6 +119,42 @@ impl MvSketchOwner {
                     }),
             }],
         )
+        .and_then(|declaration| {
+            declaration.with_aggregate_facts(
+                [(
+                    overload.clone(),
+                    AggregateOverloadFacts {
+                        semantics: None,
+                        dependencies: vec![crate::authoring::FunctionDependency {
+                            function: MvSketchKernel::ordinary_function(),
+                            kind: FunctionKind::Aggregate,
+                            overload: None,
+                            arguments: match variant {
+                                MvSketchKernel::TrinoBuild => |request| {
+                                    MvSketchKernel::TrinoBuild
+                                        .ordinary_arguments(request)
+                                        .map_err(binding_failure)
+                                },
+                                MvSketchKernel::TrinoDelta => |request| {
+                                    MvSketchKernel::TrinoDelta
+                                        .ordinary_arguments(request)
+                                        .map_err(binding_failure)
+                                },
+                                MvSketchKernel::TrinoUnion => |request| {
+                                    MvSketchKernel::TrinoUnion
+                                        .ordinary_arguments(request)
+                                        .map_err(binding_failure)
+                                },
+                                _ => unreachable!(
+                                    "sketch aggregate requires a build, delta or union witness"
+                                ),
+                            },
+                        }],
+                    },
+                )],
+                None,
+            )
+        })
         .map_err(registration_error)?;
         Ok(Self {
             variant,
@@ -232,23 +266,33 @@ impl MvSketchOwner {
         checked
             .require_binding_author(self, input)
             .map_err(binding_failure)?;
-        ordinary_maintenance(
-            checked.catalog(),
-            self.variant
-                .ordinary_arguments(input.request)
-                .map_err(binding_failure)?,
+        let dependency = checked.aggregate_dependencies()?.get(0)?;
+        if dependency.installation.implementation.abi != PureKernelAbi::AggregateV1 {
+            return Err(invalid(
+                "ordinary approx_distinct has a foreign installed ABI",
+            ));
+        }
+        let maintenance = AggregateMaintenanceContract::for_binding(
+            &dependency.binding,
+            false,
             input.decimal_overflow_policy,
-            control,
-        )?
-        .sketch_program(control)
+            self.variant
+                .selected_accuracy(input.request)
+                .map_err(binding_failure)?,
+        )
+        .map_err(|_| invalid("ordinary approx_distinct has no exact selected sketch contract"))?;
+        if maintenance.admission() != AggregateMaintenanceAdmission::Supported
+            || !physical(maintenance.result(), &DataType::Int64, false)
+        {
+            return Err(invalid(
+                "ordinary approx_distinct cannot finish the persistent sketch",
+            ));
+        }
+        maintenance.sketch_program(control)
     }
 }
 
-impl crate::BorrowedBindingResolver for MvSketchOwner {
-    fn requires_checked_call(&self) -> bool {
-        true
-    }
-}
+impl crate::BorrowedBindingResolver for MvSketchOwner {}
 
 impl FunctionBindingResolver for MvSketchOwner {
     fn resolve(

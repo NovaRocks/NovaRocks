@@ -38,10 +38,15 @@ pub(super) fn materialize_selected_accuracy(
     arguments: &mut [TypedExpr],
     binding: &SqlFunctionBinding,
 ) -> Result<(), AnalyzeError> {
-    if binding.function_id.as_str() != "builtin.aggregate/approx_distinct/v1"
-        || binding.selected.overload.as_str()
-            != "builtin.aggregate/approx_distinct/explicit-error-hll-v1"
-    {
+    if !matches!(
+        binding.aggregate_semantics(),
+        Some(
+            novarocks_functions::AggregateSemantics::ApproximateDistinct {
+                input: novarocks_functions::SketchInput::Hll,
+                explicit: true,
+            }
+        )
+    ) {
         return Ok(());
     }
     let ([input, accuracy], [_, ast::Expr::Literal(syntax)]) = (&mut *arguments, syntax) else {

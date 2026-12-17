@@ -37,6 +37,7 @@ use crate::{
     },
 };
 use arrow::datatypes::DataType;
+use novarocks_functions::AggregateSemantics;
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, PureCompileControl};
 use novarocks_sql_parser::{ast, build};
@@ -83,8 +84,8 @@ pub fn private_aggregate_union_incremental_available(
         || relation.group_keys.len() <= 1
         || relation.calls.iter().any(|call| {
             !matches!(
-                call.ordinary.function.as_str(),
-                "builtin.aggregate/count/v1" | "builtin.aggregate/sum/v1"
+                call.contract.semantics(),
+                AggregateSemantics::Count | AggregateSemantics::Sum
             ) || !super::incremental::admits_call(call)
         })
     {

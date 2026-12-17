@@ -27,7 +27,7 @@ mod selected_preparation_tests;
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 #[cfg(test)]
 use novarocks_builtin_functions::builtin_engine_function_catalog;
-pub(crate) use novarocks_functions::builtin::catalogue::resolve_bound_aggregate;
+pub(crate) use novarocks_functions::resolve_bound_aggregate;
 
 use std::sync::Arc;
 
@@ -43,7 +43,7 @@ use novarocks_functions::{
     EngineFunctionCatalog, FunctionArgument, FunctionArgumentType, FunctionBindingError,
     FunctionBindingRequest, FunctionDefinition, FunctionKind, FunctionResolutionError,
     FunctionResultType, FunctionValueType, FunctionVisibility, HigherOrderBindingCandidate,
-    ResolvedAggregateSignature, ResolvedFunctionBinding, aggregate_types::DistinctAggregate,
+    ResolvedAggregateSignature, ResolvedFunctionBinding,
 };
 use novarocks_scalar_types::{ValueKind, trino_can_coerce_scalar};
 
@@ -515,14 +515,12 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
 
     fn resolve_distinct_aggregate(
         &self,
-        aggregate: DistinctAggregate,
+        name: &str,
         request: FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        if matches!(aggregate, DistinctAggregate::Sum | DistinctAggregate::Avg) {
-            require_sql_aggregate_input(request.arguments, DataType::Float64)?;
-        }
-        EngineFunctionCatalog::resolve_distinct_aggregate(self, aggregate, request, control)
+        check_sql_aggregate_domain(self, name, request.arguments)?;
+        EngineFunctionCatalog::resolve_distinct_aggregate(self, name, request, control)
     }
 
     fn resolve_aggregate_binding(
@@ -532,22 +530,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         arguments: &[FunctionArgument],
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        if let Some(declaration) = self
-            .definition(name, FunctionKind::Aggregate)
-            .and_then(FunctionDefinition::binding_declaration)
-        {
-            let domain = match declaration.function_id().as_str() {
-                "builtin.aggregate/sum/v1" | "builtin.aggregate/avg/v1" => Some(DataType::Float64),
-                "builtin.aggregate/bool_or/v1"
-                | "builtin.aggregate/bool_and/v1"
-                | "builtin.aggregate/every/v1"
-                | "builtin.aggregate/count_if/v1" => Some(DataType::Boolean),
-                _ => None,
-            };
-            if let Some(domain) = domain {
-                require_sql_aggregate_input(arguments, domain)?;
-            }
-        }
+        check_sql_aggregate_domain(self, name, arguments)?;
         self.resolve_bound_user(
             name,
             FunctionKind::Aggregate,
@@ -653,6 +636,31 @@ pub(crate) fn resolve_sql_aggregate_binding(
     })
 }
 
+// A single declared input domain applies before deriving the internal carrier.
+// The public declaration also owns this check for its DISTINCT dependency.
+fn check_sql_aggregate_domain(
+    catalog: &EngineFunctionCatalog,
+    name: &str,
+    arguments: &[FunctionArgument],
+) -> Result<(), FunctionBindingError> {
+    use novarocks_functions::AggregateSemantics::*;
+    let Some(declaration) = catalog
+        .definition(name, FunctionKind::Aggregate)
+        .filter(|definition| definition.visibility() == FunctionVisibility::Public)
+        .and_then(FunctionDefinition::binding_declaration)
+    else {
+        return Ok(());
+    };
+    let [single] = declaration.overloads() else {
+        return Ok(());
+    };
+    match declaration.aggregate_semantics(&single.identity) {
+        Some(Sum | Average) => require_sql_aggregate_input(arguments, DataType::Float64),
+        Some(And | Or | CountIf) => require_sql_aggregate_input(arguments, DataType::Boolean),
+        _ => Ok(()),
+    }
+}
+
 // Derived aggregate metadata can describe internal carriers. Public argument
 // matching still requires the original SQL value to belong to the input domain.
 fn require_sql_aggregate_input(
@@ -676,16 +684,15 @@ pub(crate) fn select_sql_aggregate(
     request: FunctionBindingRequest<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    match public_aggregate_target(name, distinct && !window) {
-        PublicAggregateTarget::Named(executable) => catalog.resolve_aggregate_binding(
-            executable,
+    if distinct && !window {
+        catalog.resolve_distinct_aggregate(name, request, control)
+    } else {
+        catalog.resolve_aggregate_binding(
+            name,
             request.logical_argument_count,
             request.arguments,
             control,
-        ),
-        PublicAggregateTarget::Distinct(aggregate) => {
-            catalog.resolve_distinct_aggregate(aggregate, request, control)
-        }
+        )
     }
 }
 
@@ -731,21 +738,6 @@ pub(crate) fn finish_sql_aggregate(
     };
     catalog.admit_call_lifecycle_observed(&binding, arguments, lifecycle, control)?;
     Ok(binding)
-}
-
-enum PublicAggregateTarget<'a> {
-    Named(&'a str),
-    Distinct(DistinctAggregate),
-}
-
-// Design: ADR-0246 (docs/adr/ADR-0246-trino-public-functions-and-internal-aggregate-identities.md)
-fn public_aggregate_target(name: &str, distinct: bool) -> PublicAggregateTarget<'_> {
-    match (distinct, name) {
-        (true, "count") => PublicAggregateTarget::Distinct(DistinctAggregate::Count),
-        (true, "sum") => PublicAggregateTarget::Distinct(DistinctAggregate::Sum),
-        (true, "avg") => PublicAggregateTarget::Distinct(DistinctAggregate::Avg),
-        _ => PublicAggregateTarget::Named(name),
-    }
 }
 
 fn bind_aggregate_arguments(
@@ -841,13 +833,10 @@ pub(crate) fn test_resolved_aggregate(
         logical_argument_count: arguments.len(),
     };
     let catalog = builtin_engine_function_catalog();
-    let exact = match public_aggregate_target(&name, distinct) {
-        PublicAggregateTarget::Named(executable) => {
-            catalog.resolve_bound_trusted(executable, FunctionKind::Aggregate, request, &control)
-        }
-        PublicAggregateTarget::Distinct(aggregate) => {
-            catalog.resolve_distinct_aggregate(aggregate, request, &control)
-        }
+    let exact = if distinct {
+        catalog.resolve_distinct_aggregate(&name, request, &control)
+    } else {
+        catalog.resolve_bound_trusted(&name, FunctionKind::Aggregate, request, &control)
     }
     .unwrap_or_else(|error| panic!("test aggregate `{name}` must resolve exactly: {error}"));
     crate::binding::SqlFunctionBinding::from_test(
@@ -1538,6 +1527,63 @@ mod tests {
                 vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
             ))
         );
+    }
+
+    #[test]
+    fn distinct_selection_preserves_logical_arity_and_ordered_channels() {
+        use novarocks_functions::AggregateSemantics::*;
+        let catalog = builtin_sql_function_catalog();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let args = [
+            value_argument(DataType::Int64, true, None),
+            value_argument(DataType::Int64, true, None),
+        ];
+        let select = |name, arity| {
+            select_sql_aggregate(
+                catalog,
+                name,
+                true,
+                false,
+                FunctionBindingRequest {
+                    arguments: &args[..arity],
+                    logical_argument_count: arity,
+                    expected_result_type: None,
+                },
+                &control,
+            )
+        };
+        let one = select("count", 1).unwrap();
+        let ordered = finish_sql_aggregate(catalog, one, true, false, &args, &control).unwrap();
+        assert_eq!(ordered.aggregate_semantics(), Some(DistinctCount));
+        assert_eq!(ordered.logical_argument_count, 1);
+        assert_eq!(ordered.selected.argument_types.len(), 2);
+        assert!(ordered.selected.aggregate.is_none());
+        let pair = finish_sql_aggregate(
+            catalog,
+            select("count", 2).unwrap(),
+            true,
+            false,
+            &args,
+            &control,
+        )
+        .unwrap();
+        assert_eq!(pair.logical_argument_count, 2);
+        assert_eq!(pair.selected.argument_types.len(), 2);
+        assert!(pair.selected.aggregate.is_some());
+        assert_eq!(ordered.function_id, pair.function_id);
+        assert_eq!(ordered.selected.overload, pair.selected.overload);
+        assert_eq!(
+            select("sum", 1).unwrap().aggregate_semantics(),
+            Some(DistinctSum)
+        );
+        assert_eq!(
+            select("avg", 1).unwrap().aggregate_semantics(),
+            Some(DistinctAverage)
+        );
+        assert!(matches!(
+            select("sum", 2),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
     }
 
     #[test]
