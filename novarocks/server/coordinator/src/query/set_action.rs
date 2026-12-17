@@ -19,8 +19,8 @@
 //! the live-state visibility cut. Its stable tail retains the real CPU exit.
 
 use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, SessionSqlState,
-    StatementResult, governed_cancellation_error, internal_error, poisoned_state,
+    CoordinatorQuerySession, QueryServiceError, SessionSqlState, StatementResult,
+    governed_cancellation_error, internal_error, poisoned_state,
 };
 use crate::query::compiler::CoordinatorQueryCompiler;
 use crate::query::session_property_computation::{
@@ -111,6 +111,9 @@ impl SetTail {
     }
 }
 impl GovernedStatementResidual for SetTail {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
@@ -190,6 +193,13 @@ impl SetStatementAction {
         }
         // Ordinary business refusal and cancellation still receive the same
         // CPU turn and prove its original exit before returning any result.
+        if let Some(error) = self
+            .error
+            .as_ref()
+            .or_else(|| tail.prepared.as_ref().and_then(|v| v.as_ref().err()))
+        {
+            owner.query_cancellation().fail(error);
+        }
         if tail.poll_closed(cx).is_pending() {
             return Poll::Pending;
         }
@@ -303,10 +313,7 @@ impl CoordinatorQuerySession {
         statement: GovernedQueryStatementOwner,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let control = SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation));
         let action = SetStatementAction {
             source,

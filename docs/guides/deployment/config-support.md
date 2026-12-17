@@ -1196,7 +1196,7 @@
 | `task.status-refresh-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.task-notification-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.task-yield-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `task.termination-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `task.termination-timeout` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Time to wait for local work to terminate before detaching it |
 | `task.verbose-stats` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `tracing.enabled` | `config.properties` | coordinator, worker | accepted-no-effect | observability | novarocks-server-application | Trino instrumentation |
 | `tracing.sampling-ratio` | `config.properties` | coordinator, worker | accepted-no-effect | observability | novarocks-server-application | Trino instrumentation |

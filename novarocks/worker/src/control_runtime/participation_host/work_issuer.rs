@@ -196,6 +196,20 @@ impl ParticipationWorkRegistry {
             }),
         })))
     }
+    pub(super) fn has_independent_work(&self) -> bool {
+        let state = self
+            .0
+            .state
+            .lock()
+            .expect("Participation work registry lock");
+        // The instance grant itself stays live until release. Merely holding
+        // that grant while waiting on a Task is not another active callback.
+        state.entries.values().any(|entry| {
+            entry.parent != self.0.lifetime.work.work
+                || entry.panic.has_panic()
+                || entry.custody.phase() == ExitCustodyPhase::Unresolved
+        })
+    }
     pub(crate) fn issue_instance(
         &self,
     ) -> Result<ParticipationInstanceGrant, ParticipationWorkError> {
@@ -339,6 +353,7 @@ impl ParticipationWorkRegistry {
             .map(|(&work, _)| work)
             .collect();
         let mut retired = Vec::new();
+        let mut failure = None;
         for key in keys {
             state.scan_after = Some(key);
             let has_child = state.entries.values().any(|entry| entry.parent == key);
@@ -347,21 +362,15 @@ impl ParticipationWorkRegistry {
                 .get_mut(&key)
                 .expect("same original registry entry");
             let phase = entry.custody.phase();
-            if phase == ExitCustodyPhase::Unresolved {
-                self.0.health.report_unresolved(
-                    ExecutionExitOrigin::Process,
-                    ParticipationWorkError::Unresolved.failure_fact(),
-                );
-            }
+            // The original slot keeps its work and panic payload. A parked
+            // child must not reset this sweep or hide a later ready sibling.
             if entry.panic.has_panic() {
-                state.scan_upper = None;
-                state.scan_after = None;
-                return Err(ParticipationWorkError::Panicked);
+                failure.get_or_insert(ParticipationWorkError::Panicked);
+                continue;
             }
             if phase == ExitCustodyPhase::Unresolved {
-                state.scan_upper = None;
-                state.scan_after = None;
-                return Err(ParticipationWorkError::Unresolved);
+                failure.get_or_insert(ParticipationWorkError::Unresolved);
+                continue;
             }
             if has_child {
                 continue;
@@ -421,7 +430,15 @@ impl ParticipationWorkRegistry {
             None
         };
         let more_scan = state.scan_upper.is_some() || state.scan_requested;
+        let report = !state.delivery_failure_reported;
         drop(state);
+        if report && let Some(error) = failure {
+            self.0.health.report_unresolved(
+                ExecutionExitOrigin::Participation(self.0.participation),
+                error.failure_fact(),
+            );
+            self.report_delivery_failure(SharedFailureCause::new(error));
+        }
         let count = retired.len();
         drop(retired);
         drop(retention);

@@ -36,7 +36,7 @@ use novarocks_query::{
     coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
 };
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
-use std::{num::NonZeroUsize, time::Instant};
+use std::num::NonZeroUsize;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -173,8 +173,6 @@ struct ScriptOriginals {
     initial: AttemptActivationIdentity,
     backend: Mutex<State>,
     failure: Mutex<Option<QueryExecutionError>>,
-    installed_at: Instant,
-    started_at: MonotonicInstant,
 }
 impl ScriptOriginals {
     fn remember_governor(&self) {
@@ -298,9 +296,6 @@ impl LogicalFailureOriginals for ScriptOriginals {
             active: self.backend.lock().unwrap().active,
         })
     }
-    fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
-        self.installed_at + deadline.saturating_duration_since(self.started_at)
-    }
     fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
         Box::pin(self.backend(effect))
     }
@@ -375,8 +370,6 @@ impl ScriptExecutor {
                     body_closed: false,
                 }),
                 failure: Mutex::new(None),
-                installed_at: Instant::now(),
-                started_at: start.started_at,
             }),
         }
     }

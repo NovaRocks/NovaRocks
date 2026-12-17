@@ -204,8 +204,10 @@ impl ParticipationHostRecord {
         tracing::debug!(query_high=self.identity.query_execution_id().query_id().high(),
             query_low=self.identity.query_execution_id().query_id().low(),
             attempt=self.identity.query_execution_id().attempt_id().get(),
+            backend=%self.identity.worker_process_id(),
             execution_scope=?scope.id(), "Worker Participation execution custody retired");
         self.resources.scope = None;
+        self.finish_local_cleanup();
         self.resources.metadata_resources.clear();
         // Sample after actual Scope AND its intrinsic parent-link removal.
         let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
@@ -307,6 +309,7 @@ impl ParticipationHostRecord {
             attempt=self.identity.query_execution_id().attempt_id().get(),
             execution_scope=?scope.id(), "Worker Participation execution custody retired");
         self.resources.scope = None;
+        self.finish_local_cleanup();
         self.resources.metadata_resources.clear();
         let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
             std::time::Duration::from_nanos(clock.now().0),

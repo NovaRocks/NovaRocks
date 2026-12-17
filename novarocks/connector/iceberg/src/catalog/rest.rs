@@ -2708,8 +2708,9 @@ impl super::publication_send::PreparedCatalogSend for PreparedRestCatalogPublica
     async fn send_once(
         self: Box<Self>,
         evidence: super::publication::EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> super::publication_send::CatalogSendCompletion {
-        let result = match self.prepared.send(evidence).await {
+        let result = match self.prepared.send(evidence, handoff).await {
             Ok(result) => result,
             Err(original) => {
                 return super::publication_send::CatalogSendCompletion::evidence(
@@ -2733,8 +2734,9 @@ impl super::publication_send::PreparedCatalogSend for PreparedRestTablePublicati
     async fn send_once(
         self: Box<Self>,
         evidence: super::publication::EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> super::publication_send::CatalogSendCompletion {
-        let result = match self.0.send(evidence).await {
+        let result = match self.0.send(evidence, handoff).await {
             Ok(result) => result.send_evidence(),
             Err(original) => crate::commit::attempt::observation::CatalogSendEvidence::NotSent {
                 failure:

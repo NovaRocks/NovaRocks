@@ -277,6 +277,8 @@ pub struct RpcTaskExecutionHost {
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
     #[cfg(test)]
+    before_running: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
     test_pool_pump: Option<novarocks_execution::runtime::node_memory::PoolNotificationPump>,
     #[cfg(novarocks_dev_controls)]
     test_prepared_program: Option<Arc<std::sync::OnceLock<Arc<LocalProgram>>>>,
@@ -704,6 +706,8 @@ impl RpcTaskExecutionHost {
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
+            #[cfg(test)]
+            before_running: Mutex::new(None),
             #[cfg(test)]
             test_pool_pump: None,
             #[cfg(novarocks_dev_controls)]
@@ -1226,7 +1230,29 @@ impl RpcTaskExecutionHost {
                 })?
         {
             if let Some(root) = &root_session {
-                root.bind_task_protocol_observer(Arc::clone(&observer));
+                let hold = self
+                    .test_controls
+                    .as_ref()
+                    .map(|controls| {
+                        controls.claim_task(
+                            novarocks_dev_controls::QueryLifecycleFaultKind::RootStagePending,
+                            identity,
+                            false,
+                        )
+                    })
+                    .transpose()
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+                    .flatten();
+                root.bind_task_protocol_observer(
+                    Arc::clone(&observer),
+                    self.root_producer_pool.thread_count(),
+                    hold,
+                );
             }
             context = context.with_task_protocol_test_observer(observer);
         }
@@ -2162,6 +2188,9 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
             .take()
             .expect("the same original prepared kernel owns one Worker start permit");
         task.prepare_start(PreparedRpcStart {
+            task: Arc::downgrade(&task),
+            #[cfg(test)]
+            before_running: self.before_running.lock().unwrap().take(),
             kernel,
             completion,
             start,
@@ -2550,13 +2579,16 @@ struct RunnableState {
     prepared_start: Option<PreparedRpcStart>,
     /// Only an original StartRuntime already attempted this same dormant
     /// start. An earlier stop must not start a never-issued action itself.
-    start_deferred: bool,
+    deferred_stop: Option<novarocks_execution::runtime::observable::ObserverSubscription>,
     handle: Option<Arc<dyn TaskStandDown>>,
     stand_down: Option<StandDown>,
     finished: bool,
 }
 
 struct PreparedRpcStart {
+    task: Weak<BackendRunnableTask>,
+    #[cfg(test)]
+    before_running: Option<Box<dyn FnOnce() + Send>>,
     kernel: PreparedLocalTaskOffer,
     completion: novarocks_worker::TaskCompletionReservation,
     start: novarocks_worker::TaskStartPermit,
@@ -2647,7 +2679,6 @@ impl BackendRunnableTask {
                 .prepared_start
                 .take()
                 .expect("a committed task has one dormant start");
-            state.start_deferred = false;
             (prepared, state.stand_down.is_some())
         };
         let stopped_before_start = latched_stop
@@ -2660,7 +2691,14 @@ impl BackendRunnableTask {
         tracing::debug!(pid = std::process::id(), task = ?self.identity,
             stopped_before_start, latched_stop,
             "Original dormant backend start entered its committed physical path");
+        self.start_prepared(prepared, stopped_before_start);
+    }
+
+    fn start_prepared(&self, prepared: PreparedRpcStart, stopped_before_start: bool) {
         let PreparedRpcStart {
+            task,
+            #[cfg(test)]
+            before_running,
             kernel,
             completion,
             start,
@@ -2675,6 +2713,10 @@ impl BackendRunnableTask {
             // prepared runtime still owes its independent physical teardown.
             drop(start);
         } else {
+            #[cfg(test)]
+            if let Some(pause) = before_running {
+                pause();
+            }
             match start.authorize_running() {
                 Ok(()) => {}
                 Err(novarocks_worker::TaskStartRefusal::Stopped { permit }) => {
@@ -2683,6 +2725,9 @@ impl BackendRunnableTask {
                     // Retain this exact dormant start until that effect can
                     // drive real cleanup; do not activate or invent a cause.
                     self.defer_prepared_start(PreparedRpcStart {
+                        task,
+                        #[cfg(test)]
+                        before_running: None,
                         kernel,
                         completion,
                         start: permit,
@@ -2730,22 +2775,45 @@ impl BackendRunnableTask {
     }
 
     fn defer_prepared_start(&self, prepared: PreparedRpcStart) {
-        let stop_already_applied = {
+        // A scope stop fences Running before the Task's ordered conclusion.
+        // Worker delivers StopTask through the original control observable.
+        let control = prepared.kernel.control();
+        let task = prepared.task.clone();
+        let subscription = control.stop_observable().subscribe(Arc::new(move || {
+            if let Some(task) = task.upgrade() {
+                task.resume_stopped_start();
+            }
+        }));
+        let latched = {
             let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            assert!(
-                state.prepared_start.is_none(),
-                "retain one original deferred start"
-            );
+            assert!(state.prepared_start.is_none() && state.deferred_stop.is_none());
             state.prepared_start = Some(prepared);
-            state.start_deferred = true;
+            state.deferred_stop = Some(subscription);
             state.stand_down.is_some()
         };
-        // Stop and restore share this lock. Either the already-applied stop
-        // resumes here, or its actual later handoff resumes the same original.
-        // The resumed path sees that exact stop and performs cleanup once.
-        if stop_already_applied {
-            self.start_committed();
+        // Cover both delivery before subscription and delivery while storing
+        // this exact continuation. Only one caller can take it for cleanup.
+        if latched || control.is_stopped() {
+            self.resume_stopped_start();
         }
+    }
+
+    fn resume_stopped_start(&self) {
+        let (subscription, prepared) = {
+            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
+            let Some(subscription) = state.deferred_stop.take() else {
+                return;
+            };
+            (
+                subscription,
+                state
+                    .prepared_start
+                    .take()
+                    .expect("original deferred start"),
+            )
+        };
+        drop(subscription);
+        self.start_prepared(prepared, true);
     }
 
     /// Publishes the same handle and replays any latched physical stand-down.
@@ -2815,12 +2883,12 @@ impl BackendRunnableTask {
             } else {
                 (
                     state.handle.as_ref().map(Arc::clone),
-                    state.start_deferred && state.prepared_start.is_some(),
+                    state.deferred_stop.is_some(),
                 )
             }
         };
         if resume_start {
-            self.start_committed();
+            self.resume_stopped_start();
         }
         // An absent handle leaves the original stand-down latched for attach.
         if let Some(handle) = handle {
@@ -7607,13 +7675,14 @@ pub(crate) mod tests {
             Self::with_settings(query, 1, 256 * 1024 * 1024, true)
         }
         fn with_settings(query: i64, dop: i32, legacy_root_bytes: usize, profile: bool) -> Self {
-            Self::with_host(query, dop, legacy_root_bytes, profile, |_| {})
+            Self::with_host(query, dop, legacy_root_bytes, profile, None, |_| {})
         }
         fn with_host(
             query: i64,
             dop: i32,
             legacy_root_bytes: usize,
             profile: bool,
+            history: Option<novarocks_worker::WorkerHistoryCapture>,
             configure: impl FnOnce(&mut RpcTaskExecutionHost),
         ) -> Self {
             let backend = novarocks_cluster_types::testkit::worker_process_id();
@@ -7635,7 +7704,7 @@ pub(crate) mod tests {
             .unwrap();
             configure(&mut inner);
             let counting = Arc::new(CountingHost::from_rpc_host(inner));
-            let node = super::super::tests::node_fixture::RpcNodeFixture::start(
+            let node = super::super::tests::node_fixture::RpcNodeFixture::start_observed(
                 backend,
                 super::super::tests::node_fixture::factory_from_host(Arc::new(
                     AcceptingParticipationHost {
@@ -7646,6 +7715,7 @@ pub(crate) mod tests {
                 counting.clone(),
                 counting.inner.execution_runtime.execution_health(),
                 1,
+                history,
             );
             let participation = ParticipationRef::new(
                 execution(query),
@@ -7956,6 +8026,109 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn an_abort_fencing_the_original_running_author_resumes_only_stopped_cleanup() {
+        let history = novarocks_worker::WorkerHistoryCapture::new(4096);
+        let fixture = OwnerFixture::with_host(
+            61_901,
+            1,
+            256 * 1024 * 1024,
+            false,
+            Some(history.clone()),
+            |_| {},
+        );
+        let identity = fixture.identity(1);
+        let edge = ExchangeEdgeId::new(1).unwrap();
+        let descriptor = descriptor_with(
+            identity,
+            UniqueId::new(61_901, 1),
+            1,
+            outbound_topology(edge, self::identity(61_901, 2, 1)),
+        );
+        let (entered, reached) = std::sync::mpsc::sync_channel(1);
+        let gate = Arc::new(PausedRootWorker {
+            open: Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+            started: Mutex::new(Some(entered)),
+        });
+        let pause = CallbackPause(gate.clone());
+        *fixture.host.inner.before_running.lock().unwrap() =
+            Some(Box::new(move || wait_callback_gate(&gate)));
+        let body = Body::with_sink(
+            1,
+            BodySink::Stream(DataStreamPartitionType::Unpartitioned),
+            vec![edge.get()],
+        );
+        assert_eq!(
+            fixture.create(&descriptor, &body).outcome(),
+            OperationOutcome::Accepted
+        );
+        reached.recv_timeout(Duration::from_secs(5)).unwrap();
+        let read = original_installed_read(&fixture.host, identity);
+        assert_eq!(read.current().unwrap().state(), TaskState::Planned);
+        assert!(history.drain(4096).complete);
+        let control = fixture.node.control.clone();
+        let participation = fixture.participation;
+        let deadline = fixture.node.deadline();
+        let abort = std::thread::spawn(move || {
+            super::super::tests::node_fixture::await_original(control.abort(
+                novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                    AbortCause::QueryFailed,
+                ),
+                deadline,
+            ))
+            .unwrap()
+        });
+        // Observe the real actor fence. Its host close still shares the
+        // original lifecycle lane with the paused activation.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let observed = history.drain(4096);
+            assert!(observed.complete);
+            if observed.entries.iter().any(|entry| {
+                matches!(
+                    entry.fact,
+                    novarocks_worker::WorkerHistoryFact::ScopeStopped { .. }
+                )
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert!(!read.convergence().unwrap().actual_stopped());
+        drop(pause);
+        drop(abort.join().unwrap());
+        let terminal = loop {
+            let status = read.current().unwrap();
+            assert_ne!(status.state(), TaskState::Running);
+            if status.is_terminal() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the fenced Stream must physically drain"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(
+            terminal.termination(),
+            Some(&TerminationDetail::Aborted(AbortCause::QueryFailed))
+        );
+        // The terminal snapshot can precede the independently published
+        // physical return. Keep the same deadline and original read binding.
+        while !read.convergence().unwrap().actual_stopped() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the fenced Stream must actually stop"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(read.current().unwrap(), terminal);
+    }
+
     /// Accepted preparation spends the Task identity even when the host
     /// refuses its static plan. Replay observes that same terminal; only a
     /// different exact Task identity may own a later legal preparation.
@@ -8054,6 +8227,7 @@ pub(crate) mod tests {
             &self,
             _phase: u16,
             _predecessors: crate::root_producer_pool::RootCleanupPredecessors,
+            _completion: crate::root_producer_pool::RootCleanupCompletion,
         ) -> crate::root_producer_pool::RootCleanupProgress {
             crate::root_producer_pool::RootCleanupProgress::Exited
         }

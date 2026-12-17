@@ -228,6 +228,7 @@ impl PreparedRestMutation {
     pub(crate) async fn send(
         self,
         context: EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> Result<PreparedRestOutcome, novarocks_connector_types::ConnectorError> {
         // First publication is independent of statement cancellation after
         // send. A nested necessary publication retains its phase's own
@@ -244,7 +245,7 @@ impl PreparedRestMutation {
         let original = self
             .original
             .for_existing_obligation(context.deadline(), stop);
-        let request_context = RequestContext::from_connector(&original);
+        let request_context = RequestContext::for_mutation(&original, handoff);
         let (stage, body) = self
             .owner
             .http()
@@ -432,7 +433,16 @@ mod tests {
             ..Default::default()
         };
         let granted = policy.begin_evidence(&preparation).unwrap();
-        let task = tokio::spawn(prepared.send(granted));
+        let task = tokio::spawn(
+            prepared.send(
+                granted,
+                crate::catalog::publication_send::CatalogHandoff::open(
+                    &preparation,
+                    descriptor.operation_id,
+                )
+                .unwrap(),
+            ),
+        );
         tokio::time::timeout(Duration::from_secs(1), async {
             while server.count("POST", "/v1/namespaces/db/tables/t") == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -491,7 +501,14 @@ mod tests {
                 ..Default::default()
             };
             let outcome = prepared
-                .send(policy.begin_evidence(&preparation).unwrap())
+                .send(
+                    policy.begin_evidence(&preparation).unwrap(),
+                    crate::catalog::publication_send::CatalogHandoff::open(
+                        &preparation,
+                        descriptor().operation_id,
+                    )
+                    .unwrap(),
+                )
                 .await
                 .unwrap();
             assert!(matches!(

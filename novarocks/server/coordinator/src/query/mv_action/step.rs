@@ -39,7 +39,6 @@ use novarocks_mv::{
 };
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
-    cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
@@ -375,8 +374,7 @@ impl MvRefreshStepOriginal {
             return Poll::Ready(result.clone());
         }
         if self.execution.source.is_none() {
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+            let cancellation = owner.query_cancellation();
             let original = self
                 .io
                 .original_result_scope(&self.context)
@@ -407,10 +405,7 @@ impl MvRefreshStepOriginal {
                 self.prepared_kind,
                 Some(StepPreparedKind::NoOp | StepPreparedKind::NoChange)
             ) {
-                let cancellation = QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                );
+                let cancellation = owner.query_cancellation();
                 return self.select(
                     cancellation
                         .reason()

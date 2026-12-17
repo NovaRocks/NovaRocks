@@ -466,8 +466,67 @@ pub enum ConnectorRequestInitiation {
     Background,
 }
 
+/// The original statement supplies this capability independently of its
+/// current I/O scope, stop relay and evidence budget.
+pub trait ConnectorPublicationAuthority: Send + Sync {
+    fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>>;
+}
+
+/// One business operation. A delete may authorize multiple ordered batches.
+/// A definitive observation replaces pending evidence for this operation only.
+pub trait ConnectorPublicationOperation: Send + Sync {
+    fn authorize(&self) -> bool;
+    fn observe(
+        &self,
+        disposition: Option<super::LakePublicationDisposition>,
+        confirmed_deletion: bool,
+        finished: bool,
+    );
+}
+
+#[derive(Clone)]
+enum PublicationScope {
+    Independent,
+    Statement(Option<Arc<dyn ConnectorPublicationAuthority>>),
+    OriginalCleanup(
+        novarocks_connector_types::ConnectorMutationOperationId,
+        Arc<super::ConnectorCatalogMutationOperation>,
+    ),
+}
+
+#[derive(Clone)]
+pub struct ConnectorPublication(Option<Arc<dyn ConnectorPublicationOperation>>);
+
+impl ConnectorPublication {
+    /// Claim the next call immediately before handing off to the transport.
+    pub fn authorize(&self) -> Result<(), ConnectorError> {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|operation| !operation.authorize())
+        {
+            return Err(ConnectorError::observed_cancellation(
+                "Statement publication is closed",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn observe(
+        &self,
+        disposition: Option<super::LakePublicationDisposition>,
+        confirmed_deletion: bool,
+        finished: bool,
+    ) {
+        if let Some(operation) = &self.0 {
+            operation.observe(disposition, confirmed_deletion, finished);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ConnectorRequestContext {
+    publication: PublicationScope,
     // Design: ADR-0156. Operation control and authorized access do not imply
     // task memory admission; the BE factory receives that separately.
     deadline: OperationDeadline,
@@ -603,6 +662,7 @@ impl ConnectorRequestContext {
             ));
         }
         Ok(Self {
+            publication: PublicationScope::Independent,
             deadline: OperationDeadline::fixed(deadline),
             necessary_finalization_deadline_cap: None,
             stop,
@@ -725,6 +785,112 @@ impl ConnectorRequestContext {
     pub fn with_earlier_deadline(mut self, deadline: Instant) -> Self {
         self.deadline.cap = self.deadline.cap.min(deadline);
         self
+    }
+
+    /// Mark a SQL context even if only reads are possible. Missing authority
+    /// is a preparation error only when an actual publication is requested.
+    pub fn with_statement_publication(
+        mut self,
+        authority: Option<Arc<dyn ConnectorPublicationAuthority>>,
+    ) -> Self {
+        self.publication = PublicationScope::Statement(authority);
+        self
+    }
+
+    pub fn with_publication_from(mut self, original: &Self) -> Result<Self, ConnectorError> {
+        if original.identity != self.identity {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Publication belongs to a different operation",
+            ));
+        }
+        self.publication = original.publication.clone();
+        Ok(self)
+    }
+
+    /// Only already-owned, identity-fenced artifacts may be reclaimed after
+    /// a business stop. Neither a new CREATE nor a later write can reuse it.
+    pub fn for_original_mv_cleanup(
+        mut self,
+        id: novarocks_connector_types::ConnectorMutationOperationId,
+        operation: &super::ConnectorCatalogMutationOperation,
+    ) -> Result<Self, ConnectorError> {
+        use super::{
+            ConnectorCatalogMutationOperation as Mutation, ConnectorMaterializedViewMutation,
+        };
+        match operation {
+            Mutation::MaterializedView(ConnectorMaterializedViewMutation::CompensateCreate {
+                ..
+            }) => {}
+            Mutation::PurgeTable {
+                expected_properties,
+                ..
+            } if !expected_properties.is_empty() => {}
+            _ => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "MV cleanup requires the original view UUID or fenced storage",
+                ));
+            }
+        }
+        self.publication = PublicationScope::OriginalCleanup(id, Arc::new(operation.clone()));
+        Ok(self)
+    }
+
+    /// Check the original SQL capability before entering a Provider. This is
+    /// preparation only. The actual call still needs a fresh handoff.
+    pub fn check_catalog_mutation(
+        &self,
+        id: novarocks_connector_types::ConnectorMutationOperationId,
+        operation: &super::ConnectorCatalogMutationOperation,
+    ) -> Result<(), ConnectorError> {
+        match &self.publication {
+            PublicationScope::Statement(None) => Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Statement mutation requires its original publication authority",
+            )),
+            PublicationScope::OriginalCleanup(expected, target)
+                if id != *expected || target.as_ref() != operation =>
+            {
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Cleanup cannot authorize a different mutation",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn open_catalog_publication(
+        &self,
+        id: [u8; 16],
+    ) -> Result<ConnectorPublication, ConnectorError> {
+        if let PublicationScope::OriginalCleanup(expected, _) = &self.publication
+            && expected.to_bytes() == id
+        {
+            return Ok(ConnectorPublication(None));
+        }
+        self.open_publication()
+    }
+
+    pub fn open_publication(&self) -> Result<ConnectorPublication, ConnectorError> {
+        match &self.publication {
+            PublicationScope::Independent => Ok(ConnectorPublication(None)),
+            PublicationScope::Statement(Some(authority)) => authority
+                .operation()
+                .map(|operation| ConnectorPublication(Some(operation)))
+                .ok_or_else(|| {
+                    ConnectorError::observed_cancellation("Statement publication has closed")
+                }),
+            PublicationScope::OriginalCleanup(..) => Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Cleanup cannot authorize a different publication",
+            )),
+            PublicationScope::Statement(None) => Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Statement mutation requires its original publication authority",
+            )),
+        }
     }
 
     /// The operation identity is independent of storage access and credentials.
@@ -916,6 +1082,19 @@ impl ConnectorRequestContext {
         &self,
     ) -> Option<&ConnectorVendedCredentialLeaseCollectionPort> {
         self.vended_credential_lease_collection.as_ref()
+    }
+
+    /// Inspect an already installed development grant without creating one.
+    #[cfg(novarocks_dev_controls)]
+    pub fn test_request_scope_extension<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.request_scope
+            .extensions
+            .lock()
+            .expect("connector request scope lock")
+            .get(&TypeId::of::<T>())
+            .cloned()?
+            .downcast::<T>()
+            .ok()
     }
 
     /// Obtain provider-private state shared by all clones of this admitted

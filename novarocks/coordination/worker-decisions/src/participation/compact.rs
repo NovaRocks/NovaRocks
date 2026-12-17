@@ -496,7 +496,9 @@ impl RetainedParticipation {
                     return Err(CoreError::WrongIdentity);
                 }
             }
-            ParticipationInput::OwnerFenced | ParticipationInput::ContinueCompaction => {}
+            ParticipationInput::OwnerFenced
+            | ParticipationInput::HostWorkFailed
+            | ParticipationInput::ContinueCompaction => {}
             _ => return Err(CoreError::IllegalFact),
         }
         step.records_visited = 1 + decisions_visited + usize::from(!step.requests.is_empty());

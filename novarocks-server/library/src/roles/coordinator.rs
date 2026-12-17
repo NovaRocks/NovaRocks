@@ -65,6 +65,13 @@ pub async fn run_until_shutdown(
     shutdown: &RoleStop,
 ) -> Result<(), CoordinatorApplicationError> {
     let cleanup_timeout = owner.config.serving.coordinator_cleanup_timeout;
+    let cleanup = |host: &mut CoordinatorApplicationHost, failed: bool| {
+        host.begin_final_stop(
+            shutdown,
+            std::time::Instant::now() + cleanup_timeout,
+            failed,
+        )
+    };
     let startup = {
         let bootstrap = owner.host.open_prepared();
         tokio::pin!(bootstrap);
@@ -77,24 +84,29 @@ pub async fn run_until_shutdown(
     match startup {
         Some(Ok(())) => {}
         Some(Err(error)) => {
-            let cleanup =
-                shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-                    .await;
+            let cleanup = {
+                let deadline = cleanup(&mut owner.host, true);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
+            .await;
             return combine(Err(error), cleanup);
         }
         None => {
-            return shutdown_coordinator_application_to_convergence(
-                &mut owner.host,
-                cleanup_timeout,
-            )
+            return {
+                let deadline = cleanup(&mut owner.host, false);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
             .await;
         }
     }
     // Preserve a ready bootstrap result, then observe an already requested
     // process stop before constructing serving products.
     if shutdown.requested_at().is_some() {
-        return shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-            .await;
+        return {
+            let deadline = cleanup(&mut owner.host, false);
+            shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+        }
+        .await;
     }
     owner.management = match start_coordinator_management_server(
         &owner.config.management,
@@ -105,9 +117,11 @@ pub async fn run_until_shutdown(
     ) {
         Ok(server) => Some(server),
         Err(error) => {
-            let cleanup =
-                shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-                    .await;
+            let cleanup = {
+                let deadline = cleanup(&mut owner.host, true);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
+            .await;
             return combine(Err(error), cleanup);
         }
     };
@@ -117,8 +131,11 @@ pub async fn run_until_shutdown(
             shutdown,
             cleanup_timeout,
         );
-        let application_shutdown =
-            shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout).await;
+        let application_shutdown = {
+            let deadline = cleanup(&mut owner.host, true);
+            shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+        }
+        .await;
         let cleanup = owner
             .management
             .take()
@@ -140,8 +157,11 @@ pub async fn run_until_shutdown(
         .as_ref()
         .unwrap()
         .begin_final_cleanup(&owner.host, shutdown, cleanup_timeout);
-    let application_shutdown =
-        shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout).await;
+    let application_shutdown = {
+        let deadline = cleanup(&mut owner.host, serving.is_err());
+        shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+    }
+    .await;
     let cleanup = owner
         .management
         .take()

@@ -1288,6 +1288,9 @@ impl ConnectorCatalogMutationSession {
             ));
         }
         request
+            .context
+            .check_catalog_mutation(request.operation_id, &request.operation)?;
+        request
             .operation
             .validate_for(&request.target, request.operation_id)?;
         Ok(())
@@ -2145,6 +2148,54 @@ mod tests {
             namespace: Arc::from("db"),
             table: Arc::from("mv_target"),
         }
+    }
+
+    #[test]
+    fn original_cleanup_cannot_authorize_a_new_mutation() {
+        use crate::connector::ConnectorRequestContext;
+        use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorTableObjectId};
+        let mutation = ConnectorCatalogMutationOperation::PurgeTable {
+            table: table(),
+            expected_object_id: ConnectorTableObjectId::try_new(Bytes::from_static(
+                b"original object",
+            ))
+            .unwrap(),
+            expected_properties: vec![(Arc::from("owner"), Some(Arc::from("original")))],
+        };
+        let id = ConnectorMutationOperationId::from_bytes([2; 16]);
+        let different = ConnectorMutationOperationId::from_bytes([3; 16]);
+        let cleanup = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            crate::connector::ConnectorStopOwner::new().view(),
+            1024,
+            4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
+        .for_original_mv_cleanup(id, &mutation)
+        .unwrap();
+        cleanup.check_catalog_mutation(id, &mutation).unwrap();
+        cleanup
+            .open_catalog_publication(id.to_bytes())
+            .unwrap()
+            .authorize()
+            .unwrap();
+        assert!(cleanup.open_publication().is_err());
+        assert!(
+            cleanup
+                .check_catalog_mutation(different, &mutation)
+                .is_err()
+        );
+        assert!(
+            cleanup
+                .open_catalog_publication(different.to_bytes())
+                .is_err()
+        );
+        let mut other = mutation;
+        if let ConnectorCatalogMutationOperation::PurgeTable { ref mut table, .. } = other {
+            table.table = Arc::from("another_table");
+        }
+        assert!(cleanup.check_catalog_mutation(id, &other).is_err());
     }
 
     fn committed_partition_field() -> ConnectorCommittedPartitionField {

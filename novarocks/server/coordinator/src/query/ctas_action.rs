@@ -738,8 +738,7 @@ impl CtasSource {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let Some(root_owner) = owner.execution_owner_slot().as_ref() else {
             self.close_failure = Some(self.health.clone());
             return Poll::Pending;
@@ -754,6 +753,9 @@ impl CtasSource {
             Err(error) => self.fail(internal_error(error.to_string())),
         }
         loop {
+            if let Some(Err(error)) = &self.selected {
+                cancellation.fail(error);
+            }
             match self.phase {
                 Phase::Source => {
                     if !self.prepare_source.started {
@@ -1100,6 +1102,9 @@ impl CtasSource {
                             self.publish_input.as_ref().unwrap().clone(),
                         ));
                     }
+                    if let Some(decision) = cancellation.decision() {
+                        decision.waiting_for_publication(false);
+                    }
                     let polled = self.publish.poll_settled(cx);
                     // Observe the original journal's send start even
                     // while its necessary finalization child remains Pending.
@@ -1286,6 +1291,9 @@ impl CtasSource {
                                 self.controls.clone(),
                                 None,
                             ));
+                        }
+                        if let Some(decision) = cancellation.decision() {
+                            decision.waiting_for_publication(true);
                         }
                         if self.target_abort.poll_settled(cx).is_pending() {
                             return Poll::Pending;
@@ -1508,6 +1516,7 @@ impl GovernedStatementAction for CtasAction {
             return Err(source.health.clone());
         }
         let mut residual = Box::new(CtasResidual {
+            local_pending: false,
             source: None,
             retiring: false,
             health: source.health.clone(),
@@ -1518,15 +1527,20 @@ impl GovernedStatementAction for CtasAction {
     }
 }
 struct CtasResidual {
+    local_pending: bool,
     source: Option<Box<CtasSource>>,
     retiring: bool,
     health: StatementBackendHealthFailure,
 }
 impl GovernedStatementResidual for CtasResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if self.retiring {
             return Poll::Ready(Err(self.health.clone()));
         }
@@ -1556,6 +1570,7 @@ impl GovernedStatementResidual for CtasResidual {
                 return Poll::Pending;
             }
         }
+        self.local_pending = pending;
         if let Some(tail) = source.tail.as_mut()
             && tail.poll_exit(cx).is_pending()
         {
@@ -1565,6 +1580,7 @@ impl GovernedStatementResidual for CtasResidual {
         // child remains active. Finish that exact Source before asking the
         // Provider Map to settle or release the original target inventory.
         if source.controls.poll_publication_closed(cx).is_pending() {
+            self.local_pending = true;
             pending = true;
         }
         let mut physical_pending = pending;
@@ -1583,6 +1599,7 @@ impl GovernedStatementResidual for CtasResidual {
                 }
                 if source.target_abort.started && source.target_abort.poll_settled(cx).is_pending()
                 {
+                    self.local_pending = true;
                     source.busy = false;
                     return Poll::Pending;
                 }
@@ -1618,6 +1635,7 @@ impl GovernedStatementResidual for CtasResidual {
                                 Some(Ok(ConnectorMetadataCleanupResponsibility::Disposed))
                             );
                         } else {
+                            self.local_pending = true;
                             physical_pending = true;
                         }
                     }
@@ -1645,6 +1663,7 @@ impl GovernedStatementResidual for CtasResidual {
             // remains retained by this same Root and exact Provider lease.
             match source.io.poll_actual_quiescent_continuing(cx) {
                 Poll::Pending => {
+                    self.local_pending = true;
                     physical_pending = true;
                     pending = true;
                 }

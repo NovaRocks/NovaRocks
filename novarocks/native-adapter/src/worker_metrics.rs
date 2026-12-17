@@ -957,6 +957,14 @@ impl WorkerMetricsRegistry {
         })
     }
 
+    pub(crate) fn with_termination(
+        self,
+        termination: &novarocks_execution::runtime::termination::Termination,
+    ) -> Result<Self, String> {
+        termination.register(&self.registry)?;
+        Ok(self)
+    }
+
     /// Registers this process's memory readings: the allocator and its
     /// settings and the visible memory once, the physical readings on every
     /// scrape. A reading the observation cannot provide is not exported.

@@ -49,6 +49,7 @@ pub(super) use supervisor::LogicalFailureSupervisor;
 pub(super) struct LogicalFailureCut {
     pub(super) cut: MonotonicInstant,
     pub(super) remote_deadline: MonotonicInstant,
+    pub(super) absolute: std::time::Instant,
 }
 impl LogicalFailureCut {
     pub(super) fn from_host(now: Tick, budget: Duration) -> Self {
@@ -56,6 +57,7 @@ impl LogicalFailureCut {
         Self {
             cut,
             remote_deadline: cut.saturating_add(budget),
+            absolute: (tokio::time::Instant::now() + budget).into_std(),
         }
     }
 }

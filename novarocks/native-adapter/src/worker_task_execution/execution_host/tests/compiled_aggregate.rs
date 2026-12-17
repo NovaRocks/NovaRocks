@@ -20,7 +20,7 @@ use novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeE
 
 fn aggregate_fixture(query: i64, dop: i32, profile: bool) -> (OwnerFixture, Arc<RetirementPort>) {
     let mut port = None;
-    let fixture = OwnerFixture::with_host(query, dop, 256 * 1024 * 1024, profile, |host| {
+    let fixture = OwnerFixture::with_host(query, dop, 256 * 1024 * 1024, profile, None, |host| {
         let receiver = Arc::new(RetirementPort {
             inner: Arc::new(ExecutionRuntimeExchangeReceiverPort::new(
                 host.execution_runtime.clone(),

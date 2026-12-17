@@ -15,7 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// The process owner observes role deadlines synchronously. No join or
+/// request callback runs on this path.
+#[derive(Clone)]
+pub struct FinalStop {
+    pub deadline: Instant,
+    pub failure: bool,
+    pub termination: novarocks_execution::runtime::termination::Termination,
+    pub activity: Option<novarocks_worker::WorkerLocalActivity>,
+}
+
+type Report = Arc<dyn Fn(FinalStop) + Send + Sync>;
 
 use tokio::sync::watch;
 
@@ -24,11 +37,18 @@ use tokio::sync::watch;
 pub struct RoleStopRequest(watch::Sender<Option<Instant>>);
 
 #[derive(Clone)]
-pub struct RoleStop(watch::Receiver<Option<Instant>>);
+pub struct RoleStop(
+    watch::Receiver<Option<Instant>>,
+    Arc<Mutex<Option<FinalStop>>>,
+    Option<Report>,
+);
 
 pub fn role_stop_channel() -> (RoleStopRequest, RoleStop) {
     let (request, stop) = watch::channel(None);
-    (RoleStopRequest(request), RoleStop(stop))
+    (
+        RoleStopRequest(request),
+        RoleStop(stop, Default::default(), None),
+    )
 }
 
 impl RoleStopRequest {
@@ -44,6 +64,40 @@ impl RoleStopRequest {
 }
 
 impl RoleStop {
+    pub fn report_to(&mut self, report: impl Fn(FinalStop) + Send + Sync + 'static) {
+        self.2 = Some(Arc::new(report));
+    }
+
+    /// Before any blocking join, publish the absolute upper bound. A role
+    /// finishing drain early can tighten it, but no caller can renew it.
+    pub fn begin_final(&self, mut stop: FinalStop) -> Instant {
+        {
+            let mut current = self.1.lock().unwrap();
+            if let Some(previous) = current.as_ref() {
+                stop.failure |= previous.failure;
+                stop.deadline = stop.deadline.min(previous.deadline);
+            }
+            *current = Some(stop.clone());
+        }
+        let deadline = stop.deadline;
+        if let Some(report) = &self.2 {
+            report(stop);
+        }
+        deadline
+    }
+
+    pub fn has_detached_work(&self) -> bool {
+        self.1
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|window| window.termination.has_detached_work())
+    }
+
+    pub fn final_deadline(&self) -> Option<Instant> {
+        self.1.lock().unwrap().as_ref().map(|s| s.deadline)
+    }
+
     pub fn requested_at(&self) -> Option<Instant> {
         *self.0.borrow()
     }

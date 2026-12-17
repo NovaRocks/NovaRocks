@@ -984,6 +984,87 @@ fn management_kill_checks_the_original_work_and_cannot_override_sealed_success()
     );
 }
 
+/// The registration must hold the winning protocol cause before the
+/// admission future is polled again, even if the next request disagrees.
+#[tokio::test]
+async fn queued_protocol_interrupt_records_the_original_cause_before_withdrawal() {
+    let fixture = Fixture::with_workload(
+        None,
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            ..WorkloadConfig::default()
+        },
+    );
+    let first = fixture.post(None);
+    let holder = fixture.session(&first);
+    let admission = fixture.workload.root_admission();
+    let mut running = fixture
+        .service
+        .begin_queued_governed_query_statement(holder.token(), &admission, None, None, None)
+        .await
+        .unwrap();
+    for (cause, later, expected, fallback) in [
+        (
+            CancellationReason::ClientDisconnected,
+            CancellationReason::ClientCancelRequested,
+            ABANDONED_QUERY,
+            USER_CANCELED,
+        ),
+        (
+            CancellationReason::ClientCancelRequested,
+            CancellationReason::ClientDisconnected,
+            USER_CANCELED,
+            ABANDONED_QUERY,
+        ),
+    ] {
+        let target = fixture.post(None);
+        let session = fixture.session(&target);
+        let mut waiting = Box::pin(fixture.service.begin_queued_governed_query_statement(
+            session.token(),
+            &admission,
+            None,
+            None,
+            None,
+        ));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        fixture
+            .service
+            .interrupt_client_statement(&target, cause.clone());
+        fixture.service.interrupt_client_statement(&target, later);
+        assert!(matches!(
+            fixture.service.client_query_cancellation(&target),
+            Some(ClientQueryCancellation::Protocol(reason))
+                if protocol_cancellation_error(&reason) == Some(expected)
+        ));
+        assert!(matches!(
+            waiting.await,
+            Err(GovernedQueryStatementBeginError::Admission(WorkError::Cancelled(actual)))
+                if actual == cause
+        ));
+        assert_eq!(
+            fixture.service.settle_client_query(
+                &target,
+                ClientQueryConclusion::Failed(fallback),
+                fixture.at(3),
+            ),
+            Some(ClientQueryConclusion::Failed(expected))
+        );
+        assert_eq!(fixture.workload.snapshot().queued_queries, 0);
+    }
+    assert!(running.cancellation().reason().is_none());
+    running.take_execution_owner().unwrap().complete();
+    assert_eq!(
+        running.finish(),
+        crate::session_control::GovernedStatementFinishOutcome::Completed
+    );
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&first, ClientQueryConclusion::Finished, fixture.at(4),),
+        Some(ClientQueryConclusion::Finished)
+    );
+}
+
 #[tokio::test]
 async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
     let fixture = Fixture::with_workload(
@@ -1191,4 +1272,63 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     );
     assert_eq!(historical.admission.unwrap().group(), group);
     assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
+}
+
+/// A protocol observer cannot see a lock that is held while its waker
+/// runs. Inspect the registry directly to detect re-entry without deadlock.
+#[tokio::test(start_paused = true)]
+async fn cancellation_wakes_only_after_the_management_receipt_is_complete() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    struct Inspect {
+        owner: Arc<QueryApplicationControl>,
+        registration: ClientQueryRegistration,
+        seen: AtomicBool,
+    }
+    impl Wake for Inspect {
+        fn wake(self: Arc<Self>) {
+            let _unlocked = self
+                .owner
+                .state
+                .try_lock()
+                .expect("registry unlocked before wake");
+            assert!(matches!(
+                self.registration.0.cancellation.get(),
+                Some(ClientQueryCancellation::Management(_))
+            ));
+            self.seen.store(true, Ordering::Release);
+        }
+    }
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let inspect = Arc::new(Inspect {
+        owner: fixture.control.clone(),
+        registration: registration.clone(),
+        seen: AtomicBool::new(false),
+    });
+    let waker = Waker::from(inspect.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut work = std::pin::pin!(statement.cancellation().cancelled());
+    let mut client = std::pin::pin!(registration.cancellation_requested());
+    assert!(work.as_mut().poll(&mut cx).is_pending());
+    assert!(client.as_mut().poll(&mut cx).is_pending());
+    assert!(
+        fixture
+            .service
+            .request_query_cancellation(
+                registration.id().as_str(),
+                ManagementCancellationRequest::Cancel {
+                    user: "root".into()
+                },
+                fixture.at(3),
+            )
+            .unwrap()
+            .is_some()
+    );
+    assert!(inspect.seen.load(Ordering::Acquire));
+    assert!(work.as_mut().poll(&mut cx).is_ready());
+    assert!(client.as_mut().poll(&mut cx).is_ready());
 }

@@ -362,6 +362,14 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
         "FE management leaked BE metrics: {fe_metrics}"
     );
     let be_metrics = scrape_metrics(pair.be_http_port);
+    for (metrics, kind) in [(&fe_metrics, "statement"), (&be_metrics, "task")] {
+        assert!(metrics.contains(&format!(
+            "novarocks_detached_work_current{{kind=\"{kind}\"}} 0"
+        )));
+        assert!(metrics.contains(&format!(
+            "novarocks_detached_work_total{{kind=\"{kind}\",reason=\"deadline\"}} 0"
+        )));
+    }
     assert!(
         be_metrics.contains(BE_OWNED_FAMILY),
         "BE metrics: {be_metrics}"

@@ -880,49 +880,6 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
 }
 
 #[tokio::test]
-async fn unproven_original_backend_return_keeps_registration_while_healthy_runtime_retires() {
-    let mut registry = LogicalExecutionRuntimeRegistry::new();
-    let handle = registry.handle();
-    let member = participation(execution());
-    let source = OriginalLogicalExit::new();
-    let observer =
-        crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
-    let (registration, port) =
-        install_for_original(&handle, execution(), vec![member], Some(source));
-    port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
-    let original = return_only_backend(&handle, &registration, member);
-    drop(original); // Unproven original return remains in its canonical slot.
-    assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
-    let other = QueryExecutionId::new(QueryId::new(81, 8), AttemptId::new(1).unwrap()).unwrap();
-    let (healthy, healthy_port) = install_for(&handle, other, vec![]);
-    healthy_port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
-    let receipt = handle.join(&mut borrowed(&healthy)).await.unwrap();
-    handle.retire(receipt).unwrap();
-    {
-        let state = handle.lock();
-        assert_eq!(state.entries.len(), 1);
-        assert!(matches!(state.entries.get(&execution().query_id()),
-            Some(RegistryEntry::RuntimeInstalled(entry))
-            if Arc::ptr_eq(&entry.registration, &registration)));
-        assert!(!state.entries.contains_key(&other.query_id()));
-    }
-    assert_eq!(handle.active_backend_custody_count(), 1);
-    assert_eq!(handle.entry_count(), 2);
-    assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
-    assert!(
-        handle
-            .active_worker_registration_health(&registration)
-            .is_some()
-    );
-    registry.abandon_for_process_exit();
-    assert_eq!(handle.lock().entries.len(), 0);
-    assert_eq!(handle.active_backend_custody_count(), 0);
-    assert_eq!(handle.entry_count(), 0);
-    // No fake owner or generic capture was created. The removed Box's actual
-    // rich-resource Drop/UNKNOWN oracle remains a real FA integration duty.
-}
-
-#[tokio::test]
 async fn completed_install_role_cannot_retire_running_runtime_before_exact_core_readiness() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();

@@ -318,15 +318,32 @@ impl ScanIoRuntime {
     /// Call after backend driver shutdown has stopped every admitted scan.
     /// A runtime drop is performed only after all composed filesystem work
     /// has returned or observed its cancellation.
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        self.shutdown_at(None).await
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The scan-I/O service retains actual runtime drop and join ownership; see ADR-0218."
     )]
-    pub async fn shutdown(self) -> anyhow::Result<()> {
+    pub async fn shutdown_at(
+        self,
+        stop: Option<&novarocks_native_adapter::role_stop::RoleStop>,
+    ) -> anyhow::Result<()> {
         self.services.range_service.close_admission();
         self.flight.close();
         let range_drain = self.services.range_service.drain().await;
         self.flight.drain().await;
+        if stop.is_some_and(|s| {
+            s.has_detached_work()
+                || s.final_deadline()
+                    .is_some_and(|at| at <= std::time::Instant::now())
+        }) {
+            // The process still owns all file tasks, including cancelled
+            // requests that could not prove exit before the stop decision.
+            std::mem::forget(self);
+            return range_drain.map_err(Into::into);
+        }
         let Self {
             runtime, services, ..
         } = self;

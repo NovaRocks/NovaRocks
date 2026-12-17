@@ -385,6 +385,7 @@ impl RpcTestControls {
                     | "prepared-failure-exit-hold"
                     | "unused-create-disposal-hold"
                     | "participation-owner-panic-on-renew"
+                    | "participation-work-failure-on-renew"
             ) {
                 let preparation = matches!(
                     action,
@@ -416,7 +417,9 @@ impl RpcTestControls {
                 };
                 if matches!(
                     action,
-                    "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+                    "participation-owner-panic-on-renew"
+                        | "participation-work-failure-on-renew"
+                        | "unused-create-disposal-hold"
                 ) {
                     keys.push("trigger_operation");
                 }
@@ -481,7 +484,9 @@ impl RpcTestControls {
                 };
                 let trigger_operation = if matches!(
                     action,
-                    "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+                    "participation-owner-panic-on-renew"
+                        | "participation-work-failure-on-renew"
+                        | "unused-create-disposal-hold"
                 ) {
                     let values = parameters["trigger_operation"]
                         .as_array()
@@ -1328,6 +1333,7 @@ impl RpcTestControls {
                 kind,
                 QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
+                    | QueryLifecycleFaultKind::RootStagePending
             ) {
                 let Some(task) = task else {
                     continue;
@@ -1400,6 +1406,18 @@ impl RpcTestControls {
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
             "participation-owner-panic-on-renew",
+            participation,
+            None,
+            Some(operation),
+        )
+    }
+    pub(crate) fn claim_participation_work_failure(
+        &self,
+        participation: ParticipationRef,
+        operation: novarocks_execution_types::TaskOperationId,
+    ) -> Result<Option<RpcHoldClaim>, String> {
+        self.claim_participation_selected(
+            "participation-work-failure-on-renew",
             participation,
             None,
             Some(operation),

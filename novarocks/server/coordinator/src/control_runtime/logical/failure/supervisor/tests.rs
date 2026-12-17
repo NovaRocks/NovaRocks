@@ -175,3 +175,27 @@ fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_dispositio
         "a genuinely frozen empty roster is explicit, never unavailable"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn missing_remote_receipt_expires_when_local_await_ends() {
+    let identity = activation(3, 19);
+    let inventory = BackendCleanupInventory {
+        initial_activation: identity,
+        active: None,
+        preparation: None,
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(10);
+    let mut wake_at = None;
+    assert_eq!(
+        exact_closure(&inventory, identity, &[], deadline.into_std(), &mut wake_at).unwrap(),
+        None
+    );
+    assert_eq!(wake_at, Some(deadline.into_std()));
+    tokio::time::advance(Duration::from_millis(25)).await;
+    let mut wake_at = None;
+    assert_eq!(
+        exact_closure(&inventory, identity, &[], deadline.into_std(), &mut wake_at).unwrap(),
+        Some(false)
+    );
+    assert_eq!(wake_at, None);
+}

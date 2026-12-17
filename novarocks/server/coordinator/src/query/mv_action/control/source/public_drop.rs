@@ -389,9 +389,13 @@ async fn exact_purge(
     let mutation = documents
         .prepare_mv_table_purge(table, object, condition)
         .map_err(connector)?;
+    let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+    let context = context
+        .for_original_mv_cleanup(id, &mutation)
+        .map_err(connector)?;
     call.start(
         planning.derive_mutation_lease().map_err(connector)?,
-        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+        id,
         mutation,
         context,
     );

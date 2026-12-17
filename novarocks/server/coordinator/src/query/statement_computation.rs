@@ -489,10 +489,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
                     .provider_creator_cpu()
                     .map_err(|e| internal_error(e.to_string()))?,
                 runtime: data.clone(),
-                cancellation: QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                ),
+                cancellation: owner.query_cancellation(),
                 #[cfg(novarocks_dev_controls)]
                 observation: self.observation.clone(),
             };

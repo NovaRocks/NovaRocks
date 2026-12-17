@@ -395,10 +395,7 @@ impl CoordinatorExecutionRuntimeOwner {
     }
 
     fn mark_ready(&self) -> Result<(), novarocks_workload_control::WorkError> {
-        if self.deadline_supervisor.has_exited()
-            || self.supervisor.service_has_exited()
-            || self.supervisor.process_failure().is_some()
-        {
+        if self.deadline_supervisor.has_exited() || self.supervisor.service_has_exited() {
             self.close_admission();
             return Err(novarocks_workload_control::WorkError::Closed);
         }
@@ -684,6 +681,7 @@ struct CoordinatorStartupInput {
 }
 
 pub struct CoordinatorApplicationHost {
+    termination: novarocks_execution::runtime::termination::Termination,
     #[cfg(novarocks_dev_controls)]
     pub(crate) test_session: Option<crate::test_session::CoordinatorTestSession>,
     catalog_role_runtime: Option<CoordinatorCatalogRoleRuntime>,
@@ -872,6 +870,7 @@ mod statement_clock_tests {
 
 #[derive(Clone)]
 pub struct CoordinatorExecutionConfig {
+    termination_timeout: Duration,
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
@@ -948,6 +947,8 @@ impl CoordinatorExecutionConfig {
             session_properties,
             optimizer_query_mem_limit_bytes: DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES,
             statement_clock: StatementClock::default(),
+            termination_timeout:
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
             coordination_budgets: CoordinationBudgets::DEFAULT,
@@ -1039,6 +1040,11 @@ impl CoordinatorExecutionConfig {
 
     pub const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
         self.constant_policy
+    }
+
+    pub fn with_termination_timeout(mut self, timeout: Duration) -> Self {
+        self.termination_timeout = timeout;
+        self
     }
 
     pub fn with_query_control_timeouts(
@@ -1287,6 +1293,9 @@ impl CoordinatorApplicationHost {
         let host = Self {
             #[cfg(novarocks_dev_controls)]
             test_session,
+            termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                execution.termination_timeout,
+            ),
             catalog_role_runtime: None,
             catalog_runtime_projection,
             serving_lifecycle: Arc::new(CoordinatorServingLifecycle::new()),
@@ -1497,6 +1506,7 @@ impl CoordinatorApplicationHost {
             .expect("the role data runtime has at least one worker");
         match CoordinatorControlRuntime::start(
             CoordinatorControlRuntimeConfig {
+                termination: host.termination.clone(),
                 pollers,
                 clock: Arc::clone(&host.execution_runtime_owner.clock),
                 history: None,
@@ -1627,11 +1637,6 @@ impl CoordinatorApplicationHost {
                 .deadline_supervisor
                 .has_exited()
             || self.execution_runtime_owner.supervisor.service_has_exited()
-            || self
-                .execution_runtime_owner
-                .supervisor
-                .process_failure()
-                .is_some()
     }
 
     /// Diagnostic borrowing never consumes or disposes the original cause.
@@ -1639,6 +1644,13 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner
             .deadline_supervisor
             .original_failure()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_shared_panic(&self) {
+        self.execution_runtime_owner
+            .supervisor
+            .inject_shared_panic();
     }
 
     /// Bind the same session-control owner before any statement or Ready cut.
@@ -1659,9 +1671,10 @@ impl CoordinatorApplicationHost {
     #[cfg(test)]
     pub(crate) fn install_statement_control_for_test(&mut self) {
         let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
-        self.install_statement_control(novarocks_query::session_control::QueryControlService::new(
-            owner,
-        ))
+        self.install_statement_control(
+            novarocks_query::session_control::QueryControlService::new(owner)
+                .with_reclaimer(self.attempt_runtime().reclaimer.clone()),
+        )
         .expect("install the original test statement-control owner");
     }
 
@@ -1806,6 +1819,19 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner.logical_execution_client()
     }
 
+    pub fn begin_final_stop(
+        &self,
+        stop: &novarocks_native_adapter::role_stop::RoleStop,
+        deadline: std::time::Instant,
+        failure: bool,
+    ) -> std::time::Instant {
+        stop.begin_final(novarocks_native_adapter::role_stop::FinalStop {
+            deadline,
+            failure,
+            termination: self.termination.clone(),
+            activity: None,
+        })
+    }
     pub(crate) fn attempt_runtime(&self) -> Arc<CoordinatorAttemptRuntime> {
         self.control_runtime
             .as_ref()

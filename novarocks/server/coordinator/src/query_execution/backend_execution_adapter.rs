@@ -371,6 +371,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             );
             original.request = Some(
                 QueryExecutionRequest::bind(description, attempts)
+                    .with_statement_decision(original.decision.clone())
                     .with_logical_runtime(composition)
                     .with_result_capacity(capacity.clone())?,
             );
@@ -521,6 +522,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             // All fallible carrier checks ran while the original computation
             // and unique owner still occupied the caller's stable fields.
             let request = QueryExecutionRequest::bind(description, attempts)
+                .with_statement_decision(original.decision.clone())
                 .with_logical_runtime(composition)
                 .with_result_capacity(capacity.clone())?
                 .with_internal_consumer(consumer)?;

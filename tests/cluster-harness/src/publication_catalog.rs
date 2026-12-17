@@ -67,7 +67,7 @@ pub struct FixtureConfig {
 pub struct PublicationCatalogFixture {
     uri: String,
     next_fault: Arc<Mutex<NextFaultState>>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -80,7 +80,7 @@ pub struct FixtureControl {
     uri: String,
     client: reqwest::blocking::Client,
     next_fault: Arc<Mutex<NextFaultState>>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
 }
@@ -114,7 +114,7 @@ struct AppState {
     client: reqwest::Client,
     next_fault: Arc<Mutex<NextFaultState>>,
     next_fault_sequence: Arc<AtomicU64>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     retained_requests: Option<Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>>,
@@ -383,6 +383,13 @@ pub struct TrafficCounters {
     pub table_commit_roundtrip_nanos: u64,
     pub by_method: BTreeMap<String, u64>,
     pub by_status: BTreeMap<u16, u64>,
+}
+
+#[derive(Default)]
+struct MutationObservation {
+    counts: MutationCounts,
+    capture_append: bool,
+    manifest_list: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -787,8 +794,28 @@ impl FixtureControl {
             .lock()
             .expect("publication mutation mutex")
             .get(&(namespace.to_string(), table.to_string()))
-            .copied()
+            .map(|observation| observation.counts)
             .unwrap_or_default()
+    }
+
+    /// Select only a single table's next append. Never retain the original
+    /// request body, credentials, headers, or unrelated catalog updates.
+    pub fn observe_next_append(&self, namespace: &str, table: &str) {
+        let mut mutations = self.mutations.lock().expect("publication mutation mutex");
+        let observation = mutations
+            .entry((namespace.to_owned(), table.to_owned()))
+            .or_default();
+        observation.capture_append = true;
+        observation.manifest_list = None;
+    }
+
+    pub fn append_manifest_list(&self, namespace: &str, table: &str) -> Option<String> {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get(&(namespace.to_owned(), table.to_owned()))?
+            .manifest_list
+            .clone()
     }
 
     pub fn arm_next(&self, action: &str, fault: &str) -> Result<FixtureFaultGuard> {
@@ -1440,9 +1467,10 @@ async fn dispatch_catalog_request(
         && let Some((namespace, table)) = exact_table_target(parts.uri.path())
     {
         let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-        let counts = mutations
+        let counts = &mut mutations
             .entry((namespace.to_owned(), table.to_owned()))
-            .or_default();
+            .or_default()
+            .counts;
         if counts.table_commit_pending > 0 {
             counts.table_load_while_commit_pending += 1;
         }
@@ -1561,7 +1589,7 @@ async fn forward_request(
         record_fault_event(state, armed, "request-forwarded");
     }
     if let Some((action, namespace, table)) = mutation_target.as_ref() {
-        record_mutation(state, *action, namespace, table, false);
+        record_mutation(state, *action, namespace, table, Some(&bytes));
     }
     let method = parts.method.clone();
     let request_body_bytes = bytes.len() as u64;
@@ -1577,9 +1605,10 @@ async fn forward_request(
     .await;
     if let Some((TargetMutationAction::TableCommit, namespace, table)) = mutation_target.as_ref() {
         let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-        let counts = mutations
+        let counts = &mut mutations
             .get_mut(&(namespace.to_owned(), table.to_owned()))
-            .expect("forwarded commit counter");
+            .expect("forwarded commit counter")
+            .counts;
         counts.table_commit_pending = counts
             .table_commit_pending
             .checked_sub(1)
@@ -1601,7 +1630,7 @@ async fn forward_request(
     if response.status().is_success()
         && let Some((action, namespace, table)) = mutation_target.as_ref()
     {
-        record_mutation(state, *action, namespace, table, true);
+        record_mutation(state, *action, namespace, table, None);
     }
     if let Some(armed) = fault.as_ref() {
         record_fault_event(state, armed, "downstream-response");
@@ -1877,18 +1906,45 @@ fn mutation_target(
     Some((kind, namespace.to_string(), table))
 }
 
+fn append_manifest_list(body: &[u8]) -> Option<String> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let mut snapshots = request["updates"]
+        .as_array()?
+        .iter()
+        .filter(|update| update["action"] == "add-snapshot");
+    let snapshot = &snapshots.next()?["snapshot"];
+    if snapshots.next().is_some() || snapshot["summary"]["operation"] != "append" {
+        return None;
+    }
+    let location = snapshot["manifest-list"].as_str()?;
+    let url = reqwest::Url::parse(location).ok()?;
+    (url.scheme() == "s3"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| location.to_owned())
+}
+
 fn record_mutation(
     state: &AppState,
     action: TargetMutationAction,
     namespace: &str,
     table: &str,
-    succeeded: bool,
+    forwarded_body: Option<&[u8]>,
 ) {
     let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-    let counts = mutations
+    let observation = mutations
         .entry((namespace.to_string(), table.to_string()))
         .or_default();
-    match (action, succeeded) {
+    if let Some(body) = forwarded_body
+        && action == TargetMutationAction::TableCommit
+        && std::mem::take(&mut observation.capture_append)
+    {
+        observation.manifest_list = append_manifest_list(body);
+    }
+    let counts = &mut observation.counts;
+    match (action, forwarded_body.is_none()) {
         (TargetMutationAction::StageCreate, false) => counts.stage_create_forwarded += 1,
         (TargetMutationAction::StageCreate, true) => counts.stage_create_succeeded += 1,
         (TargetMutationAction::TableCommit, false) => {
@@ -2532,6 +2588,29 @@ fn forbidden_not_dispatched(message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_only_a_single_append_manifest_without_request_secrets() {
+        let update = json!({"action":"add-snapshot","snapshot":{
+            "summary":{"operation":"append"}, "manifest-list":"s3://warehouse/table/snap.avro",
+        }});
+        let request =
+            |updates: Vec<Value>| serde_json::to_vec(&json!({"updates":updates})).unwrap();
+        assert_eq!(
+            super::append_manifest_list(&request(vec![update.clone()])).as_deref(),
+            Some("s3://warehouse/table/snap.avro")
+        );
+        assert!(
+            super::append_manifest_list(&request(vec![update.clone(), update.clone()])).is_none()
+        );
+        let mut other = update.clone();
+        other["snapshot"]["summary"]["operation"] = json!("delete");
+        assert!(super::append_manifest_list(&request(vec![other])).is_none());
+        let mut private = update;
+        private["snapshot"]["manifest-list"] =
+            json!("s3://warehouse/table/list.avro?secret=hidden");
+        assert!(super::append_manifest_list(&request(vec![private])).is_none());
+    }
+
     #[test]
     fn full_refresh_stage_facts_require_the_exact_linked_delete_and_append() {
         let table_uuid = "01010101-0101-0101-0101-010101010101";

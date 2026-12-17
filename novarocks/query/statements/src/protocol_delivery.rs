@@ -93,7 +93,7 @@ impl GovernedProtocolOwner {
             .statement
             .as_ref()
             .expect("protocol result retains its governed owner");
-        QueryCancellationView::governed(statement.cancellation().clone(), statement.timeout_ms())
+        statement.query_cancellation()
     }
 
     pub fn seal_success_visibility(&mut self) -> GovernedStatementVisibilitySealOutcome {

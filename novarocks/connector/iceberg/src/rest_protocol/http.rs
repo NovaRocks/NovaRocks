@@ -31,6 +31,7 @@ use reqwest::{Method, Url};
 use tokio::time::Instant;
 
 use super::evidence::{NoStatusCause, NotWrittenCause, RestSendStage};
+use crate::catalog::publication_send::CatalogHandoff;
 use crate::catalog_runtime::{REST_CONNECT_TIMEOUT, REST_READ_TIMEOUT};
 
 /// The HTTP client every REST request of one role goes through.
@@ -128,6 +129,28 @@ impl RestHttpClient {
             }
             None => None,
         };
+        // Only a prepared business mutation competes here. Authentication,
+        // catalog reads and post-send evidence use the same transport.
+        if let Some(handoff) = &context.mutation {
+            use novarocks_connector_api::connector::ConnectorOperationControl;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(hold) = &handoff.hold {
+                hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
+                    .await
+                    .map_err(|message| {
+                        novarocks_connector_types::ConnectorError::new(
+                            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                            message,
+                        )
+                    })?;
+            }
+            context
+                .original
+                .as_ref()
+                .expect("prepared mutation has its original control")
+                .check_active()?;
+            handoff.authorize()?;
+        }
         let executed = match context.deadline {
             Some(deadline) => {
                 match tokio::time::timeout_at(deadline, self.inner.execute(request)).await {
@@ -292,6 +315,7 @@ impl RestRequest {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct RequestContext {
+    mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
     original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
 }
@@ -314,6 +338,7 @@ impl RequestContext {
     pub(crate) fn with_deadline(deadline: Instant) -> Self {
         Self {
             deadline: Some(deadline),
+            mutation: None,
             original: None,
         }
     }
@@ -322,9 +347,20 @@ impl RequestContext {
     ) -> Self {
         Self {
             deadline: Some(original.deadline().into()),
+            mutation: None,
             original: Some(original.clone()),
         }
     }
+    pub(crate) fn for_mutation(
+        original: &novarocks_connector_api::connector::ConnectorRequestContext,
+        handoff: CatalogHandoff,
+    ) -> Self {
+        Self {
+            mutation: Some(handoff),
+            ..Self::from_connector(original)
+        }
+    }
+
     pub(crate) fn for_binding(
         original: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> Self {
@@ -938,6 +974,51 @@ mod original_admission_tests {
             ),
         )
     }
+    #[tokio::test]
+    async fn publication_cut_at_last_admission_blocks_only_the_business_request() {
+        use crate::catalog::publication_send::test_authority::Gate;
+        let server = TestServer::start(Script::new().on("POST", "/commit", Reply::status(200)));
+        let gate = Arc::new(Gate::default());
+        let port = Port::new(None, false);
+        let client = test_client(Duration::from_secs(1));
+        let original = port
+            .context()
+            .original
+            .unwrap()
+            .with_statement_publication(Some(gate.clone()));
+        let handoff = CatalogHandoff::open(&original, [1; 16]).unwrap();
+        let context = RequestContext::for_mutation(&original, handoff.clone());
+        let request = || {
+            Ok(RestRequest::new(
+                Method::POST,
+                format!("{}/commit", server.url()),
+                HeaderMap::new(),
+            ))
+        };
+        let mut send = std::pin::pin!(client.send_once(request(), &[200], &context));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        assert!(!handoff.issued());
+        assert_eq!(gate.counts(), (1, 0));
+        gate.close();
+        port.release();
+        assert!(matches!(send.await, Err(error) if error.kind() == ConnectorErrorKind::Cancelled));
+        assert!(!handoff.issued());
+        assert!(server.requests().is_empty());
+        // OAuth and some reads also use POST. A verb or a metered request
+        // must never turn them into another business operation.
+        client
+            .send_once(
+                request(),
+                &[200],
+                &RequestContext::from_connector(&original),
+            )
+            .await
+            .unwrap();
+        assert_eq!(server.count("POST", "/commit"), 1);
+        assert_eq!(gate.counts(), (1, 0));
+    }
+
     #[tokio::test]
     async fn original_admission_error_keeps_exact_url_and_source_before_zero_send() {
         let server = TestServer::start(Script::new().on("GET", "/views", Reply::status(200)));

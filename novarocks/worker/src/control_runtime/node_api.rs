@@ -564,6 +564,15 @@ impl WorkerTaskControl {
         )
         .await
     }
+    /// Inject at the original holder's failure notice. No new Work,
+    /// conclusion, custody transfer or exit receipt is created here.
+    #[cfg(novarocks_dev_controls)]
+    pub fn report_selected_work_failure(
+        &self,
+        participation: ParticipationRef,
+    ) -> Result<(), &'static str> {
+        self.node.report_selected_work_failure(participation)
+    }
     /// A declared runtime experimental action selects the same real Renew R.
     /// There is no extra fault request, input, Work or protocol command.
     #[cfg(novarocks_dev_controls)]

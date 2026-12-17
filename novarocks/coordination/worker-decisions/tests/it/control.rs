@@ -185,3 +185,32 @@ fn routed_waiters_do_not_block_another_acquire_or_establish() {
         assert_eq!(port.calls.len(), 1);
     }
 }
+
+#[test]
+fn local_work_failure_requests_one_abort_even_before_a_task_exists() {
+    use novarocks_execution_types::{AbortCause, ParticipationState};
+    use novarocks_worker_decisions::participation::{ParticipationEffect, ParticipationInput};
+    for active in [false, true] {
+        let mut owner = core();
+        let mut port = Port::default();
+        if active {
+            activate(&mut owner, &mut port);
+        }
+        let first = owner
+            .handle(at(0), ParticipationInput::HostWorkFailed, &mut port)
+            .unwrap();
+        assert_eq!(owner.state(), ParticipationState::Aborting);
+        assert!(first.effects.iter().any(|effect| matches!(effect,
+            ParticipationEffect::CloseExternalAdmission { close, .. }
+                if close.abort_cause() == Some(AbortCause::QueryFailed))));
+        let again = owner
+            .handle(at(0), ParticipationInput::HostWorkFailed, &mut port)
+            .unwrap();
+        assert!(
+            !again
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+        );
+    }
+}

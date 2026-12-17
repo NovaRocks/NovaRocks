@@ -54,6 +54,15 @@ impl TaskStatusReporter {
         );
         Self { view, read }
     }
+    pub(crate) fn begin_cleanup(&self) {
+        self.view.begin_cleanup();
+    }
+    pub(crate) fn exit_health(
+        &self,
+    ) -> std::sync::Weak<novarocks_execution::runtime::execution_health::ExecutionHealth> {
+        use novarocks_execution::runtime::task_control::TaskExecutionPort;
+        Arc::downgrade(&self.view.execution_health())
+    }
     pub fn identity(&self) -> TaskIdentity {
         self.read.identity()
     }

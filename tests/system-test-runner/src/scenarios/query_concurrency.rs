@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
+pub(super) mod statement_work;
 use concurrency_controls::{JoinedThread, created_for};
 use concurrency_trino::TierClient;
 use tokio::runtime::{Builder as TokioRuntimeBuilder, Runtime as TokioRuntime};
@@ -138,17 +139,27 @@ struct TerminalReleasesSlot {
     intent: SqlIntentOwner,
 }
 
+const LOCAL_COMMAND: &str = "SHOW CREATE TABLE system.runtime.queries";
+
 impl Scenario for TerminalReleasesSlot {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("query.admission")
+        ScenarioFeatures {
+            primary: "query.admission",
+            secondary: &["query.cancel", "trino.protocol"],
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and terminal dispatch fault for the held permit",
+                "Authorize the remote dispatch fault and the independent FE command hold",
             ))
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Observe the sole permit, terminal replay, successor rows and original FE work exit",
+            ));
+        statement_work::declare(&mut declaration);
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -156,7 +167,9 @@ impl Scenario for TerminalReleasesSlot {
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(fault_launch_config(1, REMOTE_CLEANUP_TIMEOUT_MS))
+        let mut launch = fault_launch_config(1, REMOTE_CLEANUP_TIMEOUT_MS);
+        statement_work::configure(&mut launch);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -179,9 +192,14 @@ impl Scenario for TerminalReleasesSlot {
                 })
                 .collect(),
         };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        let local = StatementSpec {
+            sql: LOCAL_COMMAND.into(),
+            faults: vec![],
+            observations: vec![],
+        };
+        Ok(Some(self.intent.freeze_statement_work(
+            vec![statement, local],
+            &[(1, novarocks_dev_controls::HOLD_FE_COMMAND)],
             cluster_size,
             deadline,
         )?))
@@ -244,7 +262,54 @@ impl Scenario for TerminalReleasesSlot {
             "q2 completed before q1's delayed Worker cleanup; restoring RPC transport then converged real resources",
         );
         drain_timed_hold(context, &observation)?;
-        Ok(())
+        self.local_command(context)
+    }
+}
+
+impl TerminalReleasesSlot {
+    fn local_command(&self, context: &mut ScenarioContext) -> Result<()> {
+        let selected = self.intent.take(1)?;
+        let baseline = context.detached_work("command-baseline")?;
+        statement_work::with_selected(
+            context,
+            "local-command",
+            &selected,
+            |context, actor, query, _| {
+                let mut hold = statement_work::Hold::entered(
+                    context,
+                    &self.intent,
+                    &selected,
+                    novarocks_dev_controls::HOLD_FE_COMMAND,
+                )?;
+                let successor = start_follow_up_query(context)?;
+                await_coordinator_state(
+                    context,
+                    "observe the sole slot occupied by the FE command",
+                    |state| {
+                        state.workload.active.statement == 2
+                            && state.workload.governance.admitted_queries == 1
+                            && state.workload.governance.queued_queries == 1
+                    },
+                )?;
+                context.wait_detached_work("command-queued", &baseline, None, "statement", 0, 0)?;
+                let terminal = statement_work::cancel(context, actor, query, None)?;
+                context.wait_detached_work(
+                    "command-detached",
+                    &baseline,
+                    None,
+                    "statement",
+                    1,
+                    1,
+                )?;
+                assert_follow_up(&successor.finish(context)??)?;
+                statement_work::require_ready(context)?;
+                hold.require_pending()?;
+                context.action("The queued query returned its complete row while the cancelled FE command remained held");
+                hold.release(context)?;
+                context.wait_detached_work("command-exit", &baseline, None, "statement", 0, 1)?;
+                statement_work::replay(actor, query, &terminal)
+            },
+        )
     }
 }
 

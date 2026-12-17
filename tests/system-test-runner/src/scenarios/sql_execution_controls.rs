@@ -193,9 +193,10 @@ enum StatementRefinement<'a> {
     RemoteWriterSender(usize),
     MarkJoinBuild(usize),
     TerminalSplitReplay(usize),
-    WorkerDrain(usize),
+    WorkerDrain(usize, &'a super::work_termination::Gate),
     ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
     ControlRpc(Option<&'a std::path::Path>),
+    StatementWork(&'a [(usize, &'static str)]),
 }
 impl SqlIntentOwner {
     pub fn freeze(
@@ -212,6 +213,7 @@ impl SqlIntentOwner {
     /// SQL uses its original finite post-Establish rendezvous.
     pub fn freeze_worker_drain(
         &self,
+        join: &super::work_termination::Gate,
         spec: StatementSpec,
         backend: usize,
         cluster_size: usize,
@@ -222,7 +224,7 @@ impl SqlIntentOwner {
             &[backend],
             cluster_size,
             deadline,
-            Some(StatementRefinement::WorkerDrain(backend)),
+            Some(StatementRefinement::WorkerDrain(backend, join)),
         )
     }
 
@@ -389,6 +391,52 @@ impl SqlIntentOwner {
             Some(StatementRefinement::ControlRpc(barrier)),
         )
     }
+    pub(super) fn freeze_statement_work(
+        &self,
+        specs: Vec<StatementSpec>,
+        holds: &[(usize, &'static str)],
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        let mut selected = BTreeSet::new();
+        for &(index, point) in holds {
+            ensure!(
+                index < specs.len()
+                    && selected.insert(index)
+                    && matches!(
+                        point,
+                        novarocks_dev_controls::HOLD_FE_COMMAND
+                            | novarocks_dev_controls::HOLD_REST_HANDOFF
+                            | novarocks_dev_controls::HOLD_COMMITTED_CLEANUP
+                    ),
+                "Invalid or duplicate statement hold"
+            );
+        }
+        self.freeze_internal(
+            specs,
+            &[],
+            cluster_size,
+            deadline,
+            Some(StatementRefinement::StatementWork(holds)),
+        )
+    }
+
+    pub(super) fn hold_directory(&self, selected: &SelectedStatement) -> Result<PathBuf> {
+        let owner = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
+        let frozen = owner.as_ref().context("SQL intent not frozen")?;
+        ensure!(frozen.statements.iter().any(|statement| statement.token == selected.token && statement.sql == selected.sql),
+            "Statement hold does not name the selected submission");
+        let directory = frozen._root.join(&selected.token);
+        ensure!(
+            directory.is_dir(),
+            "Selected submission has no statement hold"
+        );
+        Ok(directory)
+    }
+
     fn freeze_internal(
         &self,
         specs: Vec<StatementSpec>,
@@ -440,7 +488,24 @@ impl SqlIntentOwner {
                 "SQL submission must be complete"
             );
             let token = plan.fresh_domain_secret()?;
-            if let Some(StatementRefinement::WorkerDrain(backend)) = refinement {
+            if let Some(StatementRefinement::StatementWork(holds)) = refinement
+                && let Some(&(_, point)) =
+                    holds.iter().find(|&&(index, _)| index == statement_index)
+            {
+                use sha2::{Digest, Sha256};
+                let directory = root.join(&token);
+                std::fs::create_dir(&directory)?;
+                let digest: [u8; 32] = Sha256::digest(spec.sql.as_bytes()).into();
+                add(
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
+                    novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN,
+                    json!({
+                        "action":point, "token":token,
+                        "sql_sha256":digest, "directory":directory,
+                    }),
+                );
+            }
+            if let Some(StatementRefinement::WorkerDrain(backend, _)) = refinement {
                 let launch = launches
                     .get_mut(&RoleSlot::Backend(backend))
                     .context("Worker drain target is not in the selected topology")?;
@@ -598,7 +663,19 @@ impl SqlIntentOwner {
                 "invalid or duplicate Replacement role"
             );
             let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
-            plan.authorize_ordinary_launch(&reference)?;
+            if let Some(StatementRefinement::WorkerDrain(_, join)) = refinement {
+                let grant = join.arm(&plan, novarocks_dev_controls::ROLE_LISTENER_JOIN)?;
+                plan.authorize_launch(
+                    &reference,
+                    vec![grant],
+                    vec![
+                        ("novarocks-server".into(), "test-controls".into()),
+                        ("novarocks-native-adapter".into(), "test-controls".into()),
+                    ],
+                )?;
+            } else {
+                plan.authorize_ordinary_launch(&reference)?;
+            }
             replacement_references.push(reference);
         }
         plan.validate_selected_intents(cluster_size)?;
@@ -645,6 +722,39 @@ mod tests {
     fn deadline() -> Instant {
         Instant::now() + std::time::Duration::from_secs(10)
     }
+    #[test]
+    fn statement_holds_are_frozen_for_individual_submissions_before_launch() {
+        use novarocks_dev_controls::{HOLD_FE_COMMAND, HOLD_REST_HANDOFF};
+        let owner = SqlIntentOwner::default();
+        assert!(
+            owner
+                .freeze_statement_work(
+                    vec![spec("SELECT 1")],
+                    &[(0, HOLD_FE_COMMAND), (0, HOLD_REST_HANDOFF)],
+                    3,
+                    deadline()
+                )
+                .is_err()
+        );
+        let plan = owner
+            .freeze_statement_work(
+                vec![spec("SELECT 1"), spec("SELECT 1"), spec("SELECT 1")],
+                &[(0, HOLD_FE_COMMAND), (2, HOLD_REST_HANDOFF)],
+                3,
+                deadline(),
+            )
+            .unwrap();
+        let first = owner.take(0).unwrap();
+        let other = owner.take(1).unwrap();
+        let last = owner.take(2).unwrap();
+        assert!(owner.hold_directory(&other).is_err());
+        assert_ne!(
+            owner.hold_directory(&first).unwrap(),
+            owner.hold_directory(&last).unwrap()
+        );
+        drop(plan);
+    }
+
     #[test]
     fn remote_writer_selection_declares_both_candidates_before_launch_without_touching_other_statements()
      {

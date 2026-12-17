@@ -860,6 +860,8 @@ async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     assert_eq!(json(&terminal)["error"]["errorName"], "USER_CANCELED");
     fixture.assert_released().await;
     fixture.registry.cancel(&entry).await;
+    assert_eq!(fixture.settlement_count("client_cancel"), 1);
+    assert_eq!(fixture.settlement_count("failed"), 0);
     assert_eq!(fixture.protocol_metrics(), (0, 1));
     fixture.registry.finalize().await;
 }
@@ -1674,6 +1676,63 @@ fn cancel_and_abandon_receipts_keep_original_effect_without_count_or_cause_infer
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn delivery_deadline_releases_original_permit_and_replays_before_late_driver_panic() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+    let registry = fixture.registry.clone();
+    let original = entry.clone();
+    let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
+    entered.wait().await;
+    let decision = entry.registration().decision().unwrap();
+    assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
+    decision.shorten_cleanup(tokio::time::Instant::now() + Duration::from_millis(20));
+    tokio::time::advance(Duration::from_millis(19)).await;
+    fixture.assert_retained_original();
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let terminal = first_get.await.unwrap();
+    let wire = json(&terminal);
+    assert!(wire.get("nextUri").is_none(), "{wire}");
+    assert!(
+        wire["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("KnownCommitted"),
+        "{wire}"
+    );
+    assert!(decision.is_frozen());
+    let snapshot = fixture.state.host.observation().snapshot();
+    assert_eq!(snapshot.admitted_queries, 0);
+    assert_eq!(snapshot.root_responsibilities, 1);
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert!(Arc::ptr_eq(&terminal, &replay));
+    release.wait().await;
+    fixture
+        .state
+        .host
+        .observation()
+        .wait_until_no_root_responsibilities()
+        .await;
+    assert!(Arc::ptr_eq(
+        &terminal,
+        &get(&fixture.registry, &entry, 0).await
+    ));
+    assert_eq!(json(&terminal), wire);
+    fixture.registry.finalize().await;
+}
+
 #[tokio::test]
 async fn caught_post_handoff_panic_keeps_original_error_effect_and_actual_resource_exit() {
     let fixture = Fixture::configured(
@@ -2034,3 +2093,123 @@ mod replay;
 
 #[path = "registry/tests/settlement.rs"]
 mod settlement;
+
+/// Real delivery owns a live protocol window after the application has
+/// handed it over. Neither one nor two blocked joins can extend drain.
+#[tokio::test(start_paused = true)]
+async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
+    use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+    #[derive(Default)]
+    struct Observer(Mutex<Vec<(DetachedQuery, RemainingQueryWork)>>);
+    impl QueryReclaimer for Observer {
+        fn continue_cleanup(&self, query: DetachedQuery, work: RemainingQueryWork) {
+            self.0.lock().unwrap().push((query, work));
+        }
+        fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+            panic!("both delivery jobs must have a join")
+        }
+    }
+    let observer = Arc::new(Observer::default());
+    let mut fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    fixture.registry = TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        Arc::new(Factory(fixture.state.clone())),
+        fixture
+            .state
+            .control
+            .clone()
+            .with_reclaimer(observer.clone()),
+        fixture.idle_timeout,
+    );
+    let release = Arc::new(Barrier::new(3));
+    let mut pending = Vec::new();
+    for _ in 0..2 {
+        let (entry, _) = fixture.register();
+        let entered = Arc::new(Barrier::new(2));
+        *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+        let registry = fixture.registry.clone();
+        let get = tokio::spawn(async move {
+            let _ = registry.get(&entry, 0).await;
+        });
+        entered.wait().await;
+        pending.push(get);
+    }
+    let host = fixture.state.host.observation();
+    assert_eq!(host.snapshot().admitted_queries, 2);
+    let cut = tokio::time::Instant::now();
+    fixture.registry.finalize_at(cut).await;
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(host.snapshot().admitted_queries, 0);
+    let work = std::mem::take(&mut *observer.0.lock().unwrap());
+    assert_eq!(work.len(), 2);
+    assert_ne!(work[0].0.query_id, work[1].0.query_id);
+    // The registry can close again while only detached jobs remain.
+    fixture.registry.finalize_at(cut).await;
+    assert!(observer.0.lock().unwrap().is_empty());
+    release.wait().await;
+    for (_, exit) in work {
+        assert!(exit.await.is_ok());
+    }
+    for job in pending {
+        job.await.unwrap();
+    }
+    host.wait_until_no_root_responsibilities().await;
+}
+
+// Pause time at the registry boundary to observe the outstanding reader before unmount.
+#[tokio::test(start_paused = true)]
+async fn drain_returns_the_original_error_to_a_long_poll_before_unmounting() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::FailureWithEffect(
+            QueryFailureReason::ResultProtocol,
+            StatementExternalEffectDisposition::KnownCommitted,
+        ),
+        Duration::from_secs(120),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+    let registry = fixture.registry.clone();
+    let original = entry.clone();
+    let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
+    entered.wait().await;
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 1);
+    fixture.registry.begin_drain();
+    let decision = entry.registration().decision().unwrap();
+    assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
+    let cut = tokio::time::Instant::now();
+    fixture.registry.drain_readers(cut).await;
+    assert_eq!(tokio::time::Instant::now(), cut);
+    assert_eq!(entry.long_polls.load(Ordering::Acquire), 0);
+    assert!(decision.is_frozen());
+    let terminal = first_get.await.unwrap();
+    let wire = json(&terminal);
+    assert!(
+        wire["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("KnownCommitted"),
+        "{wire}"
+    );
+    release.wait().await;
+    fixture
+        .state
+        .host
+        .observation()
+        .wait_until_no_root_responsibilities()
+        .await;
+    fixture.registry.finalize().await;
+}

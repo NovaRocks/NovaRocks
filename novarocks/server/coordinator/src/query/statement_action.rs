@@ -23,7 +23,7 @@ use novarocks_query::session_control::{
     StatementActionReceipt, StatementActionWaitError, StatementCompletionProjection,
 };
 
-/// Exactly one receiving field in the existing session. The tail cannot erase
+/// Exactly one receiving field per generation. The tail cannot erase
 /// the installed owner/result if its callback panics.
 #[derive(Default)]
 pub(super) struct StatementReadyReceiver {
@@ -57,7 +57,10 @@ impl StatementReadyReceiver {
         // observes cancellation here.
         let reconciled = original_error
             .as_ref()
-            .map(|error| error.clone().reconcile_local_stop_observation(cancellation));
+            .map(|error| match cancellation.decision() {
+                Some(decision) => decision.select_error(error.clone()),
+                None => error.clone().reconcile_local_stop_observation(cancellation),
+            });
         let mut output = None;
         {
             let mut ready = self.ready.lock().unwrap_or_else(|p| p.into_inner());
@@ -109,10 +112,11 @@ impl CoordinatorQuerySession {
             Ok(projection) => projection,
             Err(error) => return Ok(self.governed_typed_error(error, statement)),
         };
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
+        let decision = statement.decision().clone();
+        if decision.is_frozen() {
+            return Err(decision.terminal_error());
+        }
         let mut owner = Some(statement);
         let mut action = Some(action);
         let mut waiter = None;
@@ -136,9 +140,14 @@ impl CoordinatorQuerySession {
                 owner.take().expect("refusal preserves original owner"),
             ));
         }
-        let receipt = match waiter.as_mut().expect("published original observer").await {
+        let mut waiter = waiter.expect("published original observer");
+        drop(self.service.command_runtime.spawn(waiter.monitor()));
+        let receipt = match (&mut waiter).await {
             Ok(receipt) => receipt,
             Err(StatementActionWaitError::Stopped { external_effect }) => {
+                if decision.first().is_some() {
+                    return Err(decision.terminal_error());
+                }
                 let error = match cancellation.reason() {
                     Some(reason) => cancellation_error(reason),
                     None => internal_error("statement stopped before delivery"),
@@ -158,7 +167,10 @@ impl CoordinatorQuerySession {
                 });
             }
         };
-        self.statement_ready.install(receipt)?;
-        self.statement_ready.take_protocol(&cancellation)
+        let ready = StatementReadyReceiver::default();
+        ready
+            .install(receipt)
+            .map_err(|error| decision.select_error(error))?;
+        ready.take_protocol(&cancellation)
     }
 }

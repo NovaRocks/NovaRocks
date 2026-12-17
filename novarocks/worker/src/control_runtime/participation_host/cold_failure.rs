@@ -279,6 +279,7 @@ impl ParticipationHostRecord {
         {
             return Err(original);
         }
+        self.begin_local_cleanup();
         self.resources.failure = Some(ScopeFailureOwner {
             session: Some(original.session),
             ticket: None,
@@ -308,6 +309,7 @@ impl ParticipationHostRecord {
         match result {
             Ok((runnable, true)) => {
                 self.resources.teardown.failed_owner_completed = true;
+                self.finish_local_cleanup();
                 Ok(runnable)
             }
             other => {

@@ -58,13 +58,17 @@ impl CoordinatorQuerySession {
             TrinoDescriptionKind::Output => StatementKind::DescribeOutput,
         };
         let plan = CommandPlan::local(kind, StatementOutputShape::ResultSet);
+        let (statement, state, deadline) = self.admit_command(source.sql(), &plan).await?;
         let result = match self
-            .start_trino_command(
+            .enter_command(
                 source.sql(),
                 plan,
                 statement_started_at,
                 statement_time,
                 None,
+                statement,
+                state,
+                deadline,
             )
             .await?
         {
@@ -250,7 +254,11 @@ async fn prepare_description(
     io: Arc<ReadMetadataIoSource>,
 ) -> DescriptionResult {
     let mut health = None;
+    let cancellation = job.input.cancellation.clone();
     let result = run_description(job, &catalog, &cpu, io, &mut health).await;
+    if let Err(error) = &result {
+        cancellation.fail(error);
+    }
     close_provider(catalog, cpu).await?;
     match health {
         Some(health) => Err(health),

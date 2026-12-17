@@ -1494,13 +1494,12 @@ impl Body {
         receiving: &ConnectorCatalogMutationReceiving,
     ) -> Result<(), MvApplicationError> {
         let lease = planning.derive_mutation_lease().map_err(provider)?;
+        let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let context = context
+            .for_original_mv_cleanup(id, &operation)
+            .map_err(provider)?;
         lease
-            .execute_operation_async_in(
-                ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
-                operation,
-                context,
-                receiving,
-            )
+            .execute_operation_async_in(id, operation, context, receiving)
             .await
             .map_err(provider)?;
         match receiving.observation().validated_outcome() {

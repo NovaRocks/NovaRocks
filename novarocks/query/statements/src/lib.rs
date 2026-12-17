@@ -55,6 +55,7 @@ pub mod execution_error;
 mod client_query_id;
 /// Session registry and cancellation implementation owned by the query application.
 pub mod query_control;
+pub mod reclaim;
 
 /// Session-derived facts frozen before role-local request assembly.
 pub mod request_session;

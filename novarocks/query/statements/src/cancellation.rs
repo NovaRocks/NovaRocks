@@ -19,6 +19,11 @@
 
 use std::sync::{Arc, OnceLock};
 
+mod decision;
+pub use decision::{
+    FirstFailure, PublicationOperation, StatementCut, StatementDecision, StatementFailure,
+};
+
 #[derive(Default)]
 struct QueryCancellationState {
     reason: OnceLock<QueryCancellationReason>,
@@ -69,16 +74,26 @@ impl QueryCancellationSource {
 
     pub fn view(&self) -> QueryCancellationView {
         QueryCancellationView {
+            decision: None,
             inner: QueryCancellationViewInner::Legacy(Arc::clone(&self.state)),
         }
     }
 
     pub fn request(&self, reason: QueryCancellationReason) -> QueryCancellationRequestResult {
+        let outcome = self.record(reason);
+        if outcome == QueryCancellationRequestResult::Requested {
+            self.notify();
+        }
+        outcome
+    }
+
+    pub(crate) fn notify(&self) {
+        self.state.changed.notify_waiters();
+    }
+
+    pub(crate) fn record(&self, reason: QueryCancellationReason) -> QueryCancellationRequestResult {
         match self.state.reason.set(reason) {
-            Ok(()) => {
-                self.state.changed.notify_waiters();
-                QueryCancellationRequestResult::Requested
-            }
+            Ok(()) => QueryCancellationRequestResult::Requested,
             Err(_) => QueryCancellationRequestResult::AlreadyRequested(
                 self.state
                     .reason
@@ -98,6 +113,7 @@ impl QueryCancellationSource {
 /// it. Those consumers leave with CLS-R5 and CLS-R4 respectively.
 #[derive(Clone)]
 pub struct QueryCancellationView {
+    decision: Option<Arc<StatementDecision>>,
     inner: QueryCancellationViewInner,
 }
 
@@ -116,8 +132,36 @@ impl QueryCancellationView {
         timeout_ms: Option<u64>,
     ) -> Self {
         Self {
+            decision: None,
             inner: QueryCancellationViewInner::Governed { view, timeout_ms },
         }
+    }
+
+    pub fn for_statement(decision: Arc<StatementDecision>, timeout_ms: Option<u64>) -> Self {
+        let mut view = Self::governed(decision.cancellation().clone(), timeout_ms);
+        view.decision = Some(decision);
+        view
+    }
+
+    /// The business author has selected a final failure. Report it before
+    /// any close or residual poll, without waiting for the HTTP observer.
+    pub fn fail(&self, error: &crate::session_error::QueryServiceError) {
+        if let Some(decision) = &self.decision {
+            decision.fail(error.clone());
+        }
+    }
+
+    pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
+        self.decision.as_ref()
+    }
+
+    /// Only registered SQL contexts carry an original publication authority.
+    /// A replacement stop source cannot create one.
+    pub fn publication(&self) -> Option<crate::api::StatementPublication> {
+        self.decision
+            .as_ref()
+            .map(Arc::downgrade)
+            .map(crate::api::StatementPublication)
     }
 
     pub(crate) fn governed_timeout_for_scope(

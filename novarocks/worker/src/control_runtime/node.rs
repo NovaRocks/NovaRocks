@@ -72,6 +72,9 @@ impl NodeActorIds {
 }
 struct NodeTaskNotice(super::participation_ready::ParticipationReadyNotice);
 impl crate::task_port::TaskPendingNotice for NodeTaskNotice {
+    fn participation_failed(&self) {
+        self.0.work_failed();
+    }
     fn pending(&self) {
         self.0.notify();
     }
@@ -262,6 +265,8 @@ pub(crate) struct WorkerNodeHost {
     metrics_ledger: novarocks_control_runtime::transaction::RuntimeLedger,
     preparation_usage: Arc<super::node_metrics::PreparationUsage>,
     poller_observation: OnceLock<PollerObservation>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) panic_requested: std::sync::atomic::AtomicBool,
     root_ready_scan: AtomicUsize,
     serving: Arc<WorkerDrainState>,
     directory: ParticipationDirectory,
@@ -1410,6 +1415,13 @@ impl WorkerNodeHost {
         // The original Participation cleanup workers share the validated
         // capacity signal, independently of the Task disposal pool.
         tasks.control = Some(participations.clone());
+        let runtime = root.runtime().clone();
+        tasks
+            .protocol_events
+            .as_ref()
+            .expect("validated Task ports")
+            .local_activity()
+            .bind_node(clock.clone(), move || runtime.notify_pollers());
         Ok(Self {
             clock,
             runtime: root.runtime().clone(),
@@ -1424,6 +1436,8 @@ impl WorkerNodeHost {
                 .unwrap_or_default(),
             poller_observation: OnceLock::new(),
             control: ControlHostCell::new(root),
+            #[cfg(novarocks_dev_controls)]
+            panic_requested: std::sync::atomic::AtomicBool::new(false),
             root_ready_scan: AtomicUsize::new(0),
             serving: Arc::new(WorkerDrainState::with_state(initial_serving)),
             participations,
@@ -1603,6 +1617,21 @@ impl WorkerNodeHost {
             command,
             true,
         )
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn report_selected_work_failure(
+        &self,
+        participation: ParticipationRef,
+    ) -> Result<(), &'static str> {
+        let address = self
+            .directory
+            .participation(participation)
+            .ok_or("selected Participation missing")?;
+        let host = address.lock().ok_or("selected Participation retired")?;
+        let notice = host.ready_notice().clone();
+        drop(host);
+        notice.work_failed();
+        Ok(())
     }
     fn submit_participation_selected(
         &self,
@@ -1987,24 +2016,47 @@ impl WorkerNodeHost {
         workers: usize,
     ) -> Result<PollerPool<WorkerActor>, std::io::Error> {
         let node = self.clone();
-        PollerPool::start_with_host(
+        #[cfg(novarocks_dev_controls)]
+        let poller = self.clone();
+        let activity = self.local_activity();
+        PollerPool::start_with_host_timer(
             self.runtime.clone(),
             self.clock.clone(),
             workers,
             move |now, turn| {
                 if let Err(original) = node.advance(now, turn, 8) {
-                    tracing::error!(failure = ?original, "Worker host driver invariant failed");
-                    // Preserve the fatal boundary in standalone integration
-                    // tests too, where no tracing subscriber may be installed.
-                    eprintln!("Worker host driver invariant failed: {original:?}");
-                    // Reaching this boundary is a fixed driver invariant failure.
-                    // Preserve the original refused captures across process exit.
+                    // Keep all refused captures alive across the fatal boundary.
+                    let detail = format!("Worker host driver invariant failed: {original:?}");
                     std::mem::forget(original);
-                    std::process::abort();
+                    novarocks_process_stop::stop(
+                        novarocks_process_stop::Category::SharedCorruption,
+                        "worker_host",
+                        &detail,
+                    );
                 }
+            },
+            move |now| {
+                // A timer wake does not require a runnable protocol actor.
+                #[cfg(novarocks_dev_controls)]
+                if poller
+                    .panic_requested
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    panic!("injected shared control poller panic");
+                }
+                activity.advance(now)
             },
         )
     }
+
+    pub(crate) fn local_activity(&self) -> crate::WorkerLocalActivity {
+        self.tasks
+            .protocol_events
+            .as_ref()
+            .expect("validated Task ports")
+            .local_activity()
+    }
+
     pub(crate) fn advance(
         &self,
         _now: Tick,
@@ -2301,6 +2353,10 @@ impl WorkerNodeHost {
                     .directory
                     .participation(participation)
                     .expect("same adopted Participation address");
+                target
+                    .lock()
+                    .expect("original Participation host")
+                    .bind_local_activity(self.local_activity());
                 tracing::debug!(participation = ?participation, "Worker Node adopted original Participation address");
                 self.control
                     .handoff_materialization(ticket, target, self.factory.clone())
@@ -2596,6 +2652,7 @@ impl WorkerNodeHost {
                     ));
                 }
             };
+            host.bind_local_activity(self.local_activity());
             if let Err(original) = host.install_cold_failure(admission) {
                 return Err(NodeHostRefusal::new(
                     "Participation original cold failure install",
@@ -2625,6 +2682,7 @@ impl WorkerNodeHost {
                 ));
             }
         };
+        host.observe_local_activity();
         let detached = host
             .try_detach_execution(&mut turn, self.clock.as_ref())
             .map_err(|original| {

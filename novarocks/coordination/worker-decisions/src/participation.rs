@@ -385,6 +385,9 @@ pub enum ParticipationInput {
     /// The owning coordinator process was fenced. The original lifecycle role
     /// binds the target Participation; no RPC token or directory epoch is supplied.
     OwnerFenced,
+    /// An original local holder failed. This requests query failure without
+    /// asserting a coordinator fence, work exit, or release acknowledgement.
+    HostWorkFailed,
     /// The driver has consumed this Task's already-admitted summary/cut
     /// predecessors. Source/capture actual exit is a separate obligation.
     ApplyTaskClose {
@@ -1370,7 +1373,7 @@ impl LiveParticipationCore {
             ParticipationInput::RejectedCreationRetired { task, payload } => {
                 self.begin_rejected_creation_retirement(task, payload, &mut step)?;
             }
-            ParticipationInput::OwnerFenced => {
+            ParticipationInput::OwnerFenced | ParticipationInput::HostWorkFailed => {
                 self.begin_abort(
                     None,
                     ParticipationAbortOrigin::RequestOrPolicy {

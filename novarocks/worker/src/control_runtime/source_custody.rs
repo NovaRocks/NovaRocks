@@ -508,12 +508,13 @@ impl SourceCustody {
             .lock()
             .expect("source capture exits")
             .source_phase;
-        let origin = source_phase.map_or(ExecutionExitOrigin::Process, |phase| {
-            ExecutionExitOrigin::Task {
+        let origin = source_phase.map_or(
+            ExecutionExitOrigin::TaskWithoutPhase(self.0.task),
+            |phase| ExecutionExitOrigin::Task {
                 identity: self.0.task,
                 phase,
-            }
-        });
+            },
+        );
         self.0.health.report_unresolved(
             origin,
             FailureFact::new(

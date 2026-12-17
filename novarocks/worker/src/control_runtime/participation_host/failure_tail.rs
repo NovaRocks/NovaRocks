@@ -174,7 +174,7 @@ impl FailureTailJob {
                 state.panic = Some(ManuallyDrop::new(panic));
                 drop(state);
                 self.0.health.report_unresolved(
-                    ExecutionExitOrigin::Process,
+                    ExecutionExitOrigin::Participation(self.0.notice.participation()),
                     FailureFact::new(
                         FailureClass::Unexpected,
                         crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved

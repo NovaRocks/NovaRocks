@@ -72,8 +72,8 @@ use novarocks_query::session_control::{
 use novarocks_query::session_effects::SessionEffects;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::session_outcome::{
-    cancellation_error, cancellation_requires_statement_fence, governed_cancellation_error,
-    governed_query_deadline, governed_query_execution_error, governed_statement_begin_error,
+    cancellation_error, governed_cancellation_error, governed_query_deadline,
+    governed_query_execution_error, governed_statement_begin_error,
 };
 use novarocks_query::session_value::{PreparedStatementSnapshot, StatementSessionError};
 use novarocks_query::sql::catalog::SessionCatalogService;
@@ -99,6 +99,7 @@ pub(crate) mod delete_action;
 mod explain_action;
 pub(crate) use explain_action::prepare_delete_explain;
 pub(crate) use query_session_action::QueryActionEnvironment;
+mod command_task;
 pub(crate) mod insert_action;
 mod maintenance_action;
 pub(crate) mod mutation_action;
@@ -172,6 +173,7 @@ where
     E: Into<CommandError> + 'static,
 {
     let cancellation = request_context.execution().cancellation().clone();
+    let decision = cancellation.decision().cloned();
     let scope = command_context.scope().clone();
     let check_source = move || {
         if cancellation.is_cancelled() {
@@ -209,6 +211,9 @@ where
                 error,
             ))
         })?;
+    if let Some(decision) = &decision {
+        decision.observe_command_job(&receipt);
+    }
     let (result, _window) = std::future::poll_fn(|cx| receipt.poll_result(cx))
         .await
         .map_err(|error| {
@@ -819,14 +824,10 @@ where
     // Until publication, this receiving slot still belongs to the submitter.
     // The one assigned worker takes its contents after the publication wins.
     let input = Arc::new(Mutex::new(Some((execution_owner, result_window))));
+    let decision = cancellation.decision().cloned();
     let worker_input = input.clone();
     let mut receipt = None;
     let work = move || {
-        let (owner, window) = worker_input
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one original command input");
         let result = if let Some(reason) = cancellation.reason() {
             Err(cancelled(reason))
         } else {
@@ -835,6 +836,11 @@ where
             }
             call()
         };
+        let (owner, window) = worker_input
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one original command input");
         (result, owner, window)
     };
     let mut prepared = Some(
@@ -859,12 +865,23 @@ where
         }
     }
     let mut receipt = receipt.expect("published command retains its result receipt");
+    if let Some(decision) = &decision {
+        decision.observe_command_job(&receipt);
+    }
     std::future::poll_fn(|cx| receipt.poll_result(cx))
         .await
         .map_err(|error| {
-            QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
+            let error = QueryServiceError::from_failure_cause(
+                novarocks_failure_types::SharedFailureCause::new(error),
+            );
+            if let Some(decision) = decision {
+                decision.fail(error.clone());
+            }
+            let input = input.lock().unwrap().take();
+            if let Some((owner, _window)) = input {
+                owner.complete_after_terminal_cancel_settled();
+            }
+            error
         })
 }
 
@@ -929,6 +946,8 @@ async fn execute_product_statement(
     execution_owner: WorkOwner,
     control_timing: Option<ClientQueryTiming>,
 ) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), QueryServiceError> {
+    let execution_owner =
+        command_task::CommandRoot::new(execution_owner, request_context.execution().cancellation());
     if let Some(timing) = control_timing
         && command_context.scope().check().is_ok()
     {
@@ -938,7 +957,7 @@ async fn execute_product_statement(
         .execute(command, request_context, command_context)
         .await
         .map_err(product_command_error);
-    Ok((result, execution_owner))
+    Ok((result, execution_owner.returned()))
 }
 
 pub(crate) fn product_command_service_error(error: CommandError) -> QueryServiceError {
@@ -1007,6 +1026,7 @@ fn product_command_error(error: CommandError) -> RoutedExecutionError {
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
 #[derive(Clone)]
 pub struct CoordinatorQueryService {
+    command_runtime: crate::rpc::data_runtime::CoordinatorDataRuntime,
     #[cfg(novarocks_dev_controls)]
     statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     #[cfg(novarocks_dev_controls)]
@@ -1065,6 +1085,7 @@ impl CoordinatorQueryService {
         reason = "The query processor constructor wires independent application owners and execution policies; a second aggregate would duplicate the composed service contract."
     )]
     pub(crate) fn new(
+        command_runtime: crate::rpc::data_runtime::CoordinatorDataRuntime,
         session_catalog_resolver: SessionCatalogService,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
         required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
@@ -1098,6 +1119,7 @@ impl CoordinatorQueryService {
             statement_observation: None,
             #[cfg(novarocks_dev_controls)]
             result_handoff: None,
+            command_runtime,
             session_catalog_resolver,
             session_properties,
             required_constant_interpreter,
@@ -1165,9 +1187,9 @@ impl CoordinatorQueryService {
             lease: Mutex::new(Some(lease)),
             state: Arc::new(Mutex::new(state)),
             prepared_statements: Mutex::new(prepared_statements),
-            statement_ready: statement_action::StatementReadyReceiver::default(),
+
             principal,
-            admission,
+            admission: Mutex::new(admission),
             output_shape: Mutex::new(None),
         }))
     }
@@ -1211,10 +1233,10 @@ pub(crate) struct CoordinatorQuerySession {
     lease: Mutex<Option<QuerySessionLease>>,
     state: Arc<Mutex<SessionSqlState>>,
     prepared_statements: Mutex<PreparedStatementSnapshot>,
-    statement_ready: statement_action::StatementReadyReceiver,
+
     /// The original effective user, independent of connection or SQL arguments.
     principal: Arc<str>,
-    admission: novarocks_query::session::StatementAdmissionPublisher,
+    admission: Mutex<novarocks_query::session::StatementAdmissionPublisher>,
     output_shape: Mutex<Option<novarocks_query::session::StatementOutputShape>>,
 }
 
@@ -1265,6 +1287,16 @@ impl CoordinatorQuerySession {
             })
     }
 
+    fn publish_admission(&self, admission: StatementAdmission) -> Result<(), QueryServiceError> {
+        let mut publisher = self.admission.lock().map_err(poisoned_state)?;
+        if publisher.current().is_some() {
+            *publisher = Default::default();
+        }
+        *self.output_shape.lock().map_err(poisoned_state)? = Some(admission.shape);
+        publisher.publish(admission);
+        Ok(())
+    }
+
     pub(super) async fn execute_trino_session_action(
         &self,
         source: Arc<str>,
@@ -1274,8 +1306,7 @@ impl CoordinatorQuerySession {
     ) -> Result<QuerySessionStatement, QueryServiceError> {
         let (kind, work) = lower_trino_session_action(action);
         let shape = StatementOutputShape::Empty;
-        *self.output_shape.lock().map_err(poisoned_state)? = Some(shape);
-        self.admission.publish(StatementAdmission { kind, shape });
+        self.publish_admission(StatementAdmission { kind, shape })?;
 
         let (governed, deadline) = self.begin_session_action(&source).await?;
         let output = match work {
@@ -1284,16 +1315,59 @@ impl CoordinatorQuerySession {
                 schema,
                 span,
             } => {
-                self.execute_session_use(
-                    SessionNamespace {
-                        catalog: catalog.as_ref(),
-                        schema: &schema,
-                        source: &source,
-                        span,
-                    },
-                    governed,
-                )
-                .await
+                let state = self.state.lock().map_err(poisoned_state)?.clone();
+                let session = self.command_context(&state, StatementAdmission { kind, shape });
+                let decision = governed.decision().clone();
+                let (mut governed, candidate, effects) = self
+                    .run_command(decision, async move {
+                        let mut governed = governed;
+                        governed.observe_control_start();
+                        let result = session
+                            .init_database_with_cancellation(
+                                SessionNamespace {
+                                    catalog: catalog.as_ref(),
+                                    schema: &schema,
+                                    source: &source,
+                                    span,
+                                },
+                                &governed.query_cancellation(),
+                                &governed,
+                            )
+                            .await;
+                        match result {
+                            Ok(effects) => {
+                                let candidate =
+                                    session.state.lock().map_err(poisoned_state)?.clone();
+                                Ok((governed, candidate, effects))
+                            }
+                            Err(error) => {
+                                governed.decision().fail(error.clone());
+                                Err(error)
+                            }
+                        }
+                    })
+                    .await?;
+                use novarocks_query::session_control::GovernedStatementVisibilitySealOutcome as Seal;
+                let mut live = self.state.lock().map_err(poisoned_state)?;
+                match governed.seal_success_visibility() {
+                    Seal::Sealed => {
+                        let old = std::mem::replace(&mut *live, candidate);
+                        drop(live);
+                        drop(old);
+                        StatementResult::GovernedCompletion(
+                            GovernedCompletionStatementResult::with_session_effects(
+                                governed, effects,
+                            ),
+                        )
+                    }
+                    Seal::Cancelled(reason) => {
+                        self.governed_typed_error(governed_cancellation_error(reason), governed)
+                    }
+                    Seal::Stale | Seal::Failed => self.governed_typed_error(
+                        internal_error("USE lost the original statement before state commit"),
+                        governed,
+                    ),
+                }
             }
             TrinoSessionWork::PreparedEffects(effects) => StatementResult::GovernedCompletion(
                 GovernedCompletionStatementResult::with_session_effects(governed, effects),
@@ -1335,28 +1409,6 @@ impl CoordinatorQuerySession {
             .await
             .map_err(|error| self.governed_statement_begin_error(error))?;
         Ok((governed, deadline))
-    }
-
-    async fn execute_session_use(
-        &self,
-        namespace: SessionNamespace<'_>,
-        mut governed: GovernedQueryStatementOwner,
-    ) -> StatementResult {
-        governed.observe_control_start();
-        let cancellation =
-            QueryCancellationView::governed(governed.cancellation().clone(), governed.timeout_ms());
-        match self
-            .init_database_with_cancellation(namespace, &cancellation, &governed)
-            .await
-        {
-            Ok(effects) => StatementResult::GovernedCompletion(
-                GovernedCompletionStatementResult::with_session_effects(governed, effects),
-            ),
-            Err(error) => self.governed_typed_error(
-                error.reconcile_local_stop_observation(&cancellation),
-                governed,
-            ),
-        }
     }
 
     async fn init_database_with_cancellation(
@@ -1408,84 +1460,32 @@ impl CoordinatorQuerySession {
 
     async fn finish_command_worker(
         &self,
-        statement: novarocks_query::session_control::GovernedQueryStatementOwner,
+        statement: GovernedQueryStatementOwner,
         cancellation: QueryCancellationView,
-        deadline: Option<Instant>,
-        worker: &mut TypedCommandWorker,
+        worker: TypedCommandWorker,
     ) -> Result<StatementResult, QueryServiceError> {
-        self.finish_command_worker_with_unknown_count(
-            statement,
-            cancellation,
-            deadline,
-            worker,
-            None,
-        )
-        .await
+        self.finish_command_worker_with_unknown_count(statement, cancellation, worker, None)
+            .await
     }
 
+    // Already executing in the one original command task, including any CPU
+    // preparation preceding this stage. The protocol only waits on its join.
     async fn finish_command_worker_with_unknown_count(
         &self,
-        mut statement: novarocks_query::session_control::GovernedQueryStatementOwner,
+        mut statement: GovernedQueryStatementOwner,
         cancellation: QueryCancellationView,
-        deadline: Option<Instant>,
-        mut worker: &mut TypedCommandWorker,
+        worker: TypedCommandWorker,
         count_projection: Option<StatementCompletionProjection>,
     ) -> Result<StatementResult, QueryServiceError> {
-        let (result, execution_owner) = if let Some(deadline) = deadline {
-            match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut worker)
-                .await
-            {
-                Ok(result) => result?,
-                Err(_) => {
-                    let timeout_ms = statement.timeout_ms().unwrap_or_default();
-                    self.cancel_current(QueryCancellationReason::DeadlineExceeded { timeout_ms });
-                    // A timeout is not complete until the worker releases the
-                    // statement lease. Waiting here also fences Backend abort
-                    // acknowledgement before this session admits its next SQL.
-                    let (result, execution_owner) = worker.await?;
-                    statement.restore_execution_owner(execution_owner);
-                    return Ok(self.governed_typed_error(
-                        selected_execution_or_worker_fallback(
-                            result,
-                            cancellation_error(cancellation.reason().unwrap_or(
-                                QueryCancellationReason::DeadlineExceeded { timeout_ms },
-                            )),
-                        ),
-                        statement,
-                    ));
-                }
-            }
-        } else {
-            // A drain cancellation is injected through the same statement
-            // source as ordinary query control. Some blocking execution paths
-            // only observe it at their next cooperative boundary, so the
-            // protocol owner must not wait indefinitely before returning the
-            // first-wins typed cancellation to its already-admitted client.
-            loop {
-                tokio::select! {
-                    result = &mut worker => break result?,
-                    _ = tokio::time::sleep(Duration::from_millis(10)) => {
-                        if cancellation.is_cancelled() {
-                            let reason = cancellation
-                                .reason()
-                                .expect("cancelled statement has a reason");
-                            if cancellation_requires_statement_fence(&reason) {
-                                // KILL QUERY keeps the client connection alive.
-                                // Do not return its interrupt until the worker
-                                // has released the exact statement generation,
-                                // otherwise the next command races that lease
-                                // and is rejected as StatementBusy.
-                                break (&mut worker).await?;
-                            }
-                            return Ok(self.governed_typed_error(
-                                cancellation_error(reason),
-                                statement,
-                            ));
-                        }
-                    }
-                }
-            }
+        let (result, execution_owner) = match worker.await {
+            Ok(output) => output,
+            Err(error) => return Ok(self.governed_typed_error(error, statement)),
         };
+        if statement.decision().is_frozen() {
+            execution_owner.complete_after_terminal_cancel_settled();
+            drop(result);
+            return Err(statement.decision().terminal_error());
+        }
         statement.restore_execution_owner(execution_owner);
         if cancellation.is_cancelled() {
             return Ok(self.governed_typed_error(
@@ -1551,6 +1551,8 @@ impl CoordinatorQuerySession {
         error: QueryServiceError,
         statement: novarocks_query::session_control::GovernedQueryStatementOwner,
     ) -> StatementResult {
+        statement.decision().fail(error.clone());
+        let error = statement.decision().select_error(error);
         StatementResult::GovernedError(GovernedErrorStatementResult::new(error, statement))
     }
 }
@@ -3007,27 +3009,6 @@ mod tests {
                 .kind(),
             QueryServiceErrorKind::Unavailable
         );
-    }
-
-    #[test]
-    fn only_kill_query_fences_the_successor_statement() {
-        assert!(cancellation_requires_statement_fence(
-            &QueryCancellationReason::ExplicitKill {
-                requester_session: novarocks_query::session_control::ClientSessionKey::new(8)
-                    .expect("nonzero fixture requester"),
-            }
-        ));
-        for reason in [
-            QueryCancellationReason::ExplicitKillConnection {
-                requester_session: novarocks_query::session_control::ClientSessionKey::new(8)
-                    .expect("nonzero fixture requester"),
-            },
-            QueryCancellationReason::ClientDisconnected,
-            QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms: 10 },
-            QueryCancellationReason::ServerShutdown,
-        ] {
-            assert!(!cancellation_requires_statement_fence(&reason));
-        }
     }
 
     #[test]

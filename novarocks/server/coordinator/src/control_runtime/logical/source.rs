@@ -595,7 +595,24 @@ impl EffectSource for LogicalEffectSource {
             // before its failure ticket or cleanup job can be delayed. Later
             // scans and late Backend rows reuse this cut, only shortening it
             // against terminal/Ready deadlines that already exist.
-            let cut = LogicalFailureCut::from_host(now, self.failure_budget);
+            let mut cut = LogicalFailureCut::from_host(now, self.failure_budget);
+            if let Some(observer) = &self.owner_failure_observer {
+                observer.report(self.failure.error());
+                if let Some(backend) = self.executor.as_ref().and_then(|e| e.backend_executor())
+                    && let Ok(inventory) = backend.cleanup_inventory()
+                {
+                    if let Some((_, _, earlier)) =
+                        inventory.preparation.and_then(|p| p.terminal_cut)
+                    {
+                        cut.remote_deadline = cut.remote_deadline.min(earlier);
+                    }
+                    if let Some((_, earlier)) = inventory.active.and_then(|row| row.terminal_cut) {
+                        cut.remote_deadline = cut.remote_deadline.min(earlier);
+                    }
+                }
+                (cut.remote_deadline, cut.absolute) =
+                    observer.cleanup_deadline(cut.remote_deadline);
+            }
             self.failure_cut = Some(cut);
             #[cfg(test)]
             self.failure.observe_cut_for_fixture(cut, false);
@@ -627,6 +644,7 @@ impl EffectSource for LogicalEffectSource {
                 self.wake.clone(),
             );
             let supervisor = LogicalFailureSupervisor {
+                observer: self.owner_failure_observer.clone(),
                 retain_diagnostics: self.retain_diagnostics,
                 runtime: runtime.clone(),
                 registration: self.registration.clone(),
@@ -639,9 +657,6 @@ impl EffectSource for LogicalEffectSource {
                 progress: progress.clone(),
                 failure: self.failure.clone(),
             };
-            if let Some(observer) = &self.owner_failure_observer {
-                observer.report(self.failure.error());
-            }
             let mut supervisor = Some(supervisor);
             let job = AuxiliaryWorkObligation::start(AuxiliaryWorkStart {
                 handle: self.runtime.clone(),
