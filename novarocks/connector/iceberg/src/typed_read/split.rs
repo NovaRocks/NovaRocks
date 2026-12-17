@@ -30,7 +30,7 @@ use novarocks_connector_api::connector::read_stack::{ConnectorSplit, HostAddress
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_rpc_codec::connector_read::{
-    MAX_AFFINITY_KEY_BYTES, MAX_DELETES_PER_SPLIT, MAX_ENCRYPTION_MATERIAL_BYTES, MAX_PATH_BYTES,
+    MAX_AFFINITY_KEY_BYTES, MAX_ENCRYPTION_MATERIAL_BYTES, MAX_PATH_BYTES,
 };
 
 use crate::delete_semantics::{PinnedEndpointFacts, ReadDomain, ReadObservationId};
@@ -836,12 +836,6 @@ impl IcebergSplit {
         if partition_data_json.is_empty() {
             return Err(invalid(
                 "iceberg split partition data json must be non-empty",
-            ));
-        }
-        if deletes.len() > MAX_DELETES_PER_SPLIT {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg split delete count exceeds the hard limit",
             ));
         }
         if data_sequence_number.is_some_and(|value| value < 0) {

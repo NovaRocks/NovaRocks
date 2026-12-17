@@ -898,11 +898,12 @@ impl ChangeWindowContext<'_> {
             ChangeVariant::VisibilityDifference,
             splits,
             |split| {
-                IcebergVisibilityDifferenceRows::from_endpoints(
-                    split,
-                    IcebergSplitDeletes::Planned(from.deletes.clone()),
-                )
-                .map(IcebergChangeSplit::VisibilityDifference)
+                Ok(IcebergChangeSplit::VisibilityDifference(
+                    IcebergVisibilityDifferenceRows::from_endpoints(
+                        split,
+                        IcebergSplitDeletes::Planned(from.deletes.clone()),
+                    ),
+                ))
             },
         )
     }

@@ -45,6 +45,25 @@ pub(super) fn fixture_resources() -> ConnectorExecutionResources {
     ConnectorExecutionResources::from_admitted_ledger(Arc::new(loading::FixtureLedger::default()))
 }
 
+// Hold one count for the lifetime of the physical Parquet visit, including
+// suspension, early error, and abandonment by the last consumer.
+struct ActiveReader<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveReader<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Counters {
+    pub(super) fn observe_equality_reader(&self) -> impl Drop + '_ {
+        let active = self.active_equality_readers.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak_equality_readers
+            .fetch_max(active, Ordering::Relaxed);
+        ActiveReader(&self.active_equality_readers)
+    }
+}
+
 const DATA_FILE: &str = "/warehouse/data/a.parquet";
 const OTHER_DATA_FILE: &str = "/warehouse/data/b.parquet";
 
@@ -346,11 +365,6 @@ impl DeleteBuilder {
     fn with_row_position_bounds(mut self, lower: i64, upper: i64) -> Self {
         self.row_position_lower_bound = Some(lower);
         self.row_position_upper_bound = Some(upper);
-        self
-    }
-
-    fn with_file_size(mut self, file_size_in_bytes: i64) -> Self {
-        self.file_size_in_bytes = file_size_in_bytes;
         self
     }
 
@@ -777,37 +791,6 @@ fn a_split_without_equality_deletes_needs_no_hidden_columns() {
         .expect("open split");
     assert!(without_deletes.required_hidden_columns().is_empty());
     assert!(without_deletes.is_empty());
-}
-
-#[test]
-fn an_oversized_delete_set_is_rejected_by_the_cost_bound() {
-    let fixture = Fixture::new();
-    let deletes = fixture.path("deletes.parquet");
-    write_position_delete_parquet(&deletes, &[(DATA_FILE, 1)]);
-
-    const THREE_HUNDRED_MIB: i64 = 300 * 1024 * 1024;
-    let split = split_of(
-        DATA_FILE,
-        Some(1),
-        vec![
-            DeleteBuilder::position(&deletes, 9)
-                .with_file_size(THREE_HUNDRED_MIB)
-                .build(),
-            DeleteBuilder::position(&deletes, 10)
-                .with_file_size(THREE_HUNDRED_MIB)
-                .build(),
-        ],
-    );
-    let error = fixture
-        .open_split(
-            &split,
-            &table_schema(),
-            DeleteEvaluationMode::ExcludeDeleted,
-        )
-        .expect_err("oversized delete set must fail");
-
-    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
-    assert_eq!(fixture.loaded_artifacts(), 0);
 }
 
 #[test]
@@ -1674,4 +1657,75 @@ fn last_demand_drop_requests_stop_but_physical_exit_remains_owned() {
             .block_on(cell.get(fixture.context.clone(), || async { Ok(99) }.boxed()))
             .is_err()
     );
+}
+
+#[test]
+fn unsupported_delete_formats_fail_binding_before_any_reader_is_opened() {
+    let fixture = Fixture::new();
+    let path = fixture.path("unread.parquet");
+    write_equality_delete_parquet(&path, 1, "id", &[1]);
+    for format in [IcebergFileFormat::Orc, IcebergFileFormat::Avro] {
+        for mut descriptor in [
+            DeleteBuilder::position(&path, 9),
+            DeleteBuilder::equality(&path, 9, vec![1]),
+        ] {
+            descriptor.format = format;
+            let split = split_of(DATA_FILE, Some(1), vec![descriptor.build()]);
+            let error = fixture
+                .open_split(
+                    &split,
+                    &table_schema(),
+                    DeleteEvaluationMode::ExcludeDeleted,
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(error.message().contains("neither parquet nor puffin"));
+        }
+    }
+    assert_eq!(
+        fixture
+            .manager
+            .diagnostics()
+            .unwrap()
+            .physical_load_attempts,
+        0
+    );
+}
+
+#[test]
+fn equality_deletes_combine_with_either_normalized_position_source() {
+    let fixture = Fixture::new();
+    let equality = fixture.path("equality.parquet");
+    let position = fixture.path("positions.parquet");
+    let dv = fixture.path("positions.puffin");
+    write_equality_delete_parquet(&equality, 1, "id", &[3]);
+    write_position_delete_parquet(&position, &[(DATA_FILE, 0)]);
+    let range = write_deletion_vector(&dv, &[0], 16);
+    for source in [
+        DeleteBuilder::position(&position, 9).build(),
+        DeleteBuilder::deletion_vector(&dv, 9, range).build(),
+    ] {
+        let split = split_of(
+            DATA_FILE,
+            Some(1),
+            vec![
+                source,
+                DeleteBuilder::equality(&equality, 9, vec![1]).build(),
+            ],
+        );
+        let filter = fixture
+            .open_split(
+                &split,
+                &table_schema(),
+                DeleteEvaluationMode::ExcludeDeleted,
+            )
+            .unwrap();
+        let mask = filter
+            .evaluate(
+                &data_batch(&[1, 2, 3], &["a", "a", "a"]),
+                &positions(&[0, 1, 2]),
+            )
+            .unwrap();
+        assert_eq!(keeps(&mask), [false, true, false]);
+    }
 }

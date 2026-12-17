@@ -53,7 +53,6 @@ pub const MAX_ASSIGNMENTS_PER_TASK_UPDATE: usize = 64;
 pub const MAX_PATH_BYTES: usize = 16 * 1024;
 pub const MAX_AFFINITY_KEY_BYTES: usize = 4 * 1024;
 pub const MAX_PARTITION_VALUES: usize = 4096;
-pub const MAX_DELETES_PER_SPLIT: usize = 1024;
 pub const MAX_TUPLE_DOMAIN_COLUMNS: usize = 4096;
 pub const MAX_VALUE_SET_RANGES: usize = 4096;
 pub const MAX_EXPRESSION_NODES: usize = 16_384;

@@ -48,7 +48,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorTableFunctionHandle, HostAddress, SchemaTableName, SplitWeight,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{MAX_DELETES_PER_SPLIT, MAX_SCAN_ASSIGNMENTS};
+use novarocks_rpc_codec::connector_read::MAX_SCAN_ASSIGNMENTS;
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
@@ -1093,16 +1093,11 @@ impl IcebergVisibilityDifferenceRows {
                 ));
             }
         }
-        Self::from_endpoints(data, from_deletes.into())
+        Ok(Self::from_endpoints(data, from_deletes.into()))
     }
 
-    pub(super) fn from_endpoints(
-        data: IcebergSplit,
-        from_deletes: IcebergSplitDeletes,
-    ) -> Result<Self, ConnectorError> {
-        bounded_deletes(&from_deletes)?;
-        bounded_deletes(data.deletes())?;
-        Ok(Self { data, from_deletes })
+    pub(super) fn from_endpoints(data: IcebergSplit, from_deletes: IcebergSplitDeletes) -> Self {
+        Self { data, from_deletes }
     }
     pub const fn data(&self) -> &IcebergSplit {
         &self.data
@@ -1478,16 +1473,6 @@ fn validate_data_file_range(
     if partition_data_json.is_empty() {
         return Err(invalid(
             "iceberg change split partition data json must be non-empty",
-        ));
-    }
-    Ok(())
-}
-
-fn bounded_deletes(deletes: &IcebergSplitDeletes) -> Result<(), ConnectorError> {
-    if deletes.len() > MAX_DELETES_PER_SPLIT {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "iceberg change split delete count exceeds the hard limit",
         ));
     }
     Ok(())

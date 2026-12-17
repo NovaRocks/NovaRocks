@@ -24,7 +24,7 @@ use super::split::{IcebergDeleteFile, IcebergDeleteFileContent, IcebergFileForma
 use crate::access_binding::IcebergReadBinding;
 use crate::delete_file::{
     IcebergDeleteFileSpec, IcebergFileContent as PhysicalDeleteContent,
-    IcebergFileFormat as PhysicalDeleteFormat, validate_delete_apply_cost,
+    IcebergFileFormat as PhysicalDeleteFormat,
 };
 use crate::delete_semantics::*;
 use crate::file_reader::equality_delete::{EqualityColumnBinding, visit_bound_equality_batches};
@@ -162,6 +162,12 @@ struct Counters {
     #[cfg(novarocks_dev_controls)]
     observed_groups: Mutex<HashMap<DecodeKey, usize>>,
     #[cfg(test)]
+    active_equality_readers: AtomicUsize,
+    #[cfg(test)]
+    peak_equality_readers: AtomicUsize,
+    #[cfg(test)]
+    max_equality_columns: AtomicUsize,
+    #[cfg(test)]
     pause_first_read: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]
     pause_after_batch: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -181,6 +187,8 @@ pub(crate) struct DeleteManagerDiagnostics {
     pub reused_applications: usize,
     pub key_payload_bytes: usize,
     pub physical_loads: usize,
+    pub peak_equality_readers: usize,
+    pub max_equality_columns: usize,
     pub physical_load_attempts: usize,
     pub decoded_rows: usize,
     pub application_merges: usize,
@@ -242,6 +250,8 @@ impl DeleteManager {
         let state = self.state.lock().map_err(|e| corrupt(e.to_string()))?;
         let mut d = DeleteManagerDiagnostics {
             physical_loads: self.counters.loaded.load(Ordering::Relaxed),
+            peak_equality_readers: self.counters.peak_equality_readers.load(Ordering::Relaxed),
+            max_equality_columns: self.counters.max_equality_columns.load(Ordering::Relaxed),
             physical_load_attempts: self.counters.attempted.load(Ordering::Relaxed),
             decoded_rows: self.counters.decoded_rows.load(Ordering::Relaxed),
             application_merges: self.counters.merged.load(Ordering::Relaxed),
@@ -585,16 +595,6 @@ async fn plan_sides(
                 "Iceberg relation schema differs from pinned read domain",
             ));
         }
-        let mut applied = Vec::new();
-        for delete in deletes {
-            if applied.len() % 128 == 0
-                && let Some(context) = context
-            {
-                loading::cooperate(context).await?;
-            }
-            applied.push(delete?);
-        }
-        validate_split_delete_cost(split, &applied)?;
         let data = DataFileFact::try_new(
             split.path(),
             DataSequenceNumber::try_new(
@@ -610,12 +610,13 @@ async fn plan_sides(
         .map_err(|e| corrupt(e.to_string()))?;
         let mut members = Vec::new();
         let mut seen = HashSet::new();
-        for (index, delete) in applied.into_iter().enumerate() {
+        for (index, delete) in deletes.enumerate() {
             if index % 128 == 0
                 && let Some(context) = context
             {
                 loading::cooperate(context).await?;
             }
+            let delete = delete?;
             let fact = Arc::new(bind_delete(&mut bound, &delete)?);
             if seen.insert(fact.application().clone()) {
                 members.push((delete, fact));
@@ -665,8 +666,12 @@ fn bind_delete(
     }
     let format = match delete.format() {
         IcebergFileFormat::Parquet => DeleteFormat::Parquet,
-        IcebergFileFormat::Orc => DeleteFormat::Orc,
-        IcebergFileFormat::Avro => DeleteFormat::Avro,
+        IcebergFileFormat::Orc | IcebergFileFormat::Avro => {
+            return Err(unsupported(format!(
+                "iceberg delete file {} is neither parquet nor puffin",
+                delete.path()
+            )));
+        }
         IcebergFileFormat::Puffin => DeleteFormat::Puffin,
     };
     let kind = match delete.content() {
@@ -940,75 +945,6 @@ fn physical_delete_spec(
         content_offset: delete.content_offset(),
         content_size_in_bytes: delete.content_size_in_bytes(),
         referenced_data_file: delete.referenced_data_file().map(str::to_string),
-    })
-}
-
-/// Reuse the crate's single delete-apply cost bound.
-///
-/// Restating the 1024-file / 512-MiB limits here would create a second
-/// authority that could drift from the one every other reader is admitted
-/// against. The projection below carries only what the bound reads -- the data
-/// file's identity and each attached delete's size -- and is handed to nothing
-/// else.
-///
-/// Each independently pinned endpoint is admitted against the existing bound.
-/// Window domains retain separate unions; their summed memory/work is reported
-/// explicitly rather than disguised as one incomplete closure.
-fn validate_split_delete_cost(
-    split: &IcebergSplit,
-    applied: &[IcebergDeleteFile],
-) -> Result<(), ConnectorError> {
-    let mut delete_files = Vec::with_capacity(applied.len());
-    for delete in applied {
-        let file_format = match delete.format() {
-            IcebergFileFormat::Parquet => crate::scan_model::IcebergDeleteFileFormat::Parquet,
-            IcebergFileFormat::Puffin => crate::scan_model::IcebergDeleteFileFormat::Puffin,
-            IcebergFileFormat::Orc | IcebergFileFormat::Avro => {
-                return Err(unsupported(format!(
-                    "iceberg delete file {} is neither parquet nor puffin",
-                    delete.path()
-                )));
-            }
-        };
-        let file_content = match delete.content() {
-            IcebergDeleteFileContent::PositionDeletes => {
-                crate::scan_model::IcebergDeleteFileContent::Position
-            }
-            IcebergDeleteFileContent::EqualityDeletes => {
-                crate::scan_model::IcebergDeleteFileContent::Equality
-            }
-        };
-        delete_files.push(crate::scan_model::IcebergDeleteFileInfo {
-            path: delete.path().to_string(),
-            file_format,
-            file_content,
-            length: Some(delete.file_size_in_bytes()),
-            content_offset: delete.content_offset(),
-            content_size_in_bytes: delete.content_size_in_bytes(),
-            sequence_number: Some(delete.data_sequence_number()),
-            partition_spec_id: Some(delete.partition_spec_id()),
-            partition_data_json: Some(delete.partition_data_json().to_string()),
-            record_count: Some(delete.record_count()),
-            partition_key: None,
-            referenced_data_file: delete.referenced_data_file().map(str::to_string),
-            equality_column_names: Vec::new(),
-            equality_field_ids: delete.equality_field_ids().to_vec(),
-        });
-    }
-    validate_delete_apply_cost(&crate::scan_model::IcebergDataFileInfo {
-        path: split.path().to_string(),
-        size: split.file_size(),
-        row_count: Some(split.file_record_count()),
-        column_stats: None,
-        partition_spec_id: Some(split.partition_spec_id()),
-        partition_key: None,
-        first_row_id: split.file_first_row_id(),
-        data_sequence_number: split.data_sequence_number(),
-        ivm_change_op: None,
-        included_positions: None,
-        delete_files,
-        manifest_path: None,
-        partition_values: Vec::new(),
     })
 }
 

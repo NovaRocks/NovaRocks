@@ -168,6 +168,10 @@ impl PhysicalRead {
     }
 
     async fn merge(&self, batch: RecordBatch) -> Outcome {
+        #[cfg(test)]
+        self.counters
+            .max_equality_columns
+            .fetch_max(batch.num_columns(), Ordering::Relaxed);
         self.counters
             .decoded_rows
             .fetch_add(batch.num_rows(), Ordering::Relaxed);
@@ -253,6 +257,8 @@ impl PhysicalRead {
                 .resolve_access_for_locations_async([delete.path()], &self.context)
                 .await?;
             let spec = physical_delete_spec(&delete)?;
+            #[cfg(test)]
+            let _reader = self.counters.observe_equality_reader();
             visit_bound_equality_batches(
                 &spec,
                 &self.targets[0].union.group,
