@@ -694,4 +694,4 @@ fn endpoints_overlap(first: &BindEndpoint, second: &BindEndpoint) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

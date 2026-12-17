@@ -200,3 +200,99 @@ fn long_keys_and_ranges_stay_with_the_service_until_the_last_alias_exits() {
     );
     assert_eq!(worker.memory.pool_snapshot(), pool);
 }
+
+/// A scrape between active and resident must still see the previous
+/// completed epoch and never advance the allocator's statistics.
+#[cfg(feature = "jemalloc")]
+#[test]
+fn worker_memory_scrapes_share_allocator_epoch_and_cache_service() {
+    use novarocks_memory::pressure::{PressureSample, PurgeOutcome, decide};
+    use novarocks_native_adapter::{
+        management_http::RoleMetricsRenderer, worker_metrics::WorkerMetricsRegistry,
+    };
+    use std::time::Instant;
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for budget in [0, BUDGET] {
+        let layout = WorkerMemoryLayout::with_cache_budget(1 << 30, None, None, budget).unwrap();
+        let worker = compose_worker_resources(layout, false, runtime.handle().clone()).unwrap();
+        let lanes = worker
+            .file_cache
+            .as_ref()
+            .map(WorkerFileCache::pressure_lanes);
+        let data = lanes
+            .as_ref()
+            .map(|owner| owner.run_service(|| vec![1_u8; 65536]));
+        let observation = crate::composition::worker_process_memory_observation(
+            worker.memory,
+            worker.file_cache,
+            layout,
+        );
+        let owner = observation.pressure.as_ref().unwrap().clone();
+        assert_eq!(owner.cache.is_some(), budget > 0);
+        let tagged_bytes = owner
+            .cache
+            .as_ref()
+            .map_or(0, |cache| cache.snapshot().tagged_bytes);
+        if budget > 0 {
+            assert!(tagged_bytes >= 65536);
+            assert!(
+                matches!((observation.file_cache)(),FileCacheSnapshot::Enabled{tagged_bytes:k,..} if k==tagged_bytes)
+            );
+        }
+        let registry = WorkerMetricsRegistry::new()
+            .unwrap()
+            .with_process_memory(observation)
+            .unwrap();
+        let process =
+            novarocks_cluster_types::WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let publish = |allocator| {
+            let sample = PressureSample {
+                allocator,
+                accounted_bytes: Some(0),
+                residual_bytes: Some(0),
+                outstanding_growth_bytes: Some(0),
+                cache_tagged_bytes: Some(tagged_bytes),
+            };
+            let capacity = layout.pool_capacity_bytes();
+            owner.publish(
+                decide(
+                    layout,
+                    capacity,
+                    capacity,
+                    None,
+                    Instant::now(),
+                    sample,
+                    PurgeOutcome::NotRequested,
+                ),
+                process,
+                None,
+            );
+        };
+        let scrape = || {
+            registry
+                .gather_metrics()
+                .unwrap()
+                .iter()
+                .find(|family| family.get_name() == "novarocks_memory_pressure_allocator_epoch")
+                .map(|family| family.get_metric()[0].get_gauge().get_value() as u64)
+        };
+        assert_eq!(scrape(), None);
+        let initial = crate::memory_observation::sample_allocator();
+        let epoch = initial.stats.as_ref().unwrap().epoch;
+        publish(initial);
+        let observed = crate::memory_observation::sample_with_interleaving(|| {
+            let previous = tikv_jemalloc_ctl::epoch::read().unwrap();
+            std::thread::scope(|s| {
+                let scrape_one = s.spawn(scrape);
+                assert_eq!(scrape(), Some(epoch));
+                assert_eq!(scrape_one.join().unwrap(), Some(epoch));
+            });
+            assert_eq!(tikv_jemalloc_ctl::epoch::read().unwrap(), previous);
+        });
+        let next = observed.stats.as_ref().unwrap().epoch;
+        assert!(next > epoch);
+        publish(observed);
+        assert_eq!(scrape(), Some(next));
+        drop(data);
+    }
+}

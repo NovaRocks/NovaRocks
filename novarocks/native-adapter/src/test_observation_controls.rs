@@ -569,6 +569,24 @@ impl WorkerObservationControls {
         Ok(false)
     }
 
+    /// Only cached, already bound Task observations may contribute to a
+    /// Worker diagnostic. Reading this set never nominates a new statement.
+    pub fn memory_observers(&self) -> Vec<(QueryExecutionId, Arc<dyn TestEventObserver>)> {
+        self.actions
+            .iter()
+            .filter_map(|action| {
+                if action.action != Action::TaskProtocol || action.bind {
+                    return None;
+                }
+                let observer = action.observation.lock().ok()?.clone()?;
+                if !observer.is_active() {
+                    return None;
+                }
+                Some((observer.execution, observer as Arc<dyn TestEventObserver>))
+            })
+            .collect()
+    }
+
     pub fn observation_for(
         &self,
         action: &str,

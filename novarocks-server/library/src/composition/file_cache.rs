@@ -39,6 +39,10 @@ pub(super) struct WorkerFileCache {
 }
 
 impl WorkerFileCache {
+    pub(super) fn pressure_lanes(&self) -> LaneShards {
+        self.lanes.clone()
+    }
+
     pub(super) fn snapshot(&self) -> FileCacheSnapshot {
         FileCacheSnapshot::Enabled {
             budget_bytes: self.budget.get(),

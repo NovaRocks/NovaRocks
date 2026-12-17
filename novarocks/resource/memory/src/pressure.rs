@@ -124,6 +124,7 @@ fn target(
 /// Recompute from the fixed layout. A missing correction resets confirmation
 /// to the current capacity. Protection depends only on a new resident sample
 /// after a successful purge and on the time since the last actual submission.
+// Design: ADR-0344 (docs/adr/ADR-0344-park-growing-tasks-and-protect-the-worker-process.md)
 pub fn decide(
     layout: WorkerMemoryLayout,
     capacity_bytes: u64,

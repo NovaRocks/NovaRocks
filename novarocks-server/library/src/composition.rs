@@ -437,6 +437,7 @@ pub(crate) fn compose_worker_server_config(
     >,
 ) -> anyhow::Result<WorkerServerConfig> {
     let WorkerResources {
+        layout,
         memory: local_memory,
         filesystem,
         file_cache,
@@ -559,7 +560,7 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(local_memory, file_cache),
+        process_memory: worker_process_memory_observation(local_memory, file_cache, layout),
     })
 }
 
@@ -577,6 +578,7 @@ pub(crate) fn compose_worker_local_memory(
 fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     file_cache: Option<file_cache::WorkerFileCache>,
+    layout: novarocks_memory::protection::WorkerMemoryLayout,
 ) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
@@ -592,7 +594,14 @@ fn worker_process_memory_observation(
         Ok(None) | Err(_) => Vec::new(),
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
-        pressure: None,
+        pressure: Some(
+            novarocks_native_adapter::worker_metrics::WorkerPressureObservation::new(
+                layout,
+                file_cache
+                    .as_ref()
+                    .map(file_cache::WorkerFileCache::pressure_lanes),
+            ),
+        ),
         memory_pool: Some(local_memory.clone()),
         file_cache: std::sync::Arc::new(move || {
             file_cache.as_ref().map_or(
@@ -608,7 +617,7 @@ fn worker_process_memory_observation(
             (
                 crate::memory_observation::attribution_snapshot()
                     .with_observation_metadata_bytes(local_memory.observation_metadata_bytes()),
-                crate::memory_observation::sample_physical(),
+                crate::memory_observation::sample_os(),
             )
         }),
     }
@@ -1030,6 +1039,7 @@ pub fn compose_connector_file_planning_resources(
 }
 
 pub(crate) struct WorkerResources {
+    layout: novarocks_memory::protection::WorkerMemoryLayout,
     pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     filesystem: FsAccessResources,
     file_cache: Option<file_cache::WorkerFileCache>,
@@ -1052,6 +1062,7 @@ pub(crate) fn compose_worker_resources(
     );
     let filesystem = compose_connector_file_resources(runtime, observation, file_cache.as_ref())?;
     Ok(WorkerResources {
+        layout,
         memory,
         filesystem,
         file_cache,

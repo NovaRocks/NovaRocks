@@ -147,6 +147,7 @@ pub const fn process_allocator() -> ProcessAllocator {
 pub struct JemallocConfiguration {
     /// The single startup key selected by the linked jemalloc prefix.
     pub malloc_conf_env: &'static str,
+    pub statistics: bool,
     /// `opt.background_thread`. The process never changes it at run time, so
     /// the option is also the running state.
     pub background_thread: bool,
@@ -184,6 +185,11 @@ mod jemalloc {
     /// Reads jemalloc's statistics after refreshing them: jemalloc caches its
     /// statistics until the epoch advances.
     pub(super) fn internals() -> Result<JemallocStats, AllocatorUnavailable> {
+        read_statistics(|| {})
+    }
+    pub(super) fn read_statistics(
+        after_active: impl FnOnce(),
+    ) -> Result<JemallocStats, AllocatorUnavailable> {
         fn bytes(value: Result<usize, impl std::fmt::Display>) -> Result<u64, String> {
             value
                 .map(|bytes| bytes as u64)
@@ -195,7 +201,10 @@ mod jemalloc {
             epoch,
             allocated_bytes: bytes(stats::allocated::read()),
             active_bytes: bytes(stats::active::read()),
-            resident_bytes: bytes(stats::resident::read()),
+            resident_bytes: {
+                after_active();
+                bytes(stats::resident::read())
+            },
         })
     }
 
@@ -229,6 +238,9 @@ mod jemalloc {
             .map_err(|error| format!("read config.malloc_conf: {error}"))?
             .trim_end_matches('\0');
         Ok(JemallocConfiguration {
+            // SAFETY: config.stats has the jemalloc bool type.
+            statistics: unsafe { raw::read::<bool>(b"config.stats\0") }
+                .map_err(|error| format!("read config.stats: {error}"))?,
             malloc_conf_env: if cfg!(target_os = "linux") {
                 "MALLOC_CONF"
             } else {
@@ -320,6 +332,14 @@ pub fn sample_os() -> PhysicalMemoryReading {
         cgroup_anonymous_bytes,
         process_resident_bytes,
         allocator_internals: None,
+    }
+}
+
+#[cfg(all(test, feature = "jemalloc"))]
+pub(crate) fn sample_with_interleaving(after_active: impl FnOnce()) -> AllocatorSample {
+    AllocatorSample {
+        stats: jemalloc::read_statistics(after_active),
+        sampled_at: SystemTime::now(),
     }
 }
 
@@ -432,6 +452,7 @@ pub fn log_allocator_configuration() {
             target: "novarocks::memory_observation",
             allocator,
             malloc_conf_env = configuration.malloc_conf_env,
+            statistics = configuration.statistics,
             background_thread = configuration.background_thread,
             dirty_decay_ms = configuration.dirty_decay_ms,
             muzzy_decay_ms = configuration.muzzy_decay_ms,

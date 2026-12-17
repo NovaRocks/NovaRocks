@@ -511,8 +511,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   原边允许且发送留存可开始时在组锁外编码，广播沿各流信用共用一份编码。
   见 [ADR-0319](docs/adr/ADR-0319-share-partitioned-output-batches.md)。
 
-- `novarocks/execution/kernel/src/runtime/node_memory.rs` 保留原节点池下降通知。
-  driver 每轮绑定原 Task，步界只消费本次尝试的 Open 或完整 Exceeded。
+- `novarocks/execution/kernel/src/runtime/node_memory.rs` 通过原通知泵交付池余量和 Task 保证恢复。
+  driver 每轮绑定原 Task，步界与解绑后复查原首因。池满时限制正增长 driver 的新摄取，
+  已接输入和收尾继续。聚合状态列在必需块分配前按原游标让出。
   `runtime/query_memory.rs` 中每个算子实例按需开立子域，测量只保留被动观测。
   输入、续算、源头排空和时间片由原 driver 持有，见
   [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md) 与
@@ -657,12 +658,17 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Scope closure transfers live bytes to residual. Final free uses the exact tail.
 - `query_pool/growth.rs` accounts the target difference before growth.
   Actual allocations consume the operation balance once. Only conditional
-  growth checks pool availability. Exchange credit and Root ACK advance
+  growth must fit the current pool. Mandatory growth can yield after posting. Exchange credit and Root ACK advance
   independently of the last storage alias. See [ADR-0337](docs/adr/ADR-0337-account-query-growth-before-allocation.md).
 - `novarocks-server/library/src/memory_observation.rs` installs
   `AttributingAllocator<Jemalloc>` (System without default features).
   Pool balances, attribution facts, allocator/cgroup/RSS and metadata estimates
   are independent observations. Coordinator exports process observations.
+- `novarocks-server/library/src/roles/worker/memory_pressure.rs` supervises
+  allocator sampling and reclamation. `novarocks/resource/memory/src/pressure.rs`
+  derives effective capacity and protection eligibility. Worker submits
+  through the original Task. FE uses each report's capacity and full balances.
+  See [ADR-0344](docs/adr/ADR-0344-park-growing-tasks-and-protect-the-worker-process.md).
 - See [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md),
   [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
   [memory boundary](docs/guides/development/memory-boundary.md). Use
