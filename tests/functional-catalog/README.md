@@ -412,6 +412,10 @@ Exchange flow control, backpressure, and progress
 - `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 
+**System secondary**
+
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+
 ### `exchange.gather`
 
 Gather exchange delivery from many senders to one receiver
@@ -1528,6 +1532,9 @@ Runtime query memory attribution and retention
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
 - `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-execution/cte-retained-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
@@ -1559,6 +1566,8 @@ Query recovery or explicit failure after execution participants exit
 
 **System secondary**
 
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 - `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
@@ -2121,6 +2130,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

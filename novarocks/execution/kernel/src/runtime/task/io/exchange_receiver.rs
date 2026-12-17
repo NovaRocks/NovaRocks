@@ -283,7 +283,8 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
             )?;
         #[cfg(novarocks_dev_controls)]
         if let Some(observer) = self.test_observer.clone()
-            && let Err(error) = original.install_test_observer(observer)
+            && let Err(error) = original
+                .install_test_observer(self.runtime.node_memory().observation_origin(), observer)
         {
             // This operation actually registered the receiver. Its own
             // failure retains the original loan until cancellation ends.

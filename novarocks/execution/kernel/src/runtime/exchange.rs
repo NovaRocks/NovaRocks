@@ -72,6 +72,8 @@ use tracing::debug;
 pub(crate) mod online_unit;
 mod reader_structure;
 mod unit_ingress;
+#[cfg(novarocks_dev_controls)]
+pub(super) use unit_ingress::ExchangeProgress;
 pub(crate) use unit_ingress::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -348,6 +350,8 @@ struct ReceiverState {
     expected_senders: usize,
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn TestEventObserver>>,
+    #[cfg(novarocks_dev_controls)]
+    observation_origin: Option<Instant>,
     expected: Option<ExpectedReceiverSchema>,
     chunks: VecDeque<SourcedExchangeChunk>,
     recv_request_count: u128,
@@ -418,6 +422,7 @@ impl ExchangeReceiverCloseObserver {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn install_test_observer(
         &self,
+        origin: Instant,
         observer: Arc<dyn TestEventObserver>,
     ) -> Result<(), ExchangeFailure> {
         let mut state = self
@@ -433,6 +438,7 @@ impl ExchangeReceiverCloseObserver {
                 "exchange receiver already has another test observation",
             ));
         }
+        state.observation_origin = Some(origin);
         state.test_observer = Some(observer);
         Ok(())
     }

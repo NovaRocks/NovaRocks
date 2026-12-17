@@ -1210,6 +1210,25 @@ impl RpcTaskExecutionHost {
                     ))
                 })?
         {
+            if let Some(channel) = &root_channel
+                && let Some(progress) = observations
+                    .observation_for(
+                        novarocks_observation_markers::ObservationAction::RootAcknowledgement
+                            .as_str(),
+                        execution,
+                    )
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+            {
+                channel.observe_queue(
+                    progress,
+                    self.execution_runtime.node_memory().observation_origin(),
+                );
+            }
             let receiver = novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(self.execution_runtime.clone()).with_test_observer(observer.clone());
             context = context
                 .with_exchange_test_observer(Some(observer))
