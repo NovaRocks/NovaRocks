@@ -316,3 +316,158 @@ fn dense_vectors_ignore_hidden_values_and_preserve_ieee_order() {
         [2, 3]
     );
 }
+
+type SparseRow<'a> = Option<&'a [(&'a str, Option<f64>)]>;
+
+fn maps(rows: &[SparseRow<'_>]) -> ArrayRef {
+    use arrow_array::builder::{Float64Builder, MapBuilder, StringViewBuilder};
+    let mut builder = MapBuilder::new(None, StringViewBuilder::new(), Float64Builder::new());
+    for row in rows {
+        for &(key, value) in row.unwrap_or_default() {
+            builder.keys().append_value(key);
+            builder.values().append_option(value);
+        }
+        builder.append(row.is_some()).unwrap();
+    }
+    Arc::new(builder.finish().slice(1, rows.len() - 1))
+}
+
+#[test]
+fn sparse_vectors_pair_by_key_and_check_all_values() {
+    use super::support::{arguments, catalogue};
+    use ExpectedRow::{SqlNull, Value};
+    let xy: SparseRow = Some(&[("x", Some(3.)), ("y", Some(4.))]);
+    let yx: SparseRow = Some(&[("y", Some(3.)), ("x", Some(4.))]);
+    let x: SparseRow = Some(&[("x", Some(1.))]);
+    let absent: SparseRow = Some(&[("X", None)]);
+    let inputs = [
+        maps(&[xy, x, xy, xy, absent, x, xy, None]),
+        maps(&[x, Some(&[("X", Some(1.))]), yx, x, x, absent, xy, xy]),
+    ];
+    for nullable in [false, true] {
+        let count = if nullable { 7 } else { 6 };
+        let pair = inputs.each_ref().map(|a| a.slice(0, count));
+        let args = arguments(&pair);
+        let runtime = pair.each_ref().map(EvaluatedArgument::Column);
+        let name = "cosine_distance";
+        let call = CallCase::scalar(name, catalogue(), CallBinding::User(name), &args);
+        let ty = FunctionValueType::new(DataType::Float64, true);
+        let values = [
+            Some(1.),
+            Some(0.040000000000000036),
+            Some(0.4),
+            None,
+            None,
+            Some(0.),
+            None,
+        ];
+        let expected: ArrayRef = Arc::new(Float64Array::from(values[..count].to_vec()));
+        let rows = [Value, Value, Value, SqlNull, SqlNull, Value, SqlNull];
+        let mut case = ScalarCase::new(call, count, &runtime, &ty, Some(&expected), &rows[..count]);
+        case.primary_selection = Some(&[1, 3, 5]);
+        case.additional_selection = Some(&[1, 5]);
+        case.broadcast_sources = &[(0, 1), (1, 5)];
+        let report = check_scalar(&case).unwrap();
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert!(!report.evaluation_replays.is_empty());
+    }
+}
+
+#[test]
+fn sparse_vectors_refund_the_index_on_growth_failure_and_cancellation() {
+    use super::support::{Control, arguments, catalogue};
+    use novarocks_functions::{
+        KernelEvaluationControl, KernelFailure, PreparedPureKernel, ScalarEvaluationInstance,
+        Selection,
+        testkit::{CallbackControl, CountingAllocator},
+    };
+    use std::sync::Mutex;
+    struct Trace<'a> {
+        host: &'a CountingAllocator,
+        bytes: Mutex<Vec<usize>>,
+    }
+    impl KernelEvaluationControl for Trace<'_> {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            self.bytes.lock().unwrap().push(self.host.outstanding());
+            Ok(())
+        }
+        fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+            panic!("Vector evaluation must not wait")
+        }
+    }
+    let keys = (0..8192).map(|i| i.to_string()).collect::<Vec<_>>();
+    let entries = keys
+        .iter()
+        .map(|k| (k.as_str(), Some(1.)))
+        .collect::<Vec<_>>();
+    let pair = [
+        maps(&[None, Some(&entries)]),
+        maps(&[None, Some(&entries[..1024])]),
+    ];
+    let args = arguments(&pair);
+    let runtime = pair.each_ref().map(EvaluatedArgument::Column);
+    let name = "cosine_distance";
+    let call = CallCase::scalar(name, catalogue(), CallBinding::User(name), &args);
+    let bound = call.bind(&Control).unwrap();
+    let PreparedPureKernel::Scalar(kernel) = call
+        .prepare_fresh(&bound, &Control)
+        .unwrap()
+        .into_prepared()
+    else {
+        panic!()
+    };
+    let run = |host: Arc<CountingAllocator>, control: &dyn KernelEvaluationControl| {
+        let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            kernel.clone(),
+            Some(host.clone()),
+        )
+        .unwrap();
+        let outcome = instance
+            .evaluate(Selection::all(1), &runtime, control)
+            .map(|result| {
+                assert!(result.errors().is_empty());
+                let array = result
+                    .values()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                assert_eq!(
+                    array.value(0),
+                    1. - 1024. / (8192f64.sqrt() * 1024f64.sqrt())
+                );
+            });
+        drop(instance);
+        assert_eq!(host.outstanding(), 0);
+        let (reserved, refunded) = host.reservation_totals();
+        assert_eq!(reserved, refunded);
+        outcome
+    };
+    let host = Arc::new(CountingAllocator::new(usize::MAX));
+    let trace = Trace {
+        host: &host,
+        bytes: Mutex::new(Vec::new()),
+    };
+    run(host.clone(), &trace).unwrap();
+    // Growth flushes checkpoints. The final allocation stays live through all left probes.
+    let bytes = trace.bytes.into_inner().unwrap();
+    let peak = *bytes.iter().max().unwrap();
+    let first = bytes.iter().position(|&n| n == peak).unwrap();
+    let last = bytes.iter().rposition(|&n| n == peak).unwrap();
+    let build = (0..first).rfind(|&i| bytes[i] < peak).unwrap();
+    assert!(bytes[build] > bytes[0]);
+    assert!(last > first + 4);
+    for stop in [build + 1, (first + last) / 2 + 1] {
+        let control = CallbackControl::new(KernelFailure::Cancelled, stop);
+        assert!(matches!(
+            run(Arc::new(CountingAllocator::new(usize::MAX)), &control),
+            Err(KernelFailure::Cancelled)
+        ));
+        assert_eq!(control.trace().len(), stop);
+    }
+    let limited = Arc::new(CountingAllocator::new(peak - 1));
+    assert!(matches!(
+        run(limited.clone(), &Control),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert!(limited.reservation_totals().0 >= bytes[build]);
+}
