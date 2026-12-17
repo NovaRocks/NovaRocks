@@ -5,6 +5,7 @@ pub(super) mod private_aggregate;
 mod private_aggregate_concurrent;
 mod private_aggregate_maintenance;
 mod private_aggregate_withdrawal;
+mod reconciliation;
 mod rewrite_projection;
 mod same_fe;
 
@@ -54,7 +55,7 @@ const TASK_EXECUTION_FAILURE_MARKER: &str =
     novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![
+    let mut entries: Vec<Box<dyn Scenario>> = vec![
         Box::new(MvLakeRestart::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(private_aggregate::AggregateResetColdRecovery::default()),
@@ -84,7 +85,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvUnknownPublication::default()),
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
-    ]
+    ];
+    entries.extend(reconciliation::scenarios());
+    entries
 }
 
 #[derive(Default)]
