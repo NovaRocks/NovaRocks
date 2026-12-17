@@ -259,15 +259,22 @@ impl MergedPart {
         {
             let identity = overload_identity(name, &canonical)?;
             if visibility == FunctionVisibility::Public {
-                let mut signature = match &definition.signature {
-                    ScalarPattern::Ordinary(declared) => declared.public_signature(None),
+                let mut forms = match &definition.signature {
+                    ScalarPattern::Ordinary(declared) if declared.omit_public_signature => vec![],
+                    ScalarPattern::Ordinary(declared) => vec![declared.public_signature(None)],
                     ScalarPattern::Relation(super::ValueRelation::MapEntries) => {
-                        crate::FunctionPublicSignature::new("map(K,V)", "array(row(K,V))", "")
+                        vec![crate::FunctionPublicSignature::new(
+                            "map(K,V)",
+                            "array(row(K,V))",
+                            "",
+                        )]
                     }
                     _ => return Err(catalogue_error("public exact scalar", name)),
                 };
-                signature.description = description.into();
-                display.push((identity.clone(), vec![signature]));
+                for signature in &mut forms {
+                    signature.description = description.into();
+                }
+                display.push((identity.clone(), forms));
             }
             declarations.push(FunctionOverloadDeclaration::from_effects(
                 identity.clone(),

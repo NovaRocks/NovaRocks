@@ -168,7 +168,12 @@ pub(super) fn contribute(
             binary::<Float64Type, Float64Type>(|base, value| Ok(value.ln() / base.ln())),
         )],
     )?;
-    for (name, constant) in [("e", std::f64::consts::E), ("pi", std::f64::consts::PI)] {
+    for (name, constant) in [
+        ("e", std::f64::consts::E),
+        ("pi", std::f64::consts::PI),
+        ("infinity", f64::INFINITY),
+        ("nan", f64::NAN),
+    ] {
         let profile = Profile::new(name)?;
         profile.register(
             builder,

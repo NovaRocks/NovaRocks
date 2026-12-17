@@ -18,6 +18,8 @@
 mod arithmetic;
 mod binary_runtime;
 mod bitwise;
+mod classification;
+mod distributions;
 mod math;
 mod numeric_text;
 mod random;

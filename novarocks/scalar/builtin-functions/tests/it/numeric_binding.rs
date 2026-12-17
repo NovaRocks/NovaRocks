@@ -647,3 +647,38 @@ fn largeint_uuid_and_plain_fixed_storage_do_not_bind_numeric_signatures() {
         );
     }
 }
+
+#[test]
+fn classification_selects_exact_decimal_integer_and_floating_domains() {
+    let catalog = build_builtin_engine_function_catalog().unwrap();
+    use DataType::*;
+    for name in ["is_nan", "is_finite", "is_infinite"] {
+        for (ty, formal) in [
+            (Int8, Int64),
+            (Int32, Int64),
+            (Int64, Int64),
+            (Decimal128(10, 2), Decimal128(10, 2)),
+            (Decimal128(38, 2), Decimal128(38, 2)),
+            (
+                Float32,
+                if name == "is_infinite" {
+                    Float64
+                } else {
+                    Float32
+                },
+            ),
+            (Float64, Float64),
+        ] {
+            let args = [value_argument(ty.clone(), true, None)];
+            let bound = catalog
+                .resolve_bound_user(name, FunctionKind::Scalar, request(&args), &Control)
+                .unwrap();
+            assert!(
+                matches!(&bound.selected.argument_types[0],FunctionArgumentType::Value(v) if v.data_type() == &formal),
+                "{name} {ty:?}: {bound:?}"
+            );
+            assert_eq!(scalar_result(&bound).data_type(), &Boolean);
+            assert!(scalar_result(&bound).nullable());
+        }
+    }
+}

@@ -54,9 +54,34 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
         "duplicate published call signatures"
     );
 
+    let count = public
+        .iter()
+        .filter(|r| r.name == "count")
+        .collect::<Vec<_>>();
+    assert_eq!(count.len(), 2);
+    assert_eq!(count[0].overload_id, count[1].overload_id);
+    assert_eq!(
+        count
+            .iter()
+            .map(|r| r.argument_types)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["", "T"])
+    );
+
+    let mut specializations = BTreeSet::new();
     for definition in catalog.metadata().definitions() {
         let declaration = definition.binding_declaration().unwrap();
         for overload in declaration.overloads() {
+            let specialization = matches!(
+                definition.canonical_name(),
+                "is_nan" | "is_finite" | "is_infinite"
+            ) && matches!(
+                overload.argument_pattern.as_ref(),
+                "(i64)->bool" | "(decimal(p,s))->bool"
+            );
+            if specialization {
+                specializations.insert((definition.canonical_name(), &overload.argument_pattern));
+            }
             let found = observed.contains(&(
                 definition.canonical_name(),
                 declaration.function_id(),
@@ -65,11 +90,13 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
             assert_eq!(
                 found,
                 definition.visibility() == FunctionVisibility::Public
+                    && !specialization
                     && !definition.is_declared_only_pure_overload(&overload.identity),
                 "{definition:?}"
             );
         }
     }
+    assert_eq!(specializations.len(), 6);
     assert!(public.iter().all(|row| {
         !row.return_type.is_empty()
             && !row.return_type.contains("derived")
@@ -403,9 +430,32 @@ fn public_binary_word_and_encoding_overloads_match_trino() {
 }
 
 #[test]
+fn classification_and_distributions_publish_trino_signatures() {
+    assert_numeric_signatures(BTreeSet::from([
+        ("beta_cdf", "double, double, double", "double"),
+        ("infinity", "", "double"),
+        ("inverse_beta_cdf", "double, double, double", "double"),
+        ("inverse_normal_cdf", "double, double, double", "double"),
+        ("is_finite", "double", "boolean"),
+        ("is_finite", "number", "boolean"),
+        ("is_finite", "real", "boolean"),
+        ("is_infinite", "double", "boolean"),
+        ("is_infinite", "number", "boolean"),
+        ("is_nan", "double", "boolean"),
+        ("is_nan", "number", "boolean"),
+        ("is_nan", "real", "boolean"),
+        ("nan", "", "double"),
+        ("normal_cdf", "double, double, double", "double"),
+        ("t_cdf", "double, double", "double"),
+        ("t_pdf", "double, double", "double"),
+        ("wilson_interval_lower", "bigint, bigint, double", "double"),
+        ("wilson_interval_upper", "bigint, bigint, double", "double"),
+    ]));
+}
+
+#[test]
 fn radix_bits_and_numeric_text_publish_exact_signatures() {
-    let catalog = shared_installed_builtin_owner_catalogue();
-    let expected = BTreeSet::from([
+    assert_numeric_signatures(BTreeSet::from([
         ("bit_count", "bigint, bigint", "bigint"),
         ("to_base", "bigint, bigint", "varchar(64)"),
         ("from_base", "varchar(x), bigint", "bigint"),
@@ -413,7 +463,11 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
         ("parse_presto_data_size", "varchar(x)", "decimal(38,0)"),
         ("format_number", "bigint", "varchar"),
         ("format_number", "double", "varchar"),
-    ]);
+    ]));
+}
+
+fn assert_numeric_signatures(expected: BTreeSet<(&str, &str, &str)>) {
+    let catalog = shared_installed_builtin_owner_catalogue();
     let mut actual = BTreeSet::new();
     for row in catalog
         .public_function_overloads()

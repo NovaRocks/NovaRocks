@@ -445,7 +445,7 @@ impl FunctionBindingDeclaration {
                 .overloads
                 .iter()
                 .zip(&signatures)
-                .any(|(overload, (id, forms))| &overload.identity != id || forms.is_empty())
+                .any(|(overload, (id, _))| &overload.identity != id)
         {
             return Err(invalid_binding(
                 "public signatures must cover the original overload families exactly once",

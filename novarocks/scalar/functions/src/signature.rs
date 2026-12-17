@@ -172,6 +172,7 @@ pub struct Signature {
     pub(crate) nested_rule: Option<NestedRule>,
     pub(crate) operations: Vec<(TypePath, NestedOperation)>,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
+    pub(crate) omit_public_signature: bool,
     compact_public_arguments: bool,
     pub(crate) explicit_result_layout: bool,
     pub(crate) exact_inputs: bool,
@@ -193,6 +194,7 @@ impl Signature {
             requirement: None,
             nested_rule: None,
             operations: Vec::new(),
+            omit_public_signature: false,
             compact_public_arguments: false,
             explicit_result_layout: false,
             exact_inputs: false,
@@ -246,6 +248,12 @@ impl Signature {
 
     pub fn comparison(domain: ComparisonDomain) -> Self {
         Self::new(vec![TypeSpec::Comparison(domain); 2], TypeSpec::Boolean)
+    }
+
+    /// Keep this ordinary specialization callable without listing a SQL form.
+    /// This is presentation only and does not change the canonical identity.
+    pub fn omit_public_signature(&mut self) {
+        self.omit_public_signature = true;
     }
 
     /// Preserve compact argument lists in existing public metadata. Whitespace
