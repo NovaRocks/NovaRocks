@@ -56,6 +56,8 @@ SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以�
 
 suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_conditions.<stem>]` 写逐例覆盖。声明的 `catalogs` 是该成员完整的用途集合。runner 按批次选集把用途、物理端点、warehouse 和角色凭据引用写入启动快照。每个成员用原 run 和 ordinal 分配 schema。清理入口按准确 catalog 与 schema 核对资源，FE 重启复用本批快照。
 
+`query-lifecycle` 在独立批次启动角色。该套件在每个用例前检查进程没有分离工作，用例后核对累计计数及换进程记录。其他套件的失败写入可能仍持有清理责任，不能共用这些进程。
+
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
 依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。

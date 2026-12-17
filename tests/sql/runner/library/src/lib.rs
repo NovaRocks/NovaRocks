@@ -3436,7 +3436,7 @@ fn run_case(
                 .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
                 .observe_detached_work()
         };
-        let audit = ctx.suite_name == "query-lifecycle";
+        let audit = audits_detached_work(&ctx.suite_name);
         let before = audit.then(observe);
         let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
         if let Some(before) = before {
@@ -8682,10 +8682,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     fixture_primary
 }
 
+// This audit requires idle processes at entry and tracks cumulative counters
+// through role replacements. Earlier writes can retain unresolved cleanup.
+fn audits_detached_work(suite: &str) -> bool {
+    suite == "query-lifecycle"
+}
+
 /// One actual fixture and launch profile, with only the selected members that
 /// use them. Stable member order also gives batches a deterministic order.
 struct FixtureLaunchBatch {
     variant: RunVariant,
+    audit_detached_work: bool,
     cases: BTreeMap<String, BTreeSet<String>>,
     catalogs: BTreeSet<preconfigured_catalogs::CatalogPurpose>,
 }
@@ -8722,12 +8729,17 @@ fn fixture_launch_batches(
 ) -> Vec<FixtureLaunchBatch> {
     let mut batches: Vec<FixtureLaunchBatch> = Vec::new();
     for (suite, cases) in variants {
+        let audit_detached_work = audits_detached_work(suite);
         for (case, variant) in cases {
-            let batch = if let Some(index) = batches.iter().position(|b| b.variant == *variant) {
+            let batch = if let Some(index) = batches
+                .iter()
+                .position(|b| b.variant == *variant && b.audit_detached_work == audit_detached_work)
+            {
                 &mut batches[index]
             } else {
                 batches.push(FixtureLaunchBatch {
                     variant: variant.clone(),
+                    audit_detached_work,
                     cases: BTreeMap::new(),
                     catalogs: BTreeSet::new(),
                 });
