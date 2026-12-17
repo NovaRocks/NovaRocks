@@ -32,10 +32,7 @@ use novarocks_functions::{
         },
     },
 };
-use std::{
-    f64::{EPSILON, INFINITY as INF, NAN},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 const TINY: f64 = 6.931471805599453e-201;
 const SHAPES: &str = "a, b must be > 0";
@@ -91,12 +88,12 @@ impl Rule {
         let relative = (x / y - 1.).abs();
         match self {
             Self::Cdf => (0.0..=1.0).contains(&x) && relative <= 2e-13,
-            Self::Quantile if y == TINY => x > 0. && relative <= 8. * EPSILON,
+            Self::Quantile if y == TINY => x > 0. && relative <= 8. * f64::EPSILON,
             Self::Quantile => (0.0..=1.0).contains(&x) && (x - y).abs() <= 1e-9,
             Self::Normal if y < 0.01 => relative <= 1e-13,
             Self::Normal => x.to_bits().abs_diff(y.to_bits()) <= 16,
-            Self::InverseNormal | Self::Wilson => relative <= 32. * EPSILON,
-            Self::Density => x >= 0. && relative <= 128. * EPSILON,
+            Self::InverseNormal | Self::Wilson => relative <= 32. * f64::EPSILON,
+            Self::Density => x >= 0. && relative <= 128. * f64::EPSILON,
             Self::Exact => unreachable!(),
         }
     }
@@ -151,10 +148,18 @@ fn beta_checks_range_then_shape_and_only_rejects_infinite_shapes_in_the_interior
         ("beta_cdf", "value must be between 0 and 1"),
         ("inverse_beta_cdf", "p must be between 0 and 1"),
     ] {
-        for (a, b) in [(INF, 1.), (1., INF), (INF, INF)] {
+        for (a, b) in [
+            (f64::INFINITY, 1.),
+            (1., f64::INFINITY),
+            (f64::INFINITY, f64::INFINITY),
+        ] {
             exercise(
                 name,
-                &[fixed(a), fixed(b), doubles([-1., 0., NAN, 0.5, 2., 1.])],
+                &[
+                    fixed(a),
+                    fixed(b),
+                    doubles([-1., 0., f64::NAN, 0.5, 2., 1.]),
+                ],
                 [0., 0., 0., 0., 0., 1.],
                 [
                     invalid(range),
@@ -170,8 +175,8 @@ fn beta_checks_range_then_shape_and_only_rejects_infinite_shapes_in_the_interior
         exercise(
             name,
             &[
-                doubles([0., 0., 1., NAN, 1., 1.]),
-                doubles([1., 1., 0., 1., -INF, NAN]),
+                doubles([0., 0., 1., f64::NAN, 1., 1.]),
+                doubles([1., 1., 0., 1., -f64::INFINITY, f64::NAN]),
                 doubles([-1., 0., 1., 0.5, 0., 1.]),
             ],
             [0.; 6],
@@ -245,9 +250,16 @@ fn normal_rounding_and_invalid_probability_precede_scale() {
         &[
             fixed(0.),
             fixed(1.),
-            doubles([-10., -3., 0., 1.96, INF, NAN]),
+            doubles([-10., -3., 0., 1.96, f64::INFINITY, f64::NAN]),
         ],
-        [0., 0.0013498980316300946, 0.5, 0.9750021048517795, 1., NAN],
+        [
+            0.,
+            0.0013498980316300946,
+            0.5,
+            0.9750021048517795,
+            1.,
+            f64::NAN,
+        ],
         [const { Value }; 6],
         Rule::Normal,
     );
@@ -259,7 +271,14 @@ fn normal_rounding_and_invalid_probability_precede_scale() {
             doubles([0., 1., 1., 0., 1., 1.]),
             doubles([0., 2f64.powi(-55), 0.3, 0.5, 0.9, 1.]),
         ],
-        [0., -INF, -0.5244005127080408, 0., 1.2815515655446006, 0.],
+        [
+            0.,
+            -f64::INFINITY,
+            -0.5244005127080408,
+            0.,
+            1.2815515655446006,
+            0.,
+        ],
         [
             invalid(p),
             Value,
@@ -273,14 +292,18 @@ fn normal_rounding_and_invalid_probability_precede_scale() {
     let nullable = Arc::new(Float64Array::from(vec![
         None,
         Some(0.),
-        Some(INF),
+        Some(f64::INFINITY),
         Some(0.),
         Some(0.),
         None,
     ]));
     exercise(
         "normal_cdf",
-        &[nullable, doubles([0., 0., 1., NAN, INF, 1.]), fixed(0.)],
+        &[
+            nullable,
+            doubles([0., 0., 1., f64::NAN, f64::INFINITY, 1.]),
+            fixed(0.),
+        ],
         [0., 0., 0., 0., 0.5, 0.5],
         [
             SqlNull,
@@ -300,9 +323,9 @@ fn student_checks_degrees_before_zero_and_retains_nan_as_a_value() {
         "t_cdf",
         &[
             doubles([0., 0., 1., 1e100, 1., 0.]),
-            doubles([0., 1e200, 0.5, 1e200, INF, 1e200]),
+            doubles([0., 1e200, 0.5, 1e200, f64::INFINITY, 1e200]),
         ],
-        [0., 0.5, NAN, 1., NAN, 0.5],
+        [0., 0.5, f64::NAN, 1., f64::NAN, 0.5],
         [
             invalid(DEGREES),
             Value,
@@ -348,10 +371,10 @@ fn student_checks_degrees_before_zero_and_retains_nan_as_a_value() {
     exercise(
         "t_pdf",
         &[
-            doubles([0., INF, -INF, NAN, 1., 1.]),
-            doubles([0., 1., 0.5, 1., NAN, INF]),
+            doubles([0., f64::INFINITY, -f64::INFINITY, f64::NAN, 1., 1.]),
+            doubles([0., 1., 0.5, 1., f64::NAN, f64::INFINITY]),
         ],
-        [0., 0., 0., NAN, NAN, NAN],
+        [0., 0., 0., f64::NAN, f64::NAN, f64::NAN],
         [
             invalid(DEGREES),
             Value,
@@ -375,9 +398,9 @@ fn wilson_bounds_keep_operation_order_and_domain_checks() {
             &[
                 Arc::new(Int64Array::from(vec![0, 2, 4, 2, 2, 2])),
                 Arc::new(Int64Array::from(vec![4; 6])),
-                doubles([2., 1.96, 2., 0., INF, NAN]),
+                doubles([2., 1.96, 2., 0., f64::INFINITY, f64::NAN]),
             ],
-            [lower, mid, upper, 0.5, NAN, 0.],
+            [lower, mid, upper, 0.5, f64::NAN, 0.],
             [
                 Value,
                 Value,
