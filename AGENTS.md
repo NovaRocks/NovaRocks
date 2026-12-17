@@ -1008,7 +1008,7 @@ SQL suites. The Codex workspace manifest at
 专用 CI 可明确授权独占重置，一般开发在人工独占窗口使用该项目。
 规则见 [ADR-0323](docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
-Start standalone against the generated config:
+Start all-in-one with the generated role directories.
 
 ```bash
 source docker/iceberg-rest/runtime/local/env.sh
@@ -1176,7 +1176,7 @@ It requires a running NovaRocks FE with the Trino HTTP entrypoint. Do not assume
 workspaces; source `docker/iceberg-rest/runtime/local/env.sh` when that
 entry exists.
 
-**Start standalone (no external FE needed):**
+**Start the all-in-one test supervisor**
 
 Use the generated FE and BE role directories or copy
 `novarocks-coordinator.example/` and `novarocks-worker.example/`. Load the fixture environment
