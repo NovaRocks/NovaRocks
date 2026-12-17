@@ -113,6 +113,89 @@ fn older_header_confirmation_survives_newer_unsent_without_a_second_activation()
     assert!(!core.retries.contains_key(&header.operation_id()));
 }
 #[test]
+fn replay_identity_refusal_rechecks_the_process_within_the_original_header_deadline() {
+    let (mut core, initial) = boot(start());
+    let (send, batch) = batches(&initial).next().unwrap();
+    let header = batch.header().unwrap();
+    let p = core
+        .execution
+        .graph()
+        .participation_on_backend(batch.backend)
+        .unwrap();
+    let other = core
+        .convergence
+        .exact
+        .iter()
+        .find(|&&q| q != p)
+        .unwrap()
+        .worker_process_id();
+    submit(&mut core, send, lost(header));
+    for op in batch.items() {
+        submit(&mut core, send, lost(op));
+    }
+    let retry = core
+        .handle(
+            core.next_deadline().unwrap(),
+            claim(core.sources.actor),
+            AttemptInput::Timer,
+        )
+        .unwrap();
+    let (retry_send, _) = batches(&retry).next().unwrap();
+    let rejected = submit(
+        &mut core,
+        retry_send,
+        worker(header, OperationOutcome::IdentityMismatch, AckPayload::None),
+    );
+    let sample = |core: &mut Core, step: AttemptStep, observation| {
+        let request = step
+            .effects
+            .iter()
+            .find_map(|e| match e.body {
+                EffectBody::ObserveProcess {
+                    request,
+                    participation,
+                } if participation == p && !core.convergence.requests.contains_key(&request) => {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .unwrap();
+        core.handle(
+            core.now,
+            claim(core.sources.process),
+            AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+                request,
+                participation: p,
+                sampled_at: core.now,
+                observation,
+            }),
+        )
+        .unwrap();
+    };
+    sample(&mut core, rejected, MembershipObservation::ExactOriginal);
+    assert!(core.terminal.terminal().is_none());
+    assert_eq!(core.terminal.next_deadline(), Some(batch.deadline));
+    let observation = MembershipObservation::ExactReplacement(other);
+    let step = core
+        .handle(
+            core.now,
+            claim(core.sources.membership),
+            AttemptInput::Membership(MembershipView {
+                revision: 1,
+                processes: [(p, observation)].into_iter().collect(),
+            }),
+        )
+        .unwrap();
+    sample(&mut core, step, observation);
+    assert!(matches!(
+        core.terminal.terminal(),
+        Some(AttemptTerminal::Failed(
+            AttemptFailure::BackendReplaced { .. }
+        ))
+    ));
+}
+
+#[test]
 fn original_establish_refusal_publishes_without_process_observation() {
     let (mut core, step) = boot(start());
     let (send, batch) = batches(&step).next().unwrap();

@@ -196,6 +196,44 @@ fn replay_does_not_rewrite_a_published_version_with_pending_output() {
 }
 
 #[test]
+fn original_terminal_wins_a_pending_domain_application() {
+    let mut m = Model::new();
+    let id = task(1);
+    m.accepted(id);
+    let (request, _) = m.update(id);
+    m.command(ParticipationCommand::Abort {
+        cause: AbortCause::QueryFailed,
+    });
+    m.fact(ParticipationInput::TerminalObservation {
+        task: id,
+        observation: rollback_terminal_observation(),
+    });
+    let generation = original_abort_cut(&mut m, id);
+    m.fact(ParticipationInput::ApplyTaskClose {
+        task: id,
+        generation,
+        intent: TaskCloseIntent::Abort(AbortCause::QueryFailed),
+    });
+    let completed = m.fact(ParticipationInput::TaskUpdateApplied {
+        request,
+        task: id,
+        result: Err(TaskUpdateRefusal::Terminal),
+    });
+    assert!(completed.requests.iter().any(|r| r.request.token == request
+        && matches!(
+            r.body.as_ref(),
+            ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                OperationOutcome::TerminalRejected
+            ))
+        )));
+    assert_eq!(m.core.tasks[&id].state, TaskState::Aborted);
+    assert!(!m.core.pending_task_updates.contains_key(&id));
+    assert!(completed.effects.iter().any(|e| matches!(e,
+        ParticipationEffect::DomainRequestCompleted { request: original, task: Some(identity), payload: PayloadId(3) }
+            if *original == request && *identity == id)));
+}
+
+#[test]
 fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_result() {
     let mut m = Model::new();
     m.accepted(task(1));

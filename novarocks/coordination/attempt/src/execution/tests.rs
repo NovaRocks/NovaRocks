@@ -121,6 +121,65 @@ fn finish(execution: &mut QueryTaskExecution, identity: TaskIdentity) {
         .unwrap();
 }
 #[test]
+fn final_counters_before_a_required_task_terminal_keep_status_observation_live() {
+    use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
+    for required in [false, true] {
+        let mut execution = many_tasks(2);
+        if required {
+            execution.require_all_task_terminals();
+        }
+        let p = *execution.graph().participations().next().unwrap();
+        execution
+            .begin_covered_subscription(p, NonZeroU64::MIN)
+            .unwrap();
+        let root = identity(&execution, 1);
+        let peer = identity(&execution, 2);
+        if required {
+            execution.stand_down_task_normally(peer).unwrap();
+            assert!(
+                !execution
+                    .task(peer.task_id())
+                    .unwrap()
+                    .normally_stood_down()
+            );
+        }
+        apply(&mut execution, peer, 1, TaskState::Running);
+        finish(&mut execution, root);
+        execution.stand_down_task_normally(peer).unwrap();
+        assert!(
+            execution
+                .task(peer.task_id())
+                .unwrap()
+                .normally_stood_down()
+        );
+        let counters = TaskFinalCounters::actual_stopped(
+            peer,
+            TaskStopVersion::FIRST,
+            TaskExecutionCounters::no_work(),
+        );
+        execution
+            .apply_covered_frame(
+                p,
+                1,
+                CoveredStatusStreamEvent {
+                    source_revision: None,
+                    fact: CoveredStatusStreamFact::FinalCounters(counters),
+                },
+                &mut StatusReport::default(),
+            )
+            .unwrap();
+        assert_eq!(execution.take_counter_changes(), vec![counters]);
+        execution.begin_normal_drain();
+        assert_eq!(execution.normal_drain_started(), !required);
+        assert_eq!(execution.requires_task_observation(p), required);
+        finish(&mut execution, peer);
+        execution.try_begin_normal_drain();
+        assert!(execution.normal_drain_started());
+        assert!(!execution.requires_task_observation(p));
+    }
+}
+
+#[test]
 fn resume_uses_only_the_current_generation_applied_bookmark() {
     let mut execution = many_tasks(1);
     let participation = *execution.graph().participations().next().unwrap();

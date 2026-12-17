@@ -210,6 +210,12 @@ struct PendingParticipationUpdate {
     progression: DomainProgression,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TaskUpdateRefusal {
+    Domain(DomainRefusal),
+    /// The original Task reached terminal before a pending application could finish.
+    Terminal,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DomainRefusal {
     pub outcome: DomainFailureOutcome,
     pub failure: OperationDomainFailure,
@@ -459,7 +465,7 @@ pub enum ParticipationInput {
     TaskUpdateApplied {
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, DomainRefusal>,
+        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
     },
     ParticipationUpdateApplied {
         request: NonZeroU64,
@@ -3041,7 +3047,7 @@ impl ParticipationCore {
         &mut self,
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, DomainRefusal>,
+        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         self.flush(task, step)?;
@@ -3052,6 +3058,11 @@ impl ParticipationCore {
             .ok_or(CoreError::IllegalFact)?;
         if pending.request != request {
             return Err(CoreError::WrongIdentity);
+        }
+        if matches!(result, Err(TaskUpdateRefusal::Terminal))
+            && !self.tasks[&task].state.is_terminal()
+        {
+            return Err(CoreError::IllegalFact);
         }
         if result
             .as_ref()
@@ -3079,7 +3090,13 @@ impl ParticipationCore {
                     },
                 )
             }
-            Err(failure) => (
+            Err(TaskUpdateRefusal::Terminal) => (
+                original.transaction.rollback(),
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::TerminalRejected,
+                )),
+            ),
+            Err(TaskUpdateRefusal::Domain(failure)) => (
                 original.transaction.rollback(),
                 ParticipationReplyBody::Domain(failure),
             ),

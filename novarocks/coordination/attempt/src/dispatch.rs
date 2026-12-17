@@ -105,6 +105,11 @@ impl Dispatch {
             late: BTreeMap::new(),
         }
     }
+    pub(crate) fn remaining(&self, id: TaskOperationId, now: Time) -> Option<Duration> {
+        self.progress
+            .get(&id)
+            .map(|p| p.deadline.saturating_duration_since(now))
+    }
     pub(crate) fn next_deadline(&self) -> Option<Time> {
         self.deadlines
             .first()

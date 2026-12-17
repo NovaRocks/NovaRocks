@@ -354,6 +354,54 @@ pub(crate) struct PendingHandoff {
     pub(crate) ticket: EffectTicket<CoordinatorEffect>,
     pub(crate) job: PreparedEffectJob,
 }
+// Indexing visits committed batches in order and the attempt assigns
+// increasing action IDs. Freeze each fence at its own prefix. A later
+// publication may need the position held by the very input that issued
+// the fence, so waiting for global quiescence here can deadlock.
+#[derive(Default)]
+struct LocalSourceHandoffs {
+    pending: usize,
+    prepare: Option<(novarocks_coordination_types::AttemptActionId, usize)>,
+    close: Option<(novarocks_coordination_types::AttemptActionId, usize)>,
+}
+
+impl LocalSourceHandoffs {
+    fn index(&mut self, effect: &super::transport_withdrawal::AttemptEffectEnvelope) {
+        use novarocks_attempt::effect::EffectBody;
+        let fence = match effect.protocol.body {
+            EffectBody::PrepareLocalConvergence => &mut self.prepare,
+            EffectBody::CloseObservations => &mut self.close,
+            _ => {
+                self.pending += usize::from(must_handoff_before_local_close(effect));
+                return;
+            }
+        };
+        assert!(fence.replace((effect.protocol.id, self.pending)).is_none());
+    }
+
+    fn handed_off(&mut self, effect: &CoordinatorEffect) {
+        if let CoordinatorEffect::Attempt(effect) = effect
+            && must_handoff_before_local_close(effect)
+        {
+            self.pending -= 1;
+            for (cut, pending) in [&mut self.prepare, &mut self.close].into_iter().flatten() {
+                if effect.protocol.id < *cut {
+                    *pending -= 1;
+                }
+            }
+        }
+    }
+
+    fn ready(&self, close_observations: bool) -> bool {
+        let fence = if close_observations {
+            self.close
+        } else {
+            self.prepare
+        };
+        matches!(fence, Some((_, 0)))
+    }
+}
+
 struct HostMachine {
     withdrawals: Arc<super::transport_withdrawal::TransportWithdrawalRoutes>,
     dispatch: EffectDispatch<CoordinatorActor, CoordinatorLanePolicy>,
@@ -373,7 +421,7 @@ struct HostMachine {
     rescan_requested: bool,
     pending: std::collections::VecDeque<PendingHandoff>,
     deferred_handoffs: usize,
-    local_source_handoffs_pending: usize,
+    local_handoffs: LocalSourceHandoffs,
     local_sources_closing: bool,
     failure_handed_off: bool,
     external_closed: bool,
@@ -718,7 +766,7 @@ impl HostRegistry {
                 rescan_requested: false,
                 pending: std::collections::VecDeque::new(),
                 deferred_handoffs: 0,
-                local_source_handoffs_pending: 0,
+                local_handoffs: LocalSourceHandoffs::default(),
                 local_sources_closing: false,
                 failure_handed_off: false,
                 external_closed: false,
@@ -1389,9 +1437,7 @@ impl HostRegistry {
                 |metadata| {
                     if let CoordinatorEffect::Attempt(effect) = metadata {
                         machine.withdrawals.index(effect);
-                        if must_handoff_before_local_close(effect) {
-                            machine.local_source_handoffs_pending += 1;
-                        }
+                        machine.local_handoffs.index(effect);
                     }
                 }
             ));
@@ -1552,7 +1598,7 @@ impl HostRegistry {
                         effect.protocol.body,
                         novarocks_attempt::effect::EffectBody::CloseObservations
                     );
-                    if machine.local_source_handoffs_pending == 0
+                    if machine.local_handoffs.ready(close_observations)
                         && let Some(ticket) = original_dispatch!(
                             machine.dispatch.claim_candidate(&self.runtime, &candidate)
                         )
@@ -1763,10 +1809,7 @@ impl HostRegistry {
                         // Exactly as for an accepted dispatcher handoff below,
                         // complete only this original ticket/dispatch position.
                         // The Source still owns the real job and its exit.
-                        if matches!(&ticket.effect, CoordinatorEffect::Attempt(effect) if must_handoff_before_local_close(effect))
-                        {
-                            machine.local_source_handoffs_pending -= 1;
-                        }
+                        machine.local_handoffs.handed_off(&ticket.effect);
                         let lane = machine.policy.classify(&ticket.effect);
                         let receipt = self
                             .runtime
@@ -1841,10 +1884,7 @@ impl HostRegistry {
                         budget,
                         "Host executor accepted the original handoff"
                     );
-                    if matches!(&pending.ticket.effect, CoordinatorEffect::Attempt(effect) if must_handoff_before_local_close(effect))
-                    {
-                        machine.local_source_handoffs_pending -= 1;
-                    }
+                    machine.local_handoffs.handed_off(&pending.ticket.effect);
                     let lane = machine.policy.classify(&pending.ticket.effect);
                     let receipt = self
                         .runtime

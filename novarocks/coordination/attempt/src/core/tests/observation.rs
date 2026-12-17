@@ -85,6 +85,77 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
     );
 }
 #[test]
+fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
+    let (mut core, p, task) = active();
+    core.stop_business(true).unwrap();
+    core.begin_convergence(core.now.saturating_add(core.budget))
+        .unwrap();
+    core.drive_convergence().unwrap();
+    let request = core
+        .effects
+        .iter()
+        .find_map(|effect| match effect.body {
+            EffectBody::ObserveProcess {
+                request,
+                participation,
+            } if participation == p => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    let status = TaskStatus::try_new_with_installed(
+        task,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+        true,
+    )
+    .unwrap();
+    observe(&mut core, p, ObservationFact::Status(status)).unwrap();
+    let step = core
+        .handle(core.now, claim(core.sources.actor), AttemptInput::Timer)
+        .unwrap();
+    let cut = step
+        .effects
+        .iter()
+        .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
+        .unwrap()
+        .id;
+    assert_eq!(
+        step.selection,
+        InputSelection::Prefer(core.sources.publication)
+    );
+    let step = core
+        .handle(
+            core.now,
+            claim(core.sources.process),
+            AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+                request,
+                participation: p,
+                sampled_at: core.now,
+                observation: MembershipObservation::ExactOriginal,
+            }),
+        )
+        .unwrap();
+    assert!(!core.convergence.requests.contains_key(&request));
+    assert_eq!(
+        step.selection,
+        InputSelection::Prefer(core.sources.publication)
+    );
+    assert_eq!(core.publishing.unwrap().0, cut);
+    core.handle(
+        core.now,
+        claim(core.sources.publication),
+        AttemptInput::Executor(ExecutorFact::PublicationApplied {
+            effect: cut,
+            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+        }),
+    )
+    .unwrap();
+    assert!(core.publishing.is_none());
+}
+
+#[test]
 fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
     let (mut core, p, task) = active();
     let status = TaskStatus::try_new_with_installed(

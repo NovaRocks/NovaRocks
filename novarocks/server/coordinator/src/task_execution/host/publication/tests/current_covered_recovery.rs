@@ -407,7 +407,14 @@ impl TestActor for CurrentCore {
                 }
             }
             let continuation = match (result.selection, applied) {
-                (InputSelection::Only(selected), Some((effect, applied))) => {
+                (
+                    InputSelection::Only(selected) | InputSelection::Prefer(selected),
+                    Some((effect, applied)),
+                ) => {
+                    if matches!(result.selection, InputSelection::Prefer(_)) {
+                        assert!(result.stop_producing);
+                        assert!(matches!(applied, PublicationApplied::ProtocolBatch { .. }));
+                    }
                     assert_eq!(selected, self.sources.publication);
                     Some((
                         selected,

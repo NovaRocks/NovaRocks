@@ -389,6 +389,11 @@ impl QueryTaskExecution {
             .and_then(|stage| stage.task(task_id))
     }
 
+    pub(crate) fn require_all_task_terminals(&mut self) {
+        self.strict_pending
+            .extend(self.graph.tasks().map(|task| task.identity()));
+    }
+
     pub(crate) fn begin_normal_drain(&mut self) {
         self.normal_drain_requested = true;
         self.try_begin_normal_drain();
@@ -538,7 +543,10 @@ impl QueryTaskExecution {
         let task = self
             .task_by_identity_ref(identity)
             .ok_or(TaskExecutionError::UnknownOperation)?;
+        // A locally fenced, never-created Task cannot supply a required
+        // terminal. Preserve its original creation until the Worker owns it.
         if task.normally_stood_down()
+            || (self.strict_pending.contains(&identity) && !task.create_ownership_proven())
             || (self.edges.requires_drain(identity) && !task.is_terminal())
         {
             return Ok(());
@@ -1070,7 +1078,10 @@ impl QueryTaskExecution {
         {
             self.strict_pending.remove(&identity);
         }
-        if (task.is_terminal() || task.normally_stood_down())
+        // Demand withdrawal can stop data production while the result
+        // consumer still needs the original success-compatible terminal.
+        if (task.is_terminal()
+            || (task.normally_stood_down() && !self.strict_pending.contains(&identity)))
             && self.retired_observation_tasks.insert(task_id)
         {
             let row = self

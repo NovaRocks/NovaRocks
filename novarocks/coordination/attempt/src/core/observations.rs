@@ -63,11 +63,7 @@ impl Core {
     pub(super) fn settle_observation_losses(&mut self) -> Result<(), Error> {
         use crate::root_control::{FailureReadiness, RootCompletion};
         let losses = std::mem::take(&mut self.observation_losses);
-        if losses.is_empty()
-            || self.closed_business
-            || self.root.sealed()
-            || self.terminal.terminal().is_some()
-        {
+        if losses.is_empty() || self.closed_business || self.terminal.terminal().is_some() {
             return Ok(());
         }
         let root = self.execution.root_seal_facts(false);
@@ -324,6 +320,23 @@ impl Core {
         }
         Ok(())
     }
+    // The refusal of a replay does not answer the earlier, possibly sent
+    // header. Membership changes may prompt another sample, but never extend
+    // that header's original deadline. Expiration removes its progress row.
+    pub(super) fn original_horizon(
+        &self,
+        original: novarocks_cluster_types::WorkerProcessId,
+    ) -> OriginalHorizon {
+        let remaining = self
+            .execution
+            .graph()
+            .participation_on_backend(original)
+            .and_then(|p| {
+                self.dispatch
+                    .remaining(self.headers[&p].operation, self.now)
+            });
+        OriginalHorizon::new(original, remaining)
+    }
     pub(super) fn process(
         &mut self,
         request: Token,
@@ -352,7 +365,7 @@ impl Core {
                 original,
                 at,
                 observation,
-                OriginalHorizon::spent(original),
+                self.original_horizon(original),
             )?;
         }
         Ok(())

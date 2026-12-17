@@ -1470,6 +1470,10 @@ impl TaskProposalIngress {
             .expect("task proposal handoff lock")
             .source_closed = true;
     }
+    pub(crate) fn source_closed_normally(&self) -> bool {
+        let state = self.state.lock().expect("task proposal handoff lock");
+        state.source_closed && !state.failed
+    }
     /// Closing the reusable input must not strand a still-buffered neutral
     /// summary. Failure does not make that original buffer disappear.
     pub(crate) fn open_summary_drained(&self) -> bool {
@@ -2164,6 +2168,24 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_failure_after_normal_source_closure_is_an_unadmitted_loser() {
+        let f = Fixture::new();
+        let drops = Arc::new(AtomicUsize::new(0));
+        assert!(!f.ingress.source_closed_normally());
+        f.ingress.seal_source_admission();
+        let late = f.ingress.submit(failure(&f, &drops));
+        assert!(!late.transferred && f.ingress.source_closed_normally());
+        assert!(matches!(
+            late.discarded,
+            Some(DiscardedProposal::Unadmitted { .. })
+        ));
+        drop_handoff(late);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(f.ingress.retained_sources(), 0);
+        f.finish();
+    }
+
+    #[test]
     fn repeated_definite_losers_never_claim_another_source_role_or_drop_under_cut() {
         let f = Fixture::new();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -2387,6 +2409,7 @@ mod tests {
         let drops = Arc::new(AtomicUsize::new(0));
         drop_handoff(f.ingress.submit(failure(&f, &drops)));
         f.ingress.fail();
+        assert!(!f.ingress.source_closed_normally());
         assert!(matches!(
             f.ingress.take_next_summary(),
             Err(IngressError::Cut(CutError::NotReady))

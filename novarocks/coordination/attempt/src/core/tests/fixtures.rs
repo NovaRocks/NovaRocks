@@ -74,6 +74,7 @@ pub(super) fn start() -> AttemptStart {
             retry: Default::default(),
             pumps: Box::new([]),
             require_split_completion: false,
+            require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),
         initial_now: Time::from_origin(Duration::from_secs(2)),

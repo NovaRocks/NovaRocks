@@ -188,6 +188,7 @@ impl Core {
             retry,
             pumps,
             require_split_completion,
+            require_all_task_terminals,
         } = plan;
         let graph = TaskGraph::from_frozen(graph)?;
         let distinct = [
@@ -268,6 +269,9 @@ impl Core {
             split_source,
             transport.ordinary_request_max_bytes,
         )?;
+        if require_all_task_terminals {
+            execution.require_all_task_terminals();
+        }
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
         if require_split_completion {

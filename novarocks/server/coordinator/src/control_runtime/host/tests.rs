@@ -32,6 +32,48 @@ use std::{
 use tokio::sync::oneshot;
 
 #[test]
+fn local_fences_wait_for_their_own_handoffs_even_when_publications_complete_out_of_order() {
+    use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass, Publication};
+    use novarocks_coordination_types::{AttemptActionId, CounterObservation};
+    let effect = |id, body| {
+        super::super::transport_withdrawal::AttemptEffectEnvelope::new(AttemptEffect {
+            id: AttemptActionId::new(std::num::NonZeroU64::new(id).unwrap()),
+            class: if matches!(body, EffectBody::Publish(_)) {
+                EffectClass::Publication
+            } else {
+                EffectClass::Cleanup
+            },
+            body,
+        })
+    };
+    let counter = |id| {
+        effect(
+            id,
+            EffectBody::Publish(Publication::Counter(CounterObservation::Expected(
+                Arc::from([]),
+            ))),
+        )
+    };
+    let first = counter(1);
+    let prepare = effect(2, EffectBody::PrepareLocalConvergence);
+    let stopped = counter(3);
+    let close = effect(4, EffectBody::CloseObservations);
+    let late = counter(5);
+    let mut handoffs = LocalSourceHandoffs::default();
+    for item in [&first, &prepare, &stopped, &close, &late] {
+        handoffs.index(item);
+    }
+    handoffs.handed_off(&CoordinatorEffect::Attempt(late));
+    assert!(!handoffs.ready(false));
+    assert!(!handoffs.ready(true));
+    handoffs.handed_off(&CoordinatorEffect::Attempt(first));
+    assert!(handoffs.ready(false));
+    assert!(!handoffs.ready(true));
+    handoffs.handed_off(&CoordinatorEffect::Attempt(stopped));
+    assert!(handoffs.ready(true));
+}
+
+#[test]
 fn attempt_lane_keeps_withdrawal_and_unrelated_sends_independent() {
     use novarocks_attempt::{
         config::DispatchLane,

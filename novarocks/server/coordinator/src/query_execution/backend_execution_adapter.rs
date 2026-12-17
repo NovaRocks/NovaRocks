@@ -1807,6 +1807,17 @@ impl ProductionManifestAttemptProjection {
                 .map_err(|error| projection_message(error.to_string()))?
                 .bind_process_observations(self.runtime.process_observation.as_ref())
         };
+        // The statistics consumer checks the entire original Task set after
+        // decoding EOF. A final counter can arrive before its terminal status.
+        inputs.require_all_task_terminals = matches!(
+            self.delivery,
+            ProductionRootDelivery::Relayed {
+                kind: novarocks_result_types::RootOutputKind::InternalFacts(
+                    novarocks_result_types::InternalResultDomain::StatisticsArtifactV1
+                ),
+                ..
+            }
+        );
         if self.statement.is_some() {
             inputs.statement_analyzed = matches!(self.diagnostics, ComputationDiagnostics::Profile);
             inputs.statement_detail = statement_detail_nodes

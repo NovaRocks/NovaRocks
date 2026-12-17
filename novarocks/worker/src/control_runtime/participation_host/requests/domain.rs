@@ -47,7 +47,10 @@ use novarocks_execution_types::{
 use novarocks_worker_decisions::{
     creation::PayloadId,
     domain::{CredentialInput, CredentialState, ParticipationDomainInput, TaskDomainInput},
-    participation::{DomainRefusal, ParticipationCommand, ParticipationEffect, ParticipationInput},
+    participation::{
+        DomainRefusal, ParticipationCommand, ParticipationEffect, ParticipationInput,
+        TaskUpdateRefusal,
+    },
 };
 use std::{
     any::Any,
@@ -1111,22 +1114,16 @@ impl DomainHostJob {
                 },
                 Rich::Task { updates, target },
             ) => {
-                let Some(descriptor) = target.descriptor() else {
-                    if !target.port().current().is_terminal() {
-                        return Err(DomainHostError::WrongPhase);
-                    }
-                    // The actual original Task ended before installation. No
-                    // Host application or queued depth is fabricated here.
-                    return Ok(Some(ParticipationInput::TaskUpdateApplied { request: local_key(request.get()), task: *task,
-                        result: Err(DomainRefusal {
-                            outcome: novarocks_execution_types::operation::DomainFailureOutcome::InvalidStateOrRequest,
-                            failure: novarocks_execution_types::operation::OperationDomainFailure::new(
-                                novarocks_execution_types::failure::FailureFact::new(
-                                    novarocks_execution_types::failure::FailureClass::Invariant,
-                                    crate::failure_reason::WorkerFailureReason::DomainAfterSeal.reason()),
-                                novarocks_execution_types::SafeDetail::truncating("the original Task ended before domain installation")),
-                        }) }));
-                };
+                // A Request admitted before retirement can still hold a descriptor
+                // after the original execution host has released its runtime.
+                if target.port().current().is_terminal() {
+                    return Ok(Some(ParticipationInput::TaskUpdateApplied {
+                        request: local_key(request.get()),
+                        task: *task,
+                        result: Err(TaskUpdateRefusal::Terminal),
+                    }));
+                }
+                let descriptor = target.descriptor().ok_or(DomainHostError::WrongPhase)?;
                 let result = match apply_planned_task_domain_updates(
                     target.host(),
                     descriptor,
@@ -1151,14 +1148,24 @@ impl DomainHostJob {
                                     cause: rejection.into_host().into_failure(),
                                     phase: TaskFailurePhase::Execution,
                                 });
-                        if !handoff.transferred || handoff.error.is_some() {
+                        // Retirement can also win during the host call. Only a
+                        // cleanly closed producer and its own published terminal
+                        // make an unadmitted failure a definite loser.
+                        let retired = !handoff.transferred
+                            && target.port().ingress().source_closed_normally()
+                            && target.port().current().is_terminal();
+                        if handoff.error.is_some() || (!handoff.transferred && !retired) {
                             target.refused_source = handoff.discarded.map(ManuallyDrop::new);
                             return Err(DomainHostError::Unresolved);
                         }
                         // A definite loser remains a real source destructor
                         // on this physical host, after the ingress lock left.
                         drop(handoff.discarded);
-                        Err(refusal)
+                        Err(if retired {
+                            TaskUpdateRefusal::Terminal
+                        } else {
+                            TaskUpdateRefusal::Domain(refusal)
+                        })
                     }
                 };
                 Ok(Some(ParticipationInput::TaskUpdateApplied {

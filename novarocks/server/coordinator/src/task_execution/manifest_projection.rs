@@ -59,6 +59,7 @@ pub(crate) struct ManifestAttemptInputs {
     pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
     pub(crate) statement_detail: Option<novarocks_query::query_control::StatementDetailPlan>,
     pub(crate) statement_analyzed: bool,
+    pub(crate) require_all_task_terminals: bool,
 }
 
 impl ManifestAttemptInputs {
@@ -112,6 +113,7 @@ impl ManifestAttemptInputs {
             backends: backends.into(),
             statement_detail: None,
             statement_analyzed: false,
+            require_all_task_terminals: false,
         })
     }
 
@@ -353,6 +355,7 @@ impl AttemptManifestProjection {
             transport,
             writers,
             summary_sources,
+            require_all_task_terminals,
             members,
             #[cfg(test)]
             backends,
@@ -402,6 +405,7 @@ impl AttemptManifestProjection {
                 retry: policy.retry,
                 pumps,
                 require_split_completion: activation.require_split_completion,
+                require_all_task_terminals,
                 wait_caps: policy.wait_caps,
                 statement_deadline: policy.statement_deadline,
                 max_error_duration: policy.max_error_duration,

@@ -38,10 +38,10 @@ pub(crate) struct OriginalHorizon {
     remaining: Option<Duration>,
 }
 impl OriginalHorizon {
-    pub(crate) fn spent(observation: WorkerProcessId) -> Self {
+    pub(crate) fn new(observation: WorkerProcessId, remaining: Option<Duration>) -> Self {
         Self {
             observation,
-            remaining: None,
+            remaining,
         }
     }
     fn open(self) -> bool {

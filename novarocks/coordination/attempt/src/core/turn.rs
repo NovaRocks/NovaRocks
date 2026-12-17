@@ -145,8 +145,18 @@ impl AttemptCore for Core {
             self.drive_diagnostics()?;
             self.drive_convergence()?;
         }
-        let selection = if self.publishing.is_some() {
-            InputSelection::Only(self.sources.publication)
+        let selection = if let Some((_, kind)) = self.publishing {
+            // After local cleanup starts, earlier publication receipts can
+            // still own process samples. Drain their replies while the late
+            // status batch awaits its own ACK. Root and seal publications
+            // retain their exclusive continuation.
+            if self.convergence.local_requested
+                && matches!(kind, PublicationApplied::ProtocolBatch { .. })
+            {
+                InputSelection::Prefer(self.sources.publication)
+            } else {
+                InputSelection::Only(self.sources.publication)
+            }
         } else if self.terminal.waiting_for_process() {
             InputSelection::Only(self.sources.process)
         } else if self.backend_tail.is_some() {
@@ -595,7 +605,10 @@ impl Core {
 
             wake,
             selected_task: self.execution.selected_task_failure(),
-            horizon: self.terminal.observation().map(OriginalHorizon::spent),
+            horizon: self
+                .terminal
+                .observation()
+                .map(|original| self.original_horizon(original)),
         };
         match self.terminal.poll(self.now, facts, Some(token))? {
             TerminalDirective::Selected(terminal) => {
