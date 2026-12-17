@@ -229,6 +229,7 @@ marker_registry! {
     TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT => ("NOVAROCKS_TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT", Task, FaultInjection, ["backend_index", "execution_id", "stage", "task", "token"]),
     TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT => ("NOVAROCKS_TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT", Task, FaultInjection, ["backend_index", "execution_id", "stage", "task", "token"]),
     TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE => ("NOVAROCKS_TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE", Task, FaultInjection, ["backend_index", "execution_id", "stage", "task", "token"]),
+    ICEBERG_EQUALITY_INDEX => ("NOVAROCKS_ICEBERG_EQUALITY_INDEX", Reader, Observation(ReaderMarker), ["execution_id", "attempt", "task", "plan_node", "group", "decode", "phase", "ready", "blocks", "payload"]),
     TASK_SPLIT_QUEUE_OFFER => ("NOVAROCKS_TASK_SPLIT_QUEUE_OFFER", Reader, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items"]),
     TASK_SPLIT_QUEUE_DEQUEUE => ("NOVAROCKS_TASK_SPLIT_QUEUE_DEQUEUE", Reader, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items"]),
     TASK_SPLIT_QUEUE_CLOSE => ("NOVAROCKS_TASK_SPLIT_QUEUE_CLOSE", Reader, Observation(ReaderMarker), ["task", "attempt", "plan_node", "queued_bytes", "queued_items"]),

@@ -1113,6 +1113,12 @@ impl IcebergVisibilityDifferenceRows {
     pub fn to_deletes(&self) -> &[IcebergDeleteFile] {
         &self.to_deletes
     }
+    pub(super) fn shared_from_deletes(&self) -> Arc<[IcebergDeleteFile]> {
+        Arc::clone(&self.from_deletes)
+    }
+    pub(super) fn shared_to_deletes(&self) -> Arc<[IcebergDeleteFile]> {
+        Arc::clone(&self.to_deletes)
+    }
 }
 
 /// A removed file reads its complete From exclusion closure.

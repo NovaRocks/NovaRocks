@@ -256,6 +256,60 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         }))
     }
 
+    fn allocate_required(
+        &self,
+        layout: std::alloc::Layout,
+        allocate: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        let context = self.context()?;
+        crate::host::check_connector_memory(context)?;
+        let mut growth = context.growth();
+        let bytes = u64::try_from(layout.size()).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "connector allocation size overflows u64",
+            )
+        })?;
+        growth.set_bytes(bytes).map_err(|cause| {
+            if let Err(original) = crate::host::check_connector_memory(context) {
+                return original;
+            }
+            let failure = novarocks_execution::runtime::task::ExecutionFailure::growth_refusal(
+                context, cause,
+            );
+            let detail = failure.safe_detail();
+            ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, failure)
+                .map_message(|_| detail.as_str().to_owned())
+                .with_public_failure_detail()
+        })?;
+        let allocated = growth
+            .run(|| {
+                context
+                    .explicit_owner()
+                    .allocate_with(layout, || allocate().then_some(()).ok_or(()))
+            })
+            .map_err(|cause| {
+                ConnectorError::from_domain(
+                    ConnectorErrorKind::Internal,
+                    novarocks_memory_failure::CoverageFailure(cause),
+                )
+            })?;
+        drop(growth);
+        crate::host::check_connector_memory(context)?;
+        allocated.map_err(|()| {
+            ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "underlying connector allocation failed",
+            )
+        })
+    }
+
+    unsafe fn release_required(&self, layout: std::alloc::Layout, release: &mut dyn FnMut()) {
+        let context = self.binding.get().expect("allocated by the original Task");
+        // SAFETY: this immutable binding authorized the block and its exact layout.
+        unsafe { context.explicit_owner().deallocate_with(layout, release) }
+    }
+
     fn allocate_layout(
         &self,
         _layout: std::alloc::Layout,

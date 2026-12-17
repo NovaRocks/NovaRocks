@@ -311,3 +311,17 @@ impl<A: KeyAllocator> EqualityUnion<A> {
         Ok(usage)
     }
 }
+
+impl KeyAllocator for novarocks_connector_api::connector::ConnectorAllocator {
+    fn reserve<E: AllocationRefusalSource>(
+        &self,
+        operation: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), ConnectorError> {
+        self.reserve(operation, |error| {
+            ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                format!("Iceberg equality key storage reservation failed: {error:?}"),
+            )
+        })
+    }
+}

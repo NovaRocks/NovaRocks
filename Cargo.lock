@@ -3153,6 +3153,7 @@ version = "0.1.0"
 name = "novarocks-connector-api"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",

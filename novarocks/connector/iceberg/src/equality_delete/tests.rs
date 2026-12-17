@@ -21,7 +21,7 @@ use super::*;
 use crate::delete_semantics::{CanonicalScalar, EqualityFieldGroup};
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use arrow::array::{ArrayRef, FixedSizeBinaryArray, StringArray};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[test]
@@ -70,19 +70,26 @@ fn equality_delete_reader_ignores_bad_arrow_hint_and_binds_real_ids() {
         content_size_in_bytes: None,
         referenced_data_file: None,
     };
-    let (keys, rows) = runtime
-        .block_on(load_bound_equality_keys(
+    let fields = group(&[17], &[PrimitiveType::Long]);
+    let mut keys = HashSet::new();
+    let mut rows = 0;
+    runtime
+        .block_on(visit_bound_equality_batches(
             &spec,
-            &group(&[17], &[PrimitiveType::Long]),
+            &fields,
             &access,
             &context,
             crate::file_reader::default_parquet_reader_sizing(),
-            |_| {},
+            |batch| {
+                rows += batch.num_rows();
+                keys.extend(bound_equality_keys(&batch, &fields).unwrap());
+                std::future::ready(Ok(()))
+            },
         ))
         .unwrap();
     assert_eq!(rows, 3);
     assert_eq!(
-        keys.into_iter().collect::<HashSet<_>>(),
+        keys,
         HashSet::from([vec![Some(CanonicalScalar::Long(7))], vec![None]])
     );
 }

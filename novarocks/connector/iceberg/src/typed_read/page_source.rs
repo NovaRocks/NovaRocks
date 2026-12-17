@@ -80,6 +80,8 @@ type FooterCache = HashMap<
 type FooterCacheGuard<'a> = std::sync::MutexGuard<'a, FooterCache>;
 
 mod stream;
+use super::delete_manager::VerifiedDeletes;
+pub(super) use stream::create_verified_stream;
 pub use stream::{
     IcebergParquetPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
 };
@@ -821,6 +823,21 @@ pub struct IcebergReadRelation {
 }
 
 impl IcebergReadRelation {
+    pub(super) async fn prepare_deletes(
+        &self,
+        split: &IcebergSplit,
+        context: &FileReadContext,
+    ) -> Result<VerifiedDeletes, ConnectorError> {
+        VerifiedDeletes::prepare(
+            split,
+            &self.table_schema,
+            &self.delete_domains,
+            &DeleteEvaluationMode::ExcludeDeleted,
+            Some(context),
+        )
+        .await
+    }
+
     /// The facts a data scan of one split reads against.
     pub fn of_table(
         handle: &IcebergTableHandle,
@@ -1005,6 +1022,7 @@ pub(super) fn create_table_changes_page_stream(
             output_projection: Some(output_projection),
         },
         AdmittedSplit {
+            verified: None,
             table_schema,
             partition_spec,
             partition_values,
@@ -1065,6 +1083,7 @@ fn event_partition(
 /// A split's facts once its format, encryption material and partition spec
 /// are admitted. Admission reads nothing.
 struct AdmittedSplit {
+    verified: Option<VerifiedDeletes>,
     table_schema: Arc<Schema>,
     partition_spec: PartitionSpec,
     partition_values: Struct,
@@ -1078,13 +1097,6 @@ fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, 
         split.decryption_data(),
         &format!("iceberg data file {}", split.path()),
     )?;
-    for delete in split.deletes().iter() {
-        let delete = delete?;
-        reject_encryption_material(
-            delete.decryption_data(),
-            &format!("iceberg delete file {}", delete.path()),
-        )?;
-    }
 
     for column in request.columns {
         let declaration = request
@@ -1109,15 +1121,8 @@ fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, 
         )));
     }
     let partition_values = parse_partition_values(split, &partition_spec)?;
-    // Validate the relation/split binding before even the partition-only path
-    // can answer rows. The relation supplies the independent expected domain.
-    DeleteManager::preview_hidden_columns(
-        split,
-        &table_schema,
-        &request.relation.delete_domains,
-        &request.delete_mode,
-    )?;
     Ok(AdmittedSplit {
+        verified: None,
         table_schema,
         partition_spec,
         partition_values,
@@ -1327,6 +1332,7 @@ impl ParquetSplitRequest {
 }
 
 pub(super) struct PreparedInputRequest<'a> {
+    pub(super) hidden: &'a [IcebergColumnHandle],
     pub(super) relation: &'a IcebergReadRelation,
     pub(super) split: &'a IcebergSplit,
     pub(super) columns: &'a [IcebergColumnHandle],
@@ -1349,6 +1355,7 @@ pub(super) fn plan_iceberg_prepared_input(
     request: PreparedInputRequest<'_>,
 ) -> Result<Option<PlannedInput>, ConnectorError> {
     let PreparedInputRequest {
+        hidden,
         relation,
         split,
         columns,
@@ -1367,13 +1374,7 @@ pub(super) fn plan_iceberg_prepared_input(
         split.decryption_data(),
         &format!("iceberg data file {}", split.path()),
     )?;
-    for delete in split.deletes().iter() {
-        let delete = delete?;
-        reject_encryption_material(
-            delete.decryption_data(),
-            &format!("iceberg delete file {}", delete.path()),
-        )?;
-    }
+
     if relation.partition_spec.spec_id() != split.partition_spec_id() {
         return Err(invalid(format!(
             "iceberg data file {} was planned under partition spec {} but is read against spec {}",
@@ -1408,13 +1409,7 @@ pub(super) fn plan_iceberg_prepared_input(
         return Ok(None);
     }
     let access = access_binding.resolve_access(split.path())?;
-    let hidden = DeleteManager::preview_hidden_columns(
-        split,
-        &relation.table_schema,
-        &relation.delete_domains,
-        delete_mode,
-    )?;
-    let bound_handles = columns.iter().cloned().chain(hidden).collect::<Vec<_>>();
+    let bound_handles = columns.iter().chain(hidden).cloned().collect::<Vec<_>>();
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
         table_schema: &relation.table_schema,
         file_schema: footer.schema(),
@@ -2367,6 +2362,7 @@ impl IcebergParquetPageSource {
             };
             let split = snapshot.split.clone();
             let columns = self.bound_handles[..self.prefix_len].to_vec();
+            let hidden = self.bound_handles[self.prefix_len..].to_vec();
             let delete_mode = snapshot.mode.clone();
             let Some(footer) = self.footer.clone() else {
                 return Ok(ConnectorPreparationProgress::Deferred);
@@ -2378,6 +2374,7 @@ impl IcebergParquetPageSource {
             let parquet_policy = self.parquet_policy;
             let planner = Arc::new(move |context: FileReadContext| {
                 plan_iceberg_prepared_input(PreparedInputRequest {
+                    hidden: &hidden,
                     relation: &relation,
                     split: &split,
                     columns: &columns,

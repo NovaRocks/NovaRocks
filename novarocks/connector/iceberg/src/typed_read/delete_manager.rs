@@ -27,9 +27,7 @@ use crate::delete_file::{
     IcebergFileFormat as PhysicalDeleteFormat, validate_delete_apply_cost,
 };
 use crate::delete_semantics::*;
-use crate::file_reader::equality_delete::{
-    EqualityColumnBinding, EqualityKey, load_bound_equality_keys,
-};
+use crate::file_reader::equality_delete::{EqualityColumnBinding, visit_bound_equality_batches};
 use crate::file_reader::map_file_error;
 use crate::iceberg::spec::{PartitionSpec, Schema};
 use crate::position_delete::load_position_deletes_async_with_metrics;
@@ -37,16 +35,16 @@ use arrow::array::{Array, BooleanArray, UInt64Array};
 use arrow::record_batch::RecordBatch;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, WeakShared};
+use novarocks_connector_api::connector::{ConnectorAllocator, ConnectorExecutionResources};
 use novarocks_connector_types::ConnectorError;
-#[cfg(test)]
 use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_fs::FileReadContext;
 use roaring::RoaringTreemap;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+
 use std::result::Result;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeleteDomainBindings {
@@ -59,7 +57,7 @@ pub enum DeleteDomainBindings {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EndpointDeleteClosure {
     pub read_domain: Arc<ReadDomain>,
-    pub deletes: Vec<IcebergDeleteFile>,
+    pub deletes: Arc<[IcebergDeleteFile]>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeleteEvaluationMode {
@@ -125,83 +123,10 @@ impl<T: Send + Sync + 'static> SharedLoad<T> {
     }
 }
 
-#[cfg(test)]
 mod key_storage;
-
+mod loading;
+type EqualityUnion = key_storage::EqualityUnion<ConnectorAllocator>;
 const UNION_SHARDS: usize = 32;
-struct EqualityUnion {
-    group: EqualityFieldGroup,
-    shards: [RwLock<HashMap<EqualityKey, i64>>; UNION_SHARDS],
-    probes: AtomicUsize,
-}
-impl EqualityUnion {
-    fn new(group: EqualityFieldGroup) -> Self {
-        Self {
-            group,
-            shards: std::array::from_fn(|_| RwLock::new(HashMap::new())),
-            probes: AtomicUsize::new(0),
-        }
-    }
-    fn shard(key: &EqualityKey) -> usize {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut hasher);
-        hasher.finish() as usize % UNION_SHARDS
-    }
-    fn merge(&self, keys: &[EqualityKey], sequence: i64) -> Result<(), ConnectorError> {
-        let mut by_shard: [Vec<&EqualityKey>; UNION_SHARDS] = std::array::from_fn(|_| Vec::new());
-        for key in keys {
-            by_shard[Self::shard(key)].push(key);
-        }
-        for (shard, keys) in self.shards.iter().zip(by_shard) {
-            if keys.is_empty() {
-                continue;
-            }
-            let mut map = shard.write().map_err(|e| corrupt(e.to_string()))?;
-            for key in keys {
-                map.entry(key.clone())
-                    .and_modify(|old| *old = (*old).max(sequence))
-                    .or_insert(sequence);
-            }
-        }
-        Ok(())
-    }
-    async fn merge_ready(
-        &self,
-        keys: &[EqualityKey],
-        sequence: i64,
-        context: &FileReadContext,
-    ) -> Result<(), ConnectorError> {
-        // A complete artifact is validated before any chunk enters the union.
-        // Each driver poll does bounded key work; no shard lock survives a yield.
-        for (index, chunk) in keys.chunks(4096).enumerate() {
-            if index != 0 {
-                tokio::task::yield_now().await;
-            }
-            context.check_active().map_err(map_file_error)?;
-            self.merge(chunk, sequence)?;
-        }
-        Ok(())
-    }
-    fn apply_keys(
-        &self,
-        keys: &[EqualityKey],
-        rows: &[Vec<usize>; UNION_SHARDS],
-        sequence: i64,
-        deleted: &mut [bool],
-    ) -> Result<(), ConnectorError> {
-        for (shard, rows) in self.shards.iter().zip(rows) {
-            if rows.is_empty() {
-                continue;
-            }
-            let map = shard.read().map_err(|e| corrupt(e.to_string()))?;
-            for &row in rows {
-                deleted[row] |= map.get(&keys[row]).is_some_and(|max| *max > sequence);
-            }
-        }
-        self.probes.fetch_add(keys.len(), Ordering::Relaxed);
-        Ok(())
-    }
-}
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct UnionKey {
     domain: usize,
@@ -223,23 +148,24 @@ struct ApplicationKey {
     application: DeleteApplication,
     target: Option<Arc<str>>,
 }
-enum DecodedContent {
-    Equality(Vec<EqualityKey>),
-    Position(Arc<RoaringTreemap>),
-}
-enum AppliedContent {
-    Equality(Arc<EqualityUnion>),
-    Position(Arc<RoaringTreemap>),
-}
+type Bitmap = Arc<RoaringTreemap>;
 #[derive(Default)]
 struct ManagerState {
     domains: HashMap<Arc<ReadDomain>, usize>,
     unions: HashMap<UnionKey, Arc<EqualityUnion>>,
-    decodes: HashMap<DecodeKey, Arc<SharedLoad<DecodedContent>>>,
-    applications: HashMap<ApplicationKey, Arc<SharedLoad<AppliedContent>>>,
+    decodes: HashMap<DecodeKey, Arc<SharedLoad<Bitmap>>>,
+    applications: HashMap<ApplicationKey, Arc<SharedLoad<Bitmap>>>,
+    equality: HashMap<ApplicationKey, loading::Application>,
 }
 #[derive(Default)]
 struct Counters {
+    #[cfg(novarocks_dev_controls)]
+    observed_groups: Mutex<HashMap<DecodeKey, usize>>,
+    #[cfg(test)]
+    pause_first_read: Option<Arc<tokio::sync::Notify>>,
+    #[cfg(test)]
+    pause_after_batch: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    reused: AtomicUsize,
     attempted: AtomicUsize,
     loaded: AtomicUsize,
     decoded_rows: AtomicUsize,
@@ -252,6 +178,8 @@ struct Counters {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeleteManagerDiagnostics {
     pub domains: Vec<DeleteDomainDiagnostics>,
+    pub reused_applications: usize,
+    pub key_payload_bytes: usize,
     pub physical_loads: usize,
     pub physical_load_attempts: usize,
     pub decoded_rows: usize,
@@ -264,7 +192,6 @@ pub(crate) struct DeleteManagerDiagnostics {
     pub row_key_batches: usize,
     pub row_key_rows: usize,
     pub retained_key_bytes: usize,
-    pub retained_decode_bytes: usize,
     pub position_bitmap_bytes: usize,
 }
 /// Explicit snapshots only: these map/key capacity figures exclude allocator
@@ -282,6 +209,7 @@ pub(crate) struct DeleteDomainDiagnostics {
 }
 // Design: ADR-0164 (docs/adr/ADR-0164-iceberg-delete-closures-and-execution-unions.md)
 pub struct DeleteManager {
+    resources: Option<ConnectorExecutionResources>,
     binding: IcebergReadBinding,
     context: FileReadContext,
     state: Mutex<ManagerState>,
@@ -289,7 +217,17 @@ pub struct DeleteManager {
 }
 impl DeleteManager {
     pub fn new(binding: IcebergReadBinding, context: FileReadContext) -> Self {
+        Self::with_resources(binding, context, None)
+    }
+    pub(super) fn with_resources(
+        binding: IcebergReadBinding,
+        context: FileReadContext,
+        resources: Option<ConnectorExecutionResources>,
+    ) -> Self {
+        #[cfg(test)]
+        let resources = resources.or_else(|| Some(tests::fixture_resources()));
         Self {
+            resources,
             binding,
             context,
             state: Mutex::new(ManagerState::default()),
@@ -308,7 +246,8 @@ impl DeleteManager {
             decoded_rows: self.counters.decoded_rows.load(Ordering::Relaxed),
             application_merges: self.counters.merged.load(Ordering::Relaxed),
             completed_applications: self.counters.completed.load(Ordering::Relaxed),
-            applications: state.applications.len(),
+            applications: state.applications.len() + state.equality.len(),
+            reused_applications: self.counters.reused.load(Ordering::Relaxed),
             buckets: state.unions.len(),
             row_key_batches: self.counters.row_key_batches.load(Ordering::Relaxed),
             row_key_rows: self.counters.row_key_rows.load(Ordering::Relaxed),
@@ -323,53 +262,43 @@ impl DeleteManager {
             d.domains[key.domain].completed_applications +=
                 usize::from(matches!(load.ready.get(), Some(Ok(_))));
         }
-        let mut payloads = HashSet::new();
+        for (key, app) in &state.equality {
+            d.domains[key.domain].applications += 1;
+            d.domains[key.domain].completed_applications +=
+                usize::from(matches!(app.result.ready.get(), Some(Ok(()))));
+        }
         for (key, union) in &state.unions {
             let domain = &mut d.domains[key.domain];
             domain.buckets += 1;
             let probes = union.probes.load(Ordering::Relaxed);
             domain.probes += probes;
             d.probes += probes;
-            for shard in &union.shards {
-                let map = shard.read().map_err(|e| corrupt(e.to_string()))?;
-                d.keys += map.len();
-                domain.keys += map.len();
-                let capacity_bytes = map.capacity() * std::mem::size_of::<(EqualityKey, i64)>();
-                d.retained_key_bytes += capacity_bytes;
-                domain.retained_key_bytes += capacity_bytes;
-                for key in map.keys() {
-                    let bytes = key_retained_bytes(key, &mut payloads);
-                    d.retained_key_bytes += bytes;
-                    domain.retained_key_bytes += bytes;
-                }
-            }
+            let usage = union.diagnostics()?;
+            d.keys += usage.keys;
+            domain.keys += usage.keys;
+            let bytes = usage.record_capacity_bytes + usage.byte_capacity;
+            d.retained_key_bytes += bytes;
+            d.key_payload_bytes += usage.payload_bytes;
+            domain.retained_key_bytes += bytes;
         }
         for load in state.decodes.values() {
-            if let Some(Ok(content)) = load.ready.get() {
-                match content.as_ref() {
-                    DecodedContent::Equality(keys) => {
-                        d.retained_decode_bytes +=
-                            keys.capacity() * std::mem::size_of::<EqualityKey>();
-                        for key in keys {
-                            d.retained_decode_bytes += key_retained_bytes(key, &mut payloads);
-                        }
-                    }
-                    DecodedContent::Position(bitmap) => {
-                        d.position_bitmap_bytes += bitmap.serialized_size()
-                    }
-                }
+            if let Some(Ok(bitmap)) = load.ready.get() {
+                d.position_bitmap_bytes += bitmap.serialized_size();
             }
         }
         Ok(d)
     }
+    #[cfg(test)]
     pub fn preview_hidden_columns(
         split: &IcebergSplit,
         schema: &Schema,
         bindings: &DeleteDomainBindings,
         mode: &DeleteEvaluationMode,
     ) -> Result<Vec<IcebergColumnHandle>, ConnectorError> {
-        let sides = plan_sides(split, schema, bindings, mode)?;
-        hidden_columns(&sides, schema)
+        VerifiedDeletes::prepare(split, schema, bindings, mode, None)
+            .now_or_never()
+            .expect("synchronous preview")
+            .map(|plan| plan.hidden)
     }
 
     #[cfg(test)]
@@ -386,6 +315,8 @@ impl DeleteManager {
             bindings,
             mode,
             crate::file_reader::default_parquet_reader_sizing(),
+            &self.context,
+            None,
         )
         .await
     }
@@ -397,14 +328,34 @@ impl DeleteManager {
         bindings: &DeleteDomainBindings,
         mode: DeleteEvaluationMode,
         sizing: novarocks_fs::ReaderSizing,
+        demand: &FileReadContext,
+        verified: Option<VerifiedDeletes>,
+    ) -> Result<SplitDeleteFilter, ConnectorError> {
+        let stop = demand.bounded_cancellation();
+        tokio::select! {
+            biased;
+            error = stop.ended() => Err(map_file_error(error)),
+            result = self.prepare_filter(split, schema, bindings, mode, sizing, demand, verified) => result,
+        }
+    }
+
+    async fn prepare_filter(
+        &self,
+        split: &IcebergSplit,
+        schema: &Schema,
+        bindings: &DeleteDomainBindings,
+        mode: DeleteEvaluationMode,
+        sizing: novarocks_fs::ReaderSizing,
+        demand: &FileReadContext,
+        verified: Option<VerifiedDeletes>,
     ) -> Result<SplitDeleteFilter, ConnectorError> {
         self.context.check_active().map_err(map_file_error)?;
-        let sides = plan_sides(split, schema, bindings, &mode)?;
-        let hidden = hidden_columns(&sides, schema)?;
-        let mut loaded = Vec::new();
-        for side in sides {
-            loaded.push(self.load_side(split, side, sizing).await?);
-        }
+        let VerifiedDeletes { sides, hidden } = match verified {
+            Some(plan) => plan,
+            None => VerifiedDeletes::prepare(split, schema, bindings, &mode, Some(demand)).await?,
+        };
+        let mut loaded = self.load_sides(split, sides, sizing, demand).await?;
+        demand.check_active().map_err(map_file_error)?;
         let verdict = match mode {
             DeleteEvaluationMode::ExcludeDeleted => FilterVerdict::Exclude(loaded.remove(0)),
             DeleteEvaluationMode::VisibleDifference { .. } => FilterVerdict::Difference {
@@ -425,193 +376,31 @@ impl DeleteManager {
             hidden_columns: hidden,
         })
     }
-    async fn load_side(
-        &self,
-        split: &IcebergSplit,
-        side: SidePlan,
-        sizing: novarocks_fs::ReaderSizing,
-    ) -> Result<ResolvedDeletes, ConnectorError> {
-        let domain_id = {
-            let mut state = self.state.lock().map_err(|e| corrupt(e.to_string()))?;
-            let next = state.domains.len();
-            *state.domains.entry(side.domain.clone()).or_insert(next)
-        };
-        let mut positions: Option<Arc<RoaringTreemap>> = None;
-        let mut unions = Vec::new();
-        let mut seen = HashSet::new();
-        for (delete, fact) in side.members {
-            let target = if matches!(fact.kind(), DeleteKind::Equality(_)) {
-                None
-            } else {
-                Some(Arc::from(split.path()))
-            };
-            let group = if let DeleteKind::Equality(group) = fact.kind() {
-                Some(group.clone())
-            } else {
-                None
-            };
-            let decode_key = DecodeKey {
-                address: fact.address().clone(),
-                format: fact.read().format,
-                size: fact.read().file_size,
-                key_metadata: fact.read().key_metadata.clone(),
-                group: group.clone(),
-                target: target.clone(),
-            };
-            let app_key = ApplicationKey {
-                domain: domain_id,
-                application: fact.application().clone(),
-                target: target.clone(),
-            };
-            let union_key = group.clone().map(|group| UnionKey {
-                domain: domain_id,
-                scope: fact.equality_scope(),
-                group,
-            });
-            let (decode, application, union) = {
-                let mut state = self.state.lock().map_err(|e| corrupt(e.to_string()))?;
-                let decode = state.decodes.entry(decode_key).or_default().clone();
-                let application = state.applications.entry(app_key).or_default().clone();
-                let union = union_key.as_ref().map(|key| {
-                    state
-                        .unions
-                        .entry(key.clone())
-                        .or_insert_with(|| Arc::new(EqualityUnion::new(key.group.clone())))
-                        .clone()
-                });
-                (decode, application, union)
-            };
-            let binding = self.binding.clone();
-            let context = self.context.clone();
-            let counters = self.counters.clone();
-            let data_path = split.path().to_string();
-            let sequence = fact.sequence().get();
-            let applied = application
-                .get(self.context.clone(), move || {
-                    async move {
-                        let load_context = context.clone();
-                        let counters_load = counters.clone();
-                        let content = decode
-                            .get(context.clone(), move || {
-                                async move {
-                                    if delete.decryption_data().is_some_and(|data| {
-                                        !data.key_metadata().is_empty()
-                                            || !data.aad_prefix().is_empty()
-                                    }) {
-                                        return Err(unsupported(
-                                            "Encrypted delete files are unsupported",
-                                        ));
-                                    }
-                                    counters_load.attempted.fetch_add(1, Ordering::Relaxed);
-                                    let access = binding
-                                        .resolve_access_for_locations_async(
-                                            [delete.path()],
-                                            &load_context,
-                                        )
-                                        .await?;
-                                    let spec = physical_delete_spec(&delete)?;
-                                    let content = if let Some(group) = group {
-                                        let (keys, _) = load_bound_equality_keys(
-                                            &spec,
-                                            &group,
-                                            &access,
-                                            &load_context,
-                                            sizing,
-                                            |rows| {
-                                                counters_load
-                                                    .decoded_rows
-                                                    .fetch_add(rows, Ordering::Relaxed);
-                                            },
-                                        )
-                                        .await?;
-                                        DecodedContent::Equality(keys)
-                                    } else {
-                                        let (positions, _) =
-                                            load_position_deletes_async_with_metrics(
-                                                std::slice::from_ref(&spec),
-                                                &data_path,
-                                                &access,
-                                                &load_context,
-                                                sizing,
-                                                |rows| {
-                                                    counters_load
-                                                        .decoded_rows
-                                                        .fetch_add(rows, Ordering::Relaxed);
-                                                },
-                                            )
-                                            .await?;
-                                        DecodedContent::Position(Arc::new(positions))
-                                    };
-                                    counters_load.loaded.fetch_add(1, Ordering::Relaxed);
-                                    Ok(content)
-                                }
-                                .boxed()
-                            })
-                            .await?;
-                        context.check_active().map_err(map_file_error)?;
-                        let applied = match (content.as_ref(), union) {
-                            (DecodedContent::Equality(keys), Some(union)) => {
-                                union.merge_ready(keys, sequence, &context).await?;
-                                counters.merged.fetch_add(1, Ordering::Relaxed);
-                                AppliedContent::Equality(union)
-                            }
-                            (DecodedContent::Position(bitmap), None) => {
-                                AppliedContent::Position(bitmap.clone())
-                            }
-                            _ => {
-                                return Err(corrupt(
-                                    "Delete physical content differs from its application kind",
-                                ));
-                            }
-                        };
-                        counters.completed.fetch_add(1, Ordering::Relaxed);
-                        Ok(applied)
-                    }
-                    .boxed()
-                })
-                .await?;
-            match applied.as_ref() {
-                AppliedContent::Position(bitmap) => match &mut positions {
-                    None => positions = Some(bitmap.clone()),
-                    Some(existing) if Arc::ptr_eq(existing, bitmap) => {}
-                    Some(existing) => *Arc::make_mut(existing) |= bitmap.as_ref(),
-                },
-                AppliedContent::Equality(union) => {
-                    if seen.insert(Arc::as_ptr(union) as usize) {
-                        unions.push(union.clone());
-                    }
-                }
-            }
-        }
-        Ok(ResolvedDeletes {
-            positions: positions.unwrap_or_default(),
-            equality: unions,
-        })
-    }
 }
-#[cfg(test)]
-fn key_retained_bytes(key: &EqualityKey, payloads: &mut HashSet<(u8, usize)>) -> usize {
-    key.capacity() * std::mem::size_of::<Option<CanonicalScalar>>()
-        + key
-            .iter()
-            .flatten()
-            .map(|scalar| match scalar {
-                CanonicalScalar::String(s) if payloads.insert((0, s.as_ptr() as usize)) => s.len(),
-                CanonicalScalar::Binary(b) if payloads.insert((1, b.as_ptr() as usize)) => b.len(),
-                _ => 0,
-            })
-            .sum::<usize>()
-}
-fn hidden_columns(
+async fn hidden_columns(
     sides: &[SidePlan],
     schema: &Schema,
+    context: Option<&FileReadContext>,
 ) -> Result<Vec<IcebergColumnHandle>, ConnectorError> {
     let mut fields = HashSet::new();
     let mut columns = BTreeMap::new();
+    let mut groups = HashSet::new();
     for side in sides {
-        for (_, fact) in &side.members {
-            if let DeleteKind::Equality(group) = fact.kind() {
-                for (id, _) in group.fields() {
+        for (index, (_, fact)) in side.members.iter().enumerate() {
+            if index % 128 == 0
+                && let Some(context) = context
+            {
+                loading::cooperate(context).await?;
+            }
+            if let DeleteKind::Equality(group) = fact.kind()
+                && groups.insert(group)
+            {
+                for (index, (id, _)) in group.fields().iter().enumerate() {
+                    if index % 128 == 0
+                        && let Some(context) = context
+                    {
+                        loading::cooperate(context).await?;
+                    }
                     if fields.insert(*id) {
                         columns.insert(
                             top_level_schema_position(schema, *id)?,
@@ -719,18 +508,47 @@ fn ordinary_domain<'a>(
         )),
     }
 }
-fn plan_sides(
+/// Moved from this split's preparation to its own stream, never cached by path.
+pub(super) struct VerifiedDeletes {
+    sides: Vec<SidePlan>,
+    pub(super) hidden: Vec<IcebergColumnHandle>,
+}
+impl VerifiedDeletes {
+    pub(super) async fn prepare(
+        split: &IcebergSplit,
+        schema: &Schema,
+        bindings: &DeleteDomainBindings,
+        mode: &DeleteEvaluationMode,
+        context: Option<&FileReadContext>,
+    ) -> Result<Self, ConnectorError> {
+        let sides = plan_sides(split, schema, bindings, mode, context).await?;
+        let hidden = hidden_columns(&sides, schema, context).await?;
+        Ok(Self { sides, hidden })
+    }
+}
+
+async fn plan_sides(
     split: &IcebergSplit,
     schema: &Schema,
     bindings: &DeleteDomainBindings,
     mode: &DeleteEvaluationMode,
+    context: Option<&FileReadContext>,
 ) -> Result<Vec<SidePlan>, ConnectorError> {
-    let mut requests: Vec<(Arc<ReadDomain>, Arc<ReadDomain>, Vec<IcebergDeleteFile>)> = Vec::new();
+    use super::split::IcebergSplitDeletes;
+    type Members<'a> =
+        Box<dyn Iterator<Item = Result<IcebergDeleteFile, ConnectorError>> + Send + 'a>;
+    let mut requests: Vec<(Arc<ReadDomain>, Arc<ReadDomain>, Members<'_>)> = Vec::new();
     match mode {
         DeleteEvaluationMode::ExcludeDeleted => requests.push((
             ordinary_domain(split, bindings)?.clone(),
             split.read_domain().clone(),
-            split.deletes().to_vec()?,
+            match split.deletes() {
+                IcebergSplitDeletes::Decoded(files) => Box::new(files.iter().cloned().map(Ok)),
+                IcebergSplitDeletes::Planned(view) => Box::new(
+                    view.members()
+                        .map(|fact| IcebergDeleteFile::from_fact(fact)),
+                ),
+            },
         )),
         DeleteEvaluationMode::VisibleDifference { from, to } => {
             let DeleteDomainBindings::Window {
@@ -745,67 +563,95 @@ fn plan_sides(
             requests.push((
                 expected_from.clone(),
                 from.read_domain.clone(),
-                from.deletes.clone(),
+                Box::new(from.deletes.iter().cloned().map(Ok)),
             ));
             requests.push((
                 expected_to.clone(),
                 to.read_domain.clone(),
-                to.deletes.clone(),
+                Box::new(to.deletes.iter().cloned().map(Ok)),
             ));
         }
     }
-    requests
-        .into_iter()
-        .map(|(expected, received, deletes)| {
-            if expected != received {
-                return Err(corrupt(
-                    "Iceberg received read domain differs from independently pinned relation",
-                ));
+    let mut sides = Vec::new();
+    for (expected, received, deletes) in requests {
+        if expected != received {
+            return Err(corrupt(
+                "Iceberg received read domain differs from independently pinned relation",
+            ));
+        }
+        let mut bound = BoundDomain::new(&received)?;
+        if bound.schema != *schema {
+            return Err(corrupt(
+                "Iceberg relation schema differs from pinned read domain",
+            ));
+        }
+        let mut applied = Vec::new();
+        for delete in deletes {
+            if applied.len() % 128 == 0
+                && let Some(context) = context
+            {
+                loading::cooperate(context).await?;
             }
-            let mut bound = BoundDomain::new(&received)?;
-            if bound.schema != *schema {
-                return Err(corrupt(
-                    "Iceberg relation schema differs from pinned read domain",
-                ));
-            }
-            validate_split_delete_cost(split, &deletes)?;
-            let data = DataFileFact::try_new(
-                split.path(),
-                DataSequenceNumber::try_new(
-                    split
-                        .data_sequence_number()
-                        .ok_or_else(|| corrupt("Iceberg data sequence is missing"))?,
-                )
-                .map_err(|e| corrupt(e.to_string()))?,
-                bound.partition(split.partition_spec_id(), split.partition_data_json())?,
-                split.file_record_count() as u64,
-                FileMetrics::default(),
+            applied.push(delete?);
+        }
+        validate_split_delete_cost(split, &applied)?;
+        let data = DataFileFact::try_new(
+            split.path(),
+            DataSequenceNumber::try_new(
+                split
+                    .data_sequence_number()
+                    .ok_or_else(|| corrupt("Iceberg data sequence is missing"))?,
             )
-            .map_err(|e| corrupt(e.to_string()))?;
-            let members = deletes
-                .into_iter()
-                .map(|delete| {
-                    let fact = Arc::new(bind_delete(&mut bound, &delete)?);
-                    Ok((delete, fact))
-                })
-                .collect::<Result<Vec<_>, ConnectorError>>()?;
+            .map_err(|e| corrupt(e.to_string()))?,
+            bound.partition(split.partition_spec_id(), split.partition_data_json())?,
+            split.file_record_count() as u64,
+            FileMetrics::default(),
+        )
+        .map_err(|e| corrupt(e.to_string()))?;
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        for (index, delete) in applied.into_iter().enumerate() {
+            if index % 128 == 0
+                && let Some(context) = context
+            {
+                loading::cooperate(context).await?;
+            }
+            let fact = Arc::new(bind_delete(&mut bound, &delete)?);
+            if seen.insert(fact.application().clone()) {
+                members.push((delete, fact));
+            }
+        }
+        // Carry one original position source across chunks so that a
+        // second DV or a mix of positions and a DV still fails validation.
+        let mut prior = None;
+        for start in (0..members.len().max(1)).step_by(128) {
+            if let Some(context) = context {
+                loading::cooperate(context).await?;
+            }
+            let part = &members[start..members.len().min(start + 128)];
             validate_normalized_closure(
                 &expected,
                 received.clone(),
                 &data,
-                members.iter().map(|(_, fact)| fact.clone()),
+                prior
+                    .clone()
+                    .into_iter()
+                    .chain(part.iter().map(|(_, fact)| fact.clone())),
             )
             .map_err(|e| corrupt(e.to_string()))?;
-            let mut seen = HashSet::new();
-            Ok(SidePlan {
-                domain: received,
-                members: members
-                    .into_iter()
-                    .filter(|(_, fact)| seen.insert(fact.application().clone()))
-                    .collect(),
-            })
-        })
-        .collect()
+            if prior.is_none() {
+                prior = part
+                    .iter()
+                    .find(|(_, f)| !matches!(f.kind(), DeleteKind::Equality(_)))
+                    .map(|(_, f)| f.clone());
+            }
+        }
+        sides.push(SidePlan {
+            domain: received,
+            members,
+        });
+    }
+    Ok(sides)
 }
 fn bind_delete(
     bound: &mut BoundDomain,
@@ -1004,24 +850,23 @@ impl SplitDeleteFilter {
         };
         // Retain only one field group's keys at a time, shared by all scopes/endpoints.
         for (group, columns) in self.probe_groups.iter().zip(bindings) {
-            let keys = columns
-                .keys_after_schema_validation(batch)
+            let mut rows = columns
+                .rows_after_schema_validation(batch)
                 .map_err(corrupt)?;
             self.counters
                 .row_key_batches
                 .fetch_add(1, Ordering::Relaxed);
             self.counters
                 .row_key_rows
-                .fetch_add(keys.len(), Ordering::Relaxed);
-            let mut rows: [Vec<usize>; UNION_SHARDS] = std::array::from_fn(|_| Vec::new());
-            for (row, key) in keys.iter().enumerate() {
-                rows[EqualityUnion::shard(key)].push(row);
-            }
-            for union in &group.from {
-                union.apply_keys(&keys, &rows, self.sequence, &mut from_mask)?;
-            }
-            for union in &group.to {
-                union.apply_keys(&keys, &rows, self.sequence, &mut to_mask)?;
+                .fetch_add(batch.num_rows(), Ordering::Relaxed);
+            for row in 0..batch.num_rows() {
+                let key = key_storage::Key::new(rows.key(row).map_err(corrupt)?);
+                for union in &group.from {
+                    from_mask[row] |= union.deletes(key, self.sequence)?;
+                }
+                for union in &group.to {
+                    to_mask[row] |= union.deletes(key, self.sequence)?;
+                }
             }
         }
         let keep: Vec<bool> = match &self.verdict {

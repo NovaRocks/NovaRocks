@@ -228,6 +228,8 @@ fn staged_parquet_file(
         },
     );
     let mut prepared = IcebergPreparedPageSource {
+        verified: None,
+        verification: None,
         sizing: crate::file_reader::default_parquet_reader_sizing(),
         table,
         split,

@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+allocator-api2.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 novarocks-resource-api.workspace = true

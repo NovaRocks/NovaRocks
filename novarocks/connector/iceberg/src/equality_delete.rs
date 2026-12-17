@@ -30,7 +30,6 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, SchemaRef, TimeUnit};
 use novarocks_fs::{FileProjection, FileReadContext, FsAccessHandle};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-use std::collections::HashSet;
 
 /// The equality-delete files among `specs`, each checked to be one whole
 /// Parquet file before any of them is read.
@@ -129,6 +128,7 @@ impl EqualityRows<'_> {
     }
 }
 
+#[cfg(test)]
 fn owned_part(part: &BorrowedPart<'_>) -> Option<crate::delete_semantics::CanonicalScalar> {
     use crate::delete_semantics::CanonicalScalar as C;
     use EqualityPart as P;
@@ -147,6 +147,7 @@ fn owned_part(part: &BorrowedPart<'_>) -> Option<crate::delete_semantics::Canoni
 }
 
 /// Field/type-bound keys shared by all applications of one physical artifact.
+#[cfg(test)]
 pub(crate) type EqualityKey = Vec<Option<crate::delete_semantics::CanonicalScalar>>;
 
 /// Owned by a split or one physical reader, never by a shared union.
@@ -213,11 +214,13 @@ impl EqualityColumnBinding {
             Err("Equality projected batch schema changed after column binding".to_string())
         }
     }
+    #[cfg(test)]
     pub(crate) fn keys(&self, batch: &RecordBatch) -> Result<Vec<EqualityKey>, String> {
         self.validate_schema(&batch.schema())?;
         self.keys_after_schema_validation(batch)
     }
     /// The split validates its common schema once before invoking each group.
+    #[cfg(test)]
     pub(crate) fn keys_after_schema_validation(
         &self,
         batch: &RecordBatch,
@@ -420,49 +423,31 @@ fn canonical_equality_value<'a>(
     Ok(value)
 }
 
-pub(crate) async fn load_bound_equality_keys(
+pub(crate) async fn visit_bound_equality_batches<F>(
     spec: &IcebergDeleteFileSpec,
     group: &crate::delete_semantics::EqualityFieldGroup,
     access: &FsAccessHandle,
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
-    mut on_decoded: impl FnMut(usize) + Send,
-) -> Result<(Vec<EqualityKey>, usize), novarocks_connector_types::ConnectorError> {
+    mut visit: impl FnMut(RecordBatch) -> F,
+) -> Result<(), novarocks_connector_types::ConnectorError>
+where
+    F: std::future::Future<Output = Result<(), novarocks_connector_types::ConnectorError>>,
+{
     equality_specs(std::slice::from_ref(spec))
         .map_err(crate::file_reader::corrupt_delete_content)?;
-    let mut keys = HashSet::new();
-    let mut decoded_rows = 0usize;
-    let mut columns = None;
-    crate::file_reader::visit_parquet_batches_async(
+    crate::file_reader::visit_parquet_batches_cooperatively(
         access,
         &spec.path,
         spec.length,
         FileProjection::FieldIds(group.fields().iter().map(|(id, _)| *id).collect()),
         Vec::new(),
         context.clone(),
-        sizing,
-        |batch| {
-            decoded_rows += batch.batch.num_rows();
-            on_decoded(batch.batch.num_rows());
-            if columns.is_none() {
-                columns = Some(
-                    EqualityColumnBinding::bind(batch.batch.schema(), group)
-                        .map_err(crate::file_reader::corrupt_delete_content)?,
-                );
-            }
-            keys.extend(
-                columns
-                    .as_ref()
-                    .expect("bound physical reader columns")
-                    .keys(&batch.batch)
-                    .map_err(crate::file_reader::corrupt_delete_content)?,
-            );
-            Ok(())
-        },
+        (sizing, Default::default()),
+        |batch| visit(batch.batch),
     )
-    .await?;
-    // No application is merged before the entire artifact validated.
-    Ok((keys.into_iter().collect(), decoded_rows))
+    .await
+    .map(|_| ())
 }
 
 #[cfg(test)]
