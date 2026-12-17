@@ -355,19 +355,23 @@ impl MutationAction {
                     if self.preparation.poll_returned(cx).is_pending() {
                         return Poll::Pending;
                     }
-                    if self.preparation.result.as_ref().is_some_and(Result::is_err) {
-                        self.failure = Some(self.preparation.result.take().unwrap().err().unwrap());
-                        // The exact typed cause remains in this stable source;
-                        // its borrowed client projection is made only at exit.
-                        self.fail(internal_error("mutation phase failed"));
-                        if self.provider.is_some() {
-                            self.phase = Phase::CloseProvider;
-                        } else {
-                            self.phase = Phase::Publication;
+                    let value = match self.preparation.result.take().unwrap() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // The next turn records the first failure before abort. Project
+                            // it now and keep the original source through residual handoff.
+                            let original = self.failure.insert(error);
+                            let projected = project_failure(original, &self.original.sql);
+                            self.fail(projected);
+                            self.phase = if self.provider.is_some() {
+                                Phase::CloseProvider
+                            } else {
+                                Phase::Publication
+                            };
+                            continue;
                         }
-                        continue;
-                    }
-                    match self.preparation.result.take().unwrap().unwrap() {
+                    };
+                    match value {
                         PhaseValue::Facts(facts) => {
                             self.facts = Some(facts);
                             if self.selected.is_some() || cancellation.reason().is_some() {
@@ -535,7 +539,7 @@ impl MutationAction {
                     {
                         observer.observe_finish_invocations(session.finish_invocations());
                     }
-                    if self.failure.is_none() && self.selected.is_none() {
+                    if self.selected.is_none() {
                         self.selected = Some(
                             self.publication
                                 .as_ref()
@@ -546,15 +550,11 @@ impl MutationAction {
                     self.phase = Phase::Done;
                 }
                 Phase::Done => {
-                    let result = if let Some(error) = self.failure.as_ref() {
-                        Err(project_failure(error, &self.original.sql))
-                    } else {
-                        self.selected.take().unwrap_or_else(|| {
-                            Err(internal_error(
-                                "mutation has no original business selection",
-                            ))
-                        })
-                    };
+                    let result = self.selected.take().unwrap_or_else(|| {
+                        Err(internal_error(
+                            "mutation has no original business selection",
+                        ))
+                    });
                     return Poll::Ready(
                         super::write_action::selected_command_completion(
                             result,

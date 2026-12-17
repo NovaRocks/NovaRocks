@@ -27,22 +27,19 @@
 //! # Why one carrier task per query context
 //!
 //! The filter participant belongs to the query context, not to any one task,
-//! but a status version and a retained payload belong to a task. So one task of
-//! the context is designated the carrier, first-wins, and every channel of that
-//! context publishes through it. First-wins rather than last: two tasks
-//! replacing each other's sink would make which task carries a domain depend on
-//! submission order, and the coordinator would be reading a task that no longer
-//! publishes.
+//! but a status version and a retained payload belong to a task. The first
+//! eligible producer carries feedback for every publishing channel of that
+//! context. Replacing its sink could leave the coordinator reading a task
+//! that no longer publishes.
 //!
 //! # What this loses, and why it is safe to lose
 //!
 //! A status owner retains exactly one payload. Two channels that publish
 //! between two coordinator reads therefore leave only the later one readable, and
-//! a carrier task that reaches its terminal retains nothing at all -- a
-//! terminal task's retained record is deliberately secret-free. Both are
-//! fail-open: a channel the coordinator never learns about widens to `All`, the
-//! split source waits out its own initial cap, and enumeration proceeds
-//! unpruned. Neither can change a query's rows.
+//! a carrier task that has already reached its terminal cannot advertise a
+//! new domain. Both are fail-open: a channel the coordinator never learns
+//! about widens to `All`, the split source waits out its own initial cap,
+//! and enumeration proceeds unpruned. Neither can change a query's rows.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
