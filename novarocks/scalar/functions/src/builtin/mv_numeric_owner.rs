@@ -429,6 +429,12 @@ fn binding_kernel(error: FunctionBindingError) -> KernelFailure {
     }
 }
 
+impl crate::BorrowedBindingResolver for MvNumericOwner {
+    fn requires_checked_call(&self) -> bool {
+        true
+    }
+}
+
 impl FunctionBindingResolver for MvNumericOwner {
     fn resolve(
         &self,
@@ -578,7 +584,7 @@ impl AggregateSignatureResolver for MvNumericOwner {
 
 impl PureFunctionMetadataOwner for MvNumericOwner {
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
-        FunctionBindingResolverOwner::borrowed_mv_numeric(self)
+        FunctionBindingResolverOwner::borrowed(self)
     }
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
         &self.declaration

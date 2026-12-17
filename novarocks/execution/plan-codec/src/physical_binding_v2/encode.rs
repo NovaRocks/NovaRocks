@@ -525,10 +525,14 @@ fn string(source: &str, work: &mut CompileCheckpoints<'_>) -> Result<String, Bin
         .try_reserve_exact(source.len())
         .map_err(|_| BindingCodecError::Control(CompileControlError::ResourceExhausted))?;
     work.flush()?;
-    // Identity owners enforce at most 1024 UTF-8 bytes. The complete
-    // copy is therefore one bounded operation, bracketed on this meter.
-    output.push_str(source);
-    work.step()?;
+    // Charge one step per planned byte chunk, keeping UTF-8 boundaries intact.
+    let mut start = 0;
+    for offset in (0..source.len()).step_by(1024) {
+        let end = source.floor_char_boundary(offset + 1024);
+        output.push_str(&source[start..end]);
+        work.step()?;
+        start = end;
+    }
     work.flush()?;
     Ok(output)
 }
@@ -786,12 +790,19 @@ fn verify_signature_inner(
         (left.function_id.as_str(), right.function_id.as_str()),
         (left.overload.as_str(), right.overload.as_str()),
     ] {
-        // Both identity owners already bounded each complete UTF-8 byte
-        // comparison to 1024. No formatting or payload hashing is used.
-        let equal = left == right;
-        work.step()?;
-        if !equal {
+        if left.len() != right.len() {
+            work.step()?;
             return Ok(facts);
+        }
+        for (a, b) in left
+            .as_bytes()
+            .chunks(1024)
+            .zip(right.as_bytes().chunks(1024))
+        {
+            work.step()?;
+            if a != b {
+                return Ok(facts);
+            }
         }
     }
     let same_shape =

@@ -62,7 +62,9 @@ fn compile_selected_action(
             sql_semantics: Default::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        novarocks_sql::compiler::builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::application::test_constant_policy(),
         control.clone(),

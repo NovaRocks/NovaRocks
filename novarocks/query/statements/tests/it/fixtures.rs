@@ -24,7 +24,7 @@ use novarocks_query::preparation::{
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let control = SqlCompileControl::unbounded();
@@ -43,7 +43,9 @@ pub(super) fn table_free_sql(sql: &str) -> novarocks_sql::compiler::SqlAuthoredP
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_constant_types::ConstantValidation::bounded(

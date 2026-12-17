@@ -2088,7 +2088,7 @@ mod original_stage_tests {
                 &captured,
                 current_database,
                 &query,
-                novarocks_sql::compiler::builtin_sql_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 control.clone(),

@@ -36,7 +36,6 @@ use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlAuthoredPhysicalPlan,
     SqlCompileControl, SqlCompileIntent, SqlCompileProgressError, SqlCompiler,
     SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::sql_mode::SqlSemanticSettings;
 
@@ -115,7 +114,9 @@ fn plan_request_with_constant_policy(
         intent,
         session,
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy,
         control.clone(),
@@ -240,7 +241,7 @@ pub(super) mod table_parent {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::{
         binding::SqlFunctionBinding,
-        compiler::{SqlCompileError, SqlFunctionCatalog, builtin_sql_function_catalog},
+        compiler::{SqlCompileError, SqlFunctionCatalog},
     };
     use std::sync::{
         Arc, Mutex,
@@ -485,7 +486,9 @@ pub(super) mod table_parent {
 
     pub(crate) fn source(outcome: Outcome) -> TableParentCatalog {
         TableParentCatalog {
-            inner: builtin_sql_function_catalog().snapshot(),
+            inner: novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             outcome,
             calls: Arc::new(AtomicUsize::new(0)),
             sources: Arc::new(Mutex::new(Vec::new())),

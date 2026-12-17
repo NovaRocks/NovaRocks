@@ -21,7 +21,7 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, ExplainLevel, SessionOptimizerSettings, SqlCompileControl,
     SqlCompileIntent, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-    SqlStatementInput, builtin_sql_function_catalog,
+    SqlStatementInput,
 };
 use novarocks_workload_control::{
     ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -156,7 +156,9 @@ fn request(
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::completed_plan_fixture::test_constant_policy(),
         control,

@@ -608,9 +608,8 @@ fn digest(canonical: CanonicalFactWriter) -> [u8; 32] {
 /// its values for rewrite or consuming its state columns as a predecessor.
 pub fn validate_published_aggregate_contracts(
     interpretation: &super::codec::InterpretationDocument,
+    catalogue: &novarocks_functions::EngineFunctionCatalog,
 ) -> Result<(), String> {
-    use novarocks_builtin_functions::builtin_engine_function_catalog;
-    let catalogue = builtin_engine_function_catalog();
     for aggregate in &interpretation.aggregates {
         let function = aggregate.function_identity.as_str();
         let Some(contract) = aggregate.semantic_contract.as_ref() else {

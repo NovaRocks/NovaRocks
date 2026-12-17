@@ -1225,7 +1225,7 @@ mod tests {
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
-        SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+        SqlSessionContext, SqlStatementInput,
     };
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -2032,7 +2032,9 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -2245,7 +2247,9 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -2344,7 +2348,9 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -3297,7 +3303,9 @@ mod tests {
                 optimizer_settings,
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),

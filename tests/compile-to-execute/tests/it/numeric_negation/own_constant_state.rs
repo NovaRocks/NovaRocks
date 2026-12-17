@@ -26,7 +26,12 @@ use novarocks_sql::compiler::{
 };
 fn check(maximum: bool) {
     let control = SqlCompileControl::unbounded();
-    let owner = ordinary_extrema_constant_state_source_for_test(maximum, &control).unwrap();
+    let owner = ordinary_extrema_constant_state_source_for_test(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        maximum,
+        &control,
+    )
+    .unwrap();
     let observed = ordinary_state_observe_for_test(&owner, &control).unwrap();
     assert_eq!(
         (observed.partials, observed.intermediates, observed.finals),

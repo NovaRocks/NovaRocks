@@ -2795,7 +2795,7 @@ impl<'a> AnalyzerContext<'a> {
                         ),
 
                         kind: ExprKind::FunctionCall {
-                            volatility: crate::functions::builtin_function_volatility("coalesce"),
+                            volatility: binding.semantics.volatility,
                             name: "coalesce".to_string(),
                             binding,
                             args: (args).into(),

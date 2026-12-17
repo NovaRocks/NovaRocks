@@ -689,3 +689,31 @@ fn json_producers_replay_the_nominal_domain_through_coalesce() {
         assert_eq!(result.data_type(), &DataType::LargeBinary);
     }
 }
+
+#[test]
+fn system_bundle_and_explicit_subsets_keep_statement_only_declarations() {
+    use novarocks_functions::testkit::{bundle_metadata, installed_bundles, scalar_subset};
+    use novarocks_system_functions::SystemFunctions;
+    let metadata = bundle_metadata(&[&SystemFunctions]);
+    let installed = installed_bundles(&[&SystemFunctions]);
+    let groups = scalar_subset(&metadata, &["current_groups"]);
+    let sleep = scalar_subset(&metadata, &["sleep"]);
+    for catalog in [&*installed, &groups] {
+        assert!(
+            catalog
+                .metadata()
+                .session_scalar("current_groups")
+                .is_some()
+        );
+        assert_eq!(
+            catalog
+                .public_function_overloads()
+                .filter(|row| row.name == "current_groups")
+                .count(),
+            1
+        );
+    }
+    assert!(groups.metadata().definitions().is_empty());
+    assert_eq!(groups.metadata().checked_pure_installations().count(), 0);
+    assert!(sleep.metadata().session_scalar("current_groups").is_none());
+}

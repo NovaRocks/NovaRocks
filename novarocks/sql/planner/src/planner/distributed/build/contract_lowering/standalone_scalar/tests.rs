@@ -252,6 +252,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
         value_type: ValueType::new(DataType::Int64, true),
     };
     let negate = crate::analyzer::negation_for_test(
+        crate::functions::builtin_sql_function_catalog(),
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Decimal("7".into())),
             value_type: ValueType::new(DataType::Decimal128(2, 0), false),

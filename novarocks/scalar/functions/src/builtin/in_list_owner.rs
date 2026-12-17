@@ -233,6 +233,8 @@ impl InListOwner {
     }
 }
 
+impl crate::BorrowedBindingResolver for InListOwner {}
+
 impl FunctionBindingResolver for InListOwner {
     fn resolve(
         &self,
@@ -310,7 +312,7 @@ impl PureFunctionMetadataOwner for InListOwner {
     }
 
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
-        FunctionBindingResolverOwner::borrowed_membership(self)
+        FunctionBindingResolverOwner::borrowed(self)
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {

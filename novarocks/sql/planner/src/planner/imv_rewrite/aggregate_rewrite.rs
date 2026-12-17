@@ -700,7 +700,7 @@ fn delta_state_with_row_id(
     items.push(ProjectItem {
         expr: TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility("mv_group_row_id"),
+                volatility: row_id_binding.semantics.volatility,
                 name: "mv_group_row_id".to_string(),
                 binding: row_id_binding,
                 args: (row_id_args).into(),
@@ -757,7 +757,7 @@ fn merged_state_expr(
             )?;
             Ok(TypedExpr {
                 kind: ExprKind::FunctionCall {
-                    volatility: crate::functions::builtin_function_volatility(name),
+                    volatility: binding.semantics.volatility,
                     name: name.to_string(),
                     args: (args).into(),
                     distinct: false,
@@ -1021,7 +1021,7 @@ fn aggregate_insert_expr_for_output(
         let value_type = result.clone();
         return Ok(TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility(name),
+                volatility: binding.semantics.volatility,
                 name: name.to_string(),
                 args: (args).into(),
                 distinct: false,

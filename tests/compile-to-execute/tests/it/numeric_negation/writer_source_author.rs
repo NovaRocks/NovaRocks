@@ -16,18 +16,14 @@
 // under the License.
 
 //! Independent original checked Writer source-route before probes (UNRUN).
-use novarocks_functions::EngineFunctionCatalogBuilder;
-use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
+use novarocks_functions::testkit::installed_bundles;
+use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, IcebergFunctionBundle};
 use novarocks_sql::compiler::{
     SqlCompileControl, writer_state_observe_for_test, writer_state_source_for_test,
 };
-use std::sync::Arc;
+
 fn check(counts: &[usize], partials: usize, none: usize, independent: usize) {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(iceberg_theta_registration().unwrap().definition().clone())
-        .unwrap();
-    let functions = Arc::new(builder.seal_bound().unwrap());
+    let functions = installed_bundles(&[&IcebergFunctionBundle]);
     let owner = writer_state_source_for_test(
         ICEBERG_THETA_AGGREGATE_NAME,
         counts,

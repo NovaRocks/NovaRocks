@@ -240,30 +240,38 @@ fn receiving_headers_sparse_unsorted_lookup_uses_original_control_and_returns_or
 }
 
 #[test]
+fn receiving_headers_accept_long_function_and_overload_ids() {
+    let mut def = scalar(0, wire::FunctionKind::Scalar);
+    def.function_id = "x".repeat(1025);
+    def.overload_id = format!("{}é", "x".repeat(1023));
+    prepare_function_binding_headers(&[def], &types(), SOURCE, limits(), &Control::default())
+        .unwrap();
+}
+
+#[test]
 fn receiving_headers_reject_missing_unknown_or_disagreeing_header_shapes() {
     let types = types();
-    for fault in 0..15 {
+    for fault in 0..13 {
         let mut defs = vec![scalar(0, wire::FunctionKind::Scalar)];
         match fault {
             0 => defs[0].function_id.clear(),
             1 => defs[0].overload_id.clear(),
-            2 => defs[0].function_id = "x".repeat(1025),
-            3 => defs[0].kind = i32::MAX,
-            4 => defs[0].result = None,
-            5 => {
+            2 => defs[0].kind = i32::MAX,
+            3 => defs[0].result = None,
+            4 => {
                 defs[0].result = Some(wire::function_binding_definition::Result::Relation(
                     wire::RelationResultTypes {
                         value_type_ids: vec![0],
                     },
                 ))
             }
-            6 => defs[0].kind = wire::FunctionKind::Table as i32,
-            7 => defs[0].arguments[0].kind = None,
-            8 => {
+            5 => defs[0].kind = wire::FunctionKind::Table as i32,
+            6 => defs[0].arguments[0].kind = None,
+            7 => {
                 defs[0].arguments[0].kind =
                     Some(wire::function_argument_type::Kind::ValueTypeId(123))
             }
-            9 => {
+            8 => {
                 let Some(wire::function_argument_type::Kind::Lambda(lambda)) =
                     &mut defs[0].arguments[1].kind
                 else {
@@ -271,7 +279,7 @@ fn receiving_headers_reject_missing_unknown_or_disagreeing_header_shapes() {
                 };
                 lambda.result_value_type_id = None;
             }
-            10 => {
+            9 => {
                 let Some(wire::function_argument_type::Kind::Lambda(lambda)) =
                     &mut defs[0].arguments[1].kind
                 else {
@@ -279,12 +287,12 @@ fn receiving_headers_reject_missing_unknown_or_disagreeing_header_shapes() {
                 };
                 lambda.parameter_value_type_ids[0] = 123;
             }
-            11 => {
+            10 => {
                 defs[0].result =
                     Some(wire::function_binding_definition::Result::ScalarValueTypeId(123))
             }
-            12 => defs.push(defs[0].clone()),
-            13 => {
+            11 => defs.push(defs[0].clone()),
+            12 => {
                 let Some(wire::function_argument_type::Kind::Lambda(lambda)) =
                     &mut defs[0].arguments[1].kind
                 else {
@@ -292,7 +300,6 @@ fn receiving_headers_reject_missing_unknown_or_disagreeing_header_shapes() {
                 };
                 lambda.result_value_type_id = Some(123);
             }
-            14 => defs[0].overload_id = "x".repeat(1025),
             _ => unreachable!(),
         }
         invalid(prepare_function_binding_headers(

@@ -1575,7 +1575,7 @@ mod tests {
         use novarocks_sql::compiler::{
             SessionOptimizerSettings, SqlAnalyzeRequest, SqlCatalogSnapshot, SqlCompileControl,
             SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlanningEnvironment,
-            SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+            SqlSessionContext, SqlStatementInput,
         };
         use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
         use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -1618,7 +1618,7 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &EmptyCatalog,
-                    builtin_sql_function_catalog(),
+                    novarocks_builtin_functions::builtin_engine_function_catalog(),
                     novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                     None,
                     crate::completed_plan_fixture::test_constant_policy(),

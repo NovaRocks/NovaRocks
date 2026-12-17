@@ -10,7 +10,6 @@ workspace = true
 [features]
 
 [dependencies]
-novarocks-builtin-functions.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-functions.workspace = true
@@ -27,6 +26,7 @@ sha2.workspace = true
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 arrow-schema.workspace = true
 novarocks-catalog = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

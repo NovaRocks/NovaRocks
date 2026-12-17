@@ -61,7 +61,7 @@ pub(super) fn complete_dependency_fixture(
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
         SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput, builtin_sql_function_catalog,
+        SqlStatementInput,
     };
 
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
@@ -77,7 +77,9 @@ pub(super) fn complete_dependency_fixture(
             optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         dependency_fixture_constant_policy(),
         control.clone(),

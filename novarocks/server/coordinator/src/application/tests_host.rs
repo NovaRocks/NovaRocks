@@ -133,7 +133,7 @@ impl ViewEngine for SessionViewEngine {
         assert!(preparation.needs().is_empty(), "literal definition fixture");
         preparation
             .analyze_view_definition(
-                novarocks_sql::compiler::builtin_sql_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 request.statement_session,

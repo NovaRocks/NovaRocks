@@ -599,13 +599,7 @@ fn aggregate_signature(
         argument_types.push(value.data_type().clone());
         work.step()?;
     }
-    let overload =
-        AggregateOverloadIdentity::try_new(function.overload.as_str()).map_err(|error| {
-            FragmentCompileError::Owner {
-                phase: "aggregate window overload identity",
-                error: novarocks_failure_types::SharedFailureCause::new(error),
-            }
-        })?;
+    let overload = AggregateOverloadIdentity::from(&function.overload);
     work.flush()?;
     let name: Arc<str> = Arc::from(function.function_id.as_str());
     work.flush()?;

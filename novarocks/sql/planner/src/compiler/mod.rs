@@ -30,7 +30,8 @@ use std::time::Instant;
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
 pub use crate::explain::ExplainLevel;
-pub use crate::functions::builtin_sql_function_catalog;
+#[cfg(test)]
+pub(crate) use crate::functions::builtin_sql_function_catalog;
 pub use crate::optimizer::options::SessionOptimizerSettings;
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
@@ -1930,7 +1931,9 @@ pub fn analyze_mv_refresh_input(
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, &query)
+    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+        functions, admitted, &query,
+    )
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its

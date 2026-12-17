@@ -31,6 +31,6 @@ impl FunctionBundleContributor for SystemFunctions {
     ) -> Result<(), FunctionCatalogError> {
         sleep::register(builder)?;
         assert_true::register(builder)?;
-        Ok(())
+        builder.register_session_scalar(novarocks_functions::SessionScalar::current_groups())
     }
 }

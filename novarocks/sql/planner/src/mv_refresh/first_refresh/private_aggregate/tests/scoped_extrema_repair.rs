@@ -31,9 +31,14 @@ fn private_scoped_extrema_replays_signed_apply_and_the_required_to_probe() {
         "SELECT k, min(value) AS low, max(integer_key) AS high, min(value) AS repeated FROM ice.db.fact GROUP BY k",
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
-        assert!(private_aggregate_scoped_extrema_available(&query, &layout));
+        assert!(private_aggregate_scoped_extrema_available(
+            builtin_sql_function_catalog(),
+            &query,
+            &layout
+        ));
         let target = state_target(&catalog);
         let artifact = prepare_private_aggregate_state_build(
+            builtin_sql_function_catalog(),
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

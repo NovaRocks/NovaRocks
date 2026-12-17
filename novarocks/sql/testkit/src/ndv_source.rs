@@ -44,7 +44,7 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 
 pub fn ndv_sql_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
@@ -85,7 +85,9 @@ fn sql_source_with_columns_and_semantics(
         sql,
         sql_semantics,
         columns,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     )
 }

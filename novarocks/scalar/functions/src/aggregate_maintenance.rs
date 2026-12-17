@@ -347,13 +347,13 @@ impl AggregateMaintenanceContract {
         }
         let data = input.map(FunctionValueType::data_type);
         let family =
-            BuiltinAggregate::exact(function, &selected.overload).ok_or(Unsupported::Overload)?;
+            AggregateSemantics::exact(function, &selected.overload).ok_or(Unsupported::Overload)?;
         if !family.accepts_ordinary_state(function, &exchange.state_format) {
             return Err(Unsupported::Overload);
         }
         let (operation, kind, admission, format) = match family {
-            BuiltinAggregate::Count | BuiltinAggregate::DistinctCount
-                if (distinct || family == BuiltinAggregate::DistinctCount) && arity == 1 =>
+            AggregateSemantics::Count | AggregateSemantics::DistinctCount
+                if (distinct || family == AggregateSemantics::DistinctCount) && arity == 1 =>
             {
                 (
                     Operation::Recompute,
@@ -363,7 +363,7 @@ impl AggregateMaintenanceContract {
                 )
             }
             _ if distinct => return Err(Unsupported::DistinctCall),
-            BuiltinAggregate::Count if arity <= 1 => (
+            AggregateSemantics::Count if arity <= 1 => (
                 Count {
                     all_rows: arity == 0,
                 },
@@ -375,7 +375,7 @@ impl AggregateMaintenanceContract {
                     "count-values-v1"
                 },
             ),
-            BuiltinAggregate::Sum if arity == 1 => {
+            AggregateSemantics::Sum if arity == 1 => {
                 let (operation, format) = match data {
                     Some(DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64) => {
                         (IntegerSum, "sum-int128-v1")
@@ -397,7 +397,7 @@ impl AggregateMaintenanceContract {
                 };
                 (operation, Reversible, Supported, format)
             }
-            BuiltinAggregate::Average if arity == 1 => match (data, result.data_type()) {
+            AggregateSemantics::Average if arity == 1 => match (data, result.data_type()) {
                 (
                     Some(DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64),
                     DataType::Float64,
@@ -435,26 +435,26 @@ impl AggregateMaintenanceContract {
                 }
                 _ => return Err(Unsupported::StateStorageDomain),
             },
-            BuiltinAggregate::And | BuiltinAggregate::Or
+            AggregateSemantics::And | AggregateSemantics::Or
                 if arity == 1 && data == Some(&DataType::Boolean) =>
             {
                 (
                     Boolean {
-                        any: family == BuiltinAggregate::Or,
+                        any: family == AggregateSemantics::Or,
                     },
                     Reversible,
                     Supported,
-                    if family == BuiltinAggregate::Or {
+                    if family == AggregateSemantics::Or {
                         "bool-or-counts-v1"
                     } else {
                         "bool-and-counts-v1"
                     },
                 )
             }
-            BuiltinAggregate::Min | BuiltinAggregate::Max if arity == 1 => {
+            AggregateSemantics::Min | AggregateSemantics::Max if arity == 1 => {
                 let input = input.expect("the selected unary call has a value argument");
                 let admission = extremum_admission(input)?;
-                let minimum = family == BuiltinAggregate::Min;
+                let minimum = family == AggregateSemantics::Min;
                 (
                     Extremum { minimum },
                     Witness,
@@ -466,13 +466,13 @@ impl AggregateMaintenanceContract {
                     },
                 )
             }
-            BuiltinAggregate::ApproximateDistinct if (1..=2).contains(&arity) => (
+            AggregateSemantics::ApproximateDistinct if (1..=2).contains(&arity) => (
                 ApproximateDistinct,
                 Witness,
                 Supported,
                 "approx-distinct-sketch-v1",
             ),
-            BuiltinAggregate::LegacyNdv if arity == 1 => {
+            AggregateSemantics::LegacyNdv if arity == 1 => {
                 (LegacyNdv, Witness, Supported, "ndv-sketch-v1")
             }
             _ => return Err(Unsupported::Overload),
@@ -1028,8 +1028,10 @@ pub fn decimal_average_exact_for_count(
         .is_some()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BuiltinAggregate {
+/// Optimizer and maintenance meaning of a particular selected overload.
+/// Lifecycle and state-format admission remain independent checks.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AggregateSemantics {
     Count,
     DistinctCount,
     Sum,
@@ -1040,9 +1042,16 @@ enum BuiltinAggregate {
     Max,
     ApproximateDistinct,
     LegacyNdv,
+    MinTopN,
+    MaxTopN,
+    JsonGroupRepresentative,
+    DistinctSum,
+    DistinctAverage,
+    VariantDistinctCount,
+    ApproximateDistinctWithError,
 }
 
-impl BuiltinAggregate {
+impl AggregateSemantics {
     fn accepts_ordinary_state(
         self,
         function: &FunctionId,

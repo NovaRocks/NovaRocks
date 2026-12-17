@@ -30,6 +30,7 @@ mod intrinsic_integration_tests;
 mod selected_preparation_tests;
 #[cfg(test)]
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+#[cfg(test)]
 use novarocks_builtin_functions::builtin_engine_function_catalog;
 pub(crate) use novarocks_functions::builtin::catalogue::resolve_bound_aggregate;
 
@@ -816,10 +817,12 @@ fn bind_aggregate_arguments(
     result
 }
 
+#[cfg(test)]
 pub(crate) fn builtin_function_volatility(name: &str) -> FunctionVolatility {
     builtin_sql_function_catalog().volatility(name)
 }
 
+#[cfg(test)]
 pub fn builtin_sql_function_catalog() -> &'static dyn crate::compiler::SqlFunctionCatalog {
     builtin_engine_function_catalog()
 }

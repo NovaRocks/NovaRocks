@@ -258,24 +258,28 @@ impl MergedPart {
         } in self.overloads
         {
             let identity = overload_identity(name, &canonical)?;
-            if visibility == FunctionVisibility::Public {
-                let mut forms = match &definition.signature {
-                    ScalarPattern::Ordinary(declared) if declared.omit_public_signature => vec![],
-                    ScalarPattern::Ordinary(declared) => vec![declared.public_signature(None)],
+            let forms = if visibility == FunctionVisibility::Hidden {
+                Vec::new()
+            } else {
+                match &definition.signature {
+                    ScalarPattern::Ordinary(declared) => {
+                        declared.public_forms.clone().unwrap_or_else(|| {
+                            let mut form = declared.public_signature(None);
+                            form.description = description.into();
+                            vec![form]
+                        })
+                    }
                     ScalarPattern::Relation(super::ValueRelation::MapEntries) => {
                         vec![crate::FunctionPublicSignature::new(
                             "map(K,V)",
                             "array(row(K,V))",
-                            "",
+                            description,
                         )]
                     }
                     _ => return Err(catalogue_error("public exact scalar", name)),
-                };
-                for signature in &mut forms {
-                    signature.description = description.into();
                 }
-                display.push((identity.clone(), forms));
-            }
+            };
+            display.push((identity.clone(), forms));
             declarations.push(FunctionOverloadDeclaration::from_effects(
                 identity.clone(),
                 canonical.clone(),
@@ -305,10 +309,7 @@ impl MergedPart {
             FunctionKind::Scalar,
             declarations,
         )
-        .and_then(|declaration| match visibility {
-            FunctionVisibility::Public => declaration.with_public_signatures(display),
-            FunctionVisibility::Hidden => Ok(declaration),
-        })
+        .and_then(|declaration| declaration.with_public_signatures(display))
         .map_err(|error| catalogue_error("authored scalar declaration", error))?;
         Ok(AuthoredScalar {
             lambda: self.lambda,
@@ -334,7 +335,10 @@ pub(super) fn overload_identity(
         .map_err(|error| catalogue_error("authored scalar overload", error))
 }
 
-fn catalogue_error(subject: &'static str, error: impl fmt::Display) -> FunctionCatalogError {
+pub(super) fn catalogue_error(
+    subject: &'static str,
+    error: impl fmt::Display,
+) -> FunctionCatalogError {
     FunctionCatalogError::InvalidStableIdentity {
         subject,
         value: error.to_string().into(),

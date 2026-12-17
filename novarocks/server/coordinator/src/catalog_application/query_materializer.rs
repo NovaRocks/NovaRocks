@@ -1530,7 +1530,7 @@ mod tests {
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompileProgress, SqlCompiler, SqlFactBatch,
             SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment, SqlSessionContext,
-            SqlStatementInput, StatisticsFact, builtin_sql_function_catalog,
+            SqlStatementInput, StatisticsFact,
         };
         use novarocks_sql::planning::catalog::MetadataTableKind;
         struct FilesLoader {
@@ -1708,7 +1708,9 @@ mod tests {
                         },
                     },
                     SqlPlanningEnvironment::Distributed,
-                    builtin_sql_function_catalog().snapshot(),
+                    novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                        novarocks_builtin_functions::builtin_engine_function_catalog(),
+                    ),
                     novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
                     ),
                     crate::application::test_constant_policy(),

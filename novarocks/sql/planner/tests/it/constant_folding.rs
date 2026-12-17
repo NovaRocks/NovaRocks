@@ -454,7 +454,7 @@ fn listagg_original_arguments_keep_child_fold() {
         crate::fixtures::optimize_table_free(
             "SELECT LISTAGG(REVERSE('abc')) WITHIN GROUP (ORDER BY 1)",
             session(semantics, true),
-            novarocks_sql::compiler::builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             &probe.control(),
         )
         .unwrap();

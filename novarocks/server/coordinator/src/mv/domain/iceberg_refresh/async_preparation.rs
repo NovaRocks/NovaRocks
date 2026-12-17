@@ -703,7 +703,11 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     // observation L was validated against, never from a persisted contract.
     let runtime_bindings = validate_projection_target(&mv_definition, &target_schema_observation)
         .map_err(RefreshError::from)?;
-    validate_published_refresh_aggregate_contracts(&mv_definition, stmt.is_full())?;
+    validate_published_refresh_aggregate_contracts(
+        source.function_catalog(),
+        &mv_definition,
+        stmt.is_full(),
+    )?;
     let caps = RefreshCapabilities::from_canonical_facts(
         mv_definition.interpretation(),
         &runtime_bindings,
@@ -1760,12 +1764,14 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
 /// context have been captured, including decisions that would reuse its data
 /// without executing a new query.
 fn validate_published_refresh_aggregate_contracts(
+    functions: &novarocks_functions::EngineFunctionCatalog,
     projection: &MvKeyedDocumentProjection,
     full: bool,
 ) -> Result<(), RefreshError> {
     if projection.publication().is_some() && !full {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
             projection.interpretation(),
+            functions,
         )
         .map_err(RefreshError::user)?;
     }
@@ -1784,7 +1790,7 @@ pub(crate) async fn captured_refresh_decision_original(
     full: bool,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ExecutableRefreshDecision, RefreshError> {
-    validate_published_refresh_aggregate_contracts(projection, full)?;
+    validate_published_refresh_aggregate_contracts(source.function_catalog(), projection, full)?;
     let refs = definition_base_refs(projection)?;
     let bases = base_relation_occurrences(projection, &refs)?;
     let previous =

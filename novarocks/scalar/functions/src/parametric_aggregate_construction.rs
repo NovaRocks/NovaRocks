@@ -113,10 +113,8 @@ impl ParametricAggregateBindingResolver {
         let (argument_types, resolved) = match borrow_creator(&mut creation) {
             None => {
                 let argument_types = self.argument_types(request, work)?;
-                let selected_overload = AggregateOverloadIdentity::try_new(overload.as_str())
-                    .map_err(|error| invalid(&error.to_string()));
+                let selected_overload = AggregateOverloadIdentity::from(overload);
                 work.step()?;
-                let selected_overload = selected_overload?;
                 work.flush()?;
                 let resolved = self
                     .aggregate_resolver
@@ -324,15 +322,10 @@ fn materialize_signature<E>(
     // Fields, UnionFields and timezone handles keep their original shared Arc;
     // no family-specific clone grammar or guessed backing fee is introduced.
     let observed = construction.observer().is_some();
-    let overload = if observed {
+    if observed {
         construction.array::<u8>(recipe.original.identity.as_str().len())?;
-        AggregateOverloadIdentity::try_new(recipe.original.identity.as_str())
-    } else {
-        // Keep pure construction's temporary owned label and original stable
-        // identity constructor; no scope/observer is fabricated for that path.
-        AggregateOverloadIdentity::try_new(recipe.original.identity.as_str())
     }
-    .map_err(|error| invalid(&error.to_string()))?;
+    let overload = recipe.original.identity.clone();
     construction.array::<arrow_schema::DataType>(recipe.argument_types.len())?;
     let argument_types = if observed {
         let mut arguments = Vec::with_capacity(recipe.argument_types.len());
@@ -436,8 +429,9 @@ mod clone_tests {
             )),
         );
         let args = [ty.clone()];
-        let declaration = crate::AggregateOverloadDeclaration::try_new(
-            "test/signature-clone/v1",
+        let key = crate::aggregate_overload_id("sample", "()->i64 | (decimal(p,s))->i64").unwrap();
+        let declaration = crate::AggregateOverloadDeclaration::from_identity(
+            (&key).into(),
             "dictionary",
             "dictionary",
             "dictionary",
@@ -469,6 +463,10 @@ mod clone_tests {
         // intermediate and output are three distinct actual clone operations.
         expected.extend(std::iter::repeat_n(Layout::new::<DataType>(), 12));
         assert_eq!(scope.requests, expected);
+        assert_eq!(
+            signature.overload.as_str(),
+            "builtin.aggregate/sample/()->i64 | (decimal(p,s))->i64"
+        );
         assert_eq!(signature.argument_types, args);
         assert_eq!(signature.intermediate_type, ty);
         assert_eq!(signature.output_type, ty);

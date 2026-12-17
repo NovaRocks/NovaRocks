@@ -21,7 +21,13 @@ use novarocks_sql::compiler::{
 };
 fn check(sum: Option<(i64, i64, i64)>, intermediate: bool) {
     let control = SqlCompileControl::unbounded();
-    let owner = ordinary_union_source_for_test(sum, intermediate, &control).unwrap();
+    let owner = ordinary_union_source_for_test(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sum,
+        intermediate,
+        &control,
+    )
+    .unwrap();
     let actual = ordinary_state_observe_for_test(&owner, &control).unwrap();
     assert_eq!(
         (actual.partials, actual.intermediates, actual.finals),

@@ -22,10 +22,11 @@ use std::sync::Arc;
 
 use super::{PureCompileControl, ScalarImplementation, registration::preparation_error};
 use crate::{
-    AggregateStateAllocator, FunctionArgument, FunctionBindingRequest, FunctionId, FunctionKind,
-    FunctionOverloadId, FunctionSpecializationFailure, InstalledPureKernel,
-    KernelEvaluationControl, KernelFailure, PreparedScalarKernel, ResolvedFunctionBinding,
-    ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    AggregateStateAllocator, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
+    FunctionId, FunctionKind, FunctionOverloadId, FunctionSpecializationFailure,
+    InstalledPureKernel, KernelEvaluationControl, KernelFailure, PreparedScalarKernel,
+    ResolvedFunctionBinding, ScalarCallContract, ScalarCallInput, ScalarKernelInstance,
+    SelectedValues,
     kernel_control::{compile_failure, invalid},
 };
 
@@ -33,11 +34,38 @@ use crate::{
 pub type DependencyArguments =
     for<'a> fn(FunctionBindingRequest<'a>) -> Result<&'a [FunctionArgument], KernelFailure>;
 
+#[derive(Clone, Debug)]
 pub struct FunctionDependency {
     pub function: FunctionId,
     pub kind: FunctionKind,
     pub overload: Option<FunctionOverloadId>,
     pub arguments: DependencyArguments,
+}
+
+impl FunctionDependency {
+    /// Resolve a complete target request, including physical channels, logical
+    /// arity and expected result. Installation belongs to checked preparation.
+    pub fn resolve_validated(
+        &self,
+        request: FunctionBindingRequest<'_>,
+        catalog: &crate::EngineFunctionCatalog,
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        let binding = match &self.overload {
+            Some(key) => catalog.resolve_bound_trusted_at_overload(
+                &self.function,
+                self.kind,
+                key,
+                request,
+                control,
+            ),
+            None => {
+                catalog.resolve_bound_trusted_by_id(&self.function, self.kind, request, control)
+            }
+        }?;
+        catalog.validate_bound(&binding, request, control)?;
+        Ok(binding)
+    }
 }
 
 pub struct ResolvedDependency<'a> {
@@ -55,7 +83,7 @@ impl<'a> FunctionDependencies<'a> {
             .ok_or_else(|| invalid("undeclared function dependency"))
     }
 
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         dependencies: &[FunctionDependency],
         request: FunctionBindingRequest<'_>,
         catalog: Option<&'a crate::EngineFunctionCatalog>,
@@ -71,21 +99,8 @@ impl<'a> FunctionDependencies<'a> {
                 logical_argument_count: arguments.len(),
                 expected_result_type: None,
             };
-            let binding = match &spec.overload {
-                Some(key) => catalog.resolve_bound_trusted_at_overload(
-                    &spec.function,
-                    spec.kind,
-                    key,
-                    witness,
-                    control,
-                ),
-                None => {
-                    catalog.resolve_bound_trusted_by_id(&spec.function, spec.kind, witness, control)
-                }
-            }
-            .map_err(preparation_error)?;
-            catalog
-                .validate_bound(&binding, witness, control)
+            let binding = spec
+                .resolve_validated(witness, catalog, control)
                 .map_err(preparation_error)?;
             let declaration = catalog
                 .pure_overload_declaration_observed(

@@ -605,6 +605,8 @@ impl ApproximateBinding {
     }
 }
 
+impl crate::BorrowedBindingResolver for ApproximateBinding {}
+
 impl FunctionBindingResolver for ApproximateBinding {
     fn resolve(
         &self,
@@ -734,7 +736,7 @@ impl<K: Send + Sync> ApproximateOwner<K> {
             |error: FunctionBindingError| FunctionResolutionError::BadSignature(error.to_string());
         let overload_id = overload
             .identity(family)
-            .and_then(|id| AggregateOverloadIdentity::try_new(id.as_str()).map_err(binding_error))
+            .map(|id| AggregateOverloadIdentity::from(&id))
             .map_err(as_resolution)?;
         Ok(ResolvedAggregateSignature {
             overload: overload_id,
@@ -817,7 +819,7 @@ impl<K: Send + Sync> AggregateSignatureResolver for ApproximateOwner<K> {
 
 impl<K: Send + Sync> PureFunctionMetadataOwner for ApproximateOwner<K> {
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
-        FunctionBindingResolverOwner::borrowed_approximate(self.binding.clone())
+        FunctionBindingResolverOwner::borrowed(self.binding.clone())
     }
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
         &self.declaration

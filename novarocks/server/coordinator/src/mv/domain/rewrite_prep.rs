@@ -307,7 +307,7 @@ async fn freeze_mv_rewrite_definition_async(
     physical: &HashSet<TableIdentity>,
 ) -> Result<SqlMvRewriteDefinitionFacts, MvRewriteDefinitionError> {
     let indexed = &hit.candidate;
-    let read = catalog
+    let (read, functions) = catalog
         .qualify_indexed_view_storage(hit, physical)
         .await?
         .ok_or("MV publication is ineligible for this read")?;
@@ -368,6 +368,7 @@ async fn freeze_mv_rewrite_definition_async(
         .map_err(MvRewriteDefinitionError::StoredDefinition)?;
     novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
         &frozen.interpretation,
+        functions,
     )?;
     let selection =
         freeze_mv_rewrite_selection(frozen, read.revision.clone(), Some(&read.sources))?;

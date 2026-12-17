@@ -609,6 +609,12 @@ impl FunctionBindingResolver for AggregateResolver {
         request: FunctionBindingRequest<'_>,
         _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        if request
+            .expected_result_type
+            .is_some_and(|expected| expected.data_type() != &DataType::Int64)
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
         if request.logical_argument_count != 1 || request.arguments.is_empty() {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
@@ -623,11 +629,13 @@ impl FunctionBindingResolver for AggregateResolver {
                     .into_boxed_slice(),
             ),
             result_type: FunctionResultType::Scalar(value_type(DataType::Int64, true)),
-            aggregate: Some(AggregateBindingSelection {
-                state_argument_contract:
-                    novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
-                intermediate_type: value_type(DataType::Binary, false),
-                state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
+            aggregate: (request.arguments.len() == request.logical_argument_count).then(|| {
+                AggregateBindingSelection {
+                    state_argument_contract:
+                        novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
+                    intermediate_type: value_type(DataType::Binary, false),
+                    state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
+                }
             }),
         })
     }
@@ -643,7 +651,8 @@ impl FunctionBindingResolver for AggregateResolver {
                 .aggregate
                 .as_ref()
                 .map(|aggregate| &aggregate.intermediate_type)
-                != Some(&value_type(DataType::Binary, false))
+                != (request.arguments.len() == request.logical_argument_count)
+                    .then_some(&value_type(DataType::Binary, false))
         {
             return Err(invalid(
                 "aggregate logical arity or selected intermediate differs",
@@ -1835,4 +1844,85 @@ fn replace_selected_argument_fixture(
     revised[ordinal] = argument;
     *arguments =
         novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(revised.into_boxed_slice());
+}
+
+#[test]
+fn aggregate_dependency_preserves_complete_requests_before_installation() {
+    use crate::authoring::{FunctionDependencies, FunctionDependency};
+    let mut entry = overload("test/aggregate/T/v1", "(T; order_by...)");
+    entry.aggregate = Some(AggregateBindingDeclaration {
+        state_argument_contract:
+            novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
+        intermediate_pattern: "binary not null".into(),
+        state_format: AggregateStateFormatIdentity::try_new("state/v1").unwrap(),
+    });
+    let target = FunctionDependency {
+        function: FunctionId::try_new("test/function/v1").unwrap(),
+        kind: FunctionKind::Aggregate,
+        overload: None,
+        arguments: |request| Ok(&request.arguments[..1]),
+    };
+    let catalog = aggregate_catalog(
+        Arc::new(AggregateResolver),
+        declaration(FunctionKind::Aggregate, vec![entry]),
+    );
+    let args = [
+        argument(DataType::Int64, true),
+        argument(DataType::Boolean, false),
+    ];
+    let request = FunctionBindingRequest {
+        arguments: &args,
+        logical_argument_count: 1,
+        expected_result_type: Some(&value_type(DataType::Int64, true)),
+    };
+    let control = crate::binding_test_control();
+    let binding = target
+        .resolve_validated(request, &catalog, control)
+        .unwrap();
+    assert_eq!(binding.logical_argument_count, 1);
+    assert_eq!(binding.selected.argument_types.len(), 2);
+    assert!(binding.selected.aggregate.is_none());
+    assert_eq!(binding.selected.argument_types[1], args[1].argument_type());
+    for invalid in [
+        FunctionBindingRequest {
+            logical_argument_count: 2,
+            ..request
+        },
+        FunctionBindingRequest {
+            expected_result_type: Some(&value_type(DataType::Boolean, false)),
+            ..request
+        },
+    ] {
+        assert_eq!(
+            target.resolve_validated(invalid, &catalog, control),
+            Err(FunctionBindingError::NoMatchingOverload)
+        );
+    }
+    assert!(FunctionDependencies::resolve(&[target], request, Some(&catalog), control).is_err());
+}
+
+#[test]
+fn display_groups_are_explicit_and_keyed_after_sorting() {
+    let make = || {
+        declaration(
+            FunctionKind::Scalar,
+            vec![overload("b", "(b)"), overload("a", "(a)")],
+        )
+    };
+    let a = (identity("a"), vec![]);
+    let b = (
+        identity("b"),
+        vec![FunctionPublicSignature::new("double", "double", "b")],
+    );
+    assert!(make().with_public_signatures([b.clone()]).is_err());
+    assert!(
+        make()
+            .with_public_signatures([a.clone(), a.clone()])
+            .is_err()
+    );
+    let declaration = make().with_public_signatures([b, a]).unwrap();
+    let rows = declaration.public_signatures().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0.identity.as_str(), "b");
+    assert_eq!(rows[0].1.description.as_ref(), "b");
 }

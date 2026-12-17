@@ -193,7 +193,7 @@ impl AggregateSignatureResolver for NdvOwner {
 }
 impl PureFunctionMetadataOwner for NdvOwner {
     fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
-        crate::FunctionBindingResolverOwner::borrowed_aggregate(Arc::clone(&self.resolver))
+        crate::FunctionBindingResolverOwner::borrowed(Arc::clone(&self.resolver))
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {

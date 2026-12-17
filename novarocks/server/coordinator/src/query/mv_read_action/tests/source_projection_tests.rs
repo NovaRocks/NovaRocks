@@ -202,7 +202,6 @@ impl SourceFixture {
         };
         use novarocks_sql::compiler::{
             CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
-            builtin_sql_function_catalog,
         };
 
         let context = crate::connector::test_request_context();
@@ -263,7 +262,7 @@ impl SourceFixture {
             &catalog,
             "sales",
             &query,
-            builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             control.clone(),

@@ -29,11 +29,13 @@ use crate::planner::physical::{
 };
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
+use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_scalar_types::{
     AggregateStateInterpretation, AggregateStateOrderKey, AggregateStateOrderKeys,
     DecimalOverflowPolicy, PureCompileControl,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 fn integer(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(value)),
@@ -74,6 +76,7 @@ fn values(columns: Vec<OutputColumn>, rows: Vec<Vec<TypedExpr>>) -> PhysicalPlan
 }
 
 fn aggregate(
+    functions: &dyn SqlFunctionCatalog,
     name: &str,
     arguments: Vec<TypedExpr>,
     order: Vec<SortItem>,
@@ -93,7 +96,7 @@ fn aggregate(
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
+    let resolved = functions
         .resolve_aggregate_binding(name, arguments.len(), &request, &control)
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -136,8 +139,15 @@ fn aggregate(
         probe_runtime_filters: vec![],
     }
 }
-fn local(name: &str, args: Vec<TypedExpr>) -> PhysicalPlanNode {
-    let mut result = aggregate(name, args, vec![], None, values(vec![], vec![vec![]]));
+fn local(functions: &dyn SqlFunctionCatalog, name: &str, args: Vec<TypedExpr>) -> PhysicalPlanNode {
+    let mut result = aggregate(
+        functions,
+        name,
+        args,
+        vec![],
+        None,
+        values(vec![], vec![vec![]]),
+    );
     let PhysicalPlanKind::HashAggregate(spec) = &mut result.kind else {
         unreachable!()
     };
@@ -165,12 +175,13 @@ fn local(name: &str, args: Vec<TypedExpr>) -> PhysicalPlanNode {
     result
 }
 fn merge(
+    functions: &dyn SqlFunctionCatalog,
     name: &str,
     args: Vec<TypedExpr>,
     child: PhysicalPlanNode,
     intermediate: bool,
 ) -> PhysicalPlanNode {
-    let mut result = aggregate(name, args, vec![], None, child);
+    let mut result = aggregate(functions, name, args, vec![], None, child);
     let PhysicalPlanKind::HashAggregate(spec) = &mut result.kind else {
         unreachable!()
     };
@@ -239,24 +250,27 @@ fn union(left: PhysicalPlanNode, right: PhysicalPlanNode) -> PhysicalPlanNode {
 /// Exact source kinds are explicit test materials. Names are resolved only in
 /// this SQL fixture producer, never inside pure CPU or runtime dispatch.
 pub fn ordinary_union_source(
+    installed: Arc<PureEngineFunctionCatalog>,
     sum_constants: Option<(i64, i64, i64)>,
     intermediate: bool,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, SqlCompileError> {
+    let functions = installed.metadata();
     let (name, left, right, final_args) = match sum_constants {
         None => ("count", vec![], vec![], vec![]),
         Some((a, b, c)) => ("sum", vec![integer(a)], vec![integer(b)], vec![integer(c)]),
     };
-    let contributions = union(local(name, left), local(name, right));
+    let contributions = union(local(functions, name, left), local(functions, name, right));
     let source = if intermediate {
         merge(
+            functions,
             name,
             final_args.clone(),
-            gather(merge(name, final_args, contributions, true)),
+            gather(merge(functions, name, final_args, contributions, true)),
             false,
         )
     } else {
-        merge(name, final_args, gather(contributions), false)
+        merge(functions, name, final_args, gather(contributions), false)
     };
     let draft = lower_final_physical_plan(
         &source,
@@ -266,8 +280,8 @@ pub fn ordinary_union_source(
             max: 8,
             requires_power_of_two: true,
         },
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions.snapshot(),
+        installed,
         crate::constant::test_constant_policy(),
         control,
     )
@@ -285,14 +299,16 @@ pub fn ordinary_union_source(
 /// Original independent MIN state channel: the producer can yield NULL,
 /// while merge's OWN literal source remains a complete non-null constant.
 pub fn ordinary_extrema_constant_state_source_for_test(
+    installed: Arc<PureEngineFunctionCatalog>,
     maximum: bool,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, SqlCompileError> {
+    let functions = installed.metadata();
     let name = if maximum { "max" } else { "min" };
     // The out-of-range Int64 becomes NULL at TRY_CAST. The nullable result
     // flows through strict negation and the widening cast.
     // Independent CV2/CV3 sources retain their complete Int64 declaration.
-    let narrow_minus = nullable_narrow_negation(control)?;
+    let narrow_minus = nullable_narrow_negation(functions, control)?;
     let minus = TypedExpr {
         kind: ExprKind::Cast {
             cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
@@ -302,11 +318,21 @@ pub fn ordinary_extrema_constant_state_source_for_test(
         },
         value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
     };
-    let contributions = union(local(name, vec![minus]), local(name, vec![integer(2)]));
+    let contributions = union(
+        local(functions, name, vec![minus]),
+        local(functions, name, vec![integer(2)]),
+    );
     let source = merge(
+        functions,
         name,
         vec![integer(3)],
-        gather(merge(name, vec![integer(3)], contributions, true)),
+        gather(merge(
+            functions,
+            name,
+            vec![integer(3)],
+            contributions,
+            true,
+        )),
         false,
     );
     let draft = lower_final_physical_plan(
@@ -317,8 +343,8 @@ pub fn ordinary_extrema_constant_state_source_for_test(
             max: 8,
             requires_power_of_two: true,
         },
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions.snapshot(),
+        installed,
         crate::constant::test_constant_policy(),
         control,
     )
@@ -331,6 +357,7 @@ pub fn ordinary_extrema_constant_state_source_for_test(
         .map_err(|e| SqlCompileError::Compilation(e.to_string()))
 }
 fn nullable_narrow_negation(
+    functions: &dyn SqlFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, SqlCompileError> {
     let narrow_input = TypedExpr {
@@ -342,15 +369,21 @@ fn nullable_narrow_negation(
         },
         value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
     };
-    Ok(crate::analyzer::negation_for_test(narrow_input, control)?)
+    Ok(crate::analyzer::negation_for_test(
+        functions,
+        narrow_input,
+        control,
+    )?)
 }
 
 /// A checked physical ordered call with an exact nullable narrow sort key.
 pub fn ordered_array_source_for_test(
+    installed: Arc<PureEngineFunctionCatalog>,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, SqlCompileError> {
+    let functions = installed.metadata();
     let order = SortItem {
-        expr: nullable_narrow_negation(control)?,
+        expr: nullable_narrow_negation(functions, control)?,
         asc: true,
         nulls_first: true,
     };
@@ -364,6 +397,7 @@ pub fn ordered_array_source_for_test(
         }])),
     };
     let source = aggregate(
+        functions,
         "array_agg",
         vec![integer(7)],
         vec![order],
@@ -378,8 +412,8 @@ pub fn ordered_array_source_for_test(
             max: 8,
             requires_power_of_two: true,
         },
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions.snapshot(),
+        installed,
         crate::constant::test_constant_policy(),
         control,
     )

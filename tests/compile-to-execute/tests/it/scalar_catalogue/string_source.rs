@@ -21,9 +21,7 @@ use novarocks_functions::{
     FunctionArgumentType, FunctionResultType, PureCallLifecycle, ResolvedFunctionBinding,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
-use novarocks_sql::compiler::{
-    SqlCallDependencySite, SqlCompileControl, builtin_sql_function_catalog,
-};
+use novarocks_sql::compiler::{SqlCallDependencySite, SqlCompileControl};
 use novarocks_sql_testkit::sql_source;
 const LENGTH_SQL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -106,7 +104,9 @@ pub(super) fn calls(index: usize) -> Vec<(String, ResolvedFunctionBinding)> {
     out
 }
 fn assert_metadata_profile(index: usize) {
-    let catalog = builtin_sql_function_catalog().snapshot();
+    let catalog = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let control = SqlCompileControl::unbounded();
     for (_, binding) in calls(index) {
         catalog

@@ -23,7 +23,13 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 #[test]
 fn sql_call_dependency_loan_original_aggregate_all_phases_keep_source_and_state_channels() {
     let control = SqlCompileControl::unbounded();
-    let owner = super::ordinary_union_source(Some((7, 11, 13)), true, &control).unwrap();
+    let owner = super::ordinary_union_source(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Some((7, 11, 13)),
+        true,
+        &control,
+    )
+    .unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut updates = 0;
     let mut merges = 0;

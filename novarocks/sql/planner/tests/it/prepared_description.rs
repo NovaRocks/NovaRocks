@@ -29,7 +29,6 @@ use novarocks_sql::compiler::{
     CatalogQualifications, CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
     SqlCompileError, SqlConstantExpressionSite, SqlExpressionConstant, SqlExpressionConstants,
     SqlPreparedDescription, SqlPreparedParameters, SqlWriteAssignmentSite, SqlWriteAssignments,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 use novarocks_sql::sql_mode::SqlSemanticSettings;
@@ -59,7 +58,9 @@ fn table_changes_describe_refuses_an_unbound_selector() {
     .unwrap();
     let Err(SqlCompileError::Analyze(error)) = capture.prepare_description_table_changes(
         &parameters,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         novarocks_sql_testkit::sql_fixture_constant_policy(),
     ) else {
@@ -75,7 +76,8 @@ fn describe_with_materialized_constants(
     materialized_constants: Option<SqlExpressionConstants>,
 ) -> Result<SqlPreparedDescription, SqlCompileError> {
     let (preparation, parameters, session) = capture(sql)?;
-    let functions = builtin_sql_function_catalog().snapshot_with_execution(
+    let functions = novarocks_sql::compiler::SqlFunctionCatalog::snapshot_with_execution(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     );
     preparation.describe(
@@ -154,7 +156,7 @@ fn ctas_description_checks_original_definition_names_before_presentation() {
         preparation.describe_ctas_source(
             &parameters,
             &session,
-            builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             novarocks_sql_testkit::sql_fixture_constant_policy(),
         )
     };

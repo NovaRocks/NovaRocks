@@ -72,8 +72,7 @@ pub fn resolved_aggregate_signature_from_binding(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ResolvedAggregateSignature {
-        overload: AggregateOverloadIdentity::try_new(binding.selected.overload.as_str())
-            .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?,
+        overload: AggregateOverloadIdentity::from(&binding.selected.overload),
         argument_types,
         intermediate_type: aggregate.intermediate_type.data_type().clone(),
         output_type: output.data_type().clone(),
@@ -665,6 +664,8 @@ impl BuiltinAggregateResolver {
     }
 }
 
+impl crate::BorrowedBindingResolver for BuiltinAggregateResolver {}
+
 impl FunctionBindingResolver for BuiltinAggregateResolver {
     fn resolve(
         &self,
@@ -760,7 +761,8 @@ pub(crate) fn builtin_aggregate_state_format(name: &str) -> String {
 fn builtin_overload_identity(
     declaration: AggregateDeclaration,
 ) -> Result<AggregateOverloadIdentity, FunctionResolutionError> {
-    AggregateOverloadIdentity::try_new(declaration.overload())
+    FunctionOverloadId::try_new(declaration.overload())
+        .map(|id| AggregateOverloadIdentity::from(&id))
         .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))
 }
 
@@ -2965,7 +2967,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
             declaration.name,
             FunctionVisibility::Public,
             binding_declaration,
-            crate::FunctionBindingResolverOwner::borrowed_aggregate(Arc::clone(&resolver)),
+            crate::FunctionBindingResolverOwner::borrowed(Arc::clone(&resolver)),
             Some(resolver as Arc<dyn crate::AggregateSignatureResolver>),
         )?)?;
     }
@@ -3068,8 +3070,7 @@ mod tests {
                 )
                 .unwrap();
             let definition = catalog.definition_by_id(&binding.function_id).unwrap();
-            let overload =
-                AggregateOverloadIdentity::try_new(binding.selected.overload.as_str()).unwrap();
+            let overload = AggregateOverloadIdentity::from(&binding.selected.overload);
             let original = definition.aggregate_resolver.as_ref().unwrap();
             assert_eq!(
                 original.state_argument_contract(&overload).unwrap(),

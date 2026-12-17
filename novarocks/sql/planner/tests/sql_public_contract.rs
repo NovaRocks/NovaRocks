@@ -19,7 +19,7 @@ use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::{
     SessionOptimizerSettings, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCatalogSnapshot,
     SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlOptimizeRequest,
-    SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
 use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -93,7 +93,7 @@ impl SqlCatalogSnapshot for EmptyCatalog {
 
 fn scoped_builtin_functions(scope: &mut ()) -> &dyn SqlFunctionCatalog {
     let _ = scope;
-    builtin_sql_function_catalog()
+    novarocks_builtin_functions::builtin_engine_function_catalog()
 }
 
 fn test_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {

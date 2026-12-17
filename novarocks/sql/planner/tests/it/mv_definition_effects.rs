@@ -27,7 +27,6 @@ use novarocks_sql::compiler::{
     SqlAnalyzeRequest, SqlCancellationObservation, SqlCompileControl, SqlCompileError,
     SqlCompileIntent, SqlCompiler, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlStatementInput, analyze_mv_refresh_input,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::planning::catalog::{
     PlannerMemoryCatalog, PlannerTableProvider, ResolvedAnalyzerTable, SqlViewColumn,
@@ -55,7 +54,7 @@ fn analyze(
         query: parse_query(sql),
         current_database: DATABASE.into(),
         catalog: &catalog,
-        functions: builtin_sql_function_catalog(),
+        functions: novarocks_builtin_functions::builtin_engine_function_catalog(),
         sealed_functions:
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy: sql_fixture_constant_policy(),
@@ -129,7 +128,7 @@ impl StoredViewCatalog {
             session(semantics, false),
             SqlPlanningEnvironment::Distributed,
             &catalog,
-            builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             sql_fixture_constant_policy(),
@@ -379,4 +378,54 @@ fn compilation_cancellation_retains_its_typed_result() {
         SqlCompileControl::new(None, Arc::new(Cancelled)),
     );
     assert_eq!(result.unwrap_err(), SqlCompileError::Cancelled);
+}
+
+#[test]
+fn mv_syntax_uses_only_the_supplied_catalogue_for_public_functions() {
+    use novarocks_builtin_functions::testkit::scalar_subset;
+    use novarocks_sql::planning::mv::{classify_incremental_mv_query, query_has_aggregate_surface};
+
+    let product: &dyn novarocks_sql::compiler::SqlFunctionCatalog =
+        novarocks_builtin_functions::builtin_engine_function_catalog();
+    let reduced = scalar_subset(&["rand"]);
+    let reduced_metadata = reduced.metadata();
+    for (name, expected) in [
+        ("sum", true),
+        ("count_distinct", false),
+        ("approx_count_distinct", false),
+        ("hll_ndv", false),
+    ] {
+        assert_eq!(product.contains_aggregate(name), expected);
+        let query = parse_query(&format!("select {name}(k) from ice.ns.orders"));
+        assert!(query_has_aggregate_surface(product, &query));
+        assert_eq!(
+            query_has_aggregate_surface(reduced_metadata, &query),
+            !expected
+        );
+    }
+    let window = parse_query("select row_number() from ice.ns.orders");
+    assert!(classify_incremental_mv_query(product, &window).is_err());
+    assert!(classify_incremental_mv_query(reduced_metadata, &window).is_ok());
+}
+
+#[test]
+fn mv_session_scalar_checks_the_statement_execution_view() {
+    use novarocks_builtin_functions::testkit::scalar_subset;
+    use novarocks_sql::planning::mv::classify_incremental_mv_query;
+
+    let query = parse_query("select current_groups() from ice.ns.orders");
+    let product: &dyn novarocks_sql::compiler::SqlFunctionCatalog =
+        novarocks_builtin_functions::builtin_engine_function_catalog();
+    let metadata_only = product.snapshot_for_scalar_presence();
+    assert!(classify_incremental_mv_query(metadata_only.as_ref(), &query).is_err());
+    for (names, rejected) in [
+        (&["rand", "current_groups"][..], true),
+        (&["rand"][..], false),
+    ] {
+        let functions = product.snapshot_with_execution(Arc::new(scalar_subset(names)));
+        assert_eq!(
+            classify_incremental_mv_query(functions.as_ref(), &query).is_err(),
+            rejected
+        );
+    }
 }

@@ -729,10 +729,23 @@ fn theta_created_validation_keeps_original_loan_through_sealed_partial_preparati
     };
 
     let metadata = catalog();
-    let mut expected = EngineFunctionCatalogBuilder::new();
+    let mut foreign = EngineFunctionCatalogBuilder::new();
     crate::IcebergFunctionBundle
-        .contribute(&mut expected)
+        .contribute(&mut foreign)
         .unwrap();
+    assert!(matches!(
+        foreign.seal_checked_pure(metadata.checked_pure_installations()),
+        Err(
+            novarocks_functions::PureCatalogError::CheckedInstallationMismatch {
+                reason: "checked entries do not share the original binding author",
+                ..
+            }
+        )
+    ));
+    let mut expected = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        expected.register(definition.clone()).unwrap();
+    }
     let seal = expected
         .seal_checked_pure(metadata.checked_pure_installations())
         .unwrap();

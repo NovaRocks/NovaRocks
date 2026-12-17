@@ -8057,6 +8057,7 @@ mod tests {
                 value_type: novarocks_scalar_types::FunctionValueType::new(carrier.clone(), false),
             };
             let unary = crate::analyzer::negation_for_test(
+                crate::functions::builtin_sql_function_catalog(),
                 literal,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

@@ -21,9 +21,7 @@ use novarocks_functions::{
     FunctionValueType, ResolvedFunctionBinding,
 };
 use novarocks_scalar_types::{CompileControlError, PureCompileControl};
-use novarocks_sql::compiler::{
-    SqlCompileControl, SqlFunctionCatalog, builtin_sql_function_catalog,
-};
+use novarocks_sql::compiler::{SqlCompileControl, SqlFunctionCatalog};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -48,7 +46,9 @@ fn json_get_arguments() -> [FunctionArgument; 2] {
 
 #[test]
 fn sql_presence_candidate_snapshot_keeps_exact_bindings_and_table_owner_separate() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let again = scoped.snapshot().snapshot_for_scalar_presence();
     let control = SqlCompileControl::unbounded();
@@ -127,7 +127,9 @@ fn sql_presence_candidate_snapshot_keeps_exact_bindings_and_table_owner_separate
 
 #[test]
 fn sql_presence_candidate_exact_selected_loan_cannot_bypass_missing_owner() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let control = SqlCompileControl::unbounded();
     let args = json_get_arguments();
@@ -233,7 +235,9 @@ fn sql_presence_candidate_declared_owner_control_is_first_cause_without_later_ad
     ] {
         let calls = Arc::new(AtomicUsize::new(0));
         let original = RefusePresence {
-            original: builtin_sql_function_catalog().snapshot(),
+            original: novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             cause: cause.clone(),
             calls: Arc::clone(&calls),
         };

@@ -478,7 +478,7 @@ async fn original_system_gate_resolves_declarations_without_provider_data_work()
                 .continue_catalog(vec![first].into_boxed_slice())
                 .unwrap()
                 .analyze_view_definition(
-                    novarocks_sql::compiler::builtin_sql_function_catalog(),
+                    novarocks_builtin_functions::builtin_engine_function_catalog(),
                     novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
                     ),
                     crate::application::test_constant_policy(),

@@ -27,7 +27,7 @@ use crate::{
     analysis::{ExprKind, LiteralValue, ProjectItem, TypedExpr},
     column_id::ColumnRefFactory,
     common::OutputColumn,
-    compiler::SqlCompileError,
+    compiler::{SqlCompileError, SqlFunctionCatalog},
     mv_refresh::VisibleAggregateOutput,
     planner::{logical::LogicalUnionNode, payload::PlanProjectNode},
     planning::mv::{IncrementalMvShape, SqlMvPersistenceUnionBranchFacts},
@@ -65,11 +65,12 @@ impl SqlMvPrivateAggregateBranchWindow {
 /// Admit the original grouped numeric SELECT/INNER JOIN arms only when they
 /// match the exact bound UNION roster. Provider windows remain FE-owned.
 pub fn private_aggregate_union_incremental_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
     roster: &[SqlMvPersistenceUnionBranchFacts],
 ) -> bool {
-    let Ok(shape) = complete_shape(query, layout) else {
+    let Ok(shape) = complete_shape(functions, query, layout) else {
         return false;
     };
     let Ok(relation) = relation(layout) else {
@@ -103,7 +104,8 @@ pub fn private_aggregate_union_incremental_available(
             {
                 return false;
             }
-            let Some((calls, _)) = complete_select_shape(select, layout, relation, 1) else {
+            let Some((calls, _)) = complete_select_shape(functions, select, layout, relation, 1)
+            else {
                 return false;
             };
             if !super::has_exact_incremental_operands(&calls, &relation.calls) {
@@ -122,7 +124,7 @@ pub fn private_aggregate_union_incremental_available(
                     let query =
                         build::query(ast::SetExpr::Select(ast::AstBox::new(select.clone())));
                     matches!(
-                        crate::planning::mv::classify_incremental_mv_query(&query),
+                        crate::planning::mv::classify_incremental_mv_query(functions, &query),
                         Ok(IncrementalMvShape::JoinAggregate(_)),
                     )
                 }
@@ -171,6 +173,7 @@ pub(super) struct CompleteShape {
 }
 
 pub(super) fn complete_shape(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> Result<CompleteShape, String> {
@@ -198,7 +201,7 @@ pub(super) fn complete_shape(
     // One exact scan of T can finish these branches because all of them expose
     // identical visible state ordinals. Original operands remain branch-local.
     let mut outputs = selects.into_iter().map(|select| {
-        complete_select_shape(select, layout, relation, 1)
+        complete_select_shape(functions, select, layout, relation, 1)
             .map(|(_, outputs)| outputs)
             .ok_or_else(|| {
                 "private aggregate UNION ALL has an unsupported SELECT branch".to_owned()
@@ -265,20 +268,21 @@ fn collect_selects(query: &ast::Query) -> Result<Vec<&ast::Select>, String> {
 }
 
 pub(super) fn prepare_build(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     pin: &SqlMvSnapshotPin,
     layout: &SqlMvAggregateStateTableLayout,
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<SqlMvFirstRefreshArtifact, String> {
-    let CompleteShape { branches, .. } = complete_shape(query, layout)?;
+    let CompleteShape { branches, .. } = complete_shape(functions, query, layout)?;
     let mut query = pin_state_sql(query, pin, current_catalog, current_database)?;
     let mut pending = vec![query.body.as_mut()];
     while let Some(body) = pending.pop() {
         match body {
             ast::SetExpr::SetOperation(set) => pending.extend(set.inputs.iter_mut().rev()),
             ast::SetExpr::Query(query) => pending.push(query.query.body.as_mut()),
-            ast::SetExpr::Select(select) => prepare_state_select(select, layout, 1)?,
+            ast::SetExpr::Select(select) => prepare_state_select(functions, select, layout, 1)?,
             _ => return Err("private aggregate UNION ALL lost its original SELECT branch".into()),
         }
     }

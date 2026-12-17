@@ -754,7 +754,6 @@ fn metadata_cv_source_cross_entry(functions: &Arc<PureEngineFunctionCatalog>, sp
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlCompileProgress, SqlCompiler, SqlConstantExpressionSite, SqlExpressionConstant,
         SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-        builtin_sql_function_catalog,
     };
     let metadata = if spare_empty {
         let mut staging = std::collections::HashMap::<String, String>::with_capacity(16);
@@ -819,7 +818,9 @@ fn metadata_cv_source_cross_entry(functions: &Arc<PureEngineFunctionCatalog>, sp
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         Arc::clone(functions),
         novarocks_functions::ConstantValidation::bounded(policy()),
         control.clone(),

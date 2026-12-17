@@ -3967,7 +3967,11 @@ mod tests {
     }
 
     fn aggregate_calls(sql: &str) -> crate::planning::mv::SqlMvAggregateCalls {
-        crate::planning::mv::extract_aggregate_sql_calls(&parse_query(sql)).unwrap()
+        crate::planning::mv::extract_aggregate_sql_calls(
+            crate::functions::builtin_sql_function_catalog(),
+            &parse_query(sql),
+        )
+        .unwrap()
     }
 
     fn aggregate_target_contract() -> MvFirstRefreshTargetContract {

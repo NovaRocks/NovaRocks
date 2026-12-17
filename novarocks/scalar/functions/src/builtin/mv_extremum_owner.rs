@@ -248,6 +248,12 @@ impl MvExtremumOwner {
     }
 }
 
+impl crate::BorrowedBindingResolver for MvExtremumOwner {
+    fn requires_checked_call(&self) -> bool {
+        true
+    }
+}
+
 impl FunctionBindingResolver for MvExtremumOwner {
     fn resolve(
         &self,
@@ -354,7 +360,7 @@ impl AggregateSignatureResolver for MvExtremumOwner {
 
 impl PureFunctionMetadataOwner for MvExtremumOwner {
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
-        FunctionBindingResolverOwner::borrowed_mv_extremum(self)
+        FunctionBindingResolverOwner::borrowed(self)
     }
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
         &self.declaration

@@ -146,7 +146,6 @@ mod aggregate_top_k_owner;
 pub mod string_concat_core;
 
 pub mod array_repeat_core;
-mod parametric_aggregate_construction;
 
 #[cfg(test)]
 mod array_struct_subfield_owner_tests;

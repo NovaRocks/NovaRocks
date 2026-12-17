@@ -235,7 +235,7 @@ mod fold_frontiers {
     use crate::fold_observation::FoldProbe;
     use novarocks_sql::{
         analyze_error::AnalyzeErrorKind,
-        compiler::{SqlCompileError, SqlCompileIntent, builtin_sql_function_catalog},
+        compiler::{SqlCompileError, SqlCompileIntent},
         sql_mode::SqlSemanticSettings,
     };
     use std::sync::{Arc, atomic::Ordering};
@@ -264,7 +264,7 @@ mod fold_frontiers {
             sql,
             SqlCompileIntent::Query,
             session(Default::default(), true),
-            builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             &probe.control(),
         )?
         .into_pending()?;
@@ -528,7 +528,7 @@ mod fold_frontiers {
             let error = optimize_table_free(
                 sql,
                 session(Default::default(), true),
-                builtin_sql_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 &probe.control(),
             )
             .unwrap_err();
@@ -555,7 +555,7 @@ mod fold_frontiers {
                 sql,
                 SqlCompileIntent::LogicalOnly,
                 session(Default::default(), true),
-                builtin_sql_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 &probe.control(),
             )
             .err()
@@ -574,7 +574,7 @@ mod fold_frontiers {
                 "SELECT LISTAGG(REVERSE('abc')) WITHIN GROUP (ORDER BY 1)",
                 SqlCompileIntent::LogicalOnly,
                 session(semantics, true),
-                builtin_sql_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 &probe.control(),
             )
             .unwrap()

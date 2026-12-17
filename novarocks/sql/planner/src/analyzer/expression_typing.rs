@@ -1058,11 +1058,12 @@ fn cast_expression(source: TypedExpr, conversion: CarrierConversion) -> TypedExp
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn negation_for_test(
+    functions: &dyn SqlFunctionCatalog,
     operand: TypedExpr,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
     let mut call = type_scalar_call_with_catalog(
-        crate::functions::builtin_sql_function_catalog(),
+        functions,
         NodeShape::Operator(OperatorFunction::Negation),
         vec![operand],
         DecimalOverflowPolicy::OutputNull,

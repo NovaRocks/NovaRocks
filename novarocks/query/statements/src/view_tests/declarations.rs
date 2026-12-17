@@ -52,7 +52,7 @@ pub(super) fn analyze_local_definition(
     }
     preparation
         .analyze_view_definition(
-            novarocks_sql::compiler::builtin_sql_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::completed_plan_fixture::test_constant_policy(),
             None,
@@ -292,7 +292,7 @@ pub(super) fn analyze_snapshot_query(
 ) -> Result<(), SqlCompileError> {
     use novarocks_sql::compiler::{
         SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileIntent, SqlCompiler,
-        SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+        SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
     };
     let (catalog, _) = capture_snapshot_query(snapshot, sql, database)?;
     SqlCompiler::analyze(SqlAnalyzeRequest::new(
@@ -306,7 +306,7 @@ pub(super) fn analyze_snapshot_query(
         },
         SqlPlanningEnvironment::Distributed,
         &catalog,
-        builtin_sql_function_catalog(),
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         crate::completed_plan_fixture::test_constant_policy(),

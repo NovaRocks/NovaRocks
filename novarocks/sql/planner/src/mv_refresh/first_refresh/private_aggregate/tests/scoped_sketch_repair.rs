@@ -32,9 +32,14 @@ fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
 
 fn check_scoped_sketch(sql: &str) {
     let (query, catalog, layout) = resolved_sketch_fixture(sql);
-    assert!(private_aggregate_scoped_sketch_available(&query, &layout));
+    assert!(private_aggregate_scoped_sketch_available(
+        builtin_sql_function_catalog(),
+        &query,
+        &layout
+    ));
     let target = state_target(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        builtin_sql_function_catalog(),
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -73,6 +78,7 @@ fn check_scoped_sketch(sql: &str) {
         let changed =
             novarocks_sql_parser::parser::parse_query(&sql.replace("'0.01'", "'0.011'")).unwrap();
         let artifact = prepare_private_aggregate_state_build(
+            builtin_sql_function_catalog(),
             &changed,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

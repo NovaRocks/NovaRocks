@@ -70,6 +70,21 @@ pub fn scalar_subset(
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     let mut ids = Vec::new();
     for name in names {
+        if let Some(scalar) = metadata.session_scalar(name) {
+            builder.register_session_scalar(scalar.clone()).unwrap();
+            continue;
+        }
+        if let Some(diagnostic) = metadata.name_diagnostic(name) {
+            builder
+                .register_name_diagnostic(name, diagnostic.clone())
+                .unwrap();
+            if metadata
+                .definition(name, crate::FunctionKind::Scalar)
+                .is_none()
+            {
+                continue;
+            }
+        }
         let definition = metadata
             .definition(name, crate::FunctionKind::Scalar)
             .unwrap();
@@ -106,7 +121,7 @@ pub fn installed_functions(
 fn install_pure_definitions(
     metadata: &crate::EngineFunctionCatalog,
 ) -> crate::PureEngineFunctionCatalog {
-    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    let mut builder = crate::EngineFunctionCatalogBuilder::with_session_scalars(metadata);
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();

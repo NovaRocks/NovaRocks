@@ -244,6 +244,12 @@ impl MvSketchOwner {
     }
 }
 
+impl crate::BorrowedBindingResolver for MvSketchOwner {
+    fn requires_checked_call(&self) -> bool {
+        true
+    }
+}
+
 impl FunctionBindingResolver for MvSketchOwner {
     fn resolve(
         &self,
@@ -370,7 +376,7 @@ impl AggregateSignatureResolver for MvSketchOwner {
 
 impl PureFunctionMetadataOwner for MvSketchOwner {
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
-        FunctionBindingResolverOwner::borrowed_mv_sketch(self)
+        FunctionBindingResolverOwner::borrowed(self)
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {

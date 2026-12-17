@@ -67,6 +67,7 @@ pub mod builtin;
 mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
+mod parametric_aggregate_construction;
 mod position_order;
 mod scalar_construction;
 mod scalar_type_recipe;
@@ -265,6 +266,20 @@ pub struct ResolvedFunctionSignature {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AggregateOverloadIdentity(Box<str>);
 
+impl From<&FunctionOverloadId> for AggregateOverloadIdentity {
+    fn from(key: &FunctionOverloadId) -> Self {
+        Self(key.as_str().into())
+    }
+}
+
+/// Derive the binding key from the author's complete canonical signature.
+pub fn aggregate_overload_id(
+    name: &str,
+    canonical: &str,
+) -> Result<FunctionOverloadId, novarocks_scalar_types::FunctionIdentityError> {
+    FunctionOverloadId::try_new(format!("builtin.aggregate/{name}/{canonical}"))
+}
+
 impl AggregateOverloadIdentity {
     pub fn try_new(value: impl AsRef<str>) -> Result<Self, FunctionCatalogError> {
         let value = value.as_ref();
@@ -317,14 +332,27 @@ impl AggregateOverloadDeclaration {
         output_pattern: impl AsRef<str>,
         state_format: impl AsRef<str>,
     ) -> Result<Self, FunctionCatalogError> {
-        let argument_pattern = argument_pattern.as_ref();
-        let intermediate_pattern = intermediate_pattern.as_ref();
-        let output_pattern = output_pattern.as_ref();
+        Self::from_identity(
+            AggregateOverloadIdentity::try_new(identity)?,
+            argument_pattern.as_ref(),
+            intermediate_pattern.as_ref(),
+            output_pattern.as_ref(),
+            state_format,
+        )
+    }
+
+    fn from_identity(
+        identity: AggregateOverloadIdentity,
+        argument_pattern: &str,
+        intermediate_pattern: &str,
+        output_pattern: &str,
+        state_format: impl AsRef<str>,
+    ) -> Result<Self, FunctionCatalogError> {
         validate_signature_pattern("aggregate argument", argument_pattern)?;
         validate_signature_pattern("aggregate intermediate", intermediate_pattern)?;
         validate_signature_pattern("aggregate output", output_pattern)?;
         Ok(Self {
-            identity: AggregateOverloadIdentity::try_new(identity)?,
+            identity,
             argument_pattern: argument_pattern.into(),
             intermediate_pattern: intermediate_pattern.into(),
             output_pattern: output_pattern.into(),
@@ -1336,6 +1364,9 @@ impl FunctionSignatureResolver for LegacyAggregateSignatureResolver {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionCatalogError {
     EmptyCatalog,
+    DuplicateNameDiagnostic {
+        name: Box<str>,
+    },
     DuplicateFunctionIdentity {
         identity: FunctionId,
     },
@@ -1393,6 +1424,9 @@ pub enum FunctionCatalogError {
 impl fmt::Display for FunctionCatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::DuplicateNameDiagnostic { name } => {
+                write!(formatter, "duplicate function diagnostic for {name}")
+            }
             Self::EmptyCatalog => formatter.write_str("engine function catalog is empty"),
             Self::DuplicateFunctionIdentity { identity } => {
                 write!(
@@ -1615,8 +1649,19 @@ fn select_exact_aggregate_overload<'a>(
         })
 }
 
+/// A diagnostic is consulted only after selection fails or at the original
+/// lambda analysis boundary. It never supplies a callable candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NameDiagnostic {
+    Unavailable,
+    UnavailableSignature(FunctionOverloadId),
+    UnavailableLambda(FunctionOverloadId),
+    AnalyzeLambdaArgument,
+}
+
 #[derive(Default)]
 pub struct EngineFunctionCatalogBuilder {
+    diagnostics: BTreeMap<Box<str>, NameDiagnostic>,
     session_scalar: Option<SessionScalar>,
     definitions: BTreeMap<(Box<str>, FunctionKind), FunctionDefinition>,
     identities: BTreeSet<FunctionId>,
@@ -1629,16 +1674,30 @@ impl EngineFunctionCatalogBuilder {
         Self::default()
     }
 
-    /// Copy the definitions that run entirely at SQL binding. The builder
+    /// Copy statement-only declarations and name diagnostics. The builder
     /// still requires each execution definition and its checked installation.
     pub fn with_session_scalars(metadata: &EngineFunctionCatalog) -> Self {
         let mut builder = Self::new();
+        builder.diagnostics.clone_from(&metadata.diagnostics);
         if let Some(scalar) = &metadata.session_scalar {
             builder
                 .register_session_scalar(scalar.clone())
                 .expect("empty catalogue");
         }
         builder
+    }
+
+    pub fn register_name_diagnostic(
+        &mut self,
+        name: &str,
+        diagnostic: NameDiagnostic,
+    ) -> Result<(), FunctionCatalogError> {
+        validate_canonical_name(name)?;
+        if self.diagnostics.contains_key(name) {
+            return Err(FunctionCatalogError::DuplicateNameDiagnostic { name: name.into() });
+        }
+        self.diagnostics.insert(name.into(), diagnostic);
+        Ok(())
     }
 
     pub fn register_session_scalar(
@@ -1766,7 +1825,10 @@ impl EngineFunctionCatalogBuilder {
 
     pub fn seal(mut self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
         self.finish_partial_scalars()?;
-        if self.definitions.is_empty() {
+        if self.definitions.is_empty()
+            && self.session_scalar.is_none()
+            && self.diagnostics.is_empty()
+        {
             return Err(FunctionCatalogError::EmptyCatalog);
         }
         let definitions = self.definitions.into_values().collect::<Vec<_>>();
@@ -1782,6 +1844,7 @@ impl EngineFunctionCatalogBuilder {
             })
             .collect();
         Ok(EngineFunctionCatalog {
+            diagnostics: self.diagnostics,
             session_scalar: self.session_scalar,
             definitions: definitions.into_boxed_slice(),
             digest,
@@ -1799,6 +1862,7 @@ pub trait FunctionBundleContributor {
 
 #[derive(Clone)]
 pub struct EngineFunctionCatalog {
+    diagnostics: BTreeMap<Box<str>, NameDiagnostic>,
     session_scalar: Option<SessionScalar>,
     definitions: Box<[FunctionDefinition]>,
     digest: [u8; 32],
@@ -1816,6 +1880,10 @@ impl fmt::Debug for EngineFunctionCatalog {
 }
 
 impl EngineFunctionCatalog {
+    pub fn name_diagnostic(&self, canonical_name: &str) -> Option<&NameDiagnostic> {
+        self.diagnostics.get(canonical_name)
+    }
+
     pub fn session_scalar(&self, name: &str) -> Option<&SessionScalar> {
         self.session_scalar
             .as_ref()

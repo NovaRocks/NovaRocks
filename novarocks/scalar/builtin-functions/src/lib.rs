@@ -51,7 +51,6 @@ pub fn contribute_builtin_functions(
     novarocks_system_functions::SystemFunctions.contribute(builder)?;
     novarocks_mv_functions::MvFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
-    builder.register_session_scalar(novarocks_functions::SessionScalar::current_groups())?;
     builder.finish_partial_scalars()
 }
 

@@ -43,6 +43,8 @@ pub(crate) mod relation;
 pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
 pub use relation::{ValueRelation, row_field_ordinal};
 mod diagnostic;
+mod protocol;
+pub use protocol::{Implementation, ProtocolOverload, RegisteredOverloads, register_overloads};
 pub(crate) mod registration;
 pub mod row;
 
