@@ -103,3 +103,59 @@ async fn duplicate_namespace_or_repeated_token_abandons_catalog_before_view_io()
         assert_eq!(f.sources.index.partition_counts(), [(name, id, 1)]);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn each_page_gets_its_own_deadline_but_an_expired_last_page_cannot_publish() {
+    for expire in [false, true] {
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let server = RestTestCatalog::with_script(scripted().on_fn("GET", NS, move |_, i| {
+            let (release, gate) = std::sync::mpsc::channel();
+            send.send(release).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            if i == 11 {
+                empty()
+            } else {
+                Reply::json(
+                    200,
+                    &json!({"namespaces":[],"next-page-token":format!("next-{i}")}),
+                )
+            }
+        }));
+        // Keep Tokio from auto-advancing while waiting for loopback sockets.
+        let (end, wait) = std::sync::mpsc::channel();
+        let clock = tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(30)));
+        let mut f = Fixture::new();
+        let (name, id) = f.install(&server, "ice").await;
+        f.put(&name, id, "sales", "x");
+        let mut round = Box::pin(f.next());
+        for i in 0..12 {
+            let release = tokio::select! {
+                reached=receive.recv()=>reached.unwrap(),
+                early=&mut round=>panic!("round finished before page {i}: {early:?}"),
+            };
+            tokio::time::advance(Duration::from_secs(if expire && i == 11 {
+                301
+            } else {
+                26
+            }))
+            .await;
+            release.send(()).unwrap();
+        }
+        let outcome = round.await;
+        assert_eq!(
+            outcome,
+            if expire {
+                Outcome::Partial
+            } else {
+                Outcome::Complete
+            }
+        );
+        assert_eq!(
+            f.sources.index.partition_counts(),
+            [(name, id, usize::from(expire))]
+        );
+        assert_eq!(f.schedule.retries().count(), usize::from(expire));
+        end.send(()).unwrap();
+        clock.await.unwrap().unwrap();
+    }
+}

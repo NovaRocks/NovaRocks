@@ -224,7 +224,7 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
 }
 
 fn ungoverned_connector_deadline() -> Instant {
-    Instant::now() + Duration::from_secs(300)
+    tokio::time::Instant::now().into_std() + Duration::from_secs(300)
 }
 
 pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(), String> {
