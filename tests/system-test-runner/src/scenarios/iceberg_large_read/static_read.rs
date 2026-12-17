@@ -69,11 +69,12 @@ const NODE: i32 = 10;
 const MIB: usize = 1 << 20;
 const REQUEST: &str = "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes";
 const NAMES: [&str; 2] = ["v0", "v1"];
-const COLUMN_BYTES: usize = 33 * MIB;
+const COLUMN_BYTES: usize = 17 * MIB;
 const DEFAULT_LIMIT: usize = 64 * MIB;
-// The two distinct 33 MiB columns measured 276,828,264 bytes in the
-// complete Apply request. Allow for each private warehouse's real paths.
-const EXPANDED_LIMIT: usize = 272 * MIB;
+// Column references are repeated across the physical package. Keep the
+// complete request within the role-local transport budgets and measure it
+// independently of the distinct private payloads.
+const EXPANDED_LIMIT: usize = 216 * MIB;
 pub(super) fn configure(launch: &mut ScenarioLaunchConfig, expanded: bool) -> Result<()> {
     if expanded {
         for role in [RoleTarget::Fe, RoleTarget::AllBe] {
@@ -201,6 +202,9 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
             std::slice::from_ref(&partition_spec),
         )?,
     ));
+    let description = "Each row records the original v0 and v1 values in field ID order. ";
+    let description = description.repeat((32 * MIB).div_ceil(description.len()));
+    let description_digest = digest(description.as_bytes());
     let table = IcebergTableHandle::try_new(IcebergTableHandleParams {
         schema_table_name: table_name,
         snapshot_id: Some(snapshot),
@@ -220,7 +224,7 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         projected_columns: Default::default(),
         name_mapping_json: None,
         table_location: text("table_location")?.into(),
-        storage_properties: Default::default(),
+        storage_properties: BTreeMap::from([("description".into(), description)]),
         pinned_data_files: None,
     })?;
     let mut input = table.to_proto();
@@ -328,7 +332,7 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         &adapter.wrap_split(IcebergReadSplit::Data(split)),
     )?;
     let evidence = json!({"table":name,"table_uuid":text("table_uuid")?,"snapshot_id":snapshot,
-        "fields":fields,"input_version":version,"selection":selection,"catalog_version":catalog.version().as_bytes(),
+        "fields":fields,"description_sha256":description_digest,"input_version":version,"selection":selection,"catalog_version":catalog.version().as_bytes(),
         "distinct_payload_bytes":distinct,"package_bytes":fragment.package.len(),"package_sha256":digest(&fragment.package)});
     Ok(ScanInput {
         fragment,

@@ -328,3 +328,30 @@ fn split_queue_dequeue_catches_up_and_wakes_runner_without_an_rpc() {
     assert!(records.progress(&target, 7).is_none());
     assert_eq!(wake.count(), 2);
 }
+
+// Progress is a local split control job. Without the original pump's Join
+// custody the shared host attempts to bind it as an unrelated operation.
+#[test]
+fn split_progress_uses_the_original_pump_handoff() {
+    use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
+    use novarocks_attempt::effect::{AttemptEffect, EffectClass};
+    use novarocks_coordination_types::AttemptActionId;
+    use novarocks_execution_types::TaskStatusVersion;
+
+    let (_, _, task) = fixture();
+    let notice = AttemptEffectEnvelope::new(AttemptEffect {
+        id: AttemptActionId::new(NonZeroU64::MIN),
+        class: EffectClass::Business,
+        body: EffectBody::PumpSplitProgress {
+            pump: PayloadRef(NonZeroU64::MIN),
+            task,
+            version: TaskStatusVersion::new(1).unwrap(),
+            queues: Arc::from([]),
+            terminal: false,
+            operation_limit: 1 << 20,
+        },
+    });
+    assert!(notice.is_pump_call());
+    assert!(notice.uses_join_custody());
+    assert!(notice.handoff().is_none());
+}

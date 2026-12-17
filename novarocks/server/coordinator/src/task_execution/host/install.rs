@@ -491,6 +491,10 @@ impl InstallAttemptHost<'_> {
             diagnostic_reads.clone(),
         );
         #[cfg(novarocks_dev_controls)]
+        {
+            publication.split_observer = data.control_rpc.clone();
+        }
+        #[cfg(novarocks_dev_controls)]
         if let Some(original) = root_observer {
             publication.register_root_observer(original);
         }

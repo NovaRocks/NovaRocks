@@ -111,6 +111,7 @@ impl AttemptEffectEnvelope {
             self.protocol.body,
             EffectBody::StartPump { .. }
                 | EffectBody::StopPump { .. }
+                | EffectBody::PumpSplitProgress { .. }
                 | EffectBody::PumpUpdateAdmitted { .. }
                 | EffectBody::PumpOperationReleased { .. }
                 | EffectBody::PumpOperationSettled { .. }

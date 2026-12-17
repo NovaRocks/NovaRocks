@@ -248,9 +248,33 @@ impl ControlRpc {
             d.used.queued_items-queue.queued_items,d.used.queued_bytes-queue.queued_bytes,
             d.used.queued_items,d.used.queued_bytes,d.operation_bytes+response_bytes,d.remaining,d.selected,d.retained_bytes,d.first,d.last,d.sealed
         )).unwrap_or_default();
+        Self::emit_split_progress(marker, &label, progress.version, queue, &detail);
+    }
+
+    pub(crate) fn terminal_split_progress(&self, status: &novarocks_execution_types::TaskStatus) {
+        for queue in status.split_progress().iter() {
+            if let Some(label) = self.split_label(status.identity(), queue.plan_node_id) {
+                Self::emit_split_progress(
+                    markers::TASK_SPLIT_WINDOW_ADOPT,
+                    &label,
+                    status.version(),
+                    *queue,
+                    " source=terminal_publication",
+                );
+            }
+        }
+    }
+
+    fn emit_split_progress(
+        marker: &'static str,
+        label: &str,
+        version: novarocks_execution_types::TaskStatusVersion,
+        queue: novarocks_execution_types::SplitProgress,
+        detail: &str,
+    ) {
         eprintln!(
             "{marker} {label} version={} queued_bytes={} queued_items={} received_through={:?} dequeued_through={:?} window_bytes={} closed={}{detail}",
-            progress.version.get(),
+            version.get(),
             queue.queued_bytes,
             queue.queued_items,
             queue.received_through,

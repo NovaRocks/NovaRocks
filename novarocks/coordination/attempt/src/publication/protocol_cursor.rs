@@ -185,9 +185,8 @@ impl ProtocolPublicationCursor {
             let task = execution
                 .task(task_id)
                 .ok_or_else(|| error("changed accepted Task is absent from its frozen graph"))?;
-            // TaskStatus has no rich writer/provider payload. Its sole dynamic
-            // value is one bounded SafeDetail (at most 512 content bytes).
-            // Both copies are bounded by that existing contract per paid row.
+            // The status copies share immutable per-node progress. Cloning
+            // does not expand the node array or copy any split payload.
             let row = ProtocolTaskChange {
                 identity: task.identity(),
                 create_ownership_proven: task.create_ownership_proven(),

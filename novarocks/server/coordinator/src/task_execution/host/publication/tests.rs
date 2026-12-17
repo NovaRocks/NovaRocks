@@ -57,6 +57,8 @@ pub(in crate::task_execution::host) fn fixture() -> (
             ready: None,
             #[cfg(novarocks_dev_controls)]
             root_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            split_observer: None,
         },
         receiver,
         root,

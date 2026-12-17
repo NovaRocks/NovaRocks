@@ -20,8 +20,8 @@
 //! A split is self-contained: it carries its full applicable delete closure,
 //! its partition values, its statistics domain, and its sequence facts, so a
 //! worker never consults the catalog, a remote dictionary, or a sibling split
-//! to read it. That costs bounded duplication of delete descriptors and buys
-//! a scheduler with no cross-split lifetime to manage.
+//! to read it. The scheduler pays for repeated descriptors in the request
+//! and the queue. A scan can still share the underlying equality index.
 
 use std::sync::Arc;
 

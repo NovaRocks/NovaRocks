@@ -28,9 +28,9 @@ object LargeReadFixture {
     if (group == "replay") dynamic("replay", 9, 63, 17)
   }
 
-  private def table(name: String, columns: String): Table = {
+  private def table(name: String, columns: String, partitioning: String = ""): Table = {
     val qualified = s"ice_rest.$namespace.${prefix}_$name"
-    DeleteApplicabilityFixture.spark.sql(s"CREATE TABLE $qualified $columns USING iceberg " +
+    DeleteApplicabilityFixture.spark.sql(s"CREATE TABLE $qualified $columns USING iceberg $partitioning " +
       "TBLPROPERTIES ('format-version'='2', 'write.metadata.metrics.default'='full')")
     Spark3Util.loadIcebergTable(DeleteApplicabilityFixture.spark, qualified)
   }
@@ -75,7 +75,7 @@ object LargeReadFixture {
   }
 
   private def dynamic(name: String, files: Int, deleteCount: Int, mib: Int): Unit = {
-    val t = table(name, "(id BIGINT, k BIGINT, v BIGINT, tenant STRING) PARTITIONED BY (tenant)")
+    val t = table(name, "(id BIGINT, k BIGINT, v BIGINT, tenant STRING)", "PARTITIONED BY (tenant)")
     // Every row stores the same real tenant identifier. Keep it independent
     // of object keys so the private file path remains short.
     val tenantBytes = (mib * 1024 * 1024) / (deleteCount + 1)

@@ -762,6 +762,8 @@ impl Rig {
                 ready: None,
                 #[cfg(novarocks_dev_controls)]
                 root_observer: None,
+                #[cfg(novarocks_dev_controls)]
+                split_observer: None,
             },
             None,
         );
