@@ -159,7 +159,7 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     std::fs::write(config, original).unwrap();
 
     pair.release_fe();
-    let mut process = spawn_novarocks("fe", pair.fe_config.path(), &[]);
+    let mut process = spawn_novarocks("fe", pair.fe_config.path());
     let log = process.log_contents().unwrap();
     for expected in table.lines() {
         assert!(

@@ -343,7 +343,7 @@ mod tests {
                     Box::new(Type::BigInt),
                     Box::new(Type::Struct(vec![ConnectorStructField {
                         name: "bits".into(),
-                        data_type: Type::LargeInt,
+                        data_type: Type::Bitmap,
                         nullable: true,
                     }])),
                 ),
@@ -431,7 +431,7 @@ mod tests {
             types[2].kind(),
             ValueKind::Map { value, .. } if matches!(
                 value.kind(), ValueKind::Struct(fields) if matches!(
-                    fields[0].value_type().kind(), ValueKind::Nominal(ValueLogicalType::LargeInt)
+                    fields[0].value_type().kind(), ValueKind::Nominal(ValueLogicalType::Bitmap)
                 )
             )
         ));

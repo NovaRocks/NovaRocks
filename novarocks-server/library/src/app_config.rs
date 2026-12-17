@@ -189,8 +189,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
 #[cfg(not(debug_assertions))]
 pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     for name in [
-        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-        novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",

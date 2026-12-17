@@ -43,7 +43,6 @@ fn metadata() -> TableMetadata {
         nominals: BTreeMap::from([
             (1, NominalSourceDomain::Hll),
             (2, NominalSourceDomain::Bitmap),
-            (3, NominalSourceDomain::LargeInt),
         ]),
         integers: BTreeMap::from([
             (4, ScalarIntegerDomain::Int8),
@@ -68,10 +67,10 @@ fn loaded(raw: serde_json::Value) -> TableMetadata {
 }
 
 #[test]
-fn unified_five_domains_have_one_document_and_two_exact_views() {
+fn unified_four_domains_have_one_document_and_two_exact_views() {
     let metadata = metadata();
     let document = TableNominalDocument::from_metadata(&metadata).unwrap();
-    assert_eq!(document.nominals.len(), 3);
+    assert_eq!(document.nominals.len(), 2);
     assert_eq!(document.integers.len(), 2);
     assert_eq!(document.encode().unwrap(), metadata.properties()[PROPERTY]);
     let arrow = crate::scalar_integer_domain::sql_schema_from_document(
@@ -89,7 +88,7 @@ fn unified_five_domains_have_one_document_and_two_exact_views() {
     );
     assert_eq!(
         novarocks_scalar_types::field_logical_type(arrow.field(2)).unwrap(),
-        ValueLogicalType::LargeInt
+        ValueLogicalType::Physical
     );
 }
 
@@ -129,11 +128,11 @@ fn removed_history_orphan_is_ignored_and_pruned_by_next_schema_document_write() 
     raw["schemas"][0]["fields"]
         .as_array_mut()
         .unwrap()
-        .retain(|field| field["id"] != serde_json::json!(3));
+        .retain(|field| field["id"] != serde_json::json!(2));
     let external = loaded(raw);
     let document = TableNominalDocument::from_metadata(&external).unwrap();
-    assert!(!document.nominals.contains_key(&3));
-    assert!(external.properties()[PROPERTY].contains("\"id\":3"));
+    assert!(!document.nominals.contains_key(&2));
+    assert!(external.properties()[PROPERTY].contains("\"id\":2"));
     let prepared = crate::catalog_control::catalog_mutation::prepare_schema_updates(
         &external,
         &ConnectorSchemaChange::RenameColumn {
@@ -149,13 +148,13 @@ fn removed_history_orphan_is_ignored_and_pruned_by_next_schema_document_write() 
         builder = update.apply(builder).unwrap();
     }
     let written = builder.build().unwrap().metadata;
-    assert!(!written.properties()[PROPERTY].contains("\"id\":3"));
+    assert!(!written.properties()[PROPERTY].contains("\"id\":2"));
     assert_eq!(
         TableNominalDocument::from_metadata(&written)
             .unwrap()
             .nominals
             .len(),
-        2
+        1
     );
 }
 
@@ -168,7 +167,7 @@ fn beyond_high_water_and_each_historical_storage_conflict_report_the_exact_id() 
     let error = TableNominalDocument::from_metadata(&loaded(raw)).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
     assert!(error.message().contains("7") && error.message().contains("last-column-id"));
-    for (id, ty) in [(3, "binary"), (4, "long"), (5, "long")] {
+    for (id, ty) in [(1, "long"), (2, "long"), (4, "long"), (5, "long")] {
         let mut raw = serde_json::to_value(&metadata).unwrap();
         let mut history = raw["schemas"][0].clone();
         history["schema-id"] = serde_json::json!(10);
@@ -324,7 +323,7 @@ fn declared_smallint_modify_refuses_other_domains_before_publication() {
         .updates
         .is_empty()
     );
-    for target in [D::TinyInt, D::Int, D::BigInt, D::Hll, D::LargeInt] {
+    for target in [D::TinyInt, D::Int, D::BigInt, D::Hll, D::Bitmap] {
         let error = crate::catalog_control::catalog_mutation::prepare_schema_updates(
             &metadata,
             &change(target),

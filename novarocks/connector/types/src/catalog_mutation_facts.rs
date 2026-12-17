@@ -179,7 +179,6 @@ pub enum ConnectorDataType {
     SmallInt,
     Int,
     BigInt,
-    LargeInt,
     Float,
     Double,
     Decimal { precision: u8, scale: i8 },

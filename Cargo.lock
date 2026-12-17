@@ -4081,7 +4081,6 @@ name = "novarocks-server"
 version = "0.1.0"
 dependencies = [
  "libc",
- "novarocks-dev-controls",
  "novarocks-observation-markers",
  "novarocks-server-application",
  "novarocks-test-support",

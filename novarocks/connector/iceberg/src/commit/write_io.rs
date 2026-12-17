@@ -587,7 +587,7 @@ mod tests {
         let float_bits = [(-0.0f64).to_bits(), 0x7ff8_0000_0000_0007];
         let batch = RecordBatch::try_from_iter([
             ("payload", Arc::new(map) as ArrayRef),
-            ("largeint_carrier", Arc::new(carrier)),
+            ("fixed_carrier", Arc::new(carrier)),
             (
                 "sample",
                 Arc::new(Float64Array::from_iter_values(

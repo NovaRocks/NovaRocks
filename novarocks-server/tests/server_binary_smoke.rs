@@ -36,7 +36,7 @@ use support::*;
 
 const LIFECYCLE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
 
-fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedProcess {
+fn spawn_all_in_one(pair: &ConfigPair) -> ManagedProcess {
     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
     command
         .arg("all-in-one")
@@ -45,9 +45,6 @@ fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedPr
         .arg("--worker-etc-dir")
         .arg(pair.be_config.path())
         .env("NO_PROXY", "127.0.0.1,localhost");
-    for (name, value) in debug_env {
-        command.env(name, value);
-    }
     ManagedProcess::spawn(
         format!(
             "novarocks role=all-in-one fe={} be={}",
@@ -269,17 +266,11 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
-    let lifecycle_fault_dir = pair.lifecycle_fault_dir.clone();
-    // Legacy environment input must not activate diagnostics without authorization.
-    let coordinator_debug_env = [(
-        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-        lifecycle_fault_dir.as_path(),
-    )];
 
     pair.release_be();
-    let mut backend = spawn_novarocks("be", pair.be_config.path(), &[]);
+    let mut backend = spawn_novarocks("be", pair.be_config.path());
     pair.release_fe();
-    let mut coordinator = spawn_novarocks("fe", pair.fe_config.path(), &coordinator_debug_env);
+    let mut coordinator = spawn_novarocks("fe", pair.fe_config.path());
     assert_role_scoped_surfaces(&pair);
     coordinator
         .interrupt_and_wait(Duration::from_secs(10))
@@ -290,7 +281,7 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     assert_grantless_role_output(&coordinator, "FE");
     assert_grantless_role_output(&backend, "BE");
 
-    let mut all_in_one = spawn_all_in_one(&pair, &[]);
+    let mut all_in_one = spawn_all_in_one(&pair);
     assert_role_scoped_surfaces(&pair);
     all_in_one
         .request_termination()
@@ -498,7 +489,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "",
         "",
     );
-    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let mut coordinator = spawn_novarocks("fe", configured.path());
     let ready = coordinator
         .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()
@@ -537,7 +528,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "http-server.https.enabled=true\nhttp-server.https.port=0\ninternal-communication.https.required=true\n",
         "",
     );
-    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let mut coordinator = spawn_novarocks("fe", configured.path());
     let ready = coordinator
         .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()

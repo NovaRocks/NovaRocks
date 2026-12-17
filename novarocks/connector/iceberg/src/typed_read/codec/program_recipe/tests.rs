@@ -419,32 +419,6 @@ fn assert_provider(frozen: &FrozenConnectorRead, kind: ConnectorCodecErrorKind) 
 }
 
 #[test]
-fn previous_dictionary_read_recipe_is_rejected_at_its_retired_private_field() {
-    // Exact table bytes authored by the parent codec at e2e6a4a53b. Its
-    // execution message sets the retired field 4 to true.
-    let parent_table =
-        bytes::Bytes::from_static(include_bytes!("fixtures/retired_dictionary_read_table.pb"));
-    let fixture = Fixture::table();
-    let parent = fixture.build_modified(None, Some(parent_table));
-
-    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
-        &parent,
-        &IcebergReadRecipeCompiler,
-        &Control::accept(),
-    )
-    .unwrap_err();
-    let ConnectorReadProgramCompileError::Provider(error) = error else {
-        panic!("expected an Iceberg private payload error, got {error:?}");
-    };
-    assert_eq!(error.kind(), &ConnectorCodecErrorKind::UnknownField);
-    assert_eq!(
-        error.path().to_string(),
-        "iceberg_read_table.field_1.field_4"
-    );
-    assert_unchanged(&fixture.build());
-}
-
-#[test]
 fn complete_table_preserves_reordered_repeated_columns_variables_predicates_and_rf() {
     let fixture = Fixture::table();
     let frozen = fixture.build();
@@ -1576,7 +1550,7 @@ fn relations_without_a_public_field_author_refuse_explicitly() {
 }
 
 #[test]
-fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_domains() {
+fn frozen_provider_nominal_properties_distinguish_nominal_and_fixed_read_domains() {
     use crate::iceberg::spec::{
         FormatVersion, ListType, MapType, SortOrder, StructType, TableMetadataBuilder,
     };
@@ -1595,7 +1569,7 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
             )),
             Arc::new(NestedField::required(
                 3,
-                "wide_integer",
+                "raw_fixed",
                 Type::Primitive(PrimitiveType::Fixed(16)),
             )),
             Arc::new(NestedField::optional(
@@ -1642,7 +1616,10 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
         SortOrder::unsorted_order(),
         "file:///nominal-source".into(),
         FormatVersion::V3,
-        HashMap::from([(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]),
+        HashMap::from([(
+            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
+            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
+        )]),
     )
     .unwrap()
     .build()
@@ -1657,11 +1634,7 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
         .with_nominal_declarations(declarations)
         .unwrap();
     let relation = IcebergRuntimeRelation::Table(table);
-    let retired = IcebergColumnHandle::base_column_of(&schema, 3).unwrap();
-    let error = fixture_public_read_schema(&relation, &[retired]).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    assert!(error.message().contains("wide_integer (ID 3)"));
-    let columns = [1, 2, 4]
+    let columns = [1, 2, 4, 3]
         .into_iter()
         .map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap())
         .collect::<Vec<_>>();
@@ -1674,6 +1647,10 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
     assert_eq!(
         execution.binding(1).unwrap().logical_type(),
         ValueLogicalType::Bitmap
+    );
+    assert_eq!(
+        execution.binding(3).unwrap().data_type(),
+        &arrow::datatypes::DataType::BinaryView
     );
     let nested = execution.binding(2).unwrap();
     assert_eq!(
@@ -1741,7 +1718,6 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         .build()
         .unwrap();
     let domains = BTreeMap::from([
-        (1, NominalSourceDomain::LargeInt),
         (2, NominalSourceDomain::Hll),
         (3, NominalSourceDomain::Bitmap),
     ]);
@@ -1814,28 +1790,14 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
     use crate::schema_mapping::nominal_declaration::{self, NominalSourceDomain};
     let metadata = nominal_declaration::recursive_tests::metadata();
     let schema = metadata.current_schema();
-    let mut declarations = nominal_declaration::from_metadata(&metadata).unwrap();
+    let declarations = nominal_declaration::from_metadata(&metadata).unwrap();
     let table = IcebergTableHandle::try_new(table_handle_params(schema, None))
         .unwrap()
         .with_nominal_declarations(declarations.clone())
         .unwrap();
     let root = IcebergColumnHandle::base_column_of(schema, 1).unwrap();
-    let legacy_relation = IcebergRuntimeRelation::Table(table.clone());
-    let error =
-        fixture_public_read_schema(&legacy_relation, std::slice::from_ref(&root)).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    assert!(error.message().contains("retired SQL type LARGEINT"));
-    // Use a distinct source declaration without a nominal domain at this
-    // occurrence. Its same-width bytes belong to the plain Fixed projection.
-    declarations.retain(|_, domain| *domain != NominalSourceDomain::LargeInt);
-    let table = table
-        .with_nominal_declarations(declarations.clone())
-        .unwrap();
-    let hll_id = *declarations
-        .iter()
-        .find(|(_, domain)| **domain == NominalSourceDomain::Hll)
-        .unwrap()
-        .0;
+    let hll_id = schema.field_by_name("payload.state").unwrap().id;
+    assert_eq!(declarations[&hll_id], NominalSourceDomain::Hll);
     let columns = vec![root.clone(), root.dereference(&[hll_id]).unwrap(), root];
     let relation = IcebergRuntimeRelation::Table(table.clone());
     let public = fixture_public_read_schema(&relation, &columns).unwrap();
@@ -1854,7 +1816,7 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
             .unwrap()
             .value_type()
             .kind(),
-        &novarocks_scalar_types::ValueKind::Binary
+        &novarocks_scalar_types::ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Hll)
     );
     let fixture = Fixture {
         source: source_for(&relation),
@@ -1919,7 +1881,7 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
             .unwrap()
             .value_type()
             .kind(),
-        &novarocks_scalar_types::ValueKind::Binary
+        &novarocks_scalar_types::ValueKind::Nominal(novarocks_scalar_types::ValueLogicalType::Hll)
     );
     assert_eq!(
         bindings[1].logical_type(),

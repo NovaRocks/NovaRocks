@@ -707,10 +707,6 @@ mod tests {
                 "b",
                 crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap,
             ),
-            (
-                "l",
-                crate::schema_mapping::nominal_declaration::NominalSourceDomain::LargeInt,
-            ),
         ]
         .into_iter()
         .map(|(name, domain)| (schema.field_by_name(name).unwrap().id, domain))
@@ -753,7 +749,7 @@ mod tests {
         for (ordinal, logical) in [
             ValueLogicalType::Hll,
             ValueLogicalType::Bitmap,
-            ValueLogicalType::LargeInt,
+            ValueLogicalType::Physical,
             ValueLogicalType::Physical,
             ValueLogicalType::Physical,
             ValueLogicalType::Physical,
@@ -865,7 +861,7 @@ mod tests {
             &opaque_source_properties(&storage),
         )
         .unwrap();
-        for (name, value) in [("json", "hll"), ("fixed", "bitmap"), ("plain", "largeint")] {
+        for (name, value) in [("json", "hll"), ("fixed", "bitmap"), ("record", "bitmap")] {
             let error = sql_schema(
                 &storage,
                 &HashMap::from([(

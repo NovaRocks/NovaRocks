@@ -201,9 +201,6 @@ fn budget(
                         !meta.explain_contains.is_empty() || !meta.explain_not_contains.is_empty(),
                     );
                 sum(&mut total, mul(query, helpers)?)?;
-                if meta.mv_resume_management.is_some() {
-                    sum(&mut total, 120_000)?;
-                }
                 if crate::fault_injection::has_fault(meta) {
                     sum(&mut total, 30_000)?;
                 }
@@ -652,10 +649,6 @@ pub(crate) fn build(
                 faults.push((index, "restart-after-establish-participation"));
             }
             ensure!(
-                meta.terminal_snapshot_conflict_be_index.is_none(),
-                "retired terminal snapshot fault has no current product owner"
-            );
-            ensure!(
                 meta.task_update_replay_barrier != Some(true)
                     || (faults.len() == 1 && faults[0].1 == "task-update-terminal-ack-drop"),
                 "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
@@ -701,9 +694,8 @@ pub(crate) fn build(
                         *index < cluster_size,
                         "selected BE label exceeds the actual topology"
                     );
-                    let parsed = novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
+                    novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
                         .context("unsupported selected Fault")?;
-                    ensure!(!matches!(parsed,novarocks_dev_controls::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_dev_controls::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
                     let be_key = (
                         RoleSlot::Backend(*index),
                         generation[&RoleSlot::Backend(*index)],
@@ -1013,10 +1005,6 @@ mod tests {
             },
             QueryMeta {
                 cancel_query_after_be_log_contains: Some("custom-cancel-marker".into()),
-                ..Default::default()
-            },
-            QueryMeta {
-                kill_query_at_lifecycle_phase: QueryLifecyclePhase::parse("running"),
                 ..Default::default()
             },
         ] {

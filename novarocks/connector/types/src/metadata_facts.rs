@@ -259,15 +259,6 @@ pub enum ConnectorColumnDefault {
     Map(Vec<(ConnectorColumnDefault, ConnectorColumnDefault)>),
 }
 
-/// A persisted field that the provider can identify but SQL may no longer read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorRetiredReadField {
-    /// Exact path beginning with the corresponding Arrow top-level field.
-    pub field_path: Vec<String>,
-    pub field_id: i32,
-    pub sql_type: &'static str,
-}
-
 /// Provider-neutral planning facts for one Arrow schema field. The ordinal is
 /// deliberately explicit so Core can project facts without inspecting a
 /// provider-private table-handle payload.
@@ -278,7 +269,6 @@ pub struct ConnectorTableColumnPlanningFact {
     semantic_kind: ConnectorTableColumnSemanticKind,
     role: ConnectorTableColumnRole,
     write_default: Option<ConnectorColumnDefault>,
-    retired_read_fields: Vec<ConnectorRetiredReadField>,
     write_input: Option<super::ConnectorWriteFieldRequest>,
 }
 
@@ -295,7 +285,6 @@ impl ConnectorTableColumnPlanningFact {
             semantic_kind,
             role,
             write_default: None,
-            retired_read_fields: Vec::new(),
             write_input: None,
         }
     }
@@ -336,16 +325,6 @@ impl ConnectorTableColumnPlanningFact {
     ) -> Self {
         self.write_input = write_input;
         self
-    }
-
-    #[must_use]
-    pub fn with_retired_read_fields(mut self, fields: Vec<ConnectorRetiredReadField>) -> Self {
-        self.retired_read_fields = fields;
-        self
-    }
-
-    pub fn retired_read_fields(&self) -> &[ConnectorRetiredReadField] {
-        &self.retired_read_fields
     }
 
     pub const fn write_input(&self) -> Option<&super::ConnectorWriteFieldRequest> {
@@ -576,20 +555,6 @@ fn validate_column_facts(
                 super::ConnectorErrorKind::CorruptData,
                 "connector table planning facts contain a duplicate or misaligned schema ordinal",
             ));
-        }
-        for retired in fact.retired_read_fields() {
-            if retired.field_id <= 0
-                || retired.sql_type.is_empty()
-                || !retired
-                    .field_path
-                    .first()
-                    .is_some_and(|field| field == schema.field(expected as usize).name())
-                || retired.field_path.iter().any(String::is_empty)
-            {
-                return Err(corrupt_definition(
-                    "connector retired read field differs from its source declaration",
-                ));
-            }
         }
         if let Some(input) = &fact.write_input {
             let field = schema.field(expected as usize);
@@ -952,21 +917,6 @@ pub fn planning_facts_bytes(
     column_facts
         .len()
         .saturating_mul(TABLE_PLANNING_FACT_COLUMN_BYTES)
-        .saturating_add(
-            column_facts
-                .iter()
-                .flat_map(|fact| fact.retired_read_fields())
-                .fold(0usize, |bytes, field| {
-                    field.field_path.iter().fold(
-                        bytes.saturating_add(std::mem::size_of::<ConnectorRetiredReadField>()),
-                        |bytes, name| {
-                            bytes
-                                .saturating_add(std::mem::size_of::<String>())
-                                .saturating_add(name.len())
-                        },
-                    )
-                }),
-        )
         .saturating_add(
             partition_source_column_ordinals
                 .len()

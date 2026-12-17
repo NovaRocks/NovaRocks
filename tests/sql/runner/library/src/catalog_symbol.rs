@@ -295,11 +295,6 @@ impl CatalogSymbols {
                 *value = self.relation_array(value)?;
             }
         }
-        if let Some(control) = &mut meta.mv_resume_management
-            && let Some(new) = self.lookup(&control.catalog)
-        {
-            control.catalog = new.into();
-        }
         if let Some(control) = &mut meta.imv_stateless_rebuild
             && let Some(catalog) = &mut control.catalog
             && let Some(new) = self.lookup(catalog)
@@ -429,32 +424,6 @@ enum Display {
     Explain,
     MvIdentity,
 }
-/// The existing MV inspection call owns only these three positional literals.
-pub(crate) fn mv_management_status_literals(call: &TrinoCall) -> Option<[&Literal; 3]> {
-    let [name] = call.name.parts.as_slice() else {
-        return None;
-    };
-    if !name
-        .value
-        .eq_ignore_ascii_case("novarocks_mv_management_status")
-    {
-        return None;
-    }
-    let [catalog, schema, view] = call.arguments.as_slice() else {
-        return None;
-    };
-    let literals = [catalog, schema, view].map(|arg| match (&arg.name, &arg.value) {
-        (None, Expr::Literal(literal)) if matches!(literal.kind, LiteralKind::String(_)) => {
-            Some(literal)
-        }
-        _ => None,
-    });
-    let [Some(catalog), Some(schema), Some(view)] = literals else {
-        return None;
-    };
-    Some([catalog, schema, view])
-}
-
 pub(crate) fn quoted(sql: &str, span: Span, value: &str) -> String {
     match sql.as_bytes().get(span.start()) {
         Some(b'`') => format!("`{value}`"),
@@ -560,11 +529,6 @@ impl Visit for CatalogEdits<'_> {
             TrinoStatement::Use(s) => {
                 if let Some(catalog) = &s.catalog {
                     self.ident(catalog);
-                }
-            }
-            TrinoStatement::Call(call) => {
-                if let Some([catalog, _, _]) = mv_management_status_literals(call) {
-                    self.literal(catalog);
                 }
             }
             _ => {}
@@ -1233,14 +1197,11 @@ SET SESSION external.owned = 'owned';"#
     }
 
     #[test]
-    fn typed_controls_status_argument_and_metadata_cells_bind_without_data_rewrites() {
+    fn metadata_cells_bind_without_data_rewrites() {
         let s = symbols();
         let name = s.lookup("owned").unwrap();
-        let sql = "CALL novarocks_mv_management_status('owned', 'ns', 'target'); SELECT catalog_name AS c, 'owned' AS business FROM owned.information_schema.schemata WHERE catalog_name='owned';";
+        let sql = "SELECT catalog_name AS c, 'owned' AS business FROM owned.information_schema.schemata WHERE catalog_name='owned';";
         let out = s.rewrite_source(sql).unwrap();
-        assert!(out.contains(&format!(
-            "novarocks_mv_management_status('{name}', 'ns', 'target')"
-        )));
         assert!(out.contains(&format!("WHERE catalog_name='{name}'")));
         assert!(out.contains("'owned' AS business"));
         let mut result = crate::types::ResultSet {

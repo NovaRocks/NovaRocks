@@ -179,13 +179,14 @@ pub fn connector_column(column: &TableColumnDef) -> Result<ConnectorColumnDefini
 }
 
 pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataType, String> {
+    let unsupported = |name: &str| format!("{name} is unsupported as a connector column type");
     Ok(match data_type {
         SqlType::Boolean => ConnectorDataType::Boolean,
         SqlType::TinyInt => ConnectorDataType::TinyInt,
         SqlType::SmallInt => ConnectorDataType::SmallInt,
         SqlType::Int => ConnectorDataType::Int,
         SqlType::BigInt => ConnectorDataType::BigInt,
-        SqlType::LargeInt => ConnectorDataType::LargeInt,
+        SqlType::LargeInt => return Err(unsupported("LARGEINT")),
         SqlType::Float => ConnectorDataType::Float,
         SqlType::Double => ConnectorDataType::Double,
         SqlType::Decimal { precision, scale } => ConnectorDataType::Decimal {
@@ -229,7 +230,7 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
                 .collect::<Result<_, String>>()?,
         ),
         SqlType::Variant => ConnectorDataType::Variant,
-        SqlType::Number => return Err("NUMBER is unsupported as a connector column type".into()),
+        SqlType::Number => return Err(unsupported("NUMBER")),
         SqlType::Uuid => return Err("UUID is an external source domain, not a SQL DDL type".into()),
     })
 }
