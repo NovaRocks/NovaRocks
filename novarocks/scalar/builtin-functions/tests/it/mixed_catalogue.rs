@@ -2153,3 +2153,45 @@ fn slice_and_map_lookup_replay_the_original_source_and_coerced_probe() {
             .is_err()
     );
 }
+
+#[test]
+fn unlisted_numeric_specializations_have_checked_scalar_installations() {
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    for name in ["is_nan", "is_finite", "is_infinite"] {
+        for ty in [
+            DataType::Int64,
+            DataType::Decimal128(10, 2),
+            DataType::Decimal128(38, 2),
+        ] {
+            let args = [FunctionArgument::Value {
+                value_type: FunctionValueType::new(ty, false),
+                constant: None,
+            }];
+            let case = CallCase::scalar(name, &catalog, CallBinding::User(name), &args);
+            let bound = case.bind(&control).unwrap();
+            let installed = catalog
+                .installed_overload_observed(
+                    &bound.function_id,
+                    FunctionKind::Scalar,
+                    &bound.selected.overload,
+                    &control,
+                )
+                .unwrap();
+            assert_eq!(
+                installed
+                    .checked_installation()
+                    .unwrap()
+                    .identity()
+                    .implementation
+                    .abi,
+                PureKernelAbi::ScalarV1
+            );
+            assert!(
+                !catalog
+                    .public_function_overloads()
+                    .any(|row| row.overload_id == &bound.selected.overload)
+            );
+        }
+    }
+}

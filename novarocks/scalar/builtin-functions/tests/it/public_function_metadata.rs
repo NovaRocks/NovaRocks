@@ -54,9 +54,34 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
         "duplicate published call signatures"
     );
 
+    let count = public
+        .iter()
+        .filter(|r| r.name == "count")
+        .collect::<Vec<_>>();
+    assert_eq!(count.len(), 2);
+    assert_eq!(count[0].overload_id, count[1].overload_id);
+    assert_eq!(
+        count
+            .iter()
+            .map(|r| r.argument_types)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["", "T"])
+    );
+
+    let mut specializations = BTreeSet::new();
     for definition in catalog.metadata().definitions() {
         let declaration = definition.binding_declaration().unwrap();
         for overload in declaration.overloads() {
+            let specialization = matches!(
+                definition.canonical_name(),
+                "is_nan" | "is_finite" | "is_infinite"
+            ) && matches!(
+                overload.argument_pattern.as_ref(),
+                "(i64)->bool" | "(decimal(p,s))->bool"
+            );
+            if specialization {
+                specializations.insert((definition.canonical_name(), &overload.argument_pattern));
+            }
             let found = observed.contains(&(
                 definition.canonical_name(),
                 declaration.function_id(),
@@ -65,11 +90,13 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
             assert_eq!(
                 found,
                 definition.visibility() == FunctionVisibility::Public
+                    && !specialization
                     && !definition.is_declared_only_pure_overload(&overload.identity),
                 "{definition:?}"
             );
         }
     }
+    assert_eq!(specializations.len(), 6);
     assert!(public.iter().all(|row| {
         !row.return_type.is_empty()
             && !row.return_type.contains("derived")

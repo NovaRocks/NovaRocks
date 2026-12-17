@@ -2977,3 +2977,45 @@ fn row_field_signature_uses_the_original_constant_at_every_binding() {
         previous = Some(bound.selected.as_ref().clone());
     }
 }
+
+#[test]
+fn empty_display_forms_still_require_each_original_overload_key_once() {
+    use novarocks_functions::{FunctionBindingDeclaration, FunctionPublicSignature};
+    let a = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let b = fixed(TypeSpec::Float64, TypeSpec::Int64);
+    let metadata = bound([(
+        "ordinary",
+        part(vec![batch_overload(a.clone()), batch_overload(b.clone())]),
+    )]);
+    let original = metadata.definitions()[0].binding_declaration().unwrap();
+    let declaration = FunctionBindingDeclaration::try_new_complete(
+        original.function_id().clone(),
+        original.kind(),
+        original.overloads().iter().cloned(),
+    )
+    .unwrap();
+    let empty = (identity(&a), vec![]);
+    let form = FunctionPublicSignature::new("double", "bigint", "");
+    let other = identity(&fixed(TypeSpec::Boolean, TypeSpec::Int64));
+    for bad in [
+        vec![empty.clone()],
+        vec![empty.clone(), empty.clone()],
+        vec![empty.clone(), (other, vec![])],
+        vec![
+            empty.clone(),
+            (identity(&b), vec![form.clone(), form.clone()]),
+        ],
+        vec![
+            empty.clone(),
+            (
+                identity(&b),
+                vec![FunctionPublicSignature::new("double", "", "")],
+            ),
+        ],
+    ] {
+        assert!(declaration.clone().with_public_signatures(bad).is_err());
+    }
+    declaration
+        .with_public_signatures([empty, (identity(&b), vec![form])])
+        .unwrap();
+}

@@ -148,6 +148,8 @@ pub use comparison::ComparisonPair;
 pub use index::{RowBuffer, RowIndex};
 mod bytes;
 mod fixed;
+mod number;
+pub use number::Number;
 mod json;
 pub use json::{
     Json, JsonArray, JsonBinary, JsonPairs, JsonRowWork, JsonScalar, JsonScalarValue, JsonText,

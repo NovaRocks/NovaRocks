@@ -767,3 +767,51 @@ mod elements {
         assert_eq!(host.outstanding(), 0);
     }
 }
+
+body!(
+    BorrowedNumber,
+    novarocks_functions::authoring::row::Number,
+    Json,
+    |value, out, _work| {
+        assert_eq!(value.unwrap().to_string(), "42");
+        out.append(TRUE)?;
+        Ok(RowResult::Value(()))
+    }
+);
+
+#[test]
+fn number_reader_requires_nominal_input_and_decodes_only_selected_non_null_rows() {
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Json),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::NoRowError,
+        BorrowedNumber,
+    );
+    for ty in [
+        document(),
+        FunctionValueType::new(DataType::Binary, true),
+        FunctionValueType::new(DataType::LargeBinary, true),
+    ] {
+        super::domains::rejected(&catalog, &ty);
+    }
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Number,
+    )
+    .unwrap();
+    let mut instance = instantiate(&catalog, &[ty], Some(allocator()));
+    let value = "42".parse::<Number>().unwrap();
+    let array: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(TRUE),
+        Some(value.as_bytes()),
+        None,
+    ]));
+    let args = [EvaluatedArgument::Column(&array)];
+    let result = instance
+        .evaluate(Selection::try_sparse(3, &[1, 2]).unwrap(), &args, &Control)
+        .unwrap();
+    assert!(result.errors().is_empty());
+    assert!(result.values().is_valid(0));
+    assert!(result.values().is_null(1));
+}
