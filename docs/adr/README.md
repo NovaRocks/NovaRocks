@@ -207,6 +207,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0344](ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md) — Iceberg 统一按原名寻址，区分分页发现和删除前完整清单（active，部分替代 ADR-0338）
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — 目录变更如何报告生效点，FE 如何脱离通用存储并从湖上恢复 MV（active）
 - [ADR-0321](ADR-0321-use-catalog-commit-conditions-for-iceberg-refs.md) — Iceberg ref 单次发布、expire 逐轮提交条件与丢失 ref 的回收审计（active，取代 ADR-0179 第 6 条的本地表级协调与 ADR-0317 第 2 条的 Iceberg 待迁出项）
 - [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) — Connector 如何在宿主轮次内协作并保持原 I/O 事件、单块扫描及真实退出（active，部分替代 ADR-0159／0248 的协作额度）
@@ -623,7 +624,7 @@ MV 文档按 ADR-0224 的实际格式及服务约束处理。FE 不维护本地�
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — 目录变更如何报告生效点，FE 如何脱离通用存储并从湖上恢复 MV（active）
 - [ADR-0224](ADR-0224-mv-document-capacity-comes-from-real-boundaries.md) — MV 文档为何不自设容量额度、读方为何覆盖写方、REST 为何按期望值核验并把 413 归为确定拒绝（active；部分替代 ADR-0180 的额度与首条重评条件，以及 REST 会话版 ADR-0175 的属性保留量与拒绝集；原存放、身份、生命周期、认证与路由保留；薄清单条目/名字/token固定界由 ADR-0227 部分替代，其余文档边界保留，旧 P 的 u16 来源数例证由 ADR-0326 替代）
 - ADR-0074 — Frontend durable record 为何统一采用有界 canonical 编码与整记录预算（active）
-- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）。保留湖上核验和旧键拒绝，通用库保留条款由 ADR-0343 取代
+- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）。保留湖上核验和旧键拒绝，通用库保留条款由 ADR-0343 取代。后台发现和重启后的冷索引窗口由 ADR-0344 补充裁决
 
 #### 历史
 
@@ -666,7 +667,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 领域哲学：MV 领域拥有 D/L/P/C 的持久语义；provider 拥有准确物理事实、附着与提交。Frontend 拥有当前 MV refresh attempt 的准入、效果结算、query orchestration 与用户结果；进程内改写索引只提供候选，使用时回湖核验。commit truth 使用 typed provider evidence，不从错误文本猜测，也不通过双 journal 或 aggregate facade 掩盖 owner。
 
-- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）
+- [ADR-0344](ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md) — FE 按实际覆盖重建改写候选，同代并发更新按名优先（active，部分替代 ADR-0338）
+- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）。后台发现和重启后的冷索引窗口由 ADR-0344 补充裁决
 - [ADR-0333](ADR-0333-verify-materialized-view-refreshes-within-the-statement.md) — 刷新按语句核验实际撤回，区分 T 的维护与 S 的发布，按湖上条件竞争并有序重读（active，部分替代 ADR-0278、ADR-0282、ADR-0290）
 - [ADR-0326](ADR-0326-mv-source-counts-follow-the-record-format.md) — 物化视图的来源数量按实际记录格式核验，当前绑定和聚合端点无旧发布计数字段（active，部分替代 ADR-0224 裁决 1）
 - [ADR-0282](ADR-0282-materialized-view-mutations-use-lake-evidence.md) — 物化视图按名取得湖上对象、固定读取版本，保留原请求证据与条件发布（active，部分由 ADR-0333 替代）
@@ -820,7 +822,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### configuration
 
-- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）
+- [ADR-0344](ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md) — FE 从常规轮结束计时，准入和重试按实际绑定补扫（active，部分替代 ADR-0338）
+- [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）。后台发现和重启后的冷索引窗口由 ADR-0344 补充裁决
 - [ADR-0334](ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md) — 角色主监听怎样取得客户端身份、冻结语句用户和组并隔离节点公告与数据源凭据（active，部分替代 ADR-0203、0217、角色配置 0282 和 0310）
 
 - [ADR-0298](ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md) — Trino 会话缺省如何归消费角色与 catalog 实例，显式覆盖如何随原语句生效（active）

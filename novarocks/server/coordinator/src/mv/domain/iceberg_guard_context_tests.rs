@@ -470,7 +470,7 @@ async fn ordinary_mv_policy_denial_has_no_invented_source_or_failure_fact() {
 
 // A fixed actual Provider view, with no execution/CPU or mutation capability.
 // Re-reading or resolving here is not required to deny a user mutation.
-struct GuardDocuments {
+pub(super) struct GuardDocuments {
     descriptor: ConnectorInstanceDescriptor,
     epoch: ProviderBindingEpoch,
     reply: Result<KeyedDocumentView, KeyedDocumentReadError>,
@@ -531,7 +531,7 @@ impl ConnectorDocumentStorageObservation for GuardDocuments {
     }
 }
 
-fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
+pub(super) fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
     use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
     let properties = super::super::test_admission::catalog_properties(&instance);
@@ -585,7 +585,7 @@ fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
     .unwrap();
     (binding, view)
 }
-fn guard_documents_lease(
+pub(super) fn guard_documents_lease(
     binding: ConnectorControlBinding,
     reply: Result<KeyedDocumentView, KeyedDocumentReadError>,
 ) -> (ConnectorControlPlanningPin, Arc<GuardDocuments>) {

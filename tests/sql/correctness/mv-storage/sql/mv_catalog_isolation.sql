@@ -29,6 +29,7 @@ REFRESH MATERIALIZED VIEW a_mv;
 SELECT 1;
 
 -- query 3
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @publication_catalog_fault=table-load,corrupt-package
 -- @publication_catalog_fault_target=namespace=ns_${uuid0},view=a_mv
 -- @skip_result_check=true

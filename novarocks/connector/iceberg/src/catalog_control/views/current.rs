@@ -21,7 +21,7 @@ use super::*;
 use crate::catalog::CatalogNamespaceName;
 use crate::rest_protocol::http::RequestContext;
 use novarocks_connector_api::connector::{
-    ConnectorListingCollector, ConnectorRequestContext, ConnectorViewPageRequest,
+    ConnectorListingMode, ConnectorRequestContext, ConnectorViewPageRequest,
 };
 use novarocks_connector_types::{
     ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
@@ -151,17 +151,14 @@ pub(super) async fn list(
     provider: &IcebergMetadata,
     request: ConnectorViewPageRequest,
 ) -> Result<ConnectorViewListPage, ConnectorError> {
-    let ConnectorViewPageRequest {
-        listing,
-        page_token,
-    } = request;
+    let ConnectorViewPageRequest { listing, mode } = request;
     ensure_request(provider, &listing.namespace.instance_id, &listing.context)?;
     if listing.namespace.namespace.is_empty() {
         return Err(invalid_view_request(
             "Iceberg view listing has an empty namespace".into(),
         ));
     }
-    if page_token.as_deref().is_some_and(str::is_empty) {
+    if matches!(&mode, ConnectorListingMode::Page(Some(token)) if token.is_empty()) {
         return Err(invalid_view_request(
             "Iceberg view listing has an empty page token".into(),
         ));
@@ -181,12 +178,7 @@ pub(super) async fn list(
         .listing_admission()
         .run(
             &listing.context,
-            rest.list_views_page_bytes_in(
-                &namespace,
-                page_token.as_deref(),
-                listing.page_size.get(),
-                &context,
-            ),
+            rest.list_views_page_bytes_in(&namespace, &mode, listing.page_size.get(), &context),
         )
         .await?;
     let page: crate::rest_protocol::wire::ListTablesResponse = serde_json::from_slice(&raw)
@@ -196,24 +188,27 @@ pub(super) async fn list(
                 "Iceberg REST view page is invalid",
             )
         })?;
-    let mut seen = std::collections::HashSet::new();
-    if let Some(token) = page_token {
-        seen.insert(token.to_string());
-    }
-    crate::catalog::rest::preflight_rest_page(
-        &ConnectorListingCollector::<String>::new(listing.page_size)?,
-        page.identifiers.iter().map(|view| view.name.as_str()),
+    crate::catalog::rest::check_inventory_response(
+        &mode,
+        listing.page_size,
+        page.identifiers.len(),
         page.next_page_token.as_deref(),
-        &seen,
     )?;
     let mut names = std::collections::HashSet::with_capacity(page.identifiers.len());
-    if page.identifiers.iter().any(|view| {
-        view.namespace() != &namespace || view.name.is_empty() || !names.insert(view.name.as_str())
-    }) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "Iceberg REST catalog returned an invalid or repeated view identifier",
-        ));
+    for view in &page.identifiers {
+        listing.context.check_active()?;
+        if view.namespace() != &namespace
+            || view.name.is_empty()
+            || !names.insert(view.name.as_str())
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Iceberg REST catalog returned an invalid or repeated view identifier",
+            ));
+        }
+        if mode == ConnectorListingMode::Complete {
+            crate::rest_protocol::binding::SessionBinding::validate_name(view.name())?;
+        }
     }
     listing.context.check_active()?;
     Ok(ConnectorViewListPage {

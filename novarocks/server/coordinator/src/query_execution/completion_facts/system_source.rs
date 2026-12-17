@@ -692,34 +692,40 @@ impl OwnedMvInventory for LakeMvInventory {
                 scope.schema_index += 1;
                 continue;
             };
-            let identity =
-                if let Some(SystemTableKeyValues::Values(names)) = self.keys.values_for(2) {
-                    let name = names.iter().nth(scope.exact_index);
-                    scope.exact_index += 1;
-                    name.map(|name| ConnectorViewIdentity {
-                        instance_id: catalog.clone(),
-                        namespace: schema.as_str().into(),
-                        view: name.as_str().into(),
+            let identity = if let Some(SystemTableKeyValues::Values(names)) =
+                self.keys.values_for(2)
+            {
+                let name = names.iter().nth(scope.exact_index);
+                scope.exact_index += 1;
+                name.map(|name| ConnectorViewIdentity {
+                    instance_id: catalog.clone(),
+                    namespace: schema.as_str().into(),
+                    view: name.as_str().into(),
+                })
+            } else {
+                match scope
+                    .views
+                    .get_or_insert_with(|| {
+                        PublicMvViewCursor::new(
+                            schema,
+                            novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+                        )
                     })
-                } else {
-                    match scope
-                        .views
-                        .get_or_insert_with(|| PublicMvViewCursor::new(schema, &typed_context))
-                        .next(scope.pin.pin(), &typed_context)
-                        .await
+                    .next(scope.pin.pin(), &typed_context)
+                    .await
+                {
+                    Ok(identity) => identity,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ConnectorErrorKind::Unsupported | ConnectorErrorKind::NotFound
+                        ) =>
                     {
-                        Ok(identity) => identity,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                ConnectorErrorKind::Unsupported | ConnectorErrorKind::NotFound
-                            ) =>
-                        {
-                            None
-                        }
-                        Err(error) => return Err(error.into()),
+                        None
                     }
-                };
+                    Err(error) => return Err(error.into()),
+                }
+            };
             let Some(identity) = identity else {
                 scope.views = None;
                 scope.exact_index = 0;
@@ -812,7 +818,10 @@ impl CoordinatorSystemTableFacts {
                 .clone()
                 .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?),
         )?;
-        let mut views = PublicMvViewCursor::new(schema, &context);
+        let mut views = PublicMvViewCursor::new(
+            schema,
+            novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+        );
         while !expected.is_empty() {
             let identity = match views.next(pin.pin(), &context).await {
                 Ok(Some(identity)) => identity,

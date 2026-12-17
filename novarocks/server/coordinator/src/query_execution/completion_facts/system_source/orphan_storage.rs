@@ -157,7 +157,10 @@ pub(super) async fn namespace_candidates(
         _retained: Vec::new(),
     };
     let pin = listing.pin();
-    let mut public = PublicMvViewCursor::new(namespace, context);
+    let mut public = PublicMvViewCursor::new(
+        namespace,
+        novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+    );
     let mut targets = HashSet::new();
     let mut target_charges = Vec::new();
     loop {
@@ -196,7 +199,11 @@ pub(super) async fn namespace_candidates(
     }
 
     let lease = pin.derive_document_storage_lease()?;
-    let mut tables = RawMvTableCursor::new(pin, namespace, context);
+    let mut tables = RawMvTableCursor::new(
+        pin,
+        namespace,
+        novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+    );
     let mut observations = Vec::new();
     let mut retained = Vec::new();
     let mut observed_all_private = true;

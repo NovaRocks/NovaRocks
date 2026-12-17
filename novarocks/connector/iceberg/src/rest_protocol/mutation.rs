@@ -318,7 +318,7 @@ impl RestEndpoints {
         };
         self.mutate(
             Method::POST,
-            SessionBinding::namespaces_url,
+            |binding| Ok(binding.namespaces_url()),
             Some(&request),
             None,
             &AttributionExpectation::create_namespace(namespace.as_ref().clone()),
@@ -409,7 +409,7 @@ impl RestEndpoints {
     async fn mutate<B: Serialize>(
         &self,
         method: Method,
-        url: impl FnOnce(&SessionBinding) -> String,
+        url: impl FnOnce(&SessionBinding) -> Result<String, novarocks_connector_types::ConnectorError>,
         body: Option<&B>,
         delegation: Option<HeaderValue>,
         expect: &AttributionExpectation,
@@ -425,7 +425,10 @@ impl RestEndpoints {
         if let Err(failure) = self.owner().authorize(&mut headers).await {
             return not_written(NotWrittenCause::Binding(failure.step), expect);
         }
-        let request = RestRequest::new(method, url(&binding), headers);
+        let Ok(url) = url(&binding) else {
+            return not_written(NotWrittenCause::Url, expect);
+        };
+        let request = RestRequest::new(method, url, headers);
         let request = match body {
             Some(body) => request.with_json_body(body),
             None => Ok(request),

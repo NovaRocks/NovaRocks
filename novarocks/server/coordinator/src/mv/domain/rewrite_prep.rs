@@ -138,6 +138,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     let visible = visible_names(index.snapshot_hits(&requested_physical), |catalog| {
         admitted_runtime(application, catalog)
     });
+    let visible_count = visible.len();
     let mut space = AnswerSpace {
         remaining: need.definition_budget(),
         delivered: HashSet::new(),
@@ -161,6 +162,14 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
         }
     }
     check_rewrite_request(context)?;
+    if visible_count == 0 {
+        tracing::debug!("no visible MV rewrite candidates");
+    } else if accepted.is_empty() {
+        tracing::debug!(
+            visible_count,
+            "no visible MV rewrite candidate passed statement checks"
+        );
+    }
     Ok(MaterializedViewFact::observed(need, accepted))
 }
 

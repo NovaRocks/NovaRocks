@@ -550,3 +550,6 @@ mod tests {
         assert!(conditional.validate_descriptor(&descriptor).is_err());
     }
 }
+
+#[cfg(test)]
+mod wire_tests;

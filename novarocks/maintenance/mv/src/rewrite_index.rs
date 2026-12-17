@@ -133,6 +133,10 @@ impl Partition {
     }
 
     fn replace(&mut self, candidate: Candidate) {
+        self.link(Arc::new(candidate));
+    }
+
+    fn link(&mut self, candidate: Arc<Candidate>) {
         let name = &candidate.public_name;
         self.unlink(name);
         for source in &candidate.sources {
@@ -141,7 +145,7 @@ impl Partition {
                 .or_default()
                 .insert(name.clone());
         }
-        self.by_name.insert(name.clone(), Arc::new(candidate));
+        self.by_name.insert(name.clone(), candidate);
     }
 
     fn collect_hits(&self, bases: &HashSet<TableIdentity>, hits: &mut Vec<RewriteHit>) {
@@ -397,6 +401,221 @@ impl Drop for InstallTicket {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+/// Absence from the desired list is stronger evidence than a missing local pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatalogStatus {
+    Deleted,
+    Unavailable,
+    Admitted(ConnectorControlRuntimeId),
+}
+
+impl CatalogStatus {
+    pub fn retired(self, runtime: ConnectorControlRuntimeId) -> bool {
+        match self {
+            Self::Deleted => true,
+            Self::Unavailable => false,
+            Self::Admitted(current) => current != runtime,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Coverage {
+    pub candidates: Vec<Candidate>,
+    pub failed_namespaces: HashSet<Arc<str>>,
+    pub failed_views: HashSet<ConnectorViewIdentity>,
+}
+
+pub struct RewriteRound {
+    ticket: InstallTicket,
+    starts: HashMap<ConnectorInstanceId, ConnectorControlRuntimeId>,
+    prepared: HashMap<ConnectorInstanceId, Partition>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PartitionChange {
+    pub adopted: bool,
+    pub retired: bool,
+    pub discarded: bool,
+}
+
+/// Keep the ticket and displaced maps alive until the caller leaves the stop gate.
+pub struct Publication {
+    pub changes: HashMap<ConnectorInstanceId, PartitionChange>,
+    _round: RewriteRound,
+    _displaced: Vec<Partition>,
+}
+
+impl RewriteIndex {
+    pub fn begin_round(&self) -> RewriteRound {
+        let mut state = self.lock();
+        RewriteRound {
+            starts: state
+                .partitions
+                .iter()
+                .map(|(k, p)| (k.clone(), p.runtime))
+                .collect(),
+            ticket: state.begin_install(self),
+            prepared: HashMap::new(),
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn observed_entries(&self, catalog: &ConnectorInstanceId) -> Vec<RewriteHit> {
+        self.lock()
+            .partitions
+            .get(catalog)
+            .into_iter()
+            .flat_map(|p| {
+                p.by_name.values().map(|entry| RewriteHit {
+                    runtime: p.runtime,
+                    candidate: entry.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn partition_counts(&self) -> Vec<(ConnectorInstanceId, ConnectorControlRuntimeId, usize)> {
+        self.lock()
+            .partitions
+            .iter()
+            .map(|(name, p)| (name.clone(), p.runtime, p.by_name.len()))
+            .collect()
+    }
+}
+
+impl RewriteRound {
+    pub fn starts(&self) -> &HashMap<ConnectorInstanceId, ConnectorControlRuntimeId> {
+        &self.starts
+    }
+
+    /// A complete namespace inventory covers missing namespaces as well.
+    /// Only explicit failures inherit an old reference, within the same runtime.
+    pub fn prepare(
+        &mut self,
+        catalog: ConnectorInstanceId,
+        runtime: ConnectorControlRuntimeId,
+        coverage: Coverage,
+    ) -> Result<(), String> {
+        let mut graph = Partition::new(runtime);
+        for candidate in coverage.candidates {
+            let name = &candidate.public_name;
+            if name.instance_id != catalog
+                || coverage.failed_namespaces.contains(&name.namespace)
+                || coverage.failed_views.contains(name)
+                || graph.by_name.contains_key(name)
+            {
+                return Err("inconsistent MV rewrite coverage".into());
+            }
+            graph.replace(candidate);
+        }
+        if !coverage.failed_namespaces.is_empty() || !coverage.failed_views.is_empty() {
+            let retained: Vec<_> = {
+                let state = self.ticket.index.lock();
+                state
+                    .partitions
+                    .get(&catalog)
+                    .filter(|p| p.runtime == runtime)
+                    .into_iter()
+                    .flat_map(|p| p.by_name.iter())
+                    .filter(|(name, _)| {
+                        coverage.failed_namespaces.contains(&name.namespace)
+                            || coverage.failed_views.contains(*name)
+                    })
+                    .map(|(_, v)| v.clone())
+                    .collect()
+            };
+            for candidate in retained {
+                graph.link(candidate);
+            }
+        }
+        if self.prepared.insert(catalog, graph).is_some() {
+            return Err("duplicate MV rewrite partition".into());
+        }
+        Ok(())
+    }
+
+    // Design: ADR-0344 (docs/adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)
+    /// All admission checks have already run. Decide against one live snapshot
+    /// before advancing any revision, including revisions for retired names.
+    pub fn publish(mut self, current: &HashMap<ConnectorInstanceId, CatalogStatus>) -> Publication {
+        let mut changes = HashMap::with_capacity(current.len());
+        let mut displaced = Vec::with_capacity(current.len());
+        let mut state = self.ticket.index.lock();
+        for (name, status) in current {
+            let start = self.starts.get(name).copied();
+            let live = state.partitions.get(name).map(|p| p.runtime);
+            let scan = self.prepared.get(name).map(|p| p.runtime);
+            let adopted = scan.is_some_and(|id| {
+                *status == CatalogStatus::Admitted(id)
+                    && (start.is_none() || start == scan)
+                    && (live == scan || (start.is_none() && live.is_none()))
+            });
+            changes.insert(
+                name.clone(),
+                PartitionChange {
+                    adopted,
+                    retired: start == live && start.is_some_and(|id| status.retired(id)),
+                    discarded: scan.is_some() && !adopted,
+                },
+            );
+        }
+        // Include tombstones and names which did not exist in either scan.
+        for name in state.revisions.keys() {
+            let catalog = &name.instance_id;
+            if changes.get(catalog).is_some_and(|change| change.adopted)
+                && state.changed_since(name, self.ticket.start)
+            {
+                let graph = self.prepared.get_mut(catalog).expect("adopted partition");
+                match state
+                    .partitions
+                    .get(catalog)
+                    .and_then(|p| p.by_name.get(name))
+                {
+                    Some(entry) => graph.link(entry.clone()),
+                    None => graph.unlink(name),
+                }
+            }
+        }
+        let observed = state.installers.len() > 1 || state.installers[&self.ticket.start] > 1;
+        for (catalog, change) in &changes {
+            if !change.adopted && !change.retired {
+                continue;
+            }
+            let old = state.partitions.remove(catalog);
+            let new = change
+                .adopted
+                .then(|| self.prepared.remove(catalog).expect("adopted partition"));
+            if observed {
+                for (name, entry) in new.iter().flat_map(|p| &p.by_name) {
+                    if !old
+                        .as_ref()
+                        .and_then(|p| p.by_name.get(name))
+                        .is_some_and(|v| Arc::ptr_eq(v, entry))
+                    {
+                        state.changed(name);
+                    }
+                }
+                for name in old.iter().flat_map(|p| p.by_name.keys()) {
+                    if !new.as_ref().is_some_and(|p| p.by_name.contains_key(name)) {
+                        state.changed(name);
+                    }
+                }
+            }
+            displaced.extend(old);
+            if let Some(graph) = new {
+                state.partitions.insert(catalog.clone(), graph);
+            }
+        }
+        drop(state);
+        Publication {
+            changes,
+            _round: self,
+            _displaced: displaced,
         }
     }
 }

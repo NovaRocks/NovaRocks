@@ -660,6 +660,8 @@ pub struct RuntimeConfig {
     pub partitioning_buffer_bytes: usize,
     #[serde(default = "default_exchange_transport_timeout_ms")]
     pub exchange_transport_timeout_ms: u64,
+    #[serde(default = "default_mv_rewrite_index_reconciliation_interval_ms")]
+    pub mv_rewrite_index_reconciliation_interval_ms: u64,
     #[serde(default = "default_catalog_prune_interval_ms")]
     pub catalog_prune_interval_ms: u64,
     #[serde(default = "default_catalog_prune_rpc_timeout_ms")]
@@ -1035,6 +1037,10 @@ fn default_exchange_transport_timeout_ms() -> u64 {
     duration_millis(ExchangeFlowLimits::default().transport_timeout())
 }
 
+fn default_mv_rewrite_index_reconciliation_interval_ms() -> u64 {
+    600_000
+}
+
 fn default_catalog_prune_interval_ms() -> u64 {
     30_000
 }
@@ -1334,6 +1340,13 @@ fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
 }
 
 fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
+    let interval =
+        std::time::Duration::from_millis(runtime.mv_rewrite_index_reconciliation_interval_ms);
+    if interval.is_zero() || std::time::Instant::now().checked_add(interval).is_none() {
+        bail!(
+            "runtime.mv_rewrite_index_reconciliation_interval_ms must be positive and fit the monotonic clock"
+        );
+    }
     let nonzero_durations = [
         (
             "runtime.catalog_prune_interval_ms",
@@ -1606,6 +1619,8 @@ impl Default for RuntimeConfig {
             exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
             partitioning_buffer_bytes: default_partitioning_buffer_bytes(),
             exchange_transport_timeout_ms: default_exchange_transport_timeout_ms(),
+            mv_rewrite_index_reconciliation_interval_ms:
+                default_mv_rewrite_index_reconciliation_interval_ms(),
             catalog_prune_interval_ms: default_catalog_prune_interval_ms(),
             catalog_prune_rpc_timeout_ms: default_catalog_prune_rpc_timeout_ms(),
             catalog_prune_max_inflight: default_catalog_prune_max_inflight(),

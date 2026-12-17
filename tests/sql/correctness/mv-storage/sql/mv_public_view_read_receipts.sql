@@ -45,6 +45,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialize
 SELECT 1;
 
 -- query 4
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 -- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
@@ -64,7 +65,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows;
 REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_rows;
 
 -- query 8
--- A named read and a refresh in the new FE leave the base query on its source.
+-- With discovery held, named reads and refreshes leave the base query on its source.
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
@@ -75,6 +76,7 @@ SET SESSION novarocks_enable_materialized_view_rewrite = true;
 EXPLAIN ANALYZE SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 1 ORDER BY id;
 
 -- query 10
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @explain_not_contains=rewritten with mv:
 SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id = 1 ORDER BY id;
 
@@ -84,6 +86,7 @@ SELECT id, amount AS value FROM ice_rest.mv_reads_${uuid0}.receipt_base WHERE id
 SELECT 1;
 
 -- query 12
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @skip_result_check=true
 -- @result_contains=SCAN mv_reads_${uuid0}.__novarocks_mv_storage_
 -- @result_not_contains=SCAN mv_reads_${uuid0}.receipt_base
@@ -103,7 +106,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
 REFRESH MATERIALIZED VIEW ice_rest.mv_reads_${uuid0}.receipt_count;
 
 -- query 16
--- A named read and a refresh in the new FE leave the base query on its source.
+-- With discovery held, named reads and refreshes leave the base query on its source.
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
@@ -114,6 +117,7 @@ SET SESSION novarocks_enable_materialized_view_rewrite = true;
 EXPLAIN ANALYZE SELECT count(*) AS entries FROM ice_rest.mv_reads_${uuid0}.receipt_base;
 
 -- query 18
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @explain_not_contains=rewritten with mv:
 SELECT count(*) AS entries FROM ice_rest.mv_reads_${uuid0}.receipt_base;
 
