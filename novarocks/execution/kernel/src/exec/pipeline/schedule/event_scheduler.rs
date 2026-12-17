@@ -1014,7 +1014,12 @@ impl EventScheduler {
                     block_epoch,
                 },
             );
-            let entry = blocked.get(&key).expect("blocked task was just inserted");
+            let entry = blocked
+                .get_mut(&key)
+                .expect("blocked task was just inserted");
+            if matches!(reason, BlockedReason::Memory) {
+                entry.task.begin_memory_park();
+            }
             entry.task.set_in_blocked(true);
             let aborted = entry.task.should_abort_immediately() || self.executor_closing();
             self.install_earliest_deadline(key, entry, deadline);

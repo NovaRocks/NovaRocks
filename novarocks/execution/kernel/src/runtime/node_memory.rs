@@ -22,7 +22,7 @@ use crate::runtime::observable::Observable;
 use novarocks_execution_types::ParticipationRef;
 use novarocks_memory::{ExternalRef, MemoryPool};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use activity::ActivityRecord;
@@ -34,26 +34,8 @@ mod activity;
 
 mod pool;
 use pool::PoolAvailability;
+pub(crate) use pool::TaskPoolWait;
 pub use pool::{PoolMemoryWait, PoolNotificationPump};
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MemoryPressure {
-    pub revision: u64,
-    pub target_bytes: u64,
-    pub over_target: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MemoryGate {
-    pub pressure: MemoryPressure,
-    pub enforcement_enabled: bool,
-}
-
-impl MemoryGate {
-    pub fn blocks_intake(self) -> bool {
-        self.enforcement_enabled && self.pressure.over_target
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryWaitHolder {
@@ -63,8 +45,9 @@ pub enum MemoryWaitHolder {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MemoryWaitPhase {
-    Gate {
-        pressure: MemoryPressure,
+    Intake {
+        accounted_bytes: i64,
+        capacity_bytes: u64,
         net_growth_bytes: i128,
         drain: MemoryDrainProgress,
     },
@@ -136,15 +119,68 @@ impl MemoryNotification {
     }
 }
 
+/// Actual scheduler installations, independent of intake restrictions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MemoryParkingStats {
+    pub count: u64,
+    pub active: u64,
+    pub elapsed_nanos: u128,
+    pub capacity: u64,
+    pub guarantee: u64,
+    pub control: u64,
+    pub deadline: u64,
+    pub other: u64,
+    pub abandoned: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemoryWake {
+    Capacity,
+    Guarantee,
+    Control,
+    Deadline,
+    Other,
+    Abandoned,
+}
+
+pub(crate) struct MemoryPark {
+    node: Arc<NodeMemory>,
+    started: std::time::Instant,
+    reason: MemoryWake,
+}
+
+impl MemoryPark {
+    pub(crate) fn resume(mut self, reason: MemoryWake) {
+        self.reason = reason;
+    }
+}
+
+impl Drop for MemoryPark {
+    fn drop(&mut self) {
+        let mut stats = self.node.parking.lock().expect("memory parking statistics");
+        stats.active -= 1;
+        stats.elapsed_nanos = stats
+            .elapsed_nanos
+            .saturating_add(self.started.elapsed().as_nanos());
+        let counter = match self.reason {
+            MemoryWake::Capacity => &mut stats.capacity,
+            MemoryWake::Guarantee => &mut stats.guarantee,
+            MemoryWake::Control => &mut stats.control,
+            MemoryWake::Deadline => &mut stats.deadline,
+            MemoryWake::Other => &mut stats.other,
+            MemoryWake::Abandoned => &mut stats.abandoned,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
 type Waits = BTreeMap<u64, MemoryWait>;
 
 // Design: ADR-0307 (docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)
 /// One instance follows the original execution runtime through the BE.
 pub struct NodeMemory {
     pool: Mutex<Option<PoolAvailability>>,
-    gate_release: Arc<Observable>,
-    gate: Mutex<MemoryGate>,
-    blocks_intake: AtomicBool,
+    parking: Mutex<MemoryParkingStats>,
     waits: Mutex<Waits>,
     next_identity: AtomicU64,
     activities: Mutex<BTreeMap<u64, Arc<ActivityRecord>>>,
@@ -154,51 +190,11 @@ impl NodeMemory {
     pub(crate) fn new() -> Self {
         Self {
             pool: Mutex::new(None),
-            gate_release: Arc::new(Observable::new()),
-            gate: Mutex::new(MemoryGate::default()),
-            blocks_intake: AtomicBool::new(false),
+            parking: Mutex::default(),
             waits: Mutex::new(BTreeMap::new()),
             next_identity: AtomicU64::new(0),
             activities: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    pub fn gate(&self) -> MemoryGate {
-        *self.gate.lock().expect("memory gate lock")
-    }
-
-    pub(crate) fn blocks_intake(&self) -> bool {
-        self.blocks_intake.load(Ordering::Acquire)
-    }
-
-    fn update_gate(&self, update: impl FnOnce(&mut MemoryGate)) {
-        let wake = {
-            let mut gate = self.gate.lock().expect("memory gate lock");
-            let previous = *gate;
-            update(&mut gate);
-            let blocks_intake = gate.blocks_intake();
-            self.blocks_intake.store(blocks_intake, Ordering::Release);
-            previous.blocks_intake() && !blocks_intake
-                || previous.enforcement_enabled && !gate.enforcement_enabled
-        };
-        if wake {
-            self.gate_release.notify_observers();
-        }
-    }
-
-    /// Install the pressure owner's newer observation. Observing pressure
-    /// does not enable enforcement.
-    pub fn observe_pressure(&self, pressure: MemoryPressure) {
-        self.update_gate(|gate| {
-            if pressure.revision > gate.pressure.revision {
-                gate.pressure = pressure;
-            }
-        });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_enforcement(&self, enabled: bool) {
-        self.update_gate(|gate| gate.enforcement_enabled = enabled);
     }
 
     /// Installs one pool receiver. The role's supervision scope must own and
@@ -234,8 +230,44 @@ impl NodeMemory {
             .map(PoolAvailability::watch)
     }
 
-    pub(crate) fn watch_gate_release(&self) -> MemoryNotification {
-        MemoryNotification::new(&self.gate_release)
+    pub(crate) fn watch_task(
+        &self,
+        scope: &novarocks_memory::MemoryTrackingContext,
+    ) -> TaskPoolWait {
+        self.pool
+            .lock()
+            .expect("node memory pool lock")
+            .as_ref()
+            .expect("worker Task requires an installed memory pool")
+            .watch_task(scope)
+    }
+
+    /// The caller has already established a positive step. Retain the
+    /// registration only if the original Task is still restricted.
+    pub(crate) fn restrict_task(
+        &self,
+        scope: &novarocks_memory::MemoryTrackingContext,
+    ) -> Option<TaskPoolWait> {
+        if !scope.is_task_restricted() {
+            return None;
+        }
+        let wait = self.watch_task(scope);
+        scope.is_task_restricted().then_some(wait)
+    }
+
+    pub fn parking_stats(&self) -> MemoryParkingStats {
+        *self.parking.lock().expect("memory parking statistics")
+    }
+
+    pub(crate) fn park(self: &Arc<Self>) -> MemoryPark {
+        let mut stats = self.parking.lock().expect("memory parking statistics");
+        stats.count = stats.count.saturating_add(1);
+        stats.active += 1;
+        MemoryPark {
+            node: self.clone(),
+            started: std::time::Instant::now(),
+            reason: MemoryWake::Abandoned,
+        }
     }
 
     pub fn waits(&self) -> Vec<MemoryWait> {

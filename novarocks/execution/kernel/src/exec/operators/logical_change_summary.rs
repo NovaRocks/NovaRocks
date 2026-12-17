@@ -31,7 +31,7 @@ use crate::{
                 ConstructionFailure, InputConstructionFactory, Operator, OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
-            shape::{Source, SourceKernel},
+            shape::{Source, SourceDrain, SourceKernel},
             step::{NextStep, StepResult, WaitFact, WaitReason},
         },
     },
@@ -549,6 +549,24 @@ impl OperatorLifecycle for SummarySource {
     }
 }
 impl SourceKernel for SummarySource {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        // The contributors own all incoming data. This source only publishes
+        // the finished reduction after every contributor has settled.
+        let observed_generation = self.state.observable.generation();
+        if self.state.result()?.is_some() {
+            return Ok(SourceDrain::Ready);
+        }
+        Ok(SourceDrain::Wait {
+            fact: WaitFact {
+                reason: WaitReason::Input,
+                observable: self.state.observable.clone(),
+                observed_generation,
+                deadline: None,
+            },
+            retained_work: true,
+        })
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.state.observable.clone())
     }
@@ -831,6 +849,31 @@ impl SourceBoundSummaryInput {
     pub(crate) fn ready(&self) -> bool {
         self.ended || self.receiver.has_output_or_finished(self.expected.len())
     }
+    /// End can make a verification result publishable. Data still belongs to
+    /// the exchange until an ordinary poll accepts it.
+    pub(crate) fn source_drain(&self) -> ExecutionResult<SourceDrain> {
+        use crate::runtime::exchange::InputDrain;
+        let observable = self.observable();
+        let observed_generation = observable.generation();
+        let state = self
+            .receiver
+            .observe_input_drain(self.expected.len())
+            .map_err(|e| e.into_execution())?;
+        Ok(match state {
+            InputDrain::Intake => SourceDrain::Intake,
+            InputDrain::Pending => SourceDrain::Wait {
+                fact: WaitFact {
+                    reason: WaitReason::Input,
+                    observable,
+                    observed_generation,
+                    deadline: None,
+                },
+                retained_work: false,
+            },
+            InputDrain::Finished => SourceDrain::Ready,
+        })
+    }
+
     fn read_summary(
         &self,
         received: Option<ExchangeSource>,
@@ -869,10 +912,22 @@ impl SourceBoundSummaryInput {
         }
         let event = self.receiver.observable();
         let generation = event.generation();
-        let input = self
-            .receiver
-            .poll_unit(self.expected.len(), None, &ctx.kernel_control())
-            .map_err(|e| e.into_execution())?;
+        let input = if ctx.drains_source() {
+            // An EOF observation authorizes only the receiver's existing
+            // completion check. Never claim a Unit to prove exhaustion.
+            if matches!(self.source_drain()?, SourceDrain::Ready) {
+                self.receiver
+                    .poll_drained_unit_eof(self.expected.len(), &ctx.kernel_control())
+                    .map_err(|e| e.into_execution())?
+                    .map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished)
+            } else {
+                ExchangeUnitPoll::Pending
+            }
+        } else {
+            self.receiver
+                .poll_unit(self.expected.len(), None, &ctx.kernel_control())
+                .map_err(|e| e.into_execution())?
+        };
         match input {
             ExchangeUnitPoll::Unit(ExchangeInputUnit {
                 stream,
@@ -1405,6 +1460,41 @@ pub(crate) mod tests {
             );
         }
     }
+    #[test]
+    fn summary_drain_waits_for_last_contributor_and_publishes_once() {
+        let runtime = RuntimeState::default();
+        let state = TaskSummaryState::new(SummaryKind::WriteCounts, 1).unwrap();
+        let mut contributor = state.contributor(0).unwrap();
+        let mut source = SummarySourceFactory::new(state, summary_layout())
+            .unwrap()
+            .create(1, 0);
+        source.set_construction_factory(creator(&runtime));
+        source.prepare().unwrap();
+        let Some(SourceDrain::Wait { fact, .. }) = source.source_drain().unwrap() else {
+            panic!("the contributor is still live");
+        };
+        assert!(!fact.is_ready());
+        contributor.finish().unwrap();
+        assert!(fact.is_ready());
+        assert!(matches!(
+            source.source_drain().unwrap(),
+            Some(SourceDrain::Ready)
+        ));
+        let control = runtime.error_state();
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+        let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+        let mut ctx =
+            DriverStep::new(&control, &mut work, &mut conversions).with_source_drain(true);
+        let output = source.drive(&mut ctx).unwrap();
+        assert_eq!(output.output.unwrap().len(), 1);
+        assert!(matches!(output.next, NextStep::Finished));
+        assert!(matches!(
+            source.source_drain().unwrap(),
+            Some(SourceDrain::Finished)
+        ));
+        assert!(source.drive_for_test(&runtime).unwrap().output.is_none());
+    }
+
     #[test]
     fn verification_zero_input_emits_one_exact_raw_fingerprint_row_and_missing_unit_refuses() {
         let kind = SummaryKind::DeleteVerification;

@@ -51,7 +51,7 @@ use crate::{
                 InputEncodingPolicy, Operator, OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
-            shape::{ControlStep, Source, SourceKernel, Transform, TransformKernel},
+            shape::{ControlStep, Source, SourceDrain, SourceKernel, Transform, TransformKernel},
             step::{NextStep, StepResult, WaitFact, WaitReason},
         },
         shared_stage::{
@@ -668,6 +668,23 @@ fn wait(observable: Arc<Observable>, generation: u64) -> StepResult {
 }
 
 impl SourceKernel for ContentOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        Ok(match &self.state {
+            // Finalization only advances the captured build and its demand.
+            State::Finalize(_) => SourceDrain::Settle,
+            // The last handoff page must transfer before the original tail
+            // can finish its summary unit. Do not request a new insertion page.
+            State::Tail {
+                tail: Some(tail), ..
+            } if tail.counts().is_some() => SourceDrain::Settle,
+            State::Tail { tail: Some(_), .. } if self.host.stages.spec()?.verify_only => {
+                SourceDrain::Settle
+            }
+            State::Tail { .. } => SourceDrain::Intake,
+            _ => return Err(contract("content stage is not an independent source")),
+        })
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         TransformKernel::control_observable(self)
     }

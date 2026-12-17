@@ -582,6 +582,10 @@ impl DriverRunner {
             .try_mark_readiness_observer_registered(observable)
     }
 
+    pub(crate) fn begin_memory_park(&mut self) {
+        self.driver.begin_memory_park();
+    }
+
     pub(crate) fn set_in_blocked(&self, value: bool) {
         if value {
             self.driver.observe_memory_activity_state(

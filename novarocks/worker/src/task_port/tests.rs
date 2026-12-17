@@ -956,6 +956,147 @@ fn owner_failure_projection_publishes_a_nonterminal_invariant_and_preserves_prio
     }
 }
 #[test]
+fn process_memory_handoff_and_first_failure_precede_running_and_parked_stop() {
+    use novarocks_execution_types::TerminationDetail;
+    use std::time::Instant;
+    for other_first in [false, true] {
+        let f = fixture();
+        let view = f.port.execution_port();
+        let status = TaskStatus::try_new_with_installed(
+            f.port.identity(),
+            TaskStatusVersion::new(2).unwrap(),
+            TaskState::Running,
+            None,
+            TaskOutputFacts::new(false),
+            true,
+        )
+        .unwrap();
+        assert_eq!(f.port.process_memory_phase(), None);
+        f.publish(f.port.publication().read().with_status(status).unwrap());
+        assert_eq!(
+            f.port.process_memory_phase(),
+            Some(TaskFailurePhase::Execution)
+        );
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let seen = notifications.clone();
+        f.port.stop_observable().add_observer(Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        let cause = ExecutionFailure::process_memory_limit(16, 18).unwrap();
+        let original: ExecutionFailure =
+            novarocks_functions::KernelFailure::ResourceExhausted.into();
+        let expected = if other_first {
+            original.failure_fact()
+        } else {
+            cause.failure_fact()
+        };
+        assert_eq!(
+            f.port.submit_process_memory(cause.clone(), || false),
+            Err(crate::ProcessMemoryOutcome::Stopping)
+        );
+        assert_eq!(f.wakes.load(Ordering::SeqCst), 0);
+        let mut checked = None;
+        let submission = f
+            .port
+            .submit_process_memory(cause.clone(), || {
+                if other_first {
+                    view.submit(TaskConclusionProposal::Failed {
+                        cause: original.clone(),
+                        phase: TaskFailurePhase::Execution,
+                    });
+                }
+                checked = Some(Instant::now());
+                true
+            })
+            .unwrap();
+        assert!(checked.unwrap() <= submission.at && submission.at <= Instant::now());
+        assert!(submission.transferred && !submission.error);
+        assert_eq!(submission.discarded, other_first);
+        assert!(view.accepted().is_none());
+        assert!(!view.wait_until_stopped(Duration::ZERO));
+        let input = f.take_summary();
+        let result = input
+            .summary
+            .apply(ConclusionState::default(), Diagnostics::default());
+        assert_eq!(result.state.generation, 1);
+        let accepted = f
+            .port
+            .prepare_conclusion(
+                NonZeroU64::new(1).unwrap(),
+                result.state.accepted.unwrap(),
+                result.state.source,
+            )
+            .unwrap();
+        let TaskConclusion::Terminated(TerminationDetail::Failed(detail)) =
+            accepted.neutral().conclusion()
+        else {
+            panic!("one accepted original failure");
+        };
+        assert_eq!(detail.fact(), expected);
+        assert_eq!(detail.phase(), TaskFailurePhase::Execution);
+        f.publish(
+            f.port
+                .publication()
+                .read()
+                .with_conclusion(accepted)
+                .unwrap(),
+        );
+        f.port.ingress().summary_consumed(input.cut).unwrap();
+        assert_eq!(
+            f.port.submit_process_memory(cause, || true),
+            Err(crate::ProcessMemoryOutcome::Stale)
+        );
+        assert!(!view.is_stopped());
+        f.port.signal_stopped();
+        assert!(view.wait_until_stopped(Duration::ZERO));
+        assert_eq!(notifications.load(Ordering::SeqCst), 0);
+        f.port.notify_stop_observers();
+        assert_eq!(notifications.load(Ordering::SeqCst), 1);
+        assert_eq!(view.accepted().unwrap().neutral().generation().get(), 1);
+        drop(original);
+        f.finish();
+    }
+}
+
+#[test]
+fn process_memory_records_a_lost_handoff_but_skips_closed_or_retired_ports() {
+    for retire in [false, true] {
+        let f = fixture();
+        f.publish(
+            f.port
+                .publication()
+                .read()
+                .with_status(TaskStatus::created(f.port.identity()))
+                .unwrap(),
+        );
+        assert_eq!(
+            f.port.process_memory_phase(),
+            Some(TaskFailurePhase::Preparation)
+        );
+        let cause = ExecutionFailure::process_memory_limit(16, 16).unwrap();
+        if retire {
+            f.port.retire_execution_port();
+        } else {
+            let receipt = f
+                .port
+                .submit_process_memory(cause.clone(), || {
+                    f.port.ingress().fail();
+                    true
+                })
+                .unwrap();
+            assert!(!receipt.transferred && receipt.discarded && !receipt.error);
+        }
+        assert_eq!(
+            f.port.submit_process_memory(cause, || true),
+            Err(crate::ProcessMemoryOutcome::Stale)
+        );
+        assert!(f.port.accepted().is_none());
+        assert_eq!(f.port.ingress().retained_sources(), 0);
+        f.finish();
+    }
+}
+
+#[test]
 fn submitting_only_hands_off_and_a_compressed_core_generation_publishes_through_the_runtime() {
     let f = fixture();
     let view = f.port.execution_port();
