@@ -240,7 +240,7 @@ impl Java {
         Ok(())
     }
 
-    pub fn collection(&self, ns: Namespace, kind: &str, names: &[&str]) -> Result<()> {
+    pub fn collection(&self, ns: Namespace, kind: &'static str, names: &[&str]) -> Result<()> {
         let listing = self.get(&ns.path(kind))?;
         let ids = listing["identifiers"]
             .as_array()
