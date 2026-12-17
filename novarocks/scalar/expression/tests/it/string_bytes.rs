@@ -77,7 +77,14 @@ fn text_program(
     sql: &str,
     columns: &[TextColumn],
 ) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
-    let functions = installed(&[&Text, &Legacy, &Value]);
+    text_program_with(sql, columns, installed(&[&Text, &Legacy, &Value]))
+}
+
+fn text_program_with(
+    sql: &str,
+    columns: &[TextColumn],
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,
@@ -895,4 +902,76 @@ fn guarded_binary_arguments_preserve_errors_on_repeated_dictionary_rows() {
         }
     }
     assert_eq!(allocation.outstanding(), 0);
+}
+
+#[test]
+fn beta_after_dictionary_cast_matches_expanded_values_and_error_positions() {
+    use crate::catalogue::{Conversion, Numeric};
+    use arrow::array::{DictionaryArray, Float64Array, Int32Array, types::Int32Type};
+    let col = TextColumn {
+        name: "s".into(),
+        value: ValueId::new(0),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    };
+    let dict: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), Some(2), Some(0), Some(1), None, Some(3)]),
+            Arc::new(StringArray::from(vec![
+                Some("0.5"),
+                None,
+                Some("1"),
+                Some("0"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let expanded: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("0.5"),
+        Some("1"),
+        Some("0.5"),
+        None,
+        None,
+        Some("0"),
+    ]));
+    let alloc = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [
+        ("beta_cdf(infinity(),1e0,CAST(s AS DOUBLE))", &[0, 2][..]),
+        ("TRY(beta_cdf(infinity(),1e0,CAST(s AS DOUBLE)))", &[][..]),
+    ] {
+        let (program, _) = text_program_with(
+            sql,
+            std::slice::from_ref(&col),
+            installed(&[&Numeric, &Conversion, &Legacy]),
+        )
+        .unwrap();
+        let mut evaluator = instance(&program, &alloc);
+        for values in [&dict, &expanded] {
+            let field = col
+                .value_type
+                .try_to_field(&col.name)
+                .unwrap()
+                .with_data_type(values.data_type().clone());
+            let input =
+                RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![values.clone()])
+                    .unwrap();
+            let out = evaluate(&mut evaluator, &input, Selection::all(6), &HarnessControl).unwrap();
+            assert_eq!(
+                out.errors()
+                    .iter()
+                    .map(|e| e.selected_ordinal())
+                    .collect::<Vec<_>>(),
+                errors
+            );
+            assert_eq!(
+                out.values()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [None, Some(1.), None, None, None, Some(0.)]
+            );
+        }
+    }
+    assert_eq!(alloc.outstanding(), 0);
 }

@@ -305,3 +305,101 @@ FROM ${case_db}.numeric_text_inputs WHERE id = 2;
 -- query 49
 SELECT id, least(CAST(NULL AS BIGINT), rand(n)) AS result
 FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 50
+SELECT is_nan(nan()) AS nan_value, is_infinite(infinity()) AS positive,
+       is_infinite(REAL '-Infinity') AS negative, is_finite(NUMBER '1e400') AS large_finite,
+       is_nan(DECIMAL '1.20') AS decimal_nan, is_finite(CAST(1 AS DECIMAL(38,2))) AS long_finite,
+       is_infinite(BIGINT '2') AS integer_infinite, is_nan(TINYINT '1') AS tiny_nan,
+       typeof(is_nan(nan())) AS classification_type, typeof(infinity()) AS infinity_type,
+       typeof(inverse_beta_cdf(1,1,0.5)) AS quantile_type;
+
+-- query 51
+SELECT normal_cdf(0,1,0) = 0.5e0 AS center,
+       to_ieee754_64(normal_cdf(0,1,-10)) = X'0000000000000000' AS positive_zero,
+       inverse_normal_cdf(0,1,power(2e0,-55e0)) = -infinity() AS negative_tail,
+       is_nan(TRY(normal_cdf(nan(),1,0))) AS retained_nan,
+       wilson_interval_lower(0,4,2) = 0e0 AS all_misses,
+       wilson_interval_upper(4,4,2) = 1e0 AS all_hits,
+       wilson_interval_lower(2,4,1.96) < wilson_interval_upper(2,4,1.96) AS ordered_bounds,
+       IF(false,beta_cdf(infinity(),1,0.5),42e0) AS guarded;
+
+-- query 52
+-- Reject zero explicitly. The runner's absolute tolerance cannot distinguish this quantile from zero.
+SELECT t_cdf(1e100,1e200) = 1e0 AND TRY(t_cdf(1e100,1e200)) = 1e0 AS right_tail,
+       to_ieee754_64(beta_cdf(1e200,1,0.5)) = X'0000000000000000'
+           AND to_ieee754_64(TRY(beta_cdf(1e200,1,0.5))) = X'0000000000000000' AS underflow,
+       beta_cdf(1e20,1e20,0.5) = 0.5e0 AND TRY(beta_cdf(1e20,1e20,0.5)) = 0.5e0 AS symmetry,
+       is_finite(v) AND v > 0e0 AND abs(v / 6.931471805599453e-201 - 1e0) <= 1.7763568394002505e-15 AS tiny,
+       is_finite(w) AND w > 0e0 AND abs(w / 6.931471805599453e-201 - 1e0) <= 1.7763568394002505e-15 AS tried
+FROM (SELECT inverse_beta_cdf(1,1e200,0.5) AS v, TRY(inverse_beta_cdf(1,1e200,0.5)) AS w) t;
+
+-- query 53
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.probabilities (id INTEGER, p DOUBLE, x DOUBLE, shape DOUBLE)
+WITH (format_version = 3);
+
+-- query 54
+-- @skip_result_check=true
+INSERT INTO ${case_db}.probabilities VALUES
+    (1, 0e0, 0e0, 1e200), (2, 0.5e0, 1e100, 1e200),
+    (3, 1e0, 0e0, 1e200), (4, NULL, NULL, NULL);
+
+-- query 55
+-- @order_sensitive=true
+SELECT id, TRY(beta_cdf(infinity(),1,p)) AS cdf,
+       TRY(inverse_beta_cdf(1,infinity(),p)) AS quantile,
+       IF(p=0.5e0,42e0,beta_cdf(infinity(),1,p)) AS guarded_cdf,
+       IF(p=0.5e0,42e0,inverse_beta_cdf(1,infinity(),p)) AS guarded_quantile,
+       TRY(beta_cdf(infinity(),infinity(),p)) AS both_cdf,
+       TRY(inverse_beta_cdf(infinity(),infinity(),p)) AS both_quantile
+FROM ${case_db}.probabilities ORDER BY id;
+
+-- query 56
+SELECT t_cdf(x,shape) = 1e0 AND TRY(t_cdf(x,shape)) = 1e0 AS right_tail,
+       to_ieee754_64(beta_cdf(shape,1,p)) = X'0000000000000000'
+           AND to_ieee754_64(TRY(beta_cdf(shape,1,p))) = X'0000000000000000' AS underflow,
+       beta_cdf(1e20,1e20,p) = 0.5e0 AND TRY(beta_cdf(1e20,1e20,p)) = 0.5e0 AS symmetry,
+       is_finite(v) AND v > 0e0 AND abs(v / 6.931471805599453e-201 - 1e0) <= 1.7763568394002505e-15 AS tiny,
+       is_finite(w) AND w > 0e0 AND abs(w / 6.931471805599453e-201 - 1e0) <= 1.7763568394002505e-15 AS tried
+FROM (SELECT x,shape,p,inverse_beta_cdf(1,shape,p) AS v,TRY(inverse_beta_cdf(1,shape,p)) AS w
+      FROM ${case_db}.probabilities WHERE id = 2) t;
+
+-- query 57
+SELECT TRY(inverse_normal_cdf(0,1,0)) AS invalid_probability,
+       TRY(t_cdf(0,0)) AS invalid_degrees, TRY(t_pdf(1,0)) AS invalid_density,
+       TRY(beta_cdf(0,1,0)) AS invalid_shape, TRY(inverse_beta_cdf(1,0,1)) AS invalid_inverse,
+       TRY(wilson_interval_upper(2,1,1)) AS invalid_trials,
+       TRY(normal_cdf(0,0,1)) AS invalid_scale;
+
+-- query 58
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT inverse_normal_cdf(0,1,0);
+
+-- query 59
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT t_cdf(0e0,0e0);
+
+-- query 60
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT beta_cdf(infinity(),1,p) FROM ${case_db}.probabilities WHERE id=2;
+
+-- query 61
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT inverse_beta_cdf(1,infinity(),p) FROM ${case_db}.probabilities WHERE id=2;
+
+-- query 62
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT beta_cdf(infinity(),infinity(),0.5);
+
+-- query 63
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT inverse_beta_cdf(infinity(),infinity(),0.5);
+
+-- query 64
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT wilson_interval_lower(-1,0,-1);
+
+-- query 65
+-- @skip_result_check=true
+DROP TABLE ${case_db}.probabilities;

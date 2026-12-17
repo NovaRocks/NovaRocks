@@ -288,3 +288,103 @@ fn map_projection_compares_large_text_keys_only_when_needed() {
         }
     }
 }
+
+#[test]
+fn beta_errors_keep_selected_ordinals_and_try_preserves_later_success() {
+    use super::expression_text::{batch, column, compile, context};
+    use crate::catalogue::Numeric;
+    use arrow::datatypes::DataType;
+    use novarocks_expression::{
+        CompiledExpressionInstance, ExprEvaluationFailure, ScopeLayouts,
+        testkit::{CallbackControl, HarnessControl, compile_fixture_unit},
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+    use novarocks_functions::{DataFailureReason, KernelFailure};
+    use std::sync::Arc;
+
+    let functions = installed(&[&Numeric, &Legacy]);
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let ctx = context(&functions, &parameters);
+    let columns = [column("p", 0, DataType::Float64, false)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(Float64Array::from(vec![0., -1., 0., 0.5, 0., 1.]))],
+    );
+    let clean = batch(
+        &columns,
+        vec![Arc::new(Float64Array::from(vec![0., 1., 0., 0., 0., 1.]))],
+    );
+    let selection = Selection::try_sparse(6, &[1, 3, 5]).unwrap();
+    for (sql, guarded) in [
+        ("beta_cdf(infinity(), 1e0, p)", false),
+        ("TRY(beta_cdf(infinity(), 1e0, p))", true),
+    ] {
+        let typed = compile(sql, &columns, &ctx);
+        let program = compile_fixture_unit(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(typed.layout().unwrap()),
+                all_ports: None,
+            },
+            ctx.constant_policy,
+            &functions,
+        );
+        let create = || {
+            CompiledExpressionInstance::try_new(
+                Arc::clone(&program),
+                RootOrdinal::new(0),
+                &HarnessControl,
+            )
+            .unwrap()
+        };
+        let mut evaluator = create();
+        let scope = || ScalarInvocationScope::new(selection, selection);
+        for (batch, expected) in [
+            (&input, [None, None, Some(1.)]),
+            (&clean, [Some(1.), Some(0.), Some(1.)]),
+        ] {
+            let output = evaluator
+                .evaluate(
+                    EvaluationInput::Batch {
+                        batch,
+                        source: None,
+                    },
+                    scope(),
+                    ScalarInvocationActivation::Activated,
+                    &Control,
+                    &mut PassThroughCallHost,
+                )
+                .unwrap();
+            let values = output
+                .values()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            assert_eq!(values.iter().collect::<Vec<_>>(), expected);
+            if !guarded && expected[0].is_none() {
+                assert_eq!(output.errors().len(), 2);
+                for (i, err) in output.errors().iter().enumerate() {
+                    assert_eq!(err.selected_ordinal(), i);
+                    assert_eq!(
+                        err.reason(),
+                        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+                    );
+                }
+                assert!(output.errors()[0].message().contains("between"));
+                assert!(output.errors()[1].message().contains("finite"));
+            } else {
+                assert!(output.errors().is_empty());
+            }
+        }
+        if guarded {
+            for cause in [KernelFailure::Cancelled, KernelFailure::ResourceExhausted] {
+                let control = CallbackControl::new(cause.clone(), 1);
+                assert!(
+                    matches!(create().evaluate(EvaluationInput::Batch{batch:&input,source:None},scope(),ScalarInvocationActivation::Activated,&control,&mut PassThroughCallHost),Err(ExprEvaluationFailure::Kernel(actual)) if actual==cause)
+                );
+            }
+        }
+    }
+}

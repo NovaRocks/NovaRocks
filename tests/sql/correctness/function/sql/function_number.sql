@@ -91,5 +91,11 @@ FROM p JOIN b ON p.n IS NOT DISTINCT FROM b.n
 ORDER BY p.id;
 
 -- query 13
+-- @order_sensitive=true
+SELECT id, is_finite(n) AS finite, is_infinite(n) AS infinite, is_nan(n) AS not_a_number
+FROM (SELECT id, CAST(input AS NUMBER) AS n FROM ${case_db}.number_inputs) t
+ORDER BY id;
+
+-- query 14
 -- @skip_result_check=true
 DROP TABLE ${case_db}.number_inputs;

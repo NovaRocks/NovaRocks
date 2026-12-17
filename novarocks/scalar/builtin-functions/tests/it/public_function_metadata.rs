@@ -430,9 +430,32 @@ fn public_binary_word_and_encoding_overloads_match_trino() {
 }
 
 #[test]
+fn classification_and_distributions_publish_trino_signatures() {
+    assert_numeric_signatures(BTreeSet::from([
+        ("beta_cdf", "double, double, double", "double"),
+        ("infinity", "", "double"),
+        ("inverse_beta_cdf", "double, double, double", "double"),
+        ("inverse_normal_cdf", "double, double, double", "double"),
+        ("is_finite", "double", "boolean"),
+        ("is_finite", "number", "boolean"),
+        ("is_finite", "real", "boolean"),
+        ("is_infinite", "double", "boolean"),
+        ("is_infinite", "number", "boolean"),
+        ("is_nan", "double", "boolean"),
+        ("is_nan", "number", "boolean"),
+        ("is_nan", "real", "boolean"),
+        ("nan", "", "double"),
+        ("normal_cdf", "double, double, double", "double"),
+        ("t_cdf", "double, double", "double"),
+        ("t_pdf", "double, double", "double"),
+        ("wilson_interval_lower", "bigint, bigint, double", "double"),
+        ("wilson_interval_upper", "bigint, bigint, double", "double"),
+    ]));
+}
+
+#[test]
 fn radix_bits_and_numeric_text_publish_exact_signatures() {
-    let catalog = shared_installed_builtin_owner_catalogue();
-    let expected = BTreeSet::from([
+    assert_numeric_signatures(BTreeSet::from([
         ("bit_count", "bigint, bigint", "bigint"),
         ("to_base", "bigint, bigint", "varchar(64)"),
         ("from_base", "varchar(x), bigint", "bigint"),
@@ -440,7 +463,11 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
         ("parse_presto_data_size", "varchar(x)", "decimal(38,0)"),
         ("format_number", "bigint", "varchar"),
         ("format_number", "double", "varchar"),
-    ]);
+    ]));
+}
+
+fn assert_numeric_signatures(expected: BTreeSet<(&str, &str, &str)>) {
+    let catalog = shared_installed_builtin_owner_catalogue();
     let mut actual = BTreeSet::new();
     for row in catalog
         .public_function_overloads()
