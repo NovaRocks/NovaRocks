@@ -1,5 +1,5 @@
 ---
-id: ADR-0341
+id: ADR-0342
 title: "Base resource limits on public inputs and account for actual allocations in their scope"
 domain: [memory-governance, crate-boundary]
 status: active

@@ -17,7 +17,7 @@ partially-supersedes:
 partially-superseded-by:
   - id: ADR-0194
     scope: "Only the statement that global Clippy remains warning-only and strictness is deferred; dependency governance, resource estimation, and all other conclusions remain active"
-  - id: ADR-0341
+  - id: ADR-0342
     scope: "Only the build-time compiler identity checks for resource projections. Library source checks, admission estimates and dependency governance remain active."
 date: 2026-10-21
 provenance:
