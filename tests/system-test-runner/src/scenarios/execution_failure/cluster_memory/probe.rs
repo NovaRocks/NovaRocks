@@ -370,6 +370,32 @@ impl Probe {
                 } else {
                     None
                 };
+                // The narrower batch can fill faster. Observe the first
+                // holder's payload on A before launching its competitor.
+                // Verify the identity against the original terminal below.
+                if load.name == "normal" && i == 1 {
+                    loop {
+                        ensure!(
+                            !clients[0].reader.is_finished(),
+                            "first holder exited before the competing launch"
+                        );
+                        check.read(context, origin, &mut h.samples)?;
+                        if h.samples.last().is_some_and(|sample| {
+                            sample["nodes"][0]["balances"]
+                                .as_array()
+                                .is_some_and(|rows| {
+                                    rows.iter().any(|row| {
+                                        row[2]
+                                            .as_i64()
+                                            .is_some_and(|q| q >= process_memory::NORMAL_PAYLOAD)
+                                    })
+                                })
+                        }) {
+                            break;
+                        }
+                        pause_for(context, Duration::from_millis(25))?;
+                    }
+                }
                 if load.name == "rising" && i == 2 {
                     loop {
                         let be = context.handle().be_current_log_contents(0)?;

@@ -8,6 +8,8 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 }
 pub(super) const LAYOUT: Layout = Layout(410, 24, 340);
 pub(super) const SORT_ROWS: u64 = 3_145_728;
+const NORMAL_WIDTH_KIB: u64 = 4096;
+pub(super) const NORMAL_PAYLOAD: i64 = ROWS * NORMAL_WIDTH_KIB as i64 * 1024;
 
 // Arrow performs the original lexical sort as a single batch operation.
 // Order by several low-cardinality columns and a deterministic final key
@@ -30,7 +32,10 @@ pub(super) fn loads() -> Vec<Load> {
     vec![
         Load {
             name: "normal",
-            queries: vec![Query::holder(4096, 7, 0), Query::holder(3072, 4, 1850)],
+            queries: vec![
+                Query::holder(NORMAL_WIDTH_KIB, 14, 0),
+                Query::holder(3072, 4, 0),
+            ],
         },
         Load {
             name: "slow",
@@ -183,6 +188,19 @@ pub(super) fn verify(h: &History, name: &str) -> Result<()> {
         "FE intervened"
     );
     if name == "normal" {
+        let launch = h
+            .timeline
+            .iter()
+            .find(|e| e["event"] == "submit" && e["client"] == 1)
+            .context("missing second holder launch")?;
+        let start = num(launch, "us")?;
+        ensure!(
+            h.samples
+                .iter()
+                .any(|s| num(s, "end_us").is_ok_and(|t| t <= start)
+                    && h.balance(s, 0, 0).is_ok_and(|q| q >= NORMAL_PAYLOAD)),
+            "missing original holder balance before competing launch"
+        );
         ensure!(issued.len() == 1, "unexpected extra cancellation");
     } else {
         ensure!(
