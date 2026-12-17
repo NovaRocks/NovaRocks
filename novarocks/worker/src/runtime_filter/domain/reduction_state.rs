@@ -1006,12 +1006,12 @@ mod tests {
                 let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
                 let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
                 let scope = query
-                    .open_memory_scope(
+                    .open_memory_context(
                         &std::sync::Arc::new(AttemptMemoryLimit::new()),
                         MemoryConsumer::Named("RuntimeFilter"),
                     )
                     .unwrap();
-                let delivery = RuntimeFilterMemoryDelivery::for_scope(scope.clone());
+                let delivery = RuntimeFilterMemoryDelivery::for_context(scope.clone());
                 let failure = delivery.prepare(|| {
                     let candidate = state.prepare(stream, sequence, encoded, false)?;
                     assert_eq!(candidate.replay_growth.is_some(), first_stream);

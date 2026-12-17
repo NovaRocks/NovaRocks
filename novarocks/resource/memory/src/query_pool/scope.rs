@@ -45,17 +45,19 @@ pub struct MemoryConsumerBytes {
 type ConsumerKey = (u32, u32);
 
 #[derive(Debug, Default)]
-pub(super) struct Consumers(Mutex<BTreeMap<ConsumerKey, Weak<ScopeOwner>>>);
+pub(super) struct Consumers(Mutex<BTreeMap<ConsumerKey, Weak<ContextOwner>>>);
 
 fn key(record: RecordRef) -> ConsumerKey {
     (record.index, record.generation)
 }
 
+// Design: ADR-0339 (docs/adr/ADR-0339-name-memory-contexts-by-lifetime.md)
+/// Cloneable accounting context shared across execution turns.
 #[derive(Clone, Debug)]
-pub struct MemoryScope(Arc<ScopeOwner>);
+pub struct MemoryTrackingContext(Arc<ContextOwner>);
 
 #[derive(Debug)]
-struct ScopeOwner {
+struct ContextOwner {
     record: RecordOwner,
     route: Arc<RecordRoute>,
 }
@@ -64,12 +66,12 @@ struct ScopeOwner {
 struct QueryRoute {
     query: QueryContext,
     attempt: Arc<AttemptMemoryLimit>,
-    parent: Option<MemoryScope>,
+    parent: Option<MemoryTrackingContext>,
     consumer: MemoryConsumer,
 }
 
 /// The allocation record retains this route until its final allocation and
-/// slot pin exit. The scope owns the open query path separately.
+/// slot pin exit. The context owns the open query path separately.
 #[derive(Debug)]
 pub(crate) struct RecordRoute {
     pool: Arc<MemoryPool>,
@@ -195,19 +197,19 @@ fn query_pool_last_remote_release_allows_original_record_reclamation() {
         let manager = LocalMemoryManager::for_worker(1024, 0, 512).unwrap();
         let query = manager.open_query(ExternalRef::new(9, 10), None).unwrap();
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 32);
-        let scope = query
-            .open_scope(
+        let context = query
+            .open_context(
                 &store,
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
                 None,
             )
             .unwrap();
-        let reference = scope.record_ref();
-        // SAFETY: the scope owns this generation, and this event establishes
+        let reference = context.record_ref();
+        // SAFETY: the context owns this generation, and this event establishes
         // the outstanding allocation that pins its later remote release.
         unsafe { SlotCore::direct(store.store(), reference, 128, 0, 1) };
-        drop(scope);
+        drop(context);
         assert_eq!(query.accounted_bytes(), 0);
         assert_eq!(manager.pool().unwrap().residual_bytes(), 128);
         assert!(!store.store().reclaim_exact(reference));
@@ -229,14 +231,14 @@ fn query_pool_last_remote_release_allows_original_record_reclamation() {
 impl QueryRoute {
     fn report_ancestors(&self, delta: i64) {
         let mut parent = self.parent.as_ref();
-        while let Some(scope) = parent {
-            scope.0.route.add_subtree(delta);
-            parent = scope.query_route().parent.as_ref();
+        while let Some(context) = parent {
+            context.0.route.add_subtree(delta);
+            parent = context.query_route().parent.as_ref();
         }
     }
 }
 
-impl Drop for ScopeOwner {
+impl Drop for ContextOwner {
     fn drop(&mut self) {
         let record = self.record.record();
         debug_assert!(!record.scope_active());
@@ -257,21 +259,21 @@ impl Drop for ScopeOwner {
 
 impl QueryContext {
     #[cfg(not(loom))]
-    pub fn open_memory_scope(
+    pub fn open_memory_context(
         &self,
         attempt: &Arc<AttemptMemoryLimit>,
         consumer: MemoryConsumer,
-    ) -> Result<MemoryScope, CoverageError> {
-        self.open_scope(&RecordStorePin::Global, attempt, consumer, None)
+    ) -> Result<MemoryTrackingContext, CoverageError> {
+        self.open_context(&RecordStorePin::Global, attempt, consumer, None)
     }
 
-    pub(crate) fn open_scope(
+    pub(crate) fn open_context(
         &self,
         store: &RecordStorePin,
         attempt: &Arc<AttemptMemoryLimit>,
         consumer: MemoryConsumer,
-        parent: Option<MemoryScope>,
-    ) -> Result<MemoryScope, CoverageError> {
+        parent: Option<MemoryTrackingContext>,
+    ) -> Result<MemoryTrackingContext, CoverageError> {
         let record = store.acquire(
             self.id().low(),
             ResponsibilityClass::Query,
@@ -281,7 +283,7 @@ impl QueryContext {
             self.0.pool.clone(),
             parent
                 .as_ref()
-                .map_or(record.reference(), |scope| scope.0.route.task_root),
+                .map_or(record.reference(), |context| context.0.route.task_root),
             QueryRoute {
                 query: self.clone(),
                 attempt: attempt.clone(),
@@ -293,14 +295,14 @@ impl QueryContext {
         unsafe {
             record.record().install_accounting(route.clone());
         }
-        let owner = Arc::new(ScopeOwner { record, route });
+        let owner = Arc::new(ContextOwner { record, route });
         self.0
             .consumers
             .0
             .lock()
             .unwrap()
             .insert(key(owner.record.reference()), Arc::downgrade(&owner));
-        Ok(MemoryScope(owner))
+        Ok(MemoryTrackingContext(owner))
     }
 
     pub fn top_consumers(&self) -> Vec<MemoryConsumerBytes> {
@@ -315,9 +317,9 @@ impl QueryContext {
             .collect::<Vec<_>>();
         let mut consumers = BTreeMap::<MemoryConsumer, i128>::new();
         for owner in owners {
-            let scope = MemoryScope(owner);
-            let direct = scope.0.route.direct.load(Ordering::Acquire);
-            *consumers.entry(scope.consumer().clone()).or_default() += i128::from(direct);
+            let context = MemoryTrackingContext(owner);
+            let direct = context.0.route.direct.load(Ordering::Acquire);
+            *consumers.entry(context.consumer().clone()).or_default() += i128::from(direct);
         }
         let mut consumers: Vec<_> = consumers
             .into_iter()
@@ -338,13 +340,13 @@ impl QueryContext {
     }
 }
 
-impl MemoryScope {
+impl MemoryTrackingContext {
     fn query_route(&self) -> &QueryRoute {
         // SAFETY: this open owner excludes close for the duration of the borrow.
         unsafe { &*self.0.route.query.get() }.as_ref().unwrap()
     }
 
-    pub fn same_scope(&self, other: &Self) -> bool {
+    pub fn same_context(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
@@ -365,16 +367,19 @@ impl MemoryScope {
         crate::attribution::tls::record_growth(self.0.route.task_root, delta);
     }
 
-    pub fn open_peer(&self, consumer: MemoryConsumer) -> Result<MemoryScope, CoverageError> {
+    pub fn open_peer(
+        &self,
+        consumer: MemoryConsumer,
+    ) -> Result<MemoryTrackingContext, CoverageError> {
         let route = self.query_route();
         route
             .query
-            .open_scope(self.0.record.store_pin(), &route.attempt, consumer, None)
+            .open_context(self.0.record.store_pin(), &route.attempt, consumer, None)
     }
 
-    pub fn open_child(&self, name: &'static str) -> Result<MemoryScope, CoverageError> {
+    pub fn open_child(&self, name: &'static str) -> Result<MemoryTrackingContext, CoverageError> {
         let route = self.query_route();
-        route.query.open_scope(
+        route.query.open_context(
             self.0.record.store_pin(),
             &route.attempt,
             MemoryConsumer::Named(name),
@@ -386,8 +391,8 @@ impl MemoryScope {
         &self.query_route().consumer
     }
 
-    pub fn observe(&self) -> MemoryScopeObservation {
-        MemoryScopeObservation(self.0.route.clone())
+    pub fn observe(&self) -> MemoryTrackingObservation {
+        MemoryTrackingObservation(self.0.route.clone())
     }
 
     pub fn accounted_bytes(&self) -> i64 {
@@ -407,7 +412,7 @@ impl MemoryScope {
     }
 
     #[cfg(not(loom))]
-    fn enter(&self) -> Result<ActiveMemoryScope<'_>, CoverageError> {
+    fn enter(&self) -> Result<MemoryContextGuard<'_>, CoverageError> {
         use crate::attribution::tls;
         let Some(binding) = tls::install_memory(
             self.record_ref(),
@@ -416,8 +421,8 @@ impl MemoryScope {
         ) else {
             return Err(CoverageError::BindingUnavailable);
         };
-        Ok(ActiveMemoryScope {
-            scope: self,
+        Ok(MemoryContextGuard {
+            context: self,
             binding,
             step_start: 0,
             thread: std::marker::PhantomData,
@@ -435,7 +440,7 @@ impl MemoryScope {
     #[cfg(not(loom))]
     pub fn run_with_boundaries<T>(
         &self,
-        run: impl FnOnce(&mut ActiveMemoryScope<'_>) -> T,
+        run: impl FnOnce(&mut MemoryContextGuard<'_>) -> T,
     ) -> Result<T, CoverageError> {
         let mut binding = self.enter()?;
         binding.step_start = crate::attribution::tls::memory_growth(self.record_ref());
@@ -469,9 +474,10 @@ impl MemoryScope {
     }
 }
 
+/// Borrows a context for one synchronous turn and restores the previous thread binding on drop.
 #[must_use]
-pub struct ActiveMemoryScope<'a> {
-    scope: &'a MemoryScope,
+pub struct MemoryContextGuard<'a> {
+    context: &'a MemoryTrackingContext,
     #[cfg(not(loom))]
     binding: crate::attribution::tls::RestoreMemory,
     #[cfg(not(loom))]
@@ -479,22 +485,22 @@ pub struct ActiveMemoryScope<'a> {
     thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-impl ActiveMemoryScope<'_> {
-    pub fn scope(&self) -> &MemoryScope {
-        self.scope
+impl MemoryContextGuard<'_> {
+    pub fn context(&self) -> &MemoryTrackingContext {
+        self.context
     }
 
     /// Reads the signed ordinary growth since the previous step boundary.
     /// The cursor never publishes a pool delta.
     #[cfg(not(loom))]
     pub fn take_step_growth(&mut self) -> i128 {
-        let current = crate::attribution::tls::memory_growth(self.scope.record_ref());
+        let current = crate::attribution::tls::memory_growth(self.context.record_ref());
         current - std::mem::replace(&mut self.step_start, current)
     }
 }
 
 #[cfg(not(loom))]
-impl Drop for ActiveMemoryScope<'_> {
+impl Drop for MemoryContextGuard<'_> {
     fn drop(&mut self) {
         crate::attribution::tls::restore_memory(&self.binding);
     }
@@ -502,9 +508,9 @@ impl Drop for ActiveMemoryScope<'_> {
 
 /// Passive sampling can outlive the Task's actual memory owner.
 #[derive(Clone, Debug)]
-pub struct MemoryScopeObservation(Arc<RecordRoute>);
+pub struct MemoryTrackingObservation(Arc<RecordRoute>);
 
-impl MemoryScopeObservation {
+impl MemoryTrackingObservation {
     pub fn accounted_bytes(&self) -> i64 {
         self.0.subtree.load(Ordering::Acquire)
     }

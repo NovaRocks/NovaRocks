@@ -54,7 +54,7 @@ use novarocks_execution_types::root_lifetime::{RootResultLifetime, RootRetention
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
-use novarocks_memory::MemoryScope;
+use novarocks_memory::MemoryTrackingContext;
 use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
 
@@ -634,7 +634,7 @@ struct PhysicalOwners {
     fixed_metadata_holders: AtomicUsize,
     changed: Notify,
     writable: Arc<Observable>,
-    memory: Option<MemoryScope>,
+    memory: Option<MemoryTrackingContext>,
     send_metadata_bytes: usize,
     send_metadata_holders: AtomicUsize,
     // Fixed metadata follows all physical aliases, including End-only sends.
@@ -667,7 +667,7 @@ pub struct RootMetadataReservation {
     purpose: MetadataPurpose,
 }
 impl RootMetadataReservation {
-    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+    pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.owner.memory.as_ref()
     }
 
@@ -1225,7 +1225,7 @@ impl RootResultChannel {
         Self::try_open_with_memory(spec, budget, limits, health, owner_metadata_bytes, 0, None)
     }
 
-    /// The original Task supplies its memory scope when opening Root.
+    /// The original Task supplies its memory context when opening Root.
     /// Metadata and payload backing share the retained window and the Task's
     /// Query for their physical lifetimes.
     pub fn try_open_with_memory(
@@ -1241,7 +1241,7 @@ impl RootResultChannel {
             return Err(RootChannelError::Identity);
         }
         let memory = binding
-            .map(QueryMemoryBinding::memory_scope)
+            .map(QueryMemoryBinding::memory_context)
             .map(|scope| scope.open_child("RootResult"))
             .transpose()
             .map_err(RootChannelError::coverage)?;
@@ -1390,12 +1390,12 @@ impl RootResultChannel {
     pub fn spec(&self) -> &RootResultWriteSpec {
         &self.spec
     }
-    pub fn memory_scope(&self) -> Option<&MemoryScope> {
+    pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.physical.memory.as_ref()
     }
 
     fn run_owned<T>(&self, create: impl FnOnce() -> T) -> Result<T, RootChannelError> {
-        match self.memory_scope() {
+        match self.memory_context() {
             Some(scope) => scope.run(create).map_err(RootChannelError::coverage),
             None => Ok(create()),
         }
@@ -1412,7 +1412,7 @@ impl RootResultChannel {
     }
 
     pub fn check_memory_limit(&self) -> Result<(), RootChannelError> {
-        if let Some(scope) = self.memory_scope() {
+        if let Some(scope) = self.memory_context() {
             scope.check_limit().map_err(|cause| {
                 RootChannelError::Execution(
                     novarocks_execution::runtime::task::ExecutionFailure::task_memory_limit(
@@ -1661,7 +1661,7 @@ impl RootResultChannel {
         };
         // An attributed segment contains the original eight-byte token.
         // The retained byte credit covers this real requested layout too.
-        let footer = self.memory_scope().map_or(0, |_| {
+        let footer = self.memory_context().map_or(0, |_| {
             novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES
         });
         self.run_owned(|| allocate(&mut builder.backing, capacity - footer))??;

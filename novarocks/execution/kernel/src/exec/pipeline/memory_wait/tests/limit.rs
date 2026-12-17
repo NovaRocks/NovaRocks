@@ -82,14 +82,15 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
     let manager = LocalMemoryManager::for_worker(8 << 20, 0, limit).unwrap();
     let query = manager.open_query(memory_id, None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let query_id = QueryId::new(31, 2);
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let state = RuntimeState::for_local_execution(
         None,
         None,

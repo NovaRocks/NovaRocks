@@ -931,13 +931,13 @@ async fn park_actor<O>(shared: &SinkShared<O>) {
 /// before each suspension. After refusal the already-started original future
 /// can still be polled to actual exit without starting another Work step.
 pub(super) struct ActorProducerDelivery<'a> {
-    memory: Option<&'a novarocks_memory::MemoryScope>,
+    memory: Option<&'a novarocks_memory::MemoryTrackingContext>,
     started: bool,
     stopped: bool,
 }
 
 impl<'a> ActorProducerDelivery<'a> {
-    pub(super) fn for_owner(memory: Option<&'a novarocks_memory::MemoryScope>) -> Self {
+    pub(super) fn for_owner(memory: Option<&'a novarocks_memory::MemoryTrackingContext>) -> Self {
         Self {
             memory,
             started: false,
@@ -1021,7 +1021,7 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
     phase: SinkPhase,
     shared: &Arc<SinkShared<impl Sized>>,
     control: &RuntimeErrorState,
-    memory: Option<&novarocks_memory::MemoryScope>,
+    memory: Option<&novarocks_memory::MemoryTrackingContext>,
     construct: impl FnOnce() -> F,
 ) -> ExecutionResult<T> {
     shared.phase(phase);
@@ -1124,7 +1124,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
     shared: Arc<SinkShared<B::Output>>,
     control: Arc<RuntimeErrorState>,
     bind_unknown: bool,
-    memory: Option<novarocks_memory::MemoryScope>,
+    memory: Option<novarocks_memory::MemoryTrackingContext>,
 ) {
     if bind_unknown {
         // A synchronous bind unwind never supplied a normally returned borrow.
@@ -1332,7 +1332,7 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         })?;
         let memory = state
             .query_memory()
-            .map(|binding| binding.memory_scope())
+            .map(|binding| binding.memory_context())
             .cloned();
         self.sender
             .as_ref()
@@ -1907,10 +1907,10 @@ mod tests {
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use std::alloc::{GlobalAlloc, Layout, System};
 
-        use crate::runtime::query_memory::test_task_memory_scope;
+        use crate::runtime::query_memory::test_task_memory_context;
         let layout = Layout::from_size_align(1024, 8).unwrap();
         let charge = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
-        let memory = test_task_memory_scope(charge);
+        let memory = test_task_memory_context(charge);
         let allocator = AttributingAllocator::new(System);
         let mut active = ActorProducerDelivery::for_owner(Some(&memory));
         let mut retained = Vec::new();

@@ -55,7 +55,7 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         Ok(self
             .control
             .query_memory()
-            .and_then(QueryMemoryBinding::operator_memory)
+            .and_then(QueryMemoryBinding::operator_memory_context)
             .map(|memory| {
                 Arc::new(
                     super::tracked_state_allocator::RetainedScalarAllocator::new(Arc::clone(

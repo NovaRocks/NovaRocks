@@ -48,7 +48,7 @@ pub fn participant_for_test(
         .open_query(novarocks_memory::ExternalRef::new(0x51, 0x53), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Named("RuntimeFilter"),
         )
@@ -61,7 +61,7 @@ pub fn participant_for_test(
         decoded,
         owner
             .runtime_filter_sender()
-            .with_memory_scope(Some(&scope)),
+            .with_memory_context(Some(&scope)),
     )
     .expect("a channel-less participant installs")
 }

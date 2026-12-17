@@ -34,7 +34,7 @@ use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKin
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_memory::MemoryScope;
+use novarocks_memory::MemoryTrackingContext;
 
 use crate::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 
@@ -152,7 +152,7 @@ impl TypedConnectorReadDescriptor {
 /// Connector byte receipts describe retained data. The physical allocator
 /// accounts for that data once, including aliases that outlive a receipt.
 struct WorkerConnectorResourceLedger {
-    binding: OnceLock<MemoryScope>,
+    binding: OnceLock<MemoryTrackingContext>,
     checkpoint: AtomicU64,
 }
 
@@ -164,9 +164,12 @@ impl WorkerConnectorResourceLedger {
         }
     }
 
-    fn install(&self, scope: &MemoryScope) -> Result<(), ConnectorResourceBindingError> {
-        let installed = self.binding.get_or_init(|| scope.clone());
-        if installed.same_scope(scope) {
+    fn install(
+        &self,
+        context: &MemoryTrackingContext,
+    ) -> Result<(), ConnectorResourceBindingError> {
+        let installed = self.binding.get_or_init(|| context.clone());
+        if installed.same_context(context) {
             Ok(())
         } else {
             Err(ConnectorResourceBindingError::ScopeRebound)
@@ -175,13 +178,13 @@ impl WorkerConnectorResourceLedger {
 
     fn admitted_resources(
         self: &Arc<Self>,
-        scope: &MemoryScope,
+        context: &MemoryTrackingContext,
     ) -> Result<ConnectorExecutionResources, ConnectorResourceBindingError> {
         let installed = self
             .binding
             .get()
             .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
-        if !installed.same_scope(scope) {
+        if !installed.same_context(context) {
             return Err(ConnectorResourceBindingError::WrongScope);
         }
         Ok(ConnectorExecutionResources::from_admitted_ledger(
@@ -189,7 +192,7 @@ impl WorkerConnectorResourceLedger {
         ))
     }
 
-    fn scope(&self) -> Result<&MemoryScope, ConnectorError> {
+    fn context(&self) -> Result<&MemoryTrackingContext, ConnectorError> {
         self.binding.get().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -200,7 +203,7 @@ impl WorkerConnectorResourceLedger {
 }
 
 struct WorkerConnectorReservation {
-    scope: MemoryScope,
+    context: MemoryTrackingContext,
     bytes: u64,
 }
 
@@ -210,7 +213,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
     }
 
     fn try_grow(&mut self, additional: u64) -> Result<(), ConnectorError> {
-        crate::host::check_connector_memory(&self.scope)?;
+        crate::host::check_connector_memory(&self.context)?;
         self.bytes = self.bytes.checked_add(additional).ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
@@ -234,7 +237,7 @@ impl ConnectorReservationBackend for WorkerConnectorReservation {
 
 impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
     fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
-        crate::host::check_connector_memory(self.scope()?)?;
+        crate::host::check_connector_memory(self.context()?)?;
         Ok(ConnectorResourceCheckpoint::new(
             self.checkpoint.fetch_add(1, Ordering::Relaxed),
         ))
@@ -245,10 +248,10 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         _class: ConnectorResourceClass,
         bytes: u64,
     ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
-        let scope = self.scope()?;
-        crate::host::check_connector_memory(scope)?;
+        let context = self.context()?;
+        crate::host::check_connector_memory(context)?;
         Ok(Box::new(WorkerConnectorReservation {
-            scope: scope.clone(),
+            context: context.clone(),
             bytes,
         }))
     }
@@ -258,7 +261,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
         _layout: std::alloc::Layout,
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
-        crate::host::run_connector_memory_step(self.scope()?, allocate)
+        crate::host::run_connector_memory_step(self.context()?, allocate)
     }
 }
 
@@ -467,8 +470,8 @@ impl TypedScanRuntime {
         if binding.execution() != self.execution_id {
             return Err(ConnectorResourceBindingError::WrongExecution);
         }
-        let scope = binding.memory_scope();
-        self.connector_resource_ledger.install(scope)
+        let context = binding.memory_context();
+        self.connector_resource_ledger.install(context)
     }
 
     pub fn register_read_execution(

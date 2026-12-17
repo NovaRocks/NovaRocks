@@ -529,7 +529,7 @@ mod evidence {
         let manager = LocalMemoryManager::for_worker(4096, 0, 512).unwrap();
         let query = manager.open_query(ExternalRef::new(731, 65), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )
@@ -814,7 +814,7 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
                 Err(QueryMemoryError::LimitMismatch { .. })
             ));
             let scope = original_query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(AttemptMemoryLimit::new()),
                     MemoryConsumer::Stage(1),
                 )
@@ -832,7 +832,7 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
             let replacement_query = manager.open_query(memory_id, Some(100 * MIB)).unwrap();
             assert!(replacement_query.same_query(&original_query));
             let replacement_scope = replacement_query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(AttemptMemoryLimit::new()),
                     MemoryConsumer::Stage(1),
                 )
@@ -875,7 +875,7 @@ struct AttributedBacking<'a> {
 #[cfg(test)]
 impl<'a> AttributedBacking<'a> {
     fn allocate(
-        scope: &novarocks_memory::MemoryScope,
+        scope: &novarocks_memory::MemoryTrackingContext,
         allocator: &'a novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
         charged_bytes: u64,
     ) -> Self {

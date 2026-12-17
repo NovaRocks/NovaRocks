@@ -30,7 +30,7 @@ fn competing_growth_returns_the_losing_pool_credit_once() {
         let query = manager.open_query(ExternalRef::new(11, 12), None).unwrap();
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 32);
         let task = query
-            .open_scope(
+            .open_context(
                 &store,
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
@@ -68,7 +68,7 @@ fn observation_racing_close_does_not_pin_the_owner_or_lose_a_remote_release() {
         let query = manager.open_query(ExternalRef::new(91, 2), None).unwrap();
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
         let scope = query
-            .open_scope(
+            .open_context(
                 &store,
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),

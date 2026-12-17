@@ -287,7 +287,7 @@ impl ExecutionExchangeRegistry {
         };
         let scope = memory
             .as_ref()
-            .map(QueryMemoryBinding::memory_scope)
+            .map(QueryMemoryBinding::memory_context)
             .cloned();
         let install = || {
             self.unit_slots.register(
@@ -782,7 +782,7 @@ impl ExchangeReceiverPin {
                     .error()
                     .unwrap_or_else(|| failure.into_execution());
                 #[cfg(novarocks_dev_controls)]
-                if let Some(scope) = owner.slots.memory_scope() {
+                if let Some(scope) = owner.slots.memory_context() {
                     use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
                     let fact = original.failure_fact();
                     let detail = original.safe_detail_for_fact(fact);
@@ -849,7 +849,7 @@ impl ExchangeReceiverPin {
             return Ok(None);
         }
         let eof = owner.local_eof.get_or_init(|| {
-            if let Some(scope) = owner.slots.memory_scope() {
+            if let Some(scope) = owner.slots.memory_context() {
                 return scope
                     .check_limit()
                     .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause));

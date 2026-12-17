@@ -22,11 +22,11 @@ use novarocks_memory::{
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 
-fn task(limit: u64) -> MemoryScope {
+fn task(limit: u64) -> MemoryTrackingContext {
     let manager = LocalMemoryManager::for_worker(8192, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

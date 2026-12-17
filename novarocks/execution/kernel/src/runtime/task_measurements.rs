@@ -40,7 +40,7 @@ pub struct TaskExecutionMeasurements {
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
     multicast_sink: OnceLock<PlanNodeId>,
-    memory: OnceLock<novarocks_memory::MemoryScopeObservation>,
+    memory: OnceLock<novarocks_memory::MemoryTrackingObservation>,
     memory_samples: Mutex<MemorySamples>,
 }
 
@@ -90,7 +90,7 @@ impl MemorySamples {
 }
 
 impl TaskExecutionMeasurements {
-    pub fn bind_memory(&self, memory: novarocks_memory::MemoryScopeObservation) {
+    pub fn bind_memory(&self, memory: novarocks_memory::MemoryTrackingObservation) {
         assert!(
             self.memory.set(memory).is_ok(),
             "one memory observer per Task"
@@ -334,7 +334,7 @@ pub struct OperatorMeasurement {
     published: Counter,
     received: Counter,
     profile_alias: OnceLock<SafeDetail>,
-    instances: Mutex<Option<Vec<novarocks_memory::MemoryScopeObservation>>>,
+    instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
 
 fn attach_diagnostics(
@@ -413,7 +413,7 @@ impl OperatorMeasurement {
             .get_or_insert_with(Vec::new);
     }
 
-    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryScopeObservation) {
+    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryTrackingObservation) {
         self.instances
             .lock()
             .expect("operator instances")

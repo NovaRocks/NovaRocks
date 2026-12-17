@@ -186,7 +186,7 @@ impl<'a> TaskPreparationContext<'a> {
             execution: self.owner.identity().query_execution_id(),
             task_key: self.task_key,
             memory_observation: None,
-            memory_scope: None,
+            memory_context: None,
         }
     }
     pub fn scan_source(
@@ -223,32 +223,32 @@ pub struct TaskScanSourceIssuer {
     execution: novarocks_execution_types::QueryExecutionId,
     task_key: novarocks_cluster_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
-    memory_scope: Option<novarocks_memory::MemoryScope>,
+    memory_context: Option<novarocks_memory::MemoryTrackingContext>,
 }
 pub(crate) fn run_connector_memory_step(
-    scope: &novarocks_memory::MemoryScope,
+    context: &novarocks_memory::MemoryTrackingContext,
     step: &mut dyn FnMut() -> bool,
 ) -> Result<(), novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    if scope.run(step).map_err(|cause| {
+    if context.run(step).map_err(|cause| {
         ConnectorError::from_domain(
             ConnectorErrorKind::Internal,
             novarocks_memory_failure::CoverageFailure(cause),
         )
     })? {
-        check_connector_memory(scope)?;
+        check_connector_memory(context)?;
     }
     Ok(())
 }
 
 /// A confirmed query failure cannot be retried as an optional cache refusal.
 pub(crate) fn check_connector_memory(
-    scope: &novarocks_memory::MemoryScope,
+    context: &novarocks_memory::MemoryTrackingContext,
 ) -> Result<(), novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_execution::runtime::task::ExecutionFailure;
-    scope.check_limit().map_err(|cause| {
-        let failure = ExecutionFailure::task_memory_limit(scope, cause);
+    context.check_limit().map_err(|cause| {
+        let failure = ExecutionFailure::task_memory_limit(context, cause);
         let detail = failure.safe_detail();
         ConnectorError::from_domain(ConnectorErrorKind::Interrupted, failure)
             .map_message(|_| detail.as_str().to_owned())
@@ -265,7 +265,7 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
-        self.memory_scope = Some(binding.memory_scope().clone());
+        self.memory_context = Some(binding.memory_context().clone());
         Ok(self)
     }
     pub fn owns_split_queues(&self, key: novarocks_execution::connector::SplitQueueKey) -> bool {
@@ -302,12 +302,12 @@ impl TaskScanSourceIssuer {
                 ConnectorWorkObservation::new(move |step| owner.run(step))
             });
         let delivery =
-            self.memory_scope
+            self.memory_context
                 .clone()
-                .map_or_else(ConnectorWorkDelivery::default, |scope| {
-                    let allocation = scope.clone();
+                .map_or_else(ConnectorWorkDelivery::default, |context| {
+                    let allocation = context.clone();
                     ConnectorWorkDelivery::new(
-                        move |step| run_connector_memory_step(&scope, step),
+                        move |step| run_connector_memory_step(&context, step),
                         move |_, step| run_connector_memory_step(&allocation, step),
                     )
                 });
@@ -322,7 +322,7 @@ impl TaskScanSourceIssuer {
             execution,
             task_key,
             memory_observation: None,
-            memory_scope: None,
+            memory_context: None,
         }
     }
 }

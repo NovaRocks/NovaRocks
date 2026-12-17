@@ -258,7 +258,7 @@ fn compiled_aggregate_operator_statistics_real_replacement_preserves_live_blocks
         .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
         .unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Stage(1),
         )

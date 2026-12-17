@@ -102,7 +102,7 @@ fn mixed_normal_and_withdrawn_probe_only_releases_demand_without_tail_or_publica
 
 #[test]
 fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
-    use crate::runtime::query_memory::test_task_memory_scope;
+    use crate::runtime::query_memory::test_task_memory_context;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
     use novarocks_memory::{MemoryLimitStatus, attribution::ATTRIBUTION_TOKEN_BYTES};
@@ -123,7 +123,7 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
 
     let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
     let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
-    let scope = test_task_memory_scope(limit);
+    let scope = test_task_memory_context(limit);
     let allocator = AttributingAllocator::new(System);
     let prepare = || {
         // SAFETY: the taggable layout is valid and the artifact owns the allocation.

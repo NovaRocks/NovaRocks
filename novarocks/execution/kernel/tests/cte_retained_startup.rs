@@ -134,19 +134,19 @@ fn task_memory(limit: u64) -> QueryMemoryBinding {
         QueryExecutionId::new(QueryId::new(21, 32), AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(21, 32), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 
 #[test]
 fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape() {
     let actual = 2 * CURSOR_CHARGE;
     let allowed = task_memory(actual * 2);
-    let allowed_scope = allowed.memory_scope();
+    let allowed_scope = allowed.memory_context();
     let (published, accepted) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &allowed));
     assert_eq!(
@@ -171,7 +171,7 @@ fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape
 
     let limit = CURSOR_CHARGE;
     let refused = task_memory(limit);
-    let refused_scope = refused.memory_scope();
+    let refused_scope = refused.memory_context();
     let (unpublished, rejected) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &refused));
     assert_eq!(

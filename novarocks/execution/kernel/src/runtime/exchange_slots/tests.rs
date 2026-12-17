@@ -41,7 +41,7 @@ impl Fixture {
         ordinal: i64,
         memory: Option<(
             &novarocks_memory::LocalMemoryManager,
-            &novarocks_memory::MemoryScope,
+            &novarocks_memory::MemoryTrackingContext,
         )>,
     ) -> Self {
         let limits = ExchangeFlowLimits::try_new(
@@ -86,7 +86,7 @@ impl Fixture {
         );
         let recipe = prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
         let binding = memory.map(|(manager, scope)| {
-            QueryMemoryBinding::for_worker_scope(query, manager, scope.clone()).unwrap()
+            QueryMemoryBinding::for_worker_context(query, manager, scope.clone()).unwrap()
         });
         let owner = registry
             .register(
@@ -176,7 +176,7 @@ fn receiver_pool(
     limit: u64,
 ) -> (
     novarocks_memory::LocalMemoryManager,
-    novarocks_memory::MemoryScope,
+    novarocks_memory::MemoryTrackingContext,
 ) {
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 
@@ -185,7 +185,7 @@ fn receiver_pool(
         .open_query(ExternalRef::new(101, 102), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(3),
         )
@@ -362,7 +362,7 @@ fn two_units_use_the_same_receive_window_with_or_without_pool_pressure() {
 
 // The kernel test target does not install the allocation hook globally.
 // Make one actual tagged allocation under the original receiving Task.
-fn tagged_allocation(scope: &novarocks_memory::MemoryScope, bytes: usize) -> impl Drop {
+fn tagged_allocation(scope: &novarocks_memory::MemoryTrackingContext, bytes: usize) -> impl Drop {
     use novarocks_memory::attribution::AttributingAllocator;
     use std::alloc::{GlobalAlloc, Layout, System};
     struct Block(AttributingAllocator<System>, *mut u8, Layout);

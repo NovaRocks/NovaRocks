@@ -233,7 +233,7 @@ pub trait OperatorLifecycle: Send {
     /// scope before allocation. Ordinary preparation remains Task-attributed.
     fn prepare_with_memory(
         &mut self,
-        _memory: Option<&Arc<crate::runtime::query_memory::OperatorMemory>>,
+        _memory: Option<&Arc<crate::runtime::query_memory::OperatorMemoryContext>>,
     ) -> ExecutionResult<()> {
         self.prepare()
     }

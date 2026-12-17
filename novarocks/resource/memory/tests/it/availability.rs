@@ -34,7 +34,7 @@ fn consumed_growth_survives_scope_close_and_its_last_free_signals() {
     let pool = manager.pool().unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -66,7 +66,7 @@ fn consumed_growth_survives_scope_close_and_its_last_free_signals() {
         .unwrap();
     let _waiting = pool.register_decrease_wait();
     let before = pool.decrease_version();
-    // No memory scope is bound. The tail still routes this exact physical
+    // No memory context is bound. The tail still routes this exact physical
     // free to the residual right retained after the producer's exit.
     unsafe { allocator.dealloc(block, layout) };
     assert_eq!(receiver.recv(&mut [0]).unwrap(), 1);
@@ -86,7 +86,7 @@ fn declined_optional_growth_neither_changes_original_balance_nor_marks_the_attem
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let scope = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let mut original = scope.growth();
     original.set_bytes(750).unwrap();

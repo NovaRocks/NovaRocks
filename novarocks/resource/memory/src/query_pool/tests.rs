@@ -27,7 +27,7 @@ fn growth_refusal_rechecks_the_attempt_after_a_concurrent_report_and_refund() {
     let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let mut operation = task.growth();
     operation.set_bytes(90).unwrap();
@@ -77,10 +77,10 @@ fn exhausted_query_records_keep_observation_available_and_wait_for_the_last_pin(
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_scope(&store, &attempt, MemoryConsumer::Stage(1), None)
+        .open_context(&store, &attempt, MemoryConsumer::Stage(1), None)
         .unwrap();
     let open = || {
-        query.open_scope(
+        query.open_context(
             &store,
             &attempt,
             MemoryConsumer::Named("Operator"),

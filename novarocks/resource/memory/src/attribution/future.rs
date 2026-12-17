@@ -92,13 +92,13 @@ impl<F> Drop for AttributedFuture<F> {
 /// and destruction. Each poll publishes its thread's balance before returning
 /// to the executor, including when the future unwinds.
 pub struct TaskAttributedFuture<F> {
-    owner: crate::MemoryScope,
+    owner: crate::MemoryTrackingContext,
     future: ManuallyDrop<F>,
 }
 
 impl<F: Future> TaskAttributedFuture<F> {
     pub fn try_new(
-        owner: crate::MemoryScope,
+        owner: crate::MemoryTrackingContext,
         make: impl FnOnce() -> F,
     ) -> Result<Self, crate::lane::CoverageError> {
         let future = owner.run(make)?;

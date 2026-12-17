@@ -203,7 +203,7 @@ impl ExchangeSenderGroup {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
-        task_memory: Option<&novarocks_memory::MemoryScope>,
+        task_memory: Option<&novarocks_memory::MemoryTrackingContext>,
         send_buffer: Option<&Arc<ExchangeSendBuffer>>,
     ) -> ExecutionResult<()> {
         let task = control
@@ -215,7 +215,8 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.transmitter, &transmitter)
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
-                || bound.memory_record != task_memory.map(novarocks_memory::MemoryScope::record_ref)
+                || bound.memory_record
+                    != task_memory.map(novarocks_memory::MemoryTrackingContext::record_ref)
                 || bound
                     .send_buffer
                     .as_ref()
@@ -263,8 +264,8 @@ impl ExchangeSenderGroup {
                 observation.cloned(),
                 task_memory
                     .cloned()
-                    .map(|scope| super::exchange_unit::ExchangeCallMemory {
-                        scope,
+                    .map(|context| super::exchange_unit::ExchangeCallMemory {
+                        context,
                         control: control.clone(),
                     }),
             )
@@ -323,7 +324,7 @@ impl ExchangeSenderGroup {
             scheduler,
             gates,
             entries,
-            memory_record: task_memory.map(novarocks_memory::MemoryScope::record_ref),
+            memory_record: task_memory.map(novarocks_memory::MemoryTrackingContext::record_ref),
             send_buffer,
         });
         drop(state);

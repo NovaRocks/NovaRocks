@@ -57,7 +57,7 @@ impl TaskResultWriter for RpcTaskResultWriter {
                 "result stream requires a complete task identity",
             )
         })?;
-        let memory = match spec.memory_scope() {
+        let memory = match spec.memory_context() {
             Some((execution, _)) if execution != identity.query_execution_id() => {
                 return Err(TaskIoError::new(
                     TaskIoOperation::ResultOpen,
@@ -147,7 +147,7 @@ impl TaskResultSession for RpcTaskResultSession {
             return Ok(());
         }
         let publish = || self.encode_and_publish(chunk, credit, factory, control);
-        if let Some(scope) = self.handle.memory_scope() {
+        if let Some(scope) = self.handle.memory_context() {
             scope.run(publish).map_err(|cause| {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultWrite,

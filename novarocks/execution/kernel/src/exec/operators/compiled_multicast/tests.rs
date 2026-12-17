@@ -465,13 +465,13 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             .open_query(ExternalRef::new(fixture_id as u64, fixture_id as u64), None)
             .unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
             .unwrap();
         let binding =
-            QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+            QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
         let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let control = runtime.error_state();
         let pages = WorkPages::new(novarocks_connector_api::connector::ScanOutputPolicy {
@@ -486,7 +486,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             let mut turn = DriverTurn::new(NonZeroU64::MIN);
             let mut conversions = Default::default();
             let mut step = DriverStep::new(&control, &mut turn, &mut conversions)
-                .with_memory_scope(Some(&scope));
+                .with_memory_context(Some(&scope));
             scope
                 .run(|| {
                     for _ in 0..BACKLOG {
