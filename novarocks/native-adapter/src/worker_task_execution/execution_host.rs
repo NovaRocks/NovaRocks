@@ -92,7 +92,7 @@ use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::connector_read as connector_dto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
-    ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
+    ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
 use novarocks_rpc_codec::creation::{decode_static_package, take_task_assignment};
 use novarocks_rpc_codec::domain::stored_message;
@@ -934,7 +934,7 @@ impl RpcTaskExecutionHost {
         let splits = self.split_queues.open_attempt(
             attempt,
             SplitQueueConfig {
-                window_bytes: MAX_ASSIGNMENT_RETAINED_BYTES,
+                window_bytes: SPLIT_QUEUE_WINDOW_BYTES,
             },
         );
         // The queue set is opened before the scans bind so a scan can start

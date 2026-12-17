@@ -69,6 +69,7 @@ fn multicast(width: u32) -> Multicast {
         tasks.insert(
             task,
             FrozenTask {
+                initial_splits: Box::new([]),
                 identity,
                 participation: ParticipationRef::new(
                     execution,

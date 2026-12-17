@@ -71,6 +71,7 @@ pub(crate) fn start() -> AttemptStart {
                 tasks: [(
                     root.task_id(),
                     FrozenTask {
+                        initial_splits: Box::new([]),
                         identity: root,
                         participation,
                         task_key: original.task_key(),

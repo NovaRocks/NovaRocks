@@ -41,7 +41,8 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
                 None,
                 TaskOutputFacts::default(),
             )
-            .unwrap(),
+            .unwrap()
+            .with_split_progress(crate::test_support::installed_queue(node, false)),
             &mut StatusReport::default(),
         )
         .unwrap();

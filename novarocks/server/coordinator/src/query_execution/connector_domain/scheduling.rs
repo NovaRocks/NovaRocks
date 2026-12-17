@@ -28,10 +28,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use novarocks_cluster_types::UniqueId;
+#[cfg(test)]
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_proto::connector_read as dto;
+#[cfg(test)]
 use novarocks_rpc_codec::connector_read::ConnectorReadEncoder;
 
+#[cfg(test)]
 use super::handle::Split;
 
 /// Largest number of splits one assignment may carry, matching the wire bound.
@@ -40,14 +43,26 @@ pub(crate) const MAX_SPLITS_PER_ASSIGNMENT: usize = 4096;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SplitAssignmentError {
     /// A plan node already reached its terminal marker.
-    AlreadyTerminal { plan_node_id: i32 },
+    AlreadyTerminal {
+        plan_node_id: i32,
+    },
+    SequenceOverflow {
+        plan_node_id: i32,
+    },
     /// The batch would exceed the per-assignment split bound.
-    BatchTooLarge { plan_node_id: i32, splits: usize },
+    BatchTooLarge {
+        plan_node_id: i32,
+        splits: usize,
+    },
 }
 
 impl fmt::Display for SplitAssignmentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SequenceOverflow { plan_node_id } => write!(
+                formatter,
+                "split sequence exhausted for node {plan_node_id}"
+            ),
             Self::AlreadyTerminal { plan_node_id } => write!(
                 formatter,
                 "plan node {plan_node_id} already reached no-more-splits"
@@ -68,96 +83,49 @@ impl std::error::Error for SplitAssignmentError {}
 /// Allocates monotonic sequences for one task attempt.
 #[derive(Debug, Default)]
 pub(crate) struct SplitSequenceAllocator {
-    next: BTreeMap<i32, u64>,
+    last: BTreeMap<i32, u64>,
 }
 
 impl SplitSequenceAllocator {
-    /// Allocates the next sequence for one plan node, starting at one.
-    ///
-    /// One and not zero, for two reasons that point the same way. A split
-    /// sequence is a nonzero type on the task protocol, so a zero-based
-    /// allocation makes every plan node's *first* split unrepresentable and
-    /// its payload undecodable. And a receipt reports the highest accepted
-    /// sequence as a plain integer, so with a zero-based space `0` would mean
-    /// both "nothing accepted yet" and "accepted sequence zero" -- one of the
-    /// two readings has to be wrong, and a watermark that cannot tell them
-    /// apart cannot decide whether a resend is a duplicate.
-    fn allocate(&mut self, plan_node_id: i32) -> u64 {
-        let slot = self.next.entry(plan_node_id).or_insert(1);
-        let sequence = *slot;
-        *slot += 1;
-        sequence
+    fn preview(&self, node: i32, received: Option<u64>) -> Result<u64, SplitAssignmentError> {
+        self.last
+            .get(&node)
+            .copied()
+            .or(received)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(SplitAssignmentError::SequenceOverflow { plan_node_id: node })
     }
 }
 
-/// One split placed at one sequence in one plan node's queue.
-#[derive(Clone, Debug)]
-pub(crate) struct ScheduledSplit {
-    sequence_id: u64,
-    plan_node_id: i32,
-    split: Split,
-}
-
-impl ScheduledSplit {
-    pub(crate) const fn sequence_id(&self) -> u64 {
-        self.sequence_id
-    }
-
-    /// Encode only at TaskUpdate egress with the codec selected for this
-    /// exact provider binding.
-    pub(crate) fn to_proto(
-        &self,
-        encoder: &dyn ConnectorReadWireEncoder,
-    ) -> Result<dto::ScheduledSplit, String> {
-        encoder
-            .encode_scheduled_split(self.sequence_id, self.plan_node_id, self.split.split())
-            .map_err(|error| error.to_string())
-    }
-}
-
-/// A batch of splits for one plan node, plus its terminal marker.
+/// The quoted provider bytes are immutable across all retries. Dropping the
+/// assignment releases the provider payload independently of queue accounting.
 #[derive(Clone)]
-pub(crate) struct SplitAssignment {
-    plan_node_id: i32,
-    splits: Vec<ScheduledSplit>,
-    no_more_splits: bool,
-    encoder: std::sync::Arc<dyn ConnectorReadWireEncoder>,
-}
+pub(crate) struct SplitAssignment(dto::SplitAssignment);
 
-impl std::fmt::Debug for SplitAssignment {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SplitAssignment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("SplitAssignment")
-            .field("plan_node_id", &self.plan_node_id)
-            .field("splits", &self.splits)
-            .field("no_more_splits", &self.no_more_splits)
-            .finish_non_exhaustive()
+            .field("plan_node_id", &self.plan_node_id())
+            .field("count", &self.splits().len())
+            .field("no_more_splits", &self.no_more_splits())
+            .finish()
     }
 }
 
 impl SplitAssignment {
-    pub(crate) const fn plan_node_id(&self) -> i32 {
-        self.plan_node_id
+    pub(crate) fn plan_node_id(&self) -> i32 {
+        self.0.plan_node_id
     }
-
-    pub(crate) fn splits(&self) -> &[ScheduledSplit] {
-        &self.splits
+    pub(crate) fn splits(&self) -> &[dto::ScheduledSplit] {
+        &self.0.splits
     }
-
-    pub(crate) const fn no_more_splits(&self) -> bool {
-        self.no_more_splits
+    pub(crate) fn no_more_splits(&self) -> bool {
+        self.0.no_more_splits
     }
-
-    pub(crate) fn to_proto(&self) -> Result<dto::SplitAssignment, String> {
-        Ok(dto::SplitAssignment {
-            plan_node_id: self.plan_node_id,
-            splits: self
-                .splits
-                .iter()
-                .map(|split| split.to_proto(self.encoder.as_ref()))
-                .collect::<Result<_, _>>()?,
-            no_more_splits: self.no_more_splits,
-        })
+    pub(crate) fn to_proto(&self) -> dto::SplitAssignment {
+        self.0.clone()
     }
 }
 
@@ -183,10 +151,38 @@ impl PlanNodeAssignmentState {
             .unwrap_or_default()
     }
 
-    /// Build the next assignment for one plan node.
-    ///
-    /// Zero splits with `no_more_splits` is the normal way a plan node with no
-    /// work finishes; it never produces a synthetic empty split.
+    pub(crate) fn preview(
+        &self,
+        node: i32,
+        received: Option<u64>,
+    ) -> Result<u64, SplitAssignmentError> {
+        self.sequences.preview(node, received)
+    }
+
+    pub(crate) fn freeze(
+        &mut self,
+        assignment: dto::SplitAssignment,
+    ) -> Result<SplitAssignment, SplitAssignmentError> {
+        let plan_node_id = assignment.plan_node_id;
+        if self.is_terminal(plan_node_id) {
+            return Err(SplitAssignmentError::AlreadyTerminal { plan_node_id });
+        }
+        if assignment.splits.len() > MAX_SPLITS_PER_ASSIGNMENT {
+            return Err(SplitAssignmentError::BatchTooLarge {
+                plan_node_id,
+                splits: assignment.splits.len(),
+            });
+        }
+        if let Some(last) = assignment.splits.last() {
+            self.sequences.last.insert(plan_node_id, last.sequence_id);
+        }
+        if assignment.no_more_splits {
+            self.terminal.insert(plan_node_id, true);
+        }
+        Ok(SplitAssignment(assignment))
+    }
+
+    #[cfg(test)]
     pub(crate) fn assign(
         &mut self,
         plan_node_id: i32,
@@ -194,34 +190,19 @@ impl PlanNodeAssignmentState {
         no_more_splits: bool,
         encoder: std::sync::Arc<dyn ConnectorReadWireEncoder>,
     ) -> Result<SplitAssignment, SplitAssignmentError> {
-        if self.is_terminal(plan_node_id) {
-            return Err(SplitAssignmentError::AlreadyTerminal { plan_node_id });
-        }
-        if splits.len() > MAX_SPLITS_PER_ASSIGNMENT {
-            return Err(SplitAssignmentError::BatchTooLarge {
-                plan_node_id,
-                splits: splits.len(),
-            });
-        }
-        let scheduled = splits
-            .into_iter()
-            .map(|split| {
-                let sequence_id = self.sequences.allocate(plan_node_id);
-                ScheduledSplit {
-                    sequence_id,
-                    plan_node_id,
-                    split,
-                }
-            })
-            .collect();
-        if no_more_splits {
-            self.terminal.insert(plan_node_id, true);
-        }
-        Ok(SplitAssignment {
+        let start = self.preview(plan_node_id, None)?;
+        self.freeze(dto::SplitAssignment {
             plan_node_id,
-            splits: scheduled,
             no_more_splits,
-            encoder,
+            splits: splits
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    encoder
+                        .encode_scheduled_split(start + i as u64, plan_node_id, s.split())
+                        .unwrap()
+                })
+                .collect(),
         })
     }
 }
@@ -253,13 +234,6 @@ impl TaskUpdateRequest {
     pub(crate) fn assignments(&self) -> &[SplitAssignment] {
         &self.assignments
     }
-
-    pub(crate) fn to_proto_assignments(&self) -> Result<Vec<dto::SplitAssignment>, String> {
-        self.assignments
-            .iter()
-            .map(SplitAssignment::to_proto)
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -274,16 +248,17 @@ mod tests {
         // a receipt's "highest accepted sequence" ambiguous, because zero
         // would mean both nothing-accepted and accepted-zero.
         let mut allocator = SplitSequenceAllocator::default();
-        let first = allocator.allocate(7);
+        let first = allocator.preview(7, None).unwrap();
+        allocator.last.insert(7, first);
         assert!(
             SplitSequence::new(first).is_ok(),
             "the first sequence must be representable, got {first}"
         );
-        assert_eq!(allocator.allocate(7), first + 1);
+        assert_eq!(allocator.preview(7, None).unwrap(), first + 1);
 
         // Each plan node has its own space, so a second node also starts
         // representable rather than continuing the first node's count.
-        assert_eq!(allocator.allocate(9), first);
+        assert_eq!(allocator.preview(9, None).unwrap(), first);
     }
 
     use super::*;

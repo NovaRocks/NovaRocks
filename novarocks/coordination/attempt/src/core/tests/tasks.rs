@@ -1447,6 +1447,13 @@ impl DrainTrace {
                         | EffectBody::PumpOperationSettled { .. }),
                     ..
                 }) => self.split_notices.push(body),
+                RoundTailStep::Effect(AttemptEffect {
+                    body: EffectBody::PumpSplitProgress { task, queues, .. },
+                    ..
+                }) => {
+                    assert_eq!(task, self.producer);
+                    assert_eq!(queues[0].plan_node_id.get(), 5);
+                }
                 other => panic!("unexpected original round step {other:?}"),
             }
         }
@@ -1966,7 +1973,12 @@ fn strict_drain_preserves_original_create_split_and_late_exchange_open() {
     assert!(trace.creates.contains_key(&leaf));
     assert!(trace.creates.contains_key(&root));
     for task in [root, leaf] {
-        trace.acknowledge_create(TaskStatus::created(task).with_installed());
+        let status = TaskStatus::created(task).with_installed();
+        trace.acknowledge_create(if task == leaf {
+            status.with_split_progress(crate::test_support::installed_queue(node, false))
+        } else {
+            status
+        });
     }
     trace.pump();
     assert_eq!(trace.split_sends, [(leaf, node, offer)]);
@@ -2042,7 +2054,20 @@ fn strict_drain_preserves_original_create_split_and_late_exchange_open() {
                         None,
                         TaskOutputFacts::new(complete),
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .with_split_progress(if task == leaf {
+                        std::sync::Arc::from([novarocks_execution_types::SplitProgress {
+                            plan_node_id: node,
+                            received_through: Some(1),
+                            dequeued_through: Some(1),
+                            queued_items: 0,
+                            queued_bytes: 0,
+                            window_bytes: 64 << 20,
+                            closed: complete,
+                        }])
+                    } else {
+                        Default::default()
+                    }),
                 ),
             },
         });

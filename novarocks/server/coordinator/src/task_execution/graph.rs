@@ -455,6 +455,9 @@ impl TaskGraph {
             tasks.insert(
                 id,
                 FrozenTask {
+                    // TaskCreationSeed::freeze encodes an empty initial domain
+                    // list. Static scan ranges are not split assignments.
+                    initial_splits: Box::new([]),
                     identity: node.identity,
                     participation: node.participation,
                     task_key: node.task_key,

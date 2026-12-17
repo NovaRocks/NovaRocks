@@ -297,6 +297,7 @@ impl AttemptPumpSource {
                 kind: PumpKind::SplitAssignment,
             } if split == Some(pump) => Some(Purpose::SplitStart),
             EffectBody::StopPump { pump }
+            | EffectBody::PumpSplitProgress { pump, .. }
             | EffectBody::PumpUpdateAdmitted { pump, .. }
             | EffectBody::PumpOperationReleased { pump, .. }
             | EffectBody::PumpOperationSettled { pump, .. }

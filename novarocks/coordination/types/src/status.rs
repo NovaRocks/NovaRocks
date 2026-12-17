@@ -27,6 +27,7 @@ pub enum StatusObservation {
     TerminalOverwrite,
     InstallationRegression,
     ConclusionOverwrite,
+    SplitProgressRegression,
 }
 
 impl StatusObservation {
@@ -38,6 +39,7 @@ impl StatusObservation {
                 | Self::TerminalOverwrite
                 | Self::InstallationRegression
                 | Self::ConclusionOverwrite
+                | Self::SplitProgressRegression
         )
     }
 }
@@ -68,6 +70,22 @@ pub fn classify_observation(
     }
     if current.is_terminal() {
         return StatusObservation::TerminalOverwrite;
+    }
+    if current.installed()
+        && (current.split_progress().len() != observed.split_progress().len()
+            || current
+                .split_progress()
+                .iter()
+                .zip(observed.split_progress().iter())
+                .any(|(old, new)| {
+                    old.plan_node_id != new.plan_node_id
+                        || old.window_bytes != new.window_bytes
+                        || old.received_through > new.received_through
+                        || old.dequeued_through > new.dequeued_through
+                        || (old.closed && old != new)
+                }))
+    {
+        return StatusObservation::SplitProgressRegression;
     }
     // A catch-up snapshot may skip lifecycle states, but cannot skip the
     // already accepted cause. This semantic check is independent of adjacent

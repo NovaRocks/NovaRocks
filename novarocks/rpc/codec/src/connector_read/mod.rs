@@ -47,9 +47,7 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 // Hard bounds. Every one of these is a wire-visible budget: exceeding it is a
 // typed rejection before any connector I/O or side effect.
-pub const MAX_SPLIT_ENCODED_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_ASSIGNMENT_ENCODED_BYTES: usize = 48 * 1024 * 1024;
-pub const MAX_ASSIGNMENT_RETAINED_BYTES: u64 = 64 * 1024 * 1024;
+pub const SPLIT_QUEUE_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_SPLITS_PER_ASSIGNMENT: usize = 4096;
 pub const MAX_ASSIGNMENTS_PER_TASK_UPDATE: usize = 64;
 pub const MAX_PATH_BYTES: usize = 16 * 1024;

@@ -128,6 +128,10 @@ struct SentScalar {
 pub struct TaskDomainIntentTracker {
     split_members: BTreeSet<PlanNodeId>,
     splits: BTreeMap<PlanNodeId, SentSplitWatermark>,
+    // Admission may still be withdrawn. Only original releases and the
+    // Create assignment can explain a received watermark.
+    initial: BTreeMap<PlanNodeId, SplitSequence>,
+    released: BTreeMap<PlanNodeId, SplitSequence>,
     dynamic_filter: Option<SentScalar>,
     edge_members: BTreeSet<ExchangeEdgeId>,
     opened_edges: BTreeSet<ExchangeEdgeId>,
@@ -170,6 +174,47 @@ impl TaskDomainIntentTracker {
             edge_members: edge_members.into_iter().collect(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn record_initial_split(&mut self, node: PlanNodeId, offer: SplitOffer) -> bool {
+        let previous = self.split_watermark(node);
+        if !self.split_members.contains(&node)
+            || previous.classify(offer) != DomainProgression::Apply
+        {
+            return false;
+        }
+        self.splits.insert(node, previous.apply(offer));
+        if let Some((_, last)) = offer.range() {
+            self.initial.insert(node, last);
+        }
+        self.note_release(node, offer);
+        true
+    }
+
+    pub(crate) fn note_release(&mut self, node: PlanNodeId, offer: SplitOffer) {
+        if let Some((_, last)) = offer.range() {
+            self.released
+                .entry(node)
+                .and_modify(|held| *held = (*held).max(last))
+                .or_insert(last);
+        }
+    }
+
+    pub(crate) fn accepts_snapshot(&self, status: &novarocks_execution_types::TaskStatus) -> bool {
+        let progress = status.split_progress();
+        if !status.installed() {
+            return progress.is_empty();
+        }
+        self.split_members.len() == progress.len()
+            && self
+                .split_members
+                .iter()
+                .zip(progress.iter())
+                .all(|(&node, queue)| {
+                    node == queue.plan_node_id
+                        && queue.received_through >= self.initial.get(&node).map(|s| s.get())
+                        && queue.received_through <= self.released.get(&node).map(|s| s.get())
+                })
     }
 
     pub fn split_watermark(&self, node: PlanNodeId) -> SentSplitWatermark {

@@ -211,6 +211,35 @@ impl ControlRpc {
             }
         }
     }
+    pub(crate) fn split_window(
+        &self,
+        marker: &'static str,
+        task: TaskIdentity,
+        queue: novarocks_execution_types::SplitProgress,
+    ) {
+        let execution = task.query_execution_id();
+        if let Some(grant) = self
+            .grant(execution)
+            .filter(|grant| grant.target.action == Action::Observe)
+        {
+            eprintln!(
+                "{} token={} execution_id={} backend={} task={} attempt={} plan_node={} queued_bytes={} queued_items={} received_through={:?} dequeued_through={:?} closed={}",
+                marker,
+                grant.target.token.escape_default(),
+                execution_id(execution),
+                task.worker_process_id(),
+                task.task_id(),
+                execution.attempt_id().get(),
+                queue.plan_node_id,
+                queue.queued_bytes,
+                queue.queued_items,
+                queue.received_through,
+                queue.dequeued_through,
+                queue.closed
+            );
+        }
+    }
+
     pub(crate) fn read(&self, identity: TaskIdentity, method: &str, records: usize) {
         let execution = identity.query_execution_id();
         if let Some(grant) = self.grant(execution) {

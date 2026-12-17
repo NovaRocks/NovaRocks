@@ -982,6 +982,13 @@ mod required_scope_opening {
         last_polled: tokio::sync::Notify,
     }
     impl TaskUpdateTransport for Acks {
+        fn progress(
+            &self,
+            _: &crate::query_execution::split_assignment::AssignmentTarget,
+            node: i32,
+        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+            crate::query_execution::split_assignment::installed_test_progress(node)
+        }
         fn begin(
             &self,
             _: QueryExecutionId,

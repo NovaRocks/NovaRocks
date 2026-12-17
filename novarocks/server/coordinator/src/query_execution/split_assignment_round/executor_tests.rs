@@ -65,6 +65,13 @@ use std::{
 
 struct NeverSend;
 impl TaskUpdateTransport for NeverSend {
+    fn progress(
+        &self,
+        _: &crate::query_execution::split_assignment::AssignmentTarget,
+        node: i32,
+    ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+        crate::query_execution::split_assignment::installed_test_progress(node)
+    }
     fn begin(
         &self,
         _: QueryExecutionId,

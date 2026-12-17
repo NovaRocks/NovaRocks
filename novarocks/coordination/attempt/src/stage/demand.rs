@@ -316,6 +316,7 @@ pub(crate) mod tests {
             tasks.insert(
                 id,
                 FrozenTask {
+                    initial_splits: Box::new([]),
                     identity,
                     participation: sample.participation(),
                     task_key: UniqueId::new(i64::from(n), 1),

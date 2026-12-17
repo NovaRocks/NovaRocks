@@ -245,3 +245,86 @@ fn selected_local_result_wakes_the_same_physical_runner_and_preserves_disposal()
     assert!(retired[0].original.is::<Delivery>());
     assert!(records.take_retired().is_empty());
 }
+
+#[test]
+fn split_queue_dequeue_catches_up_and_wakes_runner_without_an_rpc() {
+    use novarocks_coordination_types::{StatusObservation, classify_observation};
+    use novarocks_execution::connector::scan_queue::{
+        ScheduledSplitFacts, SplitQueue, SplitQueueConfig,
+    };
+    use novarocks_execution_types::{PlanNodeId, TaskState, TaskStatus, TaskStatusVersion};
+    use novarocks_rpc_codec::{
+        FieldPath,
+        status::{decode_task_status, encode_task_status},
+    };
+    struct Item(u64);
+    impl ScheduledSplitFacts for Item {
+        fn sequence_id(&self) -> u64 {
+            self.0
+        }
+        fn plan_node_id(&self) -> i32 {
+            7
+        }
+        fn retained_size_in_bytes(&self) -> u64 {
+            30 << 20
+        }
+    }
+    let (records, target, task) = fixture();
+    let node = PlanNodeId::new(7).unwrap();
+    let queue = SplitQueue::new(7, SplitQueueConfig::default());
+    queue
+        .offer_splits(7, vec![Item(1), Item(2), Item(3)], false)
+        .unwrap();
+    let snapshot = |version| {
+        let status = TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(version).unwrap(),
+            TaskState::Running,
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_split_progress(Arc::from([queue.progress(node)]));
+        decode_task_status(&encode_task_status(&status), FieldPath::root("status")).unwrap()
+    };
+    let adopt = |status: &TaskStatus| {
+        records
+            .adopt(TargetProgress {
+                task: status.identity(),
+                version: status.version(),
+                queues: status.split_progress().clone(),
+                terminal: status.is_terminal(),
+                operation_limit: 64 << 20,
+            })
+            .unwrap()
+    };
+    let before = snapshot(2);
+    assert_eq!(
+        classify_observation(task, None, &before),
+        StatusObservation::Accept
+    );
+    adopt(&before);
+    let wake = Arc::new(CountingWake::default());
+    records.install_runner_wake(wake.clone()).unwrap();
+    assert_eq!(
+        records.progress(&target, 7).unwrap().queues[0].queued_bytes,
+        90 << 20
+    );
+    let _ = queue.poll();
+    let after = snapshot(9);
+    assert_eq!(
+        classify_observation(task, Some(&before), &after),
+        StatusObservation::Accept
+    );
+    adopt(&after);
+    adopt(&after);
+    adopt(&before);
+    assert_eq!(wake.count(), 1);
+    let latest = records.progress(&target, 7).unwrap();
+    assert_eq!(latest.queues[0].queued_bytes, 60 << 20);
+    assert_eq!(latest.queues[0].dequeued_through, Some(1));
+    records.close_external();
+    adopt(&snapshot(11));
+    assert!(records.progress(&target, 7).is_none());
+    assert_eq!(wake.count(), 2);
+}

@@ -608,7 +608,6 @@ struct SplitAssignmentPump {
     closing_reason: Option<SplitAssignmentDriverError>,
     source_waker: std::task::Waker,
     timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    retry_at: Option<Instant>,
     timer_at: Option<Instant>,
     failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
     outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
@@ -798,11 +797,8 @@ impl SplitAssignmentPump {
             if self.has_unresolved_deferred_open() {
                 return moved;
             }
-        } else if self.enumeration_in_flight
-            || self.enumeration_result.is_some()
-            || self.assignment.as_ref().unwrap().delivery_in_progress()
-        {
-            // Scope EOS and provider enumeration share one delivery lane.
+        } else if self.enumeration_in_flight || self.enumeration_result.is_some() {
+            // Do not open a source concurrently with provider enumeration.
             return 0;
         }
         let wake = self.source_waker.clone();
@@ -1112,6 +1108,23 @@ impl SplitAssignmentPump {
         {
             self.timer_at = None;
         }
+        // An outstanding Connector call does not own the delivery lane.
+        // A notification may release a different source's parked suffix.
+        let assignment = self.assignment.as_mut().expect("live assignment");
+        if assignment.delivery_in_progress() {
+            match assignment.drive_delivery() {
+                Ok(true) => return Ok(1),
+                Ok(false) => {
+                    if let Some(deadline) = assignment.next_delivery_wake_at() {
+                        self.arm_wake(deadline);
+                    }
+                }
+                Err(error) => {
+                    self.start_close(Some(error));
+                    return Ok(1);
+                }
+            }
+        }
         if self.enumeration_in_flight {
             return Ok(changed);
         }
@@ -1151,28 +1164,6 @@ impl SplitAssignmentPump {
             .assignment
             .as_mut()
             .expect("a live split pump owns its assignment");
-        if assignment.delivery_in_progress() {
-            return match assignment.drive_delivery() {
-                Ok(true) => Ok(1),
-                Ok(false) => {
-                    if let Some(deadline) = assignment.next_delivery_wake_at() {
-                        self.arm_wake(deadline);
-                    }
-                    Ok(0)
-                }
-                Err(error) => {
-                    self.start_close(Some(error));
-                    Ok(1)
-                }
-            };
-        }
-        if self
-            .retry_at
-            .is_some_and(|deadline| Instant::now() < deadline)
-        {
-            return Ok(0);
-        }
-        self.retry_at = None;
         match assignment.enumerate_with_wake(Some(&self.source_waker)) {
             Ok(RoundSplitEnumeration::Ready(request)) => {
                 self.start_enumeration(*request);
@@ -1180,12 +1171,15 @@ impl SplitAssignmentPump {
             }
             Ok(RoundSplitEnumeration::Idle(wait)) => {
                 let retry_at = Instant::now() + wait;
-                self.retry_at = Some(retry_at);
                 self.arm_wake(retry_at);
                 Ok(0)
             }
             Ok(RoundSplitEnumeration::WaitingForSource) => Ok(changed),
-            Ok(RoundSplitEnumeration::Finished) if !self.deferred.is_empty() => Ok(changed),
+            Ok(RoundSplitEnumeration::Finished)
+                if assignment.delivery_in_progress() || !self.deferred.is_empty() =>
+            {
+                Ok(changed)
+            }
             Ok(RoundSplitEnumeration::Finished) => {
                 self.start_close(None);
                 Ok(1 + self.poll_calls())
@@ -1376,7 +1370,6 @@ impl SplitAssignmentSourceGuard {
             closing_reason: None,
             source_waker: std::task::Waker::from(Arc::new(PumpWake(Arc::clone(&wake)))),
             timer: None,
-            retry_at: None,
             timer_at: None,
             failure: Arc::clone(&failure),
             outcome: Arc::clone(&outcome),
@@ -1482,6 +1475,13 @@ mod tests {
         already_finished_backend: Option<usize>,
     }
     impl TaskUpdateTransport for AcknowledgedSplitUpdates {
+        fn progress(
+            &self,
+            _: &crate::query_execution::split_assignment::AssignmentTarget,
+            node: i32,
+        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+            crate::query_execution::split_assignment::installed_test_progress(node)
+        }
         fn begin(
             &self,
             _: QueryExecutionId,
@@ -1495,7 +1495,7 @@ mod tests {
                 target.backend_idx,
                 a.splits().len(),
                 a.no_more_splits(),
-                a.splits().last().map_or(0, |split| split.sequence_id()),
+                a.splits().last().map_or(0, |split| split.sequence_id),
                 a.plan_node_id(),
             ));
             Ok(TaskUpdateTicket((requests.len() - 1) as u64))
@@ -1864,13 +1864,20 @@ mod tests {
             .deliver_proven_empty_scope(first_proof.clone())
             .unwrap();
         assert_eq!(
-            round.deliver_proven_empty_scope(second_proof.clone()),
+            round.deliver_proven_empty_scope(first_proof.clone()),
             Err(SplitAssignmentDriverError::DeliveryInProgress),
         );
+        // Both independent node suffixes can be retained. A single Task
+        // channel still prevents the second from overtaking the first ACK.
+        round
+            .deliver_proven_empty_scope(second_proof.clone())
+            .unwrap();
+        assert!(round.drive_delivery().unwrap());
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+        assert!(receipts.complete(execution).is_none());
         while round.delivery_in_progress() {
             assert!(round.drive_delivery().unwrap());
         }
-        assert!(receipts.complete(execution).is_none());
         assert!(matches!(
             round.deliver_proven_empty_scope(first_proof.clone()),
             Err(SplitAssignmentDriverError::Assignment(
@@ -1879,12 +1886,6 @@ mod tests {
                 }
             ))
         ));
-        round
-            .deliver_proven_empty_scope(second_proof.clone())
-            .unwrap();
-        while round.delivery_in_progress() {
-            assert!(round.drive_delivery().unwrap());
-        }
         assert_eq!(
             *transport.requests.lock().unwrap(),
             vec![(0, 0, true, 0, 7), (0, 0, true, 0, 8)],
@@ -2179,6 +2180,13 @@ mod tests {
             receipts.complete(execution).is_none(),
             "enumeration before delivery issues no receipt"
         );
+        // The same source cannot be polled again before delivery. Its
+        // capacity wait has no timer when there is no outstanding request.
+        assert!(matches!(
+            round.enumerate_once().unwrap(),
+            RoundSplitEnumeration::WaitingForSource
+        ));
+        assert!(round.next_delivery_wake_at().is_none());
         for _ in 0..32 {
             if !round.delivery_in_progress() {
                 break;
@@ -2915,6 +2923,13 @@ mod tests {
 
     struct NoCloseTaskUpdates;
     impl TaskUpdateTransport for NoCloseTaskUpdates {
+        fn progress(
+            &self,
+            _: &crate::query_execution::split_assignment::AssignmentTarget,
+            node: i32,
+        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+            crate::query_execution::split_assignment::installed_test_progress(node)
+        }
         fn begin(
             &self,
             _: QueryExecutionId,

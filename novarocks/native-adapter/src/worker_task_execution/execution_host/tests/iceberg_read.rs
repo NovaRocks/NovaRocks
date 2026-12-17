@@ -447,15 +447,14 @@ enum Case {
     Deadline,
 }
 
-fn apply(case: Case) {
-    const BODY: usize = 6 << 20;
+fn apply<const BODY: usize>(case: Case) {
     let limit = if matches!(case, Case::Memory) {
         // The assignment, scheduled item, public split and extracted
         // payload coexist. Leave room for all four before private Prost
         // decoding allocates the partition string.
         (4 * BODY + BODY / 2) as i64
     } else {
-        64 << 20
+        (64 << 20).max(10 * BODY as i64)
     };
     run_installed(
         false,
@@ -465,7 +464,7 @@ fn apply(case: Case) {
             // queue between acceptance and original receiver retirement.
             let queue = runtime.splits.queue(SCAN_NODE);
             let split = source.scheduled(BODY);
-            assert!(split.encoded_len() > BODY && split.encoded_len() < 16 << 20);
+            assert!(split.encoded_len() > BODY && split.encoded_len() < 64 << 20);
             let update = split_intent(
                 PlanNodeId::new(SCAN_NODE).unwrap(),
                 SCAN_NODE,
@@ -594,20 +593,26 @@ fn apply(case: Case) {
 
 #[test]
 fn apply_retains_then_refunds_the_installed_tasks_iceberg_descriptor() {
-    apply(Case::Success);
+    apply::<{ 6 << 20 }>(Case::Success);
 }
 
 #[test]
 fn apply_local_memory_failure_in_decode_does_not_publish_or_seal() {
-    apply(Case::Memory);
+    apply::<{ 6 << 20 }>(Case::Memory);
 }
 
 #[test]
 fn apply_cancellation_in_decode_does_not_publish_or_seal() {
-    apply(Case::Cancel);
+    apply::<{ 6 << 20 }>(Case::Cancel);
 }
 
 #[test]
 fn apply_shortened_original_deadline_in_decode_does_not_publish_or_seal() {
-    apply(Case::Deadline);
+    apply::<{ 6 << 20 }>(Case::Deadline);
+}
+
+#[test]
+fn iceberg_read_large_dynamic_assignment_uses_original_task_limit() {
+    apply::<{ 49 << 20 }>(Case::Success);
+    apply::<{ 49 << 20 }>(Case::Memory);
 }

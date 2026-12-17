@@ -71,7 +71,11 @@ fn original_preparing_split_observes_canceling_two_then_canceled_three_without_n
             )),
             TaskOutputFacts::default(),
         )
-        .unwrap();
+        .unwrap()
+        .with_split_progress(crate::test_support::installed_queue(
+            node,
+            state == TaskState::Canceled,
+        ));
         let mut report = StatusReport::default();
         execution.apply_published(&status, &mut report).unwrap();
         assert_eq!(report.accepted, 1);
