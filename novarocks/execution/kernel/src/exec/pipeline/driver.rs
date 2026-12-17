@@ -652,7 +652,8 @@ impl PipelineDriver {
             Vec::new()
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
-        let turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
+        let mut turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
+        turn_work.bind_runtime(runtime_state.clone());
         for op in &mut operators {
             let (turn, observation) = turn_work.connector_binding();
             op.bind_connector_turn(turn, observation);
@@ -1667,7 +1668,7 @@ impl PipelineDriver {
         self.frontier_waits.clear();
         let count = self.operators.len();
         let mut output_wait = false;
-        for index in 0..count {
+        for index in self.retired_prefix_len..count {
             if let Some(SourceDrain::Wait {
                 fact,
                 retained_work: false,
@@ -1854,6 +1855,11 @@ impl PipelineDriver {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn pending_growth(&self) -> Vec<Arc<super::driver_step::GrowthTrace>> {
+        self.turn_work.pending_growth()
+    }
+
     pub(crate) fn begin_memory_park(&mut self) {
         if let Some(runtime) = self.runtime_state.execution_runtime() {
             self.memory_park = Some(runtime.node_memory().park());
@@ -1887,6 +1893,10 @@ impl PipelineDriver {
             } else {
                 MemoryWake::Other
             };
+            #[cfg(novarocks_dev_controls)]
+            for trace in self.pending_growth() {
+                trace.event(&format!("wake reason={reason:?}"));
+            }
             park.resume(reason);
         }
         self.finish_blocked_interval();
@@ -2459,6 +2469,11 @@ impl PipelineDriver {
         }
         let start = std::mem::replace(&mut self.retired_prefix_len, end);
         for ordinal in start..end {
+            // An earlier Settle can no longer run once the source has
+            // retired. Leaving it in the frontier spins a blocked suffix.
+            if let Some(drain) = self.source_drains.get_mut(ordinal) {
+                *drain = None;
+            }
             // Retired sources have no synthetic input EOS. Surviving receivers
             // still receive EOS only after their incoming last output drains.
             self.operator_finishing_set[ordinal] = true;

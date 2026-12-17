@@ -179,6 +179,8 @@ type Waits = BTreeMap<u64, MemoryWait>;
 // Design: ADR-0307 (docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)
 /// One instance follows the original execution runtime through the BE.
 pub struct NodeMemory {
+    #[cfg(novarocks_dev_controls)]
+    origin: std::time::Instant,
     pool: Mutex<Option<PoolAvailability>>,
     parking: Mutex<MemoryParkingStats>,
     waits: Mutex<Waits>,
@@ -189,6 +191,8 @@ pub struct NodeMemory {
 impl NodeMemory {
     pub(crate) fn new() -> Self {
         Self {
+            #[cfg(novarocks_dev_controls)]
+            origin: std::time::Instant::now(),
             pool: Mutex::new(None),
             parking: Mutex::default(),
             waits: Mutex::new(BTreeMap::new()),
@@ -253,6 +257,11 @@ impl NodeMemory {
         }
         let wait = self.watch_task(scope);
         scope.is_task_restricted().then_some(wait)
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn observation_origin(&self) -> std::time::Instant {
+        self.origin
     }
 
     pub fn parking_stats(&self) -> MemoryParkingStats {

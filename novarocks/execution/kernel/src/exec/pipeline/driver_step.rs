@@ -174,6 +174,9 @@ impl ConnectorTurnObservation {
 
 /// Timing, notification identity and local work pages for a single driver turn.
 pub struct DriverTurn {
+    runtime: Option<Arc<crate::runtime::runtime_state::RuntimeState>>,
+    #[cfg(novarocks_dev_controls)]
+    growth: Vec<std::sync::Weak<GrowthTrace>>,
     generation: NonZeroU64,
     connector_control: ConnectorTurnControl,
     connector_turn: ConnectorTurn,
@@ -184,6 +187,21 @@ pub struct DriverTurn {
     steps: usize,
 }
 impl DriverTurn {
+    pub(crate) fn bind_runtime(
+        &mut self,
+        runtime: Arc<crate::runtime::runtime_state::RuntimeState>,
+    ) {
+        self.runtime = Some(runtime);
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn pending_growth(&self) -> Vec<Arc<GrowthTrace>> {
+        self.growth
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+
     pub(crate) fn step_count(&self) -> usize {
         self.steps
     }
@@ -204,6 +222,9 @@ impl DriverTurn {
     pub(crate) fn with_pages(generation: NonZeroU64, pages: WorkPages) -> Self {
         let (connector_control, connector_turn) = ConnectorTurnControl::new();
         Self {
+            runtime: None,
+            #[cfg(novarocks_dev_controls)]
+            growth: Vec::new(),
             generation,
             connector_control,
             connector_turn,
@@ -340,6 +361,58 @@ impl<'a> PublicationMemory<'a> {
     }
 }
 
+/// Retained by the original operation alongside its single outstanding balance.
+pub(crate) struct GrowthWait {
+    wait: crate::runtime::node_memory::TaskPoolWait,
+    #[cfg(novarocks_dev_controls)]
+    trace: Option<Arc<GrowthTrace>>,
+}
+
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct GrowthTrace {
+    observer: Arc<dyn crate::runtime::exchange::TestEventObserver>,
+    identity: String,
+    parks: AtomicU64,
+    origin: Instant,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl GrowthTrace {
+    pub(crate) fn record_park(&self) -> u64 {
+        self.parks.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn park(&self, driver: i32, epoch: u64, at: Instant, count: u64) {
+        crate::runtime::exchange::emit_exchange_snapshot_marker(Some(&*self.observer), || {
+            format!(
+                "event=growth_park {} driver_id={driver} block_epoch={epoch} parks={count} at_ns={}",
+                self.identity,
+                at.duration_since(self.origin).as_nanos()
+            )
+        });
+    }
+
+    pub(super) fn event(&self, event: &str) {
+        crate::runtime::exchange::emit_exchange_snapshot_marker(Some(&*self.observer), || {
+            format!(
+                "event=growth_{event} {} parks={} at_ns={}",
+                self.identity,
+                self.parks.load(Ordering::Relaxed),
+                self.origin.elapsed().as_nanos()
+            )
+        });
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl Drop for GrowthWait {
+    fn drop(&mut self) {
+        if let Some(trace) = self.trace.take() {
+            trace.event("abandoned");
+        }
+    }
+}
+
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
     work: &'a mut DriverTurn,
@@ -404,6 +477,112 @@ impl<'a> DriverStep<'a> {
         PublicationMemory {
             context: self.memory_context,
         }
+    }
+
+    /// Re-entry checks the original restriction even on a zero-growth step.
+    pub(crate) fn wait_for_growth(
+        &mut self,
+        saved: &mut Option<GrowthWait>,
+        balance: &novarocks_memory::MemoryGrowth,
+    ) -> ExecutionResult<Option<super::step::WaitFact>> {
+        self.check_growth_control()?;
+        let Some(context) = self.memory_context else {
+            return Ok(None);
+        };
+        if saved.is_none() {
+            if balance.remaining_bytes() == 0
+                || context.peek_step_growth() <= 0
+                || !context.is_task_restricted()
+            {
+                return Ok(None);
+            }
+            let runtime = self.work.runtime.as_ref().ok_or_else(|| {
+                KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
+                    "required growth wait needs the original Task runtime",
+                ))
+            })?;
+            let node = runtime
+                .execution_runtime()
+                .ok_or_else(|| {
+                    KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
+                        "required growth wait needs an installed memory pool",
+                    ))
+                })?
+                .node_memory();
+            let Some(wait) = node.restrict_task(context) else {
+                return Ok(None);
+            };
+            #[cfg(novarocks_dev_controls)]
+            let trace = if let (Some(observer), Some(task), Some(site)) = (
+                runtime
+                    .exchange_test_observer()
+                    .filter(|observer| observer.is_active()),
+                self.control.task_identity(),
+                self.site,
+            ) {
+                let execution = task.query_execution_id();
+                let query = execution.query_id();
+                let pool = context.query().pool();
+                let trace = Arc::new(GrowthTrace {
+                    observer,
+                    identity: format!(
+                        "growth_id={} remaining_bytes={} query_high={} query_low={} attempt={} stage={} task={} operator={} registration_q={} registration_e={} process={}",
+                        node.allocate_identity(),
+                        balance.remaining_bytes(),
+                        query.high(),
+                        query.low(),
+                        execution.attempt_id().get(),
+                        task.stage_id().get(),
+                        task.task_id().get(),
+                        site.operator_ordinal,
+                        pool.accounted_bytes(),
+                        pool.capacity_bytes(),
+                        task.worker_process_id()
+                    ),
+                    parks: AtomicU64::new(0),
+                    origin: node.observation_origin(),
+                });
+                self.work.growth.retain(|trace| trace.strong_count() != 0);
+                self.work.growth.push(Arc::downgrade(&trace));
+                Some(trace)
+            } else {
+                None
+            };
+            *saved = Some(GrowthWait {
+                wait,
+                #[cfg(novarocks_dev_controls)]
+                trace,
+            });
+        }
+        let registration = saved.as_mut().expect("registered required growth");
+        let notification = registration.wait.notification();
+        self.check_growth_control()?;
+        if context.is_task_restricted() {
+            return Ok(Some(memory_wait(notification)));
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(trace) = registration.trace.take() {
+            self.work
+                .growth
+                .retain(|weak| !weak.ptr_eq(&Arc::downgrade(&trace)));
+            trace.event("allowed");
+        }
+        *saved = None;
+        Ok(None)
+    }
+
+    fn check_growth_control(&self) -> ExecutionResult<()> {
+        self.checkpoint()?;
+        if let Some(error) = self
+            .work
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.query_options())
+            .and_then(|options| options.elapsed_query_failure())
+        {
+            return Err(error);
+        }
+        self.check_publication()
     }
 
     pub(crate) fn check_publication(&self) -> ExecutionResult<()> {

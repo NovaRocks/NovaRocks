@@ -592,6 +592,7 @@ fn worker_process_memory_observation(
         Ok(None) | Err(_) => Vec::new(),
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
+        pressure: None,
         memory_pool: Some(local_memory.clone()),
         file_cache: std::sync::Arc::new(move || {
             file_cache.as_ref().map_or(

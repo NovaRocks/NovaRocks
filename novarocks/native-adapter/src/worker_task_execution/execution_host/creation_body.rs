@@ -31,7 +31,7 @@ use novarocks_scalar_types::{
 };
 use std::collections::BTreeMap;
 
-struct Control;
+pub(super) struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
@@ -114,14 +114,7 @@ fn edge_partition(
     }
 }
 
-pub(super) fn finish(
-    mut builder: FragmentBuilder,
-    root: NodeId,
-    sink: FragmentSink,
-    dop: u32,
-    constants: ConstantPools,
-    cuts: FragmentCuts,
-) -> Body {
+pub(super) fn seal_units(builder: &mut FragmentBuilder) {
     let nodes: Vec<_> = builder
         .construction_nodes()
         .filter_map(|(&id, node)| {
@@ -143,6 +136,17 @@ pub(super) fn finish(
         builder.install_unit(node, Arc::new(unit)).unwrap();
     }
     work.finish().unwrap();
+}
+
+pub(super) fn finish(
+    mut builder: FragmentBuilder,
+    root: NodeId,
+    sink: FragmentSink,
+    dop: u32,
+    constants: ConstantPools,
+    cuts: FragmentCuts,
+) -> Body {
+    seal_units(&mut builder);
     let fragment = builder
         .finish_definition(
             root,
@@ -155,6 +159,11 @@ pub(super) fn finish(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
+    package(fragment, constants, cuts)
+}
+
+pub(super) fn package(fragment: Fragment, constants: ConstantPools, cuts: FragmentCuts) -> Body {
+    let root = fragment.root();
     let result = matches!(
         fragment.sink(),
         FragmentSink::Result | FragmentSink::RootResult(_)

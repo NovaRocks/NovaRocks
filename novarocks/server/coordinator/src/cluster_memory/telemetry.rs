@@ -136,12 +136,121 @@ struct Evidence {
     body: Value,
 }
 
+#[cfg(novarocks_dev_controls)]
+impl super::policy::Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Limit => "limit",
+            Self::Pressure => "pressure",
+        }
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+impl Evidence {
+    fn traversal(
+        &mut self,
+        stage: super::policy::Stage,
+        scores: &super::view::Scores,
+        candidates: &[MemoryCandidate],
+    ) {
+        // A partial list could look like the complete ranking. Do not
+        // disclose any missing identity, score, or count.
+        if candidates.iter().any(|c| !self.queries.contains(&c.query)) {
+            self.body[stage.name()] = json!({"coverage": "incomplete"});
+            return;
+        }
+        let rows: Vec<_> = candidates
+            .iter()
+            .map(|c| {
+                let b = scores.queries.get(&c.query).copied().unwrap_or_default();
+                json!({
+                    "id": [c.query.high(), c.query.low()], "generation": c.generation,
+                    "user_limit": c.limits.user_bytes, "total_limit": c.limits.total_bytes,
+                    "total": b.total.to_string(), "blocked": b.blocked.to_string(),
+                    "trigger": b.fresh_pressure,
+                })
+            })
+            .collect();
+        self.body[stage.name()] = json!({"coverage": "complete", "candidates": rows});
+    }
+
+    fn decision<T>(&mut self, decision: &Decision<T>) {
+        let skipped = match decision {
+            Decision::Limit => Some("limit_requested"),
+            Decision::Waiting => Some("waiting"),
+            _ => None,
+        };
+        if let Some(reason) = skipped {
+            self.body["pressure"] = json!({"coverage":"skipped", "skip_reason":reason});
+        }
+        self.body["decision"] = json!(match decision {
+            Decision::Limit => "limit",
+            Decision::Waiting => "waiting",
+            Decision::NoTrigger => "no_trigger",
+            Decision::Refused => "refused",
+            Decision::Pressure(..) => "pressure",
+        });
+    }
+}
+
 fn label(reason: ClusterMemoryFailure) -> &'static str {
     match reason {
         ClusterMemoryFailure::UserLimit(_) => "user",
         ClusterMemoryFailure::TotalLimit(_) => "total",
         ClusterMemoryFailure::Pressure => "pressure",
     }
+}
+
+/// Observe the original Core choice once, after withdrawal. A Root request
+/// and a missing cluster reason cannot identify the chosen failure.
+#[cfg(novarocks_dev_controls)]
+pub(crate) fn observe_conclusion(facts: &novarocks_logical_execution::facts::LogicalFacts<'_>) {
+    let query = facts.identity();
+    let (conclusion, failure) = match facts.conclusion() {
+        Some(choice) => (format!("{choice:?}"), facts.failure()),
+        None => ("Supervised".to_owned(), facts.supervision_failure()),
+    };
+    let body = json!({
+        "id": [query.high(), query.low()], "generation": facts.actor().get(),
+        "conclusion": conclusion,
+        "error_kind": failure.map(|error| format!("{:?}", error.kind())),
+        "failure": failure.and_then(|error| error.execution_failure()).map(failure_evidence),
+    });
+    tracing::info!(evidence_hex=%hex::encode(body.to_string()),"{}",novarocks_observation_markers::CLUSTER_MEMORY_CONCLUSION);
+}
+
+#[cfg(novarocks_dev_controls)]
+fn failure_evidence(input: &novarocks_coordination_types::ExecutionFailureInput) -> Value {
+    use novarocks_coordination_types::ExecutionFailureSite;
+    use novarocks_execution_types::local_memory::{LocalMemoryLimitFacts, ProcessMemoryLimitFacts};
+
+    let fact = input.fact();
+    let reason = if let Some(cluster) = input.cluster_memory_failure() {
+        label(cluster)
+    } else if ProcessMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
+        "process"
+    } else if LocalMemoryLimitFacts::from_failure(fact, input.detail().as_str()).is_some() {
+        "query"
+    } else {
+        "other"
+    };
+    let mut value = json!({
+        "reason": reason, "class": format!("{:?}", fact.class()),
+        "domain": fact.reason().domain(), "code": fact.reason().code(),
+        "scope": fact.resource().and_then(|r| r.constraint_scope).map(|s| format!("{s:?}")),
+        "limit": fact.resource().and_then(|r| r.limit),
+        "live": fact.resource().and_then(|r| r.live),
+    });
+    if let ExecutionFailureSite::Task { identity, phase } = input.site() {
+        value["task"] = json!({
+            "process": identity.worker_process_id().to_string(),
+            "attempt": identity.query_execution_id().attempt_id().get(),
+            "stage": identity.stage_id().get(), "task": identity.task_id().get(),
+            "phase": format!("{phase:?}"),
+        });
+    }
+    value
 }
 
 impl Telemetry {
@@ -238,16 +347,12 @@ impl Telemetry {
     #[cfg(novarocks_dev_controls)]
     pub(super) fn candidates(
         &mut self,
+        stage: super::policy::Stage,
         scores: &super::view::Scores,
-        open: impl FnOnce() -> Vec<MemoryCandidate>,
+        candidates: &[MemoryCandidate],
     ) {
         if let Some(e) = &mut self.evidence {
-            e.body["candidates"]=Value::Array(open().into_iter().filter(|c|e.queries.contains(&c.query)).map(|c|{
-                let b=scores.queries.get(&c.query).copied().unwrap_or_default();
-                json!({"id":[c.query.high(),c.query.low()],"generation":c.generation,
-                    "user_limit":c.limits.user_bytes,"total_limit":c.limits.total_bytes,"total":b.total.to_string(),
-                    "blocked":b.blocked.to_string(),"trigger":b.fresh_pressure})
-            }).collect());
+            e.traversal(stage, scores, candidates);
         }
     }
 
@@ -276,11 +381,15 @@ impl Telemetry {
         if let Some(e) = &mut self.evidence
             && e.queries.contains(&candidate.query)
         {
+            let stage = match reason {
+                ClusterMemoryFailure::Pressure => super::policy::Stage::Pressure,
+                _ => super::policy::Stage::Limit,
+            };
             e.body["requests"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"id":[candidate.query.high(),candidate.query.low()],
-                "generation":candidate.generation,"reason":label(reason),"result":result}));
+                "stage":stage.name(), "generation":candidate.generation,"reason":label(reason),"result":result}));
         }
     }
 
@@ -314,16 +423,133 @@ impl Telemetry {
         ));
         #[cfg(novarocks_dev_controls)]
         if let Some(mut e) = self.evidence.take()
-            && self.observer.as_ref().is_some_and(|o| o.is_active())
+            && self.observer.as_ref().is_some_and(|owner| {
+                owner.is_active() && e.queries.is_subset(&owner.observed_memory_queries())
+            })
         {
-            e.body["decision"] = json!(match decision {
-                Decision::Limit => "limit",
-                Decision::Waiting => "waiting",
-                Decision::NoTrigger => "no_trigger",
-                Decision::Refused => "refused",
-                Decision::Pressure(..) => "pressure",
-            });
+            e.decision(decision);
             tracing::info!(evidence_hex=%hex::encode(e.body.to_string()),"{}",novarocks_observation_markers::CLUSTER_MEMORY_ROUND);
         }
+    }
+}
+
+#[cfg(all(test, novarocks_dev_controls))]
+mod tests {
+    use super::*;
+    use crate::cluster_memory::{ClusterMemoryLimits, policy::Stage, view::Scores};
+    use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
+
+    #[test]
+    fn cluster_memory_actual_traversals_distinguish_empty_partial_and_skipped_coverage() {
+        let first = MemoryCandidate {
+            query: QueryId::new(3, 5),
+            generation: 71,
+            limits: ClusterMemoryLimits {
+                user_bytes: 30,
+                total_bytes: 40,
+            },
+        };
+        let second = MemoryCandidate {
+            query: QueryId::new(4, 5),
+            generation: 72,
+            ..first
+        };
+        let mut scores = Scores::default();
+        scores.queries.insert(
+            second.query,
+            Balance {
+                total: 15,
+                blocked: 12,
+                fresh_pressure: true,
+            },
+        );
+        let mut e = Evidence {
+            queries: BTreeSet::from([second.query]),
+            body: json!({"round": 50, "version": 8}),
+        };
+        e.traversal(Stage::Limit, &scores, &[first, second]);
+        e.traversal(Stage::Pressure, &scores, &[second]);
+        assert_eq!(e.body["limit"], json!({"coverage":"incomplete"}));
+        assert_eq!(
+            e.body["pressure"],
+            json!({"coverage":"complete", "candidates":[{
+                "id":[4,5], "generation":72, "user_limit":30, "total_limit":40,
+                "total":"15", "blocked":"12", "trigger":true
+            }]})
+        );
+        assert_eq!(e.body["version"], 8);
+        e.traversal(Stage::Pressure, &scores, &[]);
+        assert_eq!(
+            e.body["pressure"],
+            json!({"coverage":"complete", "candidates":[]})
+        );
+        e.decision(&Decision::<()>::Limit);
+        assert_eq!(
+            e.body["pressure"],
+            json!({"coverage":"skipped", "skip_reason":"limit_requested"})
+        );
+        e.decision(&Decision::<()>::Waiting);
+        assert_eq!(
+            e.body["pressure"],
+            json!({"coverage":"skipped", "skip_reason":"waiting"})
+        );
+    }
+
+    #[test]
+    fn cluster_memory_observed_process_failure_requires_original_typed_facts() {
+        use novarocks_cluster_types::testkit::worker_process_id;
+        use novarocks_execution_types::{
+            AttemptId, QueryExecutionId, SafeDetail, StageId, TaskFailurePhase, TaskId,
+            TaskIdentity,
+            failure::{
+                FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
+                memory_reason,
+            },
+        };
+        let worker = worker_process_id();
+        let identity = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(3, 5), AttemptId::new(2).unwrap()).unwrap(),
+            StageId::new(4).unwrap(),
+            TaskId::new(7).unwrap(),
+            worker,
+        );
+        for live in [Some(16), None] {
+            let fact = FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(ResourceFacts {
+                request_scope: None,
+                constraint_scope: Some(ResourceScope::Process),
+                dimension: ResourceDimension::Bytes,
+                requested: None,
+                required_growth: None,
+                limit: Some(16),
+                live,
+                committed: None,
+            });
+            let input = ExecutionFailureInput::new(
+                fact,
+                SafeDetail::truncating("diagnostic only"),
+                ExecutionFailureSite::Task {
+                    identity,
+                    phase: TaskFailurePhase::Execution,
+                },
+            );
+            assert_eq!(input.cluster_memory_failure(), None);
+            let projected = failure_evidence(&input);
+            assert_eq!(
+                projected["reason"],
+                if live.is_some() { "process" } else { "other" }
+            );
+            assert_eq!(
+                projected["task"],
+                json!({"process": worker.to_string(), "attempt":2,
+                "stage":4, "task":7, "phase":"Execution"})
+            );
+            assert_eq!(projected["live"], json!(live));
+        }
+        let pressure = ExecutionFailureInput::cluster_memory(ClusterMemoryFailure::Pressure);
+        assert_eq!(failure_evidence(&pressure)["reason"], "pressure");
     }
 }

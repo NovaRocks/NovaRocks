@@ -44,6 +44,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
+#[cfg(novarocks_dev_controls)]
+pub(crate) use telemetry::observe_conclusion;
 pub(crate) use telemetry::{Metrics, Telemetry};
 use view::{Balance, ClusterMemoryView};
 
@@ -73,8 +75,13 @@ struct Round<'a> {
 
 impl Originals for Round<'_> {
     type Observation = MemoryEndObservation;
-    fn open(&self) -> Vec<MemoryCandidate> {
-        self.registry.memory_candidates(self.limits)
+    fn open(&mut self, stage: policy::Stage, scores: &view::Scores) -> Vec<MemoryCandidate> {
+        let candidates = self.registry.memory_candidates(self.limits);
+        #[cfg(novarocks_dev_controls)]
+        self.telemetry.candidates(stage, scores, &candidates);
+        #[cfg(not(novarocks_dev_controls))]
+        let _ = (stage, scores);
+        candidates
     }
     fn submit(
         &mut self,
@@ -141,10 +148,6 @@ impl Arbitration {
             members,
             telemetry: &mut self.telemetry,
         };
-        #[cfg(novarocks_dev_controls)]
-        round
-            .telemetry
-            .candidates(&scores, || self.registry.memory_candidates(self.limits));
         let decision = policy::arbitrate(&scores, self.policy, self.target.is_some(), &mut round);
         self.telemetry.finish(&decision, self.target.is_some());
         if let Decision::Pressure(query, end) = decision {
